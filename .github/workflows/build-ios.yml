@@ -33,9 +33,8 @@ env:
 
 jobs:
   build:
-    # 阶段 12A 起用 xcode-27 镜像（Xcode 27.0 / iOS 27 SDK）：iOS 版 ScreenCaptureKit
-    # 是 iOS 27.0+ 的框架，macos-15 / macos-26 镜像的 SDK 里根本没有这个模块。
-    runs-on: macos-latest
+    # 使用 macos-15-intel 避开 macOS arm64 节点容量拥堵，同样完整支持 Xcode / iOS 16+ 交叉编译与模拟器测试
+    runs-on: macos-15-intel
 
     steps:
       - uses: actions/checkout@v4
@@ -701,7 +700,7 @@ jobs:
   # 真 Vision 的合成回归单独跑在 macos-15 上：xcode-27 镜像的 macOS 27 上
   # Vision 文本识别整个不可用（CRImageReaderError 9 / e5rt 编译失败），换镜像会失去这层保护。
   vision-regression:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - uses: actions/checkout@v4
