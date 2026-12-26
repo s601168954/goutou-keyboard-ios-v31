@@ -2,44 +2,175 @@ import UIKit
 
 // MARK: - Apple 原生自适应主题（全面支持浅色 / 深色模式）
 
+enum GoutouHaptics {
+    static var isEnabled: Bool = true
+    private static let lightGen = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumGen = UIImpactFeedbackGenerator(style: .medium)
+    private static let selectGen = UISelectionFeedbackGenerator()
+
+    static func light() {
+        guard isEnabled else { return }
+        lightGen.impactOccurred(intensity: 0.65)
+    }
+
+    static func medium() {
+        guard isEnabled else { return }
+        mediumGen.impactOccurred(intensity: 0.85)
+    }
+
+    static func selection() {
+        guard isEnabled else { return }
+        selectGen.selectionChanged()
+    }
+}
+
 enum GoutouTheme {
-    /// 键盘底色（对齐 iOS 系统键盘）
-    static let background = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1C1C1E) : UIColor(goutouHex: 0xD1D4D9) }
-    /// 军师面板画布底色（对齐 iOS Grouped 浅灰/深黑）
-    static let panelBackground = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1C1C1E) : UIColor(goutouHex: 0xF2F2F7) }
+    static var activeSkin: GoutouKeyboardSkin = .apple
+
+    /// 键盘底色（支持 5 套精选皮肤 + 苹果浅/深色自适应）
+    static var background: UIColor {
+        switch activeSkin {
+        case .apple:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1C1C1E) : UIColor(goutouHex: 0xD1D4D9) }
+        case .amber:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1D1914) : UIColor(goutouHex: 0xEAE3D8) }
+        case .aurora:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x0F172A) : UIColor(goutouHex: 0xDCE7F2) }
+        case .midnight:
+            return UIColor(goutouHex: 0x12131A)
+        case .sakura:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x22171D) : UIColor(goutouHex: 0xF3E2EA) }
+        }
+    }
+
+    /// 军师面板画布底色
+    static var panelBackground: UIColor {
+        switch activeSkin {
+        case .midnight:
+            return UIColor(goutouHex: 0x12131A)
+        default:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1C1C1E) : UIColor(goutouHex: 0xF2F2F7) }
+        }
+    }
+
     /// 军师面板卡片底色
-    static let card = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2C2C2E) : UIColor(goutouHex: 0xFFFFFF) }
+    static var card: UIColor {
+        switch activeSkin {
+        case .midnight:
+            return UIColor(goutouHex: 0x1E202B)
+        default:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2C2C2E) : UIColor(goutouHex: 0xFFFFFF) }
+        }
+    }
+
     /// 键盘主键帽
-    static let key = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x454548) : UIColor(goutouHex: 0xFFFFFF) }
+    static var key: UIColor {
+        switch activeSkin {
+        case .apple:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x454548) : UIColor(goutouHex: 0xFFFFFF) }
+        case .amber:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x352E25) : UIColor(goutouHex: 0xFFFDF9) }
+        case .aurora:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1E293B) : UIColor(goutouHex: 0xF8FBFF) }
+        case .midnight:
+            return UIColor(goutouHex: 0x262938)
+        case .sakura:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x3A2732) : UIColor(goutouHex: 0xFFF9FC) }
+        }
+    }
+
     /// 键盘功能键帽
-    static let function = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2C2C2E) : UIColor(goutouHex: 0xAEB4BE) }
+    static var function: UIColor {
+        switch activeSkin {
+        case .apple:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2C2C2E) : UIColor(goutouHex: 0xAEB4BE) }
+        case .amber:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x28221B) : UIColor(goutouHex: 0xD7C9B4) }
+        case .aurora:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x162032) : UIColor(goutouHex: 0xB8CDE0) }
+        case .midnight:
+            return UIColor(goutouHex: 0x1B1D28)
+        case .sakura:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2D1E26) : UIColor(goutouHex: 0xE2C4D3) }
+        }
+    }
+
     /// 军师面板次级按钮底色
-    static let panelControl = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x3A3A3C) : UIColor(goutouHex: 0xE5E5EA) }
-    /// 苹果系统强调蓝
-    static let blue = UIColor.systemBlue
+    static var panelControl: UIColor {
+        switch activeSkin {
+        case .midnight:
+            return UIColor(goutouHex: 0x2A2D3D)
+        default:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x3A3A3C) : UIColor(goutouHex: 0xE5E5EA) }
+        }
+    }
+
+    /// 主强调色
+    static var blue: UIColor {
+        switch activeSkin {
+        case .apple: return UIColor.systemBlue
+        case .amber: return UIColor(goutouHex: 0xD97706)
+        case .aurora: return UIColor(goutouHex: 0x0284C7)
+        case .midnight: return UIColor(goutouHex: 0x6366F1)
+        case .sakura: return UIColor(goutouHex: 0xDB2777)
+        }
+    }
+
     /// 主文字
-    static let text = UIColor.label
+    static var text: UIColor {
+        activeSkin == .midnight ? UIColor(goutouHex: 0xF3F4F6) : UIColor.label
+    }
+
     /// 次级文字
-    static let secondary = UIColor.secondaryLabel
+    static var secondary: UIColor {
+        activeSkin == .midnight ? UIColor(goutouHex: 0x9CA3AF) : UIColor.secondaryLabel
+    }
+
     /// 细分隔线
     static let divider = UIColor.separator
+
     /// 按下高亮态
-    static let pressed = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x5E5E62) : UIColor(goutouHex: 0xDCE0E6) }
+    static var pressed: UIColor {
+        switch activeSkin {
+        case .midnight:
+            return UIColor(goutouHex: 0x383C52)
+        default:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x5E5E62) : UIColor(goutouHex: 0xDCE0E6) }
+        }
+    }
+
     /// 首候选胶囊底色
-    static let candidatePrimary = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x0A84FF).withAlphaComponent(0.28) : UIColor(goutouHex: 0x007AFF).withAlphaComponent(0.14) }
+    static var candidatePrimary: UIColor {
+        blue.withAlphaComponent(0.16)
+    }
+
     /// 首候选文字色
-    static let candidatePrimaryText = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white : UIColor(goutouHex: 0x007AFF) }
+    static var candidatePrimaryText: UIColor {
+        activeSkin == .midnight ? UIColor(goutouHex: 0xA5B4FC) : blue
+    }
+
     /// 警示色
     static let warning = UIColor.systemOrange
-    /// 军师品牌胶囊色（暖琥珀橙，与狗头军师图标呼应）
-    static let brand = UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0xFF9F0A) : UIColor(goutouHex: 0xF58220) }
 
-    // 英文 26 键与中文九键共用同一套原生 iOS 键帽色彩
-    static let englishBackground = background
-    static let englishKey = key
-    static let englishKeyPressed = pressed
-    static let englishFunctionKey = function
-    static let englishText = text
+    /// 军师品牌胶囊色
+    static var brand: UIColor {
+        switch activeSkin {
+        case .apple, .amber:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0xFF9F0A) : UIColor(goutouHex: 0xF58220) }
+        case .aurora:
+            return UIColor(goutouHex: 0x0EA5E9)
+        case .midnight:
+            return UIColor(goutouHex: 0x6366F1)
+        case .sakura:
+            return UIColor(goutouHex: 0xEC4899)
+        }
+    }
+
+    static var englishBackground: UIColor { background }
+    static var englishKey: UIColor { key }
+    static var englishKeyPressed: UIColor { pressed }
+    static var englishFunctionKey: UIColor { function }
+    static var englishText: UIColor { text }
 }
 
 private extension UIColor {
@@ -128,6 +259,7 @@ enum NineKeyAction {
     case toggleMode
     case returnKey
     case nextKeyboard
+    case moveCursor(Int)
 }
 
 enum NineKeyPage {
@@ -155,11 +287,15 @@ final class NineKeyKeyboardView: UIView {
     private let functionColumnWidth: CGFloat = 64
 
     private let showsGlobeKey: Bool
+    let smartStrip = SmartReplyStripView()
+    private let compositionRow = UIView()
     private let compositionLabel = UILabel()
     private let candidateScroll = UIScrollView()
     private let candidateStack = UIStackView()
     private let clearCandidateButton = NineKeyButton(type: .system)
     private let keysContainer = UIStackView()
+    private var deleteRepeatTimer: Timer?
+    private var spaceTrackAccumX: CGFloat = 0
 
     private var page: NineKeyPage = .nineKey
     private var hasRenderedKeys = false
@@ -222,6 +358,12 @@ final class NineKeyKeyboardView: UIView {
 
     private func makeCompositionStrip() -> UIView {
         let container = UIView()
+        container.heightAnchor.constraint(equalToConstant: compositionHeight).isActive = true
+
+        smartStrip.translatesAutoresizingMaskIntoConstraints = false
+        compositionRow.translatesAutoresizingMaskIntoConstraints = false
+        compositionRow.isHidden = true
+
         compositionLabel.font = .systemFont(ofSize: 14, weight: .medium)
         compositionLabel.textColor = GoutouTheme.secondary
         compositionLabel.lineBreakMode = .byTruncatingTail
@@ -229,24 +371,36 @@ final class NineKeyKeyboardView: UIView {
 
         let mentor = NineKeyButton(type: .system)
         mentor.setTitle("🐶 军师", for: .normal)
-        mentor.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        mentor.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
         mentor.applyStyle(background: GoutouTheme.brand, cornerRadius: 13, foreground: .white)
         mentor.translatesAutoresizingMaskIntoConstraints = false
         mentor.accessibilityLabel = "打开狗头军师面板"
         mentor.addTarget(self, action: #selector(didTapMentor), for: .touchUpInside)
 
-        container.addSubview(compositionLabel)
-        container.addSubview(mentor)
-        NSLayoutConstraint.activate([
-            container.heightAnchor.constraint(equalToConstant: compositionHeight),
-            compositionLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
-            compositionLabel.trailingAnchor.constraint(lessThanOrEqualTo: mentor.leadingAnchor, constant: -8),
-            compositionLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        compositionRow.addSubview(compositionLabel)
+        compositionRow.addSubview(mentor)
+        container.addSubview(smartStrip)
+        container.addSubview(compositionRow)
 
-            mentor.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            mentor.widthAnchor.constraint(equalToConstant: 74),
-            mentor.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
-            mentor.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
+        NSLayoutConstraint.activate([
+            smartStrip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            smartStrip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            smartStrip.topAnchor.constraint(equalTo: container.topAnchor),
+            smartStrip.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+            compositionRow.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            compositionRow.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            compositionRow.topAnchor.constraint(equalTo: container.topAnchor),
+            compositionRow.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+            compositionLabel.leadingAnchor.constraint(equalTo: compositionRow.leadingAnchor, constant: 6),
+            compositionLabel.trailingAnchor.constraint(lessThanOrEqualTo: mentor.leadingAnchor, constant: -8),
+            compositionLabel.centerYAnchor.constraint(equalTo: compositionRow.centerYAnchor),
+
+            mentor.trailingAnchor.constraint(equalTo: compositionRow.trailingAnchor),
+            mentor.widthAnchor.constraint(equalToConstant: 70),
+            mentor.topAnchor.constraint(equalTo: compositionRow.topAnchor, constant: 3),
+            mentor.bottomAnchor.constraint(equalTo: compositionRow.bottomAnchor, constant: -3),
         ])
         return container
     }
@@ -302,7 +456,9 @@ final class NineKeyKeyboardView: UIView {
         let symbolsKey = makeFunctionKey(title: "符", action: #selector(didTapShowSymbols))
         let numbersKey = makeFunctionKey(title: "123", action: #selector(didTapShowNumbers))
         let spaceKey = makeKeycap(title: "空格", background: GoutouTheme.key, fontSize: 15, weight: .regular, action: #selector(didTapSpace))
-        let languageKey = makeFunctionKey(title: "中/英", action: #selector(didTapToggleMode))
+        let spacePan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacebarPan(_:)))
+        spaceKey.addGestureRecognizer(spacePan)
+        let languageKey = makeFunctionKey(title: "全拼", action: #selector(didTapToggleMode))
         let returnKey = makeKeycap(title: "换行", background: GoutouTheme.blue, fontSize: 14, weight: .semibold, foreground: .white, action: #selector(didTapReturn))
 
         let leftPair = UIStackView(arrangedSubviews: [symbolsKey, numbersKey])
@@ -551,6 +707,9 @@ final class NineKeyKeyboardView: UIView {
     // MARK: - 对外渲染入口
 
     func render(digits: String, pinyinHint: String, candidates: [String], page: NineKeyPage) {
+        let isComposing = !digits.isEmpty
+        compositionRow.isHidden = !isComposing
+        smartStrip.isHidden = isComposing
         compositionLabel.text = compositionText(digits: digits, pinyinHint: pinyinHint, page: page)
         compositionLabel.textColor = digits.isEmpty ? GoutouTheme.secondary : GoutouTheme.text
 
@@ -605,22 +764,47 @@ final class NineKeyKeyboardView: UIView {
     // MARK: - 按键回调
 
     @objc private func didTapDigit(_ sender: NineKeyButton) {
+        GoutouHaptics.light()
         guard let payload = sender.payload, let key = payload.first else { return }
         delegate?.nineKeyKeyboardView(self, didTrigger: key == "1" ? .boundary : .digit(key))
     }
 
     @objc private func didTapZero() {
+        GoutouHaptics.light()
         delegate?.nineKeyKeyboardView(self, didTrigger: .zero)
     }
 
     @objc private func didTapLiteral(_ sender: NineKeyButton) {
+        GoutouHaptics.light()
         guard let payload = sender.payload else { return }
         delegate?.nineKeyKeyboardView(self, didTrigger: .literal(payload))
     }
 
     @objc private func didTapCandidate(_ sender: NineKeyButton) {
+        GoutouHaptics.selection()
         guard let payload = sender.payload else { return }
         delegate?.nineKeyKeyboardView(self, didTrigger: .candidate(payload))
+    }
+
+    @objc private func handleSpacebarPan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            spaceTrackAccumX = 0
+            GoutouHaptics.light()
+        case .changed:
+            let dx = gesture.translation(in: self).x
+            gesture.setTranslation(.zero, in: self)
+            spaceTrackAccumX += dx
+            let step: CGFloat = 12
+            if abs(spaceTrackAccumX) >= step {
+                let offset = Int(spaceTrackAccumX / step)
+                spaceTrackAccumX -= CGFloat(offset) * step
+                GoutouHaptics.selection()
+                delegate?.nineKeyKeyboardView(self, didTrigger: .moveCursor(offset))
+            }
+        default:
+            spaceTrackAccumX = 0
+        }
     }
 
     @objc private func didTapPageKey(_ sender: NineKeyButton) {

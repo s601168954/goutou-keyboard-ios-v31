@@ -163,6 +163,119 @@ final class GoutouPinyinTable {
         return result
     }
 
+    /// 中文 26 键全拼候选：支持完整词条、多音节切分、声母前缀联想与单字常用度排序。
+    func candidates(forPinyin rawPinyin: String, limit: Int = 18) -> [String] {
+        loadIfNeeded()
+        let pinyin = rawPinyin.lowercased().filter { $0 >= "a" && $0 <= "z" }
+        guard isLoaded, !pinyin.isEmpty, limit > 0 else { return [] }
+
+        var result: [String] = []
+        var seen = Set<String>()
+        func add(_ items: [String]) {
+            for item in items where result.count < limit && !seen.contains(item) {
+                seen.insert(item)
+                result.append(item)
+            }
+        }
+
+        // 1. 精确整串拼音词匹配（优先按词频降序）
+        if let tokens = wordsByPinyin[pinyin] {
+            let decoded = tokens.compactMap(GoutouPinyinTable.decode).sorted { $0.bucket > $1.bucket }
+            add(decoded.map(\.word))
+        }
+
+        // 2. 精确单音节单字（按常用度）
+        if syllableSet.contains(pinyin) {
+            let primary = (charsTextBySyllable[pinyin] ?? "").map(String.init)
+            let secondary = (secondaryCharsBySyllable[pinyin] ?? "").map(String.init)
+            add(primary)
+            add(secondary)
+        }
+
+        // 3. 多音节切分（例如 "nihao" -> ["ni","hao"] 或 "woxiangni" -> ["wo","xiang","ni"]）
+        let splits = splitPinyin(Array(pinyin))
+        if !splits.isEmpty {
+            var words: [(bucket: Int, word: String)] = []
+            var wordSeen = Set<String>()
+            for segs in splits {
+                for token in wordsByPinyin[segs.joined()] ?? [] {
+                    guard let d = GoutouPinyinTable.decode(token), !wordSeen.contains(d.word) else { continue }
+                    wordSeen.insert(d.word)
+                    words.append(d)
+                }
+            }
+            words.sort { $0.bucket > $1.bucket }
+            add(words.map(\.word))
+
+            // 末音节单字兜底
+            if let lastSyllable = splits.first?.last {
+                add((charsTextBySyllable[lastSyllable] ?? "").map(String.init))
+            }
+        }
+
+        // 4. 声母/前缀联想（例如打 "zh"、"sh"、"n" 时即时给高频单字，打字不空栏）
+        if result.count < limit {
+            var prefixChars: [(rank: Int, ch: Character)] = []
+            var chSeen = Set<Character>()
+            for syl in syllableSet where syl.hasPrefix(pinyin) {
+                for ch in (charsTextBySyllable[syl] ?? "").prefix(6) where !chSeen.contains(ch) {
+                    chSeen.insert(ch)
+                    prefixChars.append((charRank[ch] ?? Int.max, ch))
+                }
+            }
+            prefixChars.sort { $0.rank < $1.rank }
+            add(prefixChars.map { String($0.ch) })
+        }
+
+        // 5. 词条前缀联想（例如打 "niha" 联想 "nihao"）
+        if result.count < limit && pinyin.count >= 2 {
+            var prefixWords: [(bucket: Int, word: String)] = []
+            for (key, tokens) in wordsByPinyin where key.hasPrefix(pinyin) {
+                if let first = tokens.first, let d = GoutouPinyinTable.decode(first) {
+                    prefixWords.append(d)
+                }
+                if prefixWords.count >= 24 { break }
+            }
+            prefixWords.sort { $0.bucket > $1.bucket }
+            add(prefixWords.map(\.word))
+        }
+
+        return result
+    }
+
+    /// 把拉丁拼音字母串切成所有合法音节组合（长音节优先）。
+    func splitPinyin(_ letters: [Character], maxResults: Int = 24) -> [[String]] {
+        guard isLoaded, !letters.isEmpty else { return [] }
+        var results: [[String]] = []
+        var stack: [String] = []
+
+        func walk(_ index: Int) {
+            guard results.count < maxResults else { return }
+            guard index < letters.count else {
+                results.append(stack)
+                return
+            }
+            var chunk = ""
+            var cursor = index
+            var matches: [(end: Int, syl: String)] = []
+            while cursor < letters.count, cursor - index < 6 {
+                chunk.append(letters[cursor])
+                cursor += 1
+                if syllableSet.contains(chunk) {
+                    matches.append((cursor, chunk))
+                }
+            }
+            for entry in matches.reversed() {
+                stack.append(entry.syl)
+                walk(entry.end)
+                stack.removeLast()
+                if results.count >= maxResults { return }
+            }
+        }
+        walk(0)
+        return results
+    }
+
     /// 词条存的是「词 + 一位频次档位」，这里拆开。
     static func decode(_ token: String) -> (bucket: Int, word: String)? {
         guard token.count > 1, let last = token.last, let bucket = last.wholeNumberValue else { return nil }

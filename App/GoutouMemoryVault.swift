@@ -1,0 +1,828 @@
+import Foundation
+import SwiftUI
+
+// MARK: - 关系标签 & 语气偏好
+
+enum RelationshipTag: String, Codable, CaseIterable, Identifiable {
+    case crush = "暧昧"
+    case partner = "恋爱"
+    case friend = "朋友"
+    case colleague = "同事"
+    case boss = "老板"
+    case client = "客户"
+    case family = "家人"
+    case other = "其他"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .crush: return "sparkles"
+        case .partner: return "heart.fill"
+        case .friend: return "face.smiling.fill"
+        case .colleague: return "briefcase.fill"
+        case .boss: return "crown.fill"
+        case .client: return "bag.fill"
+        case .family: return "house.fill"
+        case .other: return "person.fill"
+        }
+    }
+
+    var tintHex: UInt32 {
+        switch self {
+        case .crush: return 0xF59E0B
+        case .partner: return 0xEC4899
+        case .friend: return 0x10B981
+        case .colleague: return 0x3B82F6
+        case .boss: return 0x8B5CF6
+        case .client: return 0x0EA5E9
+        case .family: return 0xF97316
+        case .other: return 0x6B7280
+        }
+    }
+}
+
+enum ReplyToneStyle: String, Codable, CaseIterable, Identifiable {
+    case naturalEQ = "自然高情商"
+    case humorous = "幽默风趣"
+    case gentle = "温柔体贴"
+    case workplace = "稳重职场"
+    case cool = "克制高冷"
+    case advance = "直接推进"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .naturalEQ: return "高情商"
+        case .humorous: return "幽默"
+        case .gentle: return "温柔"
+        case .workplace: return "职场"
+        case .cool: return "克制"
+        case .advance: return "推进"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .naturalEQ: return "wand.and.stars"
+        case .humorous: return "face.smiling"
+        case .gentle: return "heart.text.square"
+        case .workplace: return "building.2"
+        case .cool: return "snowflake"
+        case .advance: return "flame.fill"
+        }
+    }
+
+    var instruction: String {
+        switch self {
+        case .naturalEQ: return "自然松弛、有共情力、像真人微信聊天，不油腻不端着"
+        case .humorous: return "轻松俏皮、带一点机智反差或轻幽默，不尬聊不低俗"
+        case .gentle: return "细腻暖心、照顾对方情绪、给人安全感与被理解感"
+        case .workplace: return "专业得体、礼貌有边界、条理清晰、留有余地"
+        case .cool: return "言简意赅、情绪稳定、不过度讨好、保留神秘感与主动权"
+        case .advance: return "顺着话题自然推进关系、埋钩子或落具体邀约，不急躁"
+        }
+    }
+}
+
+enum VaultMemoryCategory: String, Codable, CaseIterable, Identifiable {
+    case fact = "事实"
+    case preference = "偏好"
+    case relationship = "关系"
+    case style = "沟通"
+    case event = "事件"
+    case recent = "近况"
+    case other = "其他"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .fact: return "doc.text.fill"
+        case .preference: return "star.fill"
+        case .relationship: return "heart.circle.fill"
+        case .style: return "bubble.left.and.bubble.right.fill"
+        case .event: return "calendar.badge.exclamationmark"
+        case .recent: return "clock.fill"
+        case .other: return "tag.fill"
+        }
+    }
+
+    static func parse(_ raw: String) -> VaultMemoryCategory {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lower {
+        case "事实", "stable_fact", "fact": return .fact
+        case "偏好", "喜好", "preference": return .preference
+        case "关系", "relationship": return .relationship
+        case "沟通", "沟通习惯", "communication_style", "style": return .style
+        case "事件", "重要事件", "important_event", "event": return .event
+        case "近况", "近期状态", "recent_status", "recent": return .recent
+        default: return .other
+        }
+    }
+}
+
+enum VaultMemorySource: String, Codable {
+    case aiAuto = "AI 自动记忆"
+    case manual = "手动记录"
+}
+
+// MARK: - 记忆条目 / 会话复盘 / 人物档案
+
+struct VaultMemoryItem: Codable, Equatable, Identifiable {
+    let id: UUID
+    var content: String
+    var category: VaultMemoryCategory
+    var importance: Int
+    var isPinned: Bool
+    var isArchived: Bool
+    var source: VaultMemorySource
+    var createdAt: Date
+    var updatedAt: Date
+
+    init(
+        id: UUID = UUID(),
+        content: String,
+        category: VaultMemoryCategory = .fact,
+        importance: Int = 3,
+        isPinned: Bool = false,
+        isArchived: Bool = false,
+        source: VaultMemorySource = .manual,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.content = content
+        self.category = category
+        self.importance = min(5, max(1, importance))
+        self.isPinned = isPinned
+        self.isArchived = isArchived
+        self.source = source
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+struct SavedChatSession: Codable, Equatable, Identifiable {
+    let id: UUID
+    var createdAt: Date
+    var messages: [GoutouChatClipboardMessage]
+    var analysis: String
+    var tone: String
+    var replies: [String]
+    var warmthScore: Int
+    var addedMemoriesCount: Int
+
+    var myRatio: Double {
+        guard !messages.isEmpty else { return 0.5 }
+        let mine = messages.filter { $0.role == .me }.count
+        return Double(mine) / Double(messages.count)
+    }
+}
+
+struct VaultPerson: Codable, Equatable, Identifiable {
+    let id: UUID
+    var name: String
+    var relationship: RelationshipTag
+    var toneStyle: ReplyToneStyle
+    var avatarHex: UInt32
+    var note: String
+    var memories: [VaultMemoryItem]
+    var sessions: [SavedChatSession]
+    var updatedAt: Date
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        relationship: RelationshipTag = .friend,
+        toneStyle: ReplyToneStyle = .naturalEQ,
+        avatarHex: UInt32 = 0xF58220,
+        note: String = "",
+        memories: [VaultMemoryItem] = [],
+        sessions: [SavedChatSession] = [],
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.relationship = relationship
+        self.toneStyle = toneStyle
+        self.avatarHex = avatarHex
+        self.note = note
+        self.memories = memories
+        self.sessions = sessions
+        self.updatedAt = updatedAt
+    }
+
+    var activeMemories: [VaultMemoryItem] {
+        memories.filter { !$0.isArchived }
+    }
+
+    var latestWarmthScore: Int {
+        sessions.first?.warmthScore ?? 68
+    }
+
+    var avatarInitial: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.first.map(String.init) ?? "狗"
+    }
+}
+
+struct VaultBackupSnapshot: Codable {
+    var version: Int = 3
+    var exportedAt: Date = Date()
+    var people: [VaultPerson]
+    var activePersonID: UUID?
+    var totalAssistCount: Int
+}
+
+// MARK: - AI 分析返回结果
+
+struct SmartAnalysisOutcome {
+    let person: VaultPerson
+    let analysis: String
+    let tone: String
+    let warmthScore: Int
+    let replies: [String]
+    let addedMemories: [VaultMemoryItem]
+}
+
+// MARK: - 本地记忆库 & AI 军师核心引擎
+
+@MainActor
+final class GoutouMemoryVault: ObservableObject {
+
+    static let shared = GoutouMemoryVault()
+
+    @Published private(set) var people: [VaultPerson] = []
+    @Published var activePersonID: UUID?
+    @Published private(set) var totalAssistCount: Int = 0
+    @Published var keyboardPrefs: GoutouKeyboardPrefs = .load()
+
+    private static let palette: [UInt32] = [
+        0xF58220, 0x007AFF, 0xAF52DE, 0xFF2D55, 0x34C759, 0x0EA5E9, 0x5856D6, 0xFF9500
+    ]
+
+    private let fileURL: URL
+
+    private init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("GoutouVault", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.fileURL = dir.appendingPathComponent("memory_vault_v3.json")
+        load()
+    }
+
+    var activePerson: VaultPerson? {
+        if let id = activePersonID, let found = people.first(where: { $0.id == id }) {
+            return found
+        }
+        return people.first
+    }
+
+    var totalMemoryCount: Int {
+        people.reduce(0) { $0 + $1.activeMemories.count }
+    }
+
+    // MARK: - 持久化
+
+    func load() {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let data = try? Data(contentsOf: fileURL),
+           let snapshot = try? decoder.decode(VaultBackupSnapshot.self, from: data) {
+            self.people = snapshot.people
+            self.activePersonID = snapshot.activePersonID ?? snapshot.people.first?.id
+            self.totalAssistCount = snapshot.totalAssistCount
+        }
+        if people.isEmpty {
+            let starter = VaultPerson(
+                name: "默认联系人",
+                relationship: .friend,
+                toneStyle: .naturalEQ,
+                avatarHex: 0xF58220,
+                note: "首次识屏会自动按聊天标题建档，也可以直接归入这里。"
+            )
+            people = [starter]
+            activePersonID = starter.id
+            save()
+        }
+    }
+
+    func save() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let snapshot = VaultBackupSnapshot(
+            version: 3,
+            exportedAt: Date(),
+            people: people,
+            activePersonID: activePersonID,
+            totalAssistCount: totalAssistCount
+        )
+        if let data = try? encoder.encode(snapshot) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    // MARK: - 人物 CRUD
+
+    @discardableResult
+    func addPerson(
+        name: String,
+        relationship: RelationshipTag = .friend,
+        toneStyle: ReplyToneStyle = .naturalEQ,
+        note: String = ""
+    ) -> VaultPerson {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = clean.isEmpty ? "新联系人" : clean
+        let color = Self.palette[abs(finalName.hashValue) % Self.palette.count]
+        let person = VaultPerson(
+            name: finalName,
+            relationship: relationship,
+            toneStyle: toneStyle,
+            avatarHex: color,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        people.insert(person, at: 0)
+        activePersonID = person.id
+        save()
+        return person
+    }
+
+    func updatePerson(_ person: VaultPerson) {
+        guard let idx = people.firstIndex(where: { $0.id == person.id }) else { return }
+        var copy = person
+        copy.updatedAt = Date()
+        people[idx] = copy
+        save()
+    }
+
+    func deletePerson(id: UUID) {
+        people.removeAll { $0.id == id }
+        if activePersonID == id {
+            activePersonID = people.first?.id
+        }
+        if people.isEmpty {
+            load()
+        } else {
+            save()
+        }
+    }
+
+    func findOrCreatePerson(named rawName: String?) -> VaultPerson {
+        if let raw = rawName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           raw.count <= 24 {
+            let normalized = raw.lowercased()
+            if let existing = people.first(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized }) {
+                activePersonID = existing.id
+                return existing
+            }
+            return addPerson(name: raw, relationship: .friend, toneStyle: .naturalEQ)
+        }
+        if let active = activePerson {
+            return active
+        }
+        return addPerson(name: "默认联系人")
+    }
+
+    // MARK: - 记忆 CRUD & 自动去重合并
+
+    @discardableResult
+    func addMemory(
+        to personID: UUID,
+        content: String,
+        category: VaultMemoryCategory = .fact,
+        importance: Int = 3,
+        isPinned: Bool = false,
+        source: VaultMemorySource = .manual
+    ) -> VaultMemoryItem? {
+        let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let idx = people.firstIndex(where: { $0.id == personID })
+        else { return nil }
+        let item = VaultMemoryItem(
+            content: clean,
+            category: category,
+            importance: importance,
+            isPinned: isPinned,
+            source: source
+        )
+        people[idx].memories.insert(item, at: 0)
+        people[idx].updatedAt = Date()
+        save()
+        return item
+    }
+
+    func updateMemory(_ item: VaultMemoryItem, for personID: UUID) {
+        guard let pIdx = people.firstIndex(where: { $0.id == personID }),
+              let mIdx = people[pIdx].memories.firstIndex(where: { $0.id == item.id })
+        else { return }
+        var updated = item
+        updated.updatedAt = Date()
+        people[pIdx].memories[mIdx] = updated
+        people[pIdx].updatedAt = Date()
+        save()
+    }
+
+    func deleteMemory(id: UUID, for personID: UUID) {
+        guard let pIdx = people.firstIndex(where: { $0.id == personID }) else { return }
+        people[pIdx].memories.removeAll { $0.id == id }
+        people[pIdx].updatedAt = Date()
+        save()
+    }
+
+    func togglePinMemory(id: UUID, for personID: UUID) {
+        guard let pIdx = people.firstIndex(where: { $0.id == personID }),
+              let mIdx = people[pIdx].memories.firstIndex(where: { $0.id == id })
+        else { return }
+        people[pIdx].memories[mIdx].isPinned.toggle()
+        people[pIdx].memories[mIdx].updatedAt = Date()
+        save()
+    }
+
+    func toggleArchiveMemory(id: UUID, for personID: UUID) {
+        guard let pIdx = people.firstIndex(where: { $0.id == personID }),
+              let mIdx = people[pIdx].memories.firstIndex(where: { $0.id == id })
+        else { return }
+        people[pIdx].memories[mIdx].isArchived.toggle()
+        people[pIdx].memories[mIdx].updatedAt = Date()
+        save()
+    }
+
+    @discardableResult
+    func mergeAutoMemories(
+        _ candidates: [(content: String, category: VaultMemoryCategory, importance: Int)],
+        for personID: UUID
+    ) -> [VaultMemoryItem] {
+        guard let pIdx = people.firstIndex(where: { $0.id == personID }) else { return [] }
+        var existingNorms = Set(people[pIdx].memories.map { Self.normalizeMemory($0.content) })
+        var added: [VaultMemoryItem] = []
+
+        for entry in candidates {
+            let clean = entry.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard clean.count >= 3, clean.count <= 80 else { continue }
+            let norm = Self.normalizeMemory(clean)
+            guard !norm.isEmpty else { continue }
+            let isDuplicate = existingNorms.contains(norm) || existingNorms.contains(where: {
+                $0.contains(norm) || norm.contains($0)
+            })
+            if isDuplicate { continue }
+            existingNorms.insert(norm)
+            let item = VaultMemoryItem(
+                content: clean,
+                category: entry.category,
+                importance: entry.importance,
+                isPinned: false,
+                source: .aiAuto
+            )
+            people[pIdx].memories.insert(item, at: 0)
+            added.append(item)
+        }
+
+        if !added.isEmpty {
+            people[pIdx].updatedAt = Date()
+            save()
+        }
+        return added
+    }
+
+    private static func normalizeMemory(_ text: String) -> String {
+        let stripped = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        return stripped
+    }
+
+    // MARK: - 同步到键盘（免费 Apple ID 无 App Group 也能秒传）
+
+    func syncPrefsAndPersonToKeyboard(person: VaultPerson? = nil, smartReply: GoutouSmartReplyPacket? = nil) {
+        keyboardPrefs.save()
+        let target = person ?? activePerson
+        let cfg = GoutouConfig.load()
+        let cfgSnapshot = cfg.map { GoutouBridgeConfigSnapshot(baseURL: $0.baseURL, model: $0.model, apiKey: $0.apiKey) }
+        let memStrings = target?.activeMemories
+            .sorted { ($0.isPinned ? 1 : 0, $0.importance) > ($1.isPinned ? 1 : 0, $1.importance) }
+            .prefix(24)
+            .map { "[\($0.category.rawValue)] \($0.content)" }
+
+        let payload = GoutouBridgePayload(
+            updatedAt: Date(),
+            smartReply: smartReply,
+            prefs: keyboardPrefs,
+            config: cfgSnapshot,
+            activePersonName: target?.name,
+            activePersonMemories: memStrings
+        )
+        GoutouSmartBridge.publish(payload)
+    }
+
+    // MARK: - JSON 备份导出 / 恢复
+
+    func exportBackupJSON() -> String? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let snapshot = VaultBackupSnapshot(
+            version: 3,
+            exportedAt: Date(),
+            people: people,
+            activePersonID: activePersonID,
+            totalAssistCount: totalAssistCount
+        )
+        guard let data = try? encoder.encode(snapshot) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func importBackupJSON(_ text: String) -> Int? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let snapshot = try? decoder.decode(VaultBackupSnapshot.self, from: data),
+              !snapshot.people.isEmpty
+        else { return nil }
+        self.people = snapshot.people
+        self.activePersonID = snapshot.activePersonID ?? snapshot.people.first?.id
+        self.totalAssistCount = max(self.totalAssistCount, snapshot.totalAssistCount)
+        save()
+        return snapshot.people.count
+    }
+
+    // MARK: - 统一 AI 引擎：一键分析聊天 + 产出下一句 + 自动提炼本地记忆 + 推送键盘
+
+    func analyzeChatAndAutoRemember(
+        messages: [GoutouChatClipboardMessage],
+        headerTitle: String? = nil,
+        overridePersonID: UUID? = nil,
+        toneOverride: ReplyToneStyle? = nil
+    ) async throws -> SmartAnalysisOutcome {
+        guard !messages.isEmpty else {
+            throw NSError(domain: "GoutouVault", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有识别到聊天内容"])
+        }
+        guard let config = GoutouConfig.load(), config.isReady, let url = config.chatCompletionsURL else {
+            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> 模型接口」配置 API 与模型"])
+        }
+
+        let person: VaultPerson
+        if let oid = overridePersonID, let matched = people.first(where: { $0.id == oid }) {
+            person = matched
+            activePersonID = matched.id
+        } else {
+            person = findOrCreatePerson(named: headerTitle)
+        }
+
+        let toneStyle = toneOverride ?? person.toneStyle
+        let topMemories = person.activeMemories
+            .sorted { ($0.isPinned ? 1 : 0, $0.importance) > ($1.isPinned ? 1 : 0, $1.importance) }
+            .prefix(15)
+            .map { "- [\($0.category.rawValue)] \($0.content)" }
+            .joined(separator: "\n")
+
+        let transcript = messages.suffix(24).map { msg -> String in
+            let speaker: String
+            switch msg.role {
+            case .me: speaker = "我"
+            case .other: speaker = "对方(\(person.name))"
+            }
+            return "\(speaker): \(msg.text)"
+        }.joined(separator: "\n")
+
+        let systemPrompt = """
+        你是「狗头军师」，一位极其敏锐、懂人情世故的中文微信高情商沟通军师。
+        你的目标：根据当前聊天上下文和已有的人物长期记忆，一次性给出：
+        1. 一句精炼的局势洞察（≤24字）
+        2. 对方当前情绪与意图（≤14字）
+        3. 关系温度分（0-100 整数）
+        4. 恰好 3 条可以直接复制发送的「下一句回复」（每条像真人发微信，口语自然、不油腻不带序号，符合指定语气风格）
+        5. 从本段聊天中值得长期记住的「关于对方的新事实/偏好/关系进展/沟通习惯/重要事件/近况」（最多 3 条；没有值得记的就返回空数组 []，不要重复已有记忆）
+
+        必须只返回严格合法 JSON，不要输出任何额外解释或代码块：
+        {
+          "analysis": "一句话局势判断",
+          "tone": "对方情绪状态",
+          "warmth": 75,
+          "replies": ["回复1", "回复2", "回复3"],
+          "new_memories": [
+            {"content": "记住的一句具体事实", "category": "偏好", "importance": 4}
+          ]
+        }
+        category 只能取：事实 / 偏好 / 关系 / 沟通 / 事件 / 近况 / 其他。
+        """
+
+        let userPrompt = """
+        【联系人】\(person.name)（关系：\(person.relationship.rawValue)）
+        【期望回复风格】\(toneStyle.rawValue)：\(toneStyle.instruction)
+        【已有本地记忆】
+        \(topMemories.isEmpty ? "（暂无）" : topMemories)
+
+        【最新聊天记录】
+        \(transcript)
+        """
+
+        let raw = try await sendChatCompletion(config: config, url: url, system: systemPrompt, user: userPrompt)
+        let parsed = try parseSmartJSON(raw)
+
+        // 1. 自动提炼并去重写入本地记忆
+        let added = mergeAutoMemories(parsed.memories, for: person.id)
+
+        // 2. 记录历史复盘会话
+        let session = SavedChatSession(
+            id: UUID(),
+            createdAt: Date(),
+            messages: messages,
+            analysis: parsed.analysis,
+            tone: parsed.tone,
+            replies: parsed.replies,
+            warmthScore: parsed.warmth,
+            addedMemoriesCount: added.count
+        )
+        if let idx = people.firstIndex(where: { $0.id == person.id }) {
+            people[idx].sessions.insert(session, at: 0)
+            if people[idx].sessions.count > 20 {
+                people[idx].sessions = Array(people[idx].sessions.prefix(20))
+            }
+            people[idx].updatedAt = Date()
+        }
+        totalAssistCount += 1
+        save()
+
+        let updatedPerson = people.first(where: { $0.id == person.id }) ?? person
+
+        // 3. 写入 SharedChatStore（如有 App Group）+ 发布 SmartReplyPacket 到键盘顶栏！
+        let payloadForStore = GoutouChatClipboardPayload(messages: messages)
+        _ = try? SharedChatStore().save(payloadForStore)
+
+        let packet = GoutouSmartReplyPacket(
+            personName: updatedPerson.name,
+            analysis: parsed.analysis,
+            tone: parsed.tone,
+            replies: parsed.replies,
+            messages: messages,
+            generatedAt: Date(),
+            fingerprint: SharedChatFingerprint.make(messages: messages)
+        )
+        syncPrefsAndPersonToKeyboard(person: updatedPerson, smartReply: packet)
+
+        return SmartAnalysisOutcome(
+            person: updatedPerson,
+            analysis: parsed.analysis,
+            tone: parsed.tone,
+            warmthScore: parsed.warmth,
+            replies: parsed.replies,
+            addedMemories: added
+        )
+    }
+
+    // MARK: - AI 实时语气改写 / 润色
+
+    func rewriteMessage(
+        input: String,
+        isIncomingMessage: Bool,
+        person: VaultPerson?,
+        tone: ReplyToneStyle
+    ) async throws -> [String] {
+        let clean = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return [] }
+        guard let config = GoutouConfig.load(), config.isReady, let url = config.chatCompletionsURL else {
+            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> 模型接口」配置 API 与模型"])
+        }
+
+        let memoryHints = (person?.activeMemories.prefix(8).map { "- \($0.content)" } ?? []).joined(separator: "\n")
+        let taskDesc = isIncomingMessage
+            ? "对方刚发来了下面这句话，请帮我直接生成 3 条高情商回复。"
+            : "我打算发下面这句大白话，请帮我润色改写成 3 条更高情商、更好听、像真人聊天的版本。"
+
+        let systemPrompt = """
+        你是「狗头军师」中文高情商表达专家。
+        \(taskDesc)
+        风格要求：\(tone.rawValue)（\(tone.instruction)）。
+        只返回严格 JSON：{"replies": ["版本1", "版本2", "版本3"]}，不要任何多余说明或序号。
+        """
+
+        let userPrompt = """
+        \(person.map { "对象：\($0.name)（\($0.relationship.rawValue)）" } ?? "")
+        \(memoryHints.isEmpty ? "" : "已知记忆：\n\(memoryHints)")
+        原文：
+        \(clean)
+        """
+
+        let raw = try await sendChatCompletion(config: config, url: url, system: systemPrompt, user: userPrompt)
+        let jsonString = extractJSONObject(from: raw)
+        guard let data = jsonString.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = dict["replies"] as? [String]
+        else {
+            throw NSError(domain: "GoutouVault", code: 3, userInfo: [NSLocalizedDescriptionKey: "模型返回格式异常，请重试"])
+        }
+        let replies = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !replies.isEmpty else {
+            throw NSError(domain: "GoutouVault", code: 4, userInfo: [NSLocalizedDescriptionKey: "模型未返回有效回复"])
+        }
+        totalAssistCount += 1
+        save()
+        return Array(replies.prefix(3))
+    }
+
+    // MARK: - 网络与 JSON 解析
+
+    private func sendChatCompletion(
+        config: GoutouConfig,
+        url: URL,
+        system: String,
+        user: String
+    ) async throws -> String {
+        let body: [String: Any] = [
+            "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": user],
+            ],
+            "temperature": 0.65,
+            "max_tokens": 2048,
+            "stream": false,
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 45
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let bodyText = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
+            throw NSError(domain: "GoutouVault", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "接口返回 HTTP \(http.statusCode)\(bodyText.isEmpty ? "" : "：\(bodyText)")"
+            ])
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = root["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let content = message["content"] as? String,
+              !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw NSError(domain: "GoutouVault", code: 5, userInfo: [NSLocalizedDescriptionKey: "模型返回了空内容"])
+        }
+        return content
+    }
+
+    private struct ParsedSmartPayload {
+        let analysis: String
+        let tone: String
+        let warmth: Int
+        let replies: [String]
+        let memories: [(content: String, category: VaultMemoryCategory, importance: Int)]
+    }
+
+    private func parseSmartJSON(_ raw: String) throws -> ParsedSmartPayload {
+        let jsonText = extractJSONObject(from: raw)
+        guard let data = jsonText.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            throw NSError(domain: "GoutouVault", code: 6, userInfo: [NSLocalizedDescriptionKey: "无法解析军师返回的 JSON"])
+        }
+        let analysis = (dict["analysis"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "已分析当前上下文"
+        let tone = (dict["tone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "平稳自然"
+        let warmth = min(100, max(0, (dict["warmth"] as? Int) ?? 72))
+        let replies = ((dict["replies"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !replies.isEmpty else {
+            throw NSError(domain: "GoutouVault", code: 7, userInfo: [NSLocalizedDescriptionKey: "未生成有效候选回复"])
+        }
+
+        var mems: [(String, VaultMemoryCategory, Int)] = []
+        if let rawMems = dict["new_memories"] as? [[String: Any]] {
+            for item in rawMems {
+                if let content = item["content"] as? String, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let cat = VaultMemoryCategory.parse((item["category"] as? String) ?? "事实")
+                    let imp = (item["importance"] as? Int) ?? 3
+                    mems.append((content, cat, imp))
+                }
+            }
+        }
+        return ParsedSmartPayload(
+            analysis: analysis,
+            tone: tone,
+            warmth: warmth,
+            replies: Array(replies.prefix(3)),
+            memories: mems
+        )
+    }
+
+    private func extractJSONObject(from raw: String) -> String {
+        var text = raw
+        // 去掉推理模型的 <think>...</think>
+        if let start = text.range(of: "<think>"), let end = text.range(of: "</think>") {
+            text.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}") {
+            return String(text[first...last])
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

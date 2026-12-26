@@ -40,16 +40,27 @@ final class KeyboardViewController: UIInputViewController {
 
     private enum Mode: String {
         case chineseNineKey
+        case chineseFullPinyin
         case englishQWERTY
     }
 
     private static let modeStorageKey = "goutou.keyboard.mode"
     private let nineKeyHeight: CGFloat = 302
+    private let fullKeyboardHeight: CGFloat = 266
 
     private var mode: Mode = .chineseNineKey
     private var page: NineKeyPage = .nineKey
     private let nineKeyEngine = NineKeyInputEngine()
+    private let fullPinyinEngine = FullPinyinInputEngine()
     private weak var nineKeyView: NineKeyKeyboardView?
+    private weak var fullKeyboardView: FullPinyinKeyboardView?
+    private weak var emojiPickerView: EmojiPickerView?
+    private var isEmojiVisible = false
+    private var keyboardPrefs: GoutouKeyboardPrefs = .load()
+    private var activeSmartReplies: [String] = []
+    private var activeSmartPersonName: String?
+    private var smartStripTask: URLSessionTask?
+    private var draftLengthBeforeRewrite: Int = 0
 
     // MARK: - 军师面板状态（新增）
 
@@ -93,6 +104,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        keyboardPrefs = GoutouKeyboardPrefs.load()
+        applyKeyboardPrefs(keyboardPrefs, rebuildIfSkinChanged: false)
         let stored = UserDefaults.standard.string(forKey: KeyboardViewController.modeStorageKey)
         mode = Mode(rawValue: stored ?? "") ?? .chineseNineKey
         skillText = KeyboardViewController.loadSkillText()
@@ -123,19 +136,23 @@ final class KeyboardViewController: UIInputViewController {
             view.removeConstraint(constraint)
         }
         nineKeyView = nil
+        fullKeyboardView = nil
         englishContainer = nil
+        emojiPickerView = nil
         mentorPanel = nil
         heightConstraint = nil
         nineKeyEngine.clear()
+        fullPinyinEngine.clear()
         page = .nineKey
-        // segments / panelState / 正在跑的请求都不在这里清：
-        // iOS 弹「允许粘贴」的确认框时，键盘的 view 有可能被重建一次，
-        // 以前这样会把你刚加进去的上下文和刚出的结果一起清掉。
+        isEmojiVisible = false
 
         switch mode {
         case .englishQWERTY:
-            view.backgroundColor = GoutouTheme.englishBackground
-            buildLayout()
+            view.backgroundColor = GoutouTheme.background
+            buildFullKeyboardLayout(isChinese: false)
+        case .chineseFullPinyin:
+            view.backgroundColor = GoutouTheme.background
+            buildFullKeyboardLayout(isChinese: true)
         case .chineseNineKey:
             view.backgroundColor = GoutouTheme.background
             buildNineKeyLayout()
@@ -143,6 +160,8 @@ final class KeyboardViewController: UIInputViewController {
 
         if isPanelVisible {
             showMentorPanel()
+        } else {
+            refreshSmartStrip()
         }
     }
 
@@ -470,11 +489,19 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - 中文九键（新增）
 
-    private func buildNineKeyLayout() {
-        let keyboard = NineKeyKeyboardView(showsGlobeKey: needsInputModeSwitchKey)
+    private func buildFullKeyboardLayout(isChinese: Bool) {
+        let keyboard = FullPinyinKeyboardView(isChineseMode: isChinese, showsGlobeKey: needsInputModeSwitchKey)
         keyboard.delegate = self
+        keyboard.smartStrip.delegate = self
+        keyboard.keyPopupEnabled = keyboardPrefs.keyPopupEnabled
         keyboard.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(keyboard)
+
+        let emoji = EmojiPickerView()
+        emoji.delegate = self
+        emoji.isHidden = true
+        emoji.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(emoji)
 
         let panel = GoutouPanelView()
         panel.delegate = self
@@ -488,6 +515,58 @@ final class KeyboardViewController: UIInputViewController {
             keyboard.topAnchor.constraint(equalTo: view.topAnchor),
             keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
+            emoji.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            emoji.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            emoji.topAnchor.constraint(equalTo: view.topAnchor),
+            emoji.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: view.topAnchor),
+            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        let height = view.heightAnchor.constraint(equalToConstant: isPanelVisible ? nineKeyHeight : fullKeyboardHeight)
+        height.priority = UILayoutPriority(999)
+        height.isActive = true
+        heightConstraint = height
+
+        fullKeyboardView = keyboard
+        emojiPickerView = emoji
+        mentorPanel = panel
+        keyboard.renderComposing(text: fullPinyinEngine.composingDisplay, candidates: fullPinyinEngine.candidates)
+    }
+
+    private func buildNineKeyLayout() {
+        let keyboard = NineKeyKeyboardView(showsGlobeKey: needsInputModeSwitchKey)
+        keyboard.delegate = self
+        keyboard.smartStrip.delegate = self
+        keyboard.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(keyboard)
+
+        let emoji = EmojiPickerView()
+        emoji.delegate = self
+        emoji.isHidden = true
+        emoji.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(emoji)
+
+        let panel = GoutouPanelView()
+        panel.delegate = self
+        panel.isHidden = true
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panel)
+
+        NSLayoutConstraint.activate([
+            keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            keyboard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            keyboard.topAnchor.constraint(equalTo: view.topAnchor),
+            keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            emoji.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            emoji.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            emoji.topAnchor.constraint(equalTo: view.topAnchor),
+            emoji.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
             panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             panel.topAnchor.constraint(equalTo: view.topAnchor),
@@ -500,6 +579,7 @@ final class KeyboardViewController: UIInputViewController {
         heightConstraint = height
 
         nineKeyView = keyboard
+        emojiPickerView = emoji
         mentorPanel = panel
         refreshNineKeyView()
     }
@@ -508,23 +588,36 @@ final class KeyboardViewController: UIInputViewController {
 
     private func showMentorPanel() {
         isPanelVisible = true
+        isEmojiVisible = false
         heightConstraint?.constant = nineKeyHeight
         nineKeyView?.isHidden = true
+        fullKeyboardView?.isHidden = true
         englishContainer?.isHidden = true
+        emojiPickerView?.isHidden = true
         mentorPanel?.isHidden = false
         mentorPanel?.resetScreen()
         // FINAL：狗头入口事件自动读取并采用最新的合法聊天。
+        syncFromSmartBridge(allowPasteboard: hasFullAccess)
         checkForSharedChatUpdate()
         refreshPanel()
     }
 
-    /// 阶段 12E：键盘重新出现（包括被系统回收后重建）时，如果面板正开着就再检查一次。
-    /// 事件触发，**不做**任何定时轮询。
+    /// 阶段 12E + v3.0：键盘出现时自动检测无感识屏桥接载荷（皮肤/配置/下一句回复）。
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if keyboardPrefs.smartBarAutoDetect {
+            syncFromSmartBridge(allowPasteboard: hasFullAccess)
+        }
         guard isPanelVisible else { return }
         checkForSharedChatUpdate()
         refreshPanel()
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        if keyboardPrefs.smartBarAutoDetect {
+            syncFromSmartBridge(allowPasteboard: false)
+        }
     }
 
     private func hideMentorPanel() {
@@ -536,10 +629,13 @@ final class KeyboardViewController: UIInputViewController {
         recognizedChatTask = nil
         recognizedChatAnalysis.cancelInFlight()
         mentorPanel?.isHidden = true
-        heightConstraint?.constant = mode == .englishQWERTY ? englishHeight : nineKeyHeight
+        emojiPickerView?.isHidden = true
+        heightConstraint?.constant = (mode == .chineseNineKey) ? nineKeyHeight : fullKeyboardHeight
         nineKeyView?.isHidden = false
+        fullKeyboardView?.isHidden = false
         englishContainer?.isHidden = false
         refreshNineKeyView()
+        refreshSmartStrip()
     }
 
     /// 换人物时把记忆管理页的状态清干净，免得看到上一个人的筛选结果
@@ -1073,7 +1169,7 @@ final class KeyboardViewController: UIInputViewController {
 
         case .toggleMode:
             flushComposing()
-            switchToMode(.englishQWERTY)
+            switchToMode(.chineseFullPinyin)
 
         case .returnKey:
             flushComposing()
@@ -1081,6 +1177,10 @@ final class KeyboardViewController: UIInputViewController {
 
         case .nextKeyboard:
             advanceToNextInputMode()
+
+        case .moveCursor(let offset):
+            flushComposing()
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
         }
     }
 
@@ -1342,5 +1442,382 @@ extension KeyboardViewController: GoutouPanelViewDelegate {
         // 记忆变了：上一轮的筛选结果和缓存都不能再复用
         lastMemorySelection = nil
         refreshPanel()
+    }
+}
+
+// MARK: - v3.0 智能桥接、顶栏下一句推荐条、26 键全拼与 Emoji 面板
+
+extension KeyboardViewController {
+
+    private var activeSmartStrip: SmartReplyStripView? {
+        if mode == .chineseNineKey {
+            return nineKeyView?.smartStrip
+        }
+        return fullKeyboardView?.smartStrip
+    }
+
+    private func applyKeyboardPrefs(_ prefs: GoutouKeyboardPrefs, rebuildIfSkinChanged: Bool) {
+        let skinChanged = GoutouTheme.activeSkin != prefs.skin
+        keyboardPrefs = prefs
+        prefs.save()
+        GoutouTheme.activeSkin = prefs.skin
+        GoutouHaptics.isEnabled = prefs.hapticsEnabled
+        fullKeyboardView?.keyPopupEnabled = prefs.keyPopupEnabled
+        if skinChanged && rebuildIfSkinChanged {
+            rebuildKeyboard()
+        } else {
+            activeSmartStrip?.refreshTheme()
+        }
+    }
+
+    private func refreshSmartStrip() {
+        if !activeSmartReplies.isEmpty {
+            activeSmartStrip?.render(.replies(
+                personName: activeSmartPersonName,
+                items: activeSmartReplies,
+                isRewrite: draftLengthBeforeRewrite > 0
+            ))
+        } else {
+            let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
+            activeSmartStrip?.render(.idle(personName: name))
+        }
+    }
+
+    /// 静默同步来自 App / 背面轻点 AppIntent 的桥接载荷（皮肤、配置、记忆、下一句回复）。
+    private func syncFromSmartBridge(allowPasteboard: Bool) {
+        guard let payload = GoutouSmartBridge.readLatest(allowPasteboard: allowPasteboard) else { return }
+        guard GoutouSmartBridge.isNewer(payload) else { return }
+        GoutouSmartBridge.markConsumed(payload)
+
+        if let prefs = payload.prefs {
+            applyKeyboardPrefs(prefs, rebuildIfSkinChanged: true)
+        }
+        if let cfgSnap = payload.config {
+            let newCfg = GoutouConfig(baseURL: cfgSnap.baseURL, model: cfgSnap.model, apiKey: cfgSnap.apiKey)
+            if newCfg.isReady && newCfg != config {
+                newCfg.save()
+                config = newCfg
+            }
+        }
+        if let personName = payload.activePersonName, !personName.isEmpty {
+            activeSmartPersonName = personName
+        }
+        if let packet = payload.smartReply, !packet.replies.isEmpty {
+            activeSmartPersonName = packet.personName
+            activeSmartReplies = packet.replies
+            draftLengthBeforeRewrite = 0
+            // 同步更新面板识别聊天上下文，方便用户点开军师看详细分析
+            let snapshot = SharedChatSnapshot(messages: packet.messages, updatedAt: packet.generatedAt)
+            recognizedChat.adoptActive(snapshot)
+            knownSharedChatFingerprint = packet.fingerprint
+            refreshSmartStrip()
+        }
+    }
+
+    private func showEmojiPicker() {
+        isEmojiVisible = true
+        nineKeyView?.isHidden = true
+        fullKeyboardView?.isHidden = true
+        mentorPanel?.isHidden = true
+        emojiPickerView?.isHidden = false
+    }
+
+    private func hideEmojiPicker() {
+        isEmojiVisible = false
+        emojiPickerView?.isHidden = true
+        nineKeyView?.isHidden = false
+        fullKeyboardView?.isHidden = false
+    }
+
+    private func flushFullPinyin() {
+        if let text = fullPinyinEngine.flushText() {
+            textDocumentProxy.insertText(text)
+        }
+        fullKeyboardView?.renderComposing(
+            text: fullPinyinEngine.composingDisplay,
+            candidates: fullPinyinEngine.candidates
+        )
+    }
+
+    /// 顶栏「⚡ 下一句」：先查背面轻点无感识屏结果；若无新结果则用剪贴板或现有上下文直接算 3 句！
+    private func runQuickNextSentence() {
+        // 1. 先检查有没有刚刚背面轻点/App 推过来的新鲜下一句
+        if let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
+           GoutouSmartBridge.isNewer(payload),
+           let packet = payload.smartReply,
+           !packet.replies.isEmpty {
+            syncFromSmartBridge(allowPasteboard: hasFullAccess)
+            return
+        }
+
+        guard let cfg = config, cfg.isReady else {
+            activeSmartStrip?.render(.notice("请先在狗头军师 App 配好模型接口"))
+            return
+        }
+
+        // 2. 组装上下文：优先取剪贴板新句子，其次取已加载聊天或历史片段
+        var contextText = ""
+        if hasFullAccess,
+           let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !clip.isEmpty,
+           !clip.hasPrefix(GoutouConfig.marker) {
+            if let parsedChat = try? GoutouChatClipboardCodec.decode(clip) {
+                contextText = parsedChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+            } else if clip.count <= 800 {
+                contextText = "对方刚发来：\(clip)"
+            }
+        }
+        if contextText.isEmpty, let activeChat = recognizedChat.active, !activeChat.messages.isEmpty {
+            contextText = activeChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+        }
+        if contextText.isEmpty && !segments.isEmpty {
+            contextText = segments.suffix(6).map(\.text).joined(separator: "\n")
+        }
+        if contextText.isEmpty, let before = textDocumentProxy.documentContextBeforeInput?.trimmingCharacters(in: .whitespacesAndNewlines), !before.isEmpty {
+            contextText = "我正在输入：\(before)"
+        }
+        guard !contextText.isEmpty else {
+            activeSmartStrip?.render(.notice("先轻点背面识屏，或复制对方一句再点 ⚡"))
+            return
+        }
+
+        let memoryHints = memory.prefix(8).map { "- \($0.content)" }.joined(separator: "\n")
+        let systemPrompt = """
+        你是狗头军师。根据下面聊天上下文，给出 3 条可以直接发给对方的中文微信「下一句回复」。
+        要求：自然高情商、像真人说话、简短不油腻、不带序号，风格：\(keyboardPrefs.defaultTone)。
+        只返回严格 JSON：{"replies": ["回复1", "回复2", "回复3"]}
+        """
+        let userPrompt = memoryHints.isEmpty
+            ? contextText
+            : "关于对方的记忆：\n\(memoryHints)\n\n聊天内容：\n\(contextText)"
+
+        draftLengthBeforeRewrite = 0
+        requestInlineReplies(config: cfg, system: systemPrompt, user: userPrompt, loadingText: "军师正在想下一句…", isRewrite: false)
+    }
+
+    /// 顶栏「✨ 润色」：读取当前输入框里刚打的大白话，原地给出 3 条高情商替换版！
+    private func runInlineDraftRewrite() {
+        flushComposing()
+        flushFullPinyin()
+
+        guard let cfg = config, cfg.isReady else {
+            activeSmartStrip?.render(.notice("请先在狗头军师 App 配好模型接口"))
+            return
+        }
+        let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawDraft.isEmpty else {
+            activeSmartStrip?.render(.notice("先在输入框打一句大白话，再点 ✨ 润色"))
+            return
+        }
+        let targetDraft = rawDraft.count > 120 ? String(rawDraft.suffix(120)) : rawDraft
+        draftLengthBeforeRewrite = targetDraft.count
+
+        let systemPrompt = """
+        你是狗头军师中文表达润色助手。把用户准备发送的大白话改写成 3 条更高情商、更自然、更好听的版本（风格：\(keyboardPrefs.defaultTone)），意思不变但表达更高级。
+        只返回严格 JSON：{"replies": ["版本1", "版本2", "版本3"]}
+        """
+        requestInlineReplies(config: cfg, system: systemPrompt, user: targetDraft, loadingText: "正在润色你的草稿…", isRewrite: true)
+    }
+
+    private func requestInlineReplies(
+        config: GoutouConfig,
+        system: String,
+        user: String,
+        loadingText: String,
+        isRewrite: Bool
+    ) {
+        smartStripTask?.cancel()
+        activeSmartStrip?.render(.loading(loadingText))
+
+        guard let request = try? GoutouAIClient.buildURLRequest(config: config, systemPrompt: system, userMessage: user) else {
+            activeSmartStrip?.render(.notice("模型地址格式无效"))
+            return
+        }
+
+        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let err = error as NSError?, err.code == NSURLErrorCancelled { return }
+                if let err = error {
+                    self.activeSmartStrip?.render(.notice("网络失败：\(err.localizedDescription)"))
+                    return
+                }
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    self.activeSmartStrip?.render(.notice("接口 HTTP \(http.statusCode)"))
+                    return
+                }
+                guard let data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choices = root["choices"] as? [[String: Any]],
+                      let msg = choices.first?["message"] as? [String: Any],
+                      var content = msg["content"] as? String
+                else {
+                    self.activeSmartStrip?.render(.notice("模型返回为空，请重试"))
+                    return
+                }
+                if let s = content.range(of: "<think>"), let e = content.range(of: "</think>") {
+                    content.removeSubrange(s.lowerBound..<e.upperBound)
+                }
+                let jsonStr: String
+                if let a = content.firstIndex(of: "{"), let b = content.lastIndex(of: "}") {
+                    jsonStr = String(content[a...b])
+                } else {
+                    jsonStr = content
+                }
+                guard let jData = jsonStr.data(using: .utf8),
+                      let dict = try? JSONSerialization.jsonObject(with: jData) as? [String: Any],
+                      let arr = dict["replies"] as? [String]
+                else {
+                    self.activeSmartStrip?.render(.notice("解析失败，点 ↻ 重试"))
+                    return
+                }
+                let replies = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                guard !replies.isEmpty else {
+                    self.activeSmartStrip?.render(.notice("未生成候选回复"))
+                    return
+                }
+                self.activeSmartReplies = Array(replies.prefix(3))
+                self.activeSmartStrip?.render(.replies(
+                    personName: self.activeSmartPersonName,
+                    items: self.activeSmartReplies,
+                    isRewrite: isRewrite
+                ))
+            }
+        }
+        smartStripTask = task
+        task.resume()
+    }
+}
+
+extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
+    func fullKeyboard(_ view: FullPinyinKeyboardView, didTrigger action: FullKeyboardAction) {
+        switch action {
+        case .letter(let ch):
+            if mode == .chineseFullPinyin {
+                fullPinyinEngine.appendLetter(ch)
+                view.renderComposing(
+                    text: fullPinyinEngine.composingDisplay,
+                    candidates: fullPinyinEngine.candidates
+                )
+            } else {
+                textDocumentProxy.insertText(String(ch))
+                if shiftOn {
+                    shiftOn = false
+                    view.setShift(false)
+                }
+            }
+
+        case .literal(let text):
+            flushFullPinyin()
+            textDocumentProxy.insertText(text)
+
+        case .candidate(let word):
+            fullPinyinEngine.clear()
+            textDocumentProxy.insertText(word)
+            view.renderComposing(text: "", candidates: [])
+
+        case .space:
+            if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
+                flushFullPinyin()
+            } else {
+                textDocumentProxy.insertText(" ")
+            }
+
+        case .delete:
+            if mode == .chineseFullPinyin && fullPinyinEngine.deleteBackward() {
+                view.renderComposing(
+                    text: fullPinyinEngine.composingDisplay,
+                    candidates: fullPinyinEngine.candidates
+                )
+            } else {
+                textDocumentProxy.deleteBackward()
+            }
+
+        case .shift:
+            shiftOn.toggle()
+            view.setShift(shiftOn)
+
+        case .returnKey:
+            flushFullPinyin()
+            textDocumentProxy.insertText("\n")
+
+        case .toggleMode:
+            flushFullPinyin()
+            if mode == .chineseFullPinyin {
+                switchToMode(.englishQWERTY)
+            } else {
+                switchToMode(.chineseNineKey)
+            }
+
+        case .nextKeyboard:
+            advanceToNextInputMode()
+
+        case .moveCursor(let offset):
+            flushFullPinyin()
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+
+        case .clearComposing:
+            fullPinyinEngine.clear()
+            view.renderComposing(text: "", candidates: [])
+        }
+    }
+}
+
+extension KeyboardViewController: SmartReplyStripViewDelegate {
+    func smartReplyStripDidTapQuickNext(_ view: SmartReplyStripView) {
+        runQuickNextSentence()
+    }
+
+    func smartReplyStripDidTapRewriteDraft(_ view: SmartReplyStripView) {
+        runInlineDraftRewrite()
+    }
+
+    func smartReplyStripDidTapEmoji(_ view: SmartReplyStripView) {
+        flushComposing()
+        flushFullPinyin()
+        showEmojiPicker()
+    }
+
+    func smartReplyStripDidTapOpenMentor(_ view: SmartReplyStripView) {
+        flushComposing()
+        flushFullPinyin()
+        showMentorPanel()
+    }
+
+    func smartReplyStrip(_ view: SmartReplyStripView, didSelectReply text: String, isRewrite: Bool) {
+        if isRewrite && draftLengthBeforeRewrite > 0 {
+            for _ in 0..<draftLengthBeforeRewrite {
+                textDocumentProxy.deleteBackward()
+            }
+            draftLengthBeforeRewrite = 0
+        }
+        textDocumentProxy.insertText(text)
+        // 顺手把发出去的这句话记进本轮上下文，连续聊天不断片
+        segments.append(GoutouSegment(speaker: .me, text: text))
+        GoutouSegmentStore.save(segments)
+        activeSmartReplies = []
+        refreshSmartStrip()
+    }
+
+    func smartReplyStripDidDismissReplies(_ view: SmartReplyStripView) {
+        smartStripTask?.cancel()
+        smartStripTask = nil
+        activeSmartReplies = []
+        draftLengthBeforeRewrite = 0
+        refreshSmartStrip()
+    }
+}
+
+extension KeyboardViewController: EmojiPickerViewDelegate {
+    func emojiPicker(_ view: EmojiPickerView, didSelect emoji: String) {
+        textDocumentProxy.insertText(emoji)
+    }
+
+    func emojiPickerDidTapBackspace(_ view: EmojiPickerView) {
+        textDocumentProxy.deleteBackward()
+    }
+
+    func emojiPickerDidTapBack(_ view: EmojiPickerView) {
+        hideEmojiPicker()
     }
 }

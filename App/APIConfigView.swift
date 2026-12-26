@@ -27,30 +27,28 @@ struct APIConfigView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                presetSection
-                endpointSection
-                modelSection
-                syncSection
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("模型接口")
-            .navigationBarTitleDisplayMode(.large)
-            .onAppear(perform: syncFromBinding)
-            .onChange(of: baseURL) { _ in copied = false }
-            .onChange(of: apiKey) { _ in copied = false }
-            .onChange(of: model) { _ in copied = false }
-            .sheet(isPresented: $showsModelPicker) {
-                ModelPickerSheet(
-                    models: fetchedModels,
-                    selectedModel: $model,
-                    onSelect: { picked in
-                        model = picked
-                        persistConfig()
-                    }
-                )
-            }
+        List {
+            presetSection
+            endpointSection
+            modelSection
+            syncSection
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("模型接口")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: syncFromBinding)
+        .onChange(of: baseURL) { _ in copied = false }
+        .onChange(of: apiKey) { _ in copied = false }
+        .onChange(of: model) { _ in copied = false }
+        .sheet(isPresented: $showsModelPicker) {
+            ModelPickerSheet(
+                models: fetchedModels,
+                selectedModel: $model,
+                onSelect: { picked in
+                    model = picked
+                    persistConfig()
+                }
+            )
         }
     }
 
@@ -298,6 +296,7 @@ struct APIConfigView: View {
         updated.save()
         config = updated
         UIPasteboard.general.string = updated.exportText
+        GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
         copied = true
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }

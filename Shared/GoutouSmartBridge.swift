@@ -1,0 +1,185 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - 键盘外观与手感偏好（App 与键盘共享）
+
+enum GoutouKeyboardSkin: String, Codable, CaseIterable, Identifiable {
+    case apple
+    case amber
+    case aurora
+    case midnight
+    case sakura
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .apple: return "苹果原生"
+        case .amber: return "琥珀军师"
+        case .aurora: return "极光深海"
+        case .midnight: return "午夜极客"
+        case .sakura: return "樱花柔粉"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .apple: return "随系统浅/深色切换"
+        case .amber: return "暖金点缀 · 温润质感"
+        case .aurora: return "清透冰蓝 · 冷静克制"
+        case .midnight: return "深邃炭黑 · 夜间护眼"
+        case .sakura: return "轻盈柔粉 · 治愈氛围"
+        }
+    }
+
+    var previewAccentHex: UInt32 {
+        switch self {
+        case .apple: return 0x007AFF
+        case .amber: return 0xF58220
+        case .aurora: return 0x0EA5E9
+        case .midnight: return 0x6366F1
+        case .sakura: return 0xEC4899
+        }
+    }
+}
+
+struct GoutouKeyboardPrefs: Codable, Equatable {
+    var skin: GoutouKeyboardSkin = .apple
+    var hapticsEnabled: Bool = true
+    var keyPopupEnabled: Bool = true
+    var smartBarAutoDetect: Bool = true
+    var defaultTone: String = "自然高情商"
+
+    static let storageKey = "goutou.keyboard.prefs.v3"
+
+    static func load(from defaults: UserDefaults = .standard) -> GoutouKeyboardPrefs {
+        guard let data = defaults.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode(GoutouKeyboardPrefs.self, from: data)
+        else { return GoutouKeyboardPrefs() }
+        return decoded
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
+// MARK: - 跨进程智能桥接载荷（无感识屏下一句 + 人物记忆 + 键盘偏好）
+
+struct GoutouSmartReplyPacket: Codable, Equatable {
+    var personName: String
+    var analysis: String
+    var tone: String
+    var replies: [String]
+    var messages: [GoutouChatClipboardMessage]
+    var generatedAt: Date
+    var fingerprint: String
+}
+
+struct GoutouBridgeConfigSnapshot: Codable, Equatable {
+    var baseURL: String
+    var model: String
+    var apiKey: String
+}
+
+struct GoutouBridgePayload: Codable, Equatable {
+    var updatedAt: Date
+    var smartReply: GoutouSmartReplyPacket?
+    var prefs: GoutouKeyboardPrefs?
+    var config: GoutouBridgeConfigSnapshot?
+    var activePersonName: String?
+    var activePersonMemories: [String]?
+}
+
+/// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。
+///
+/// 1. 优先尝试写入 App Group 共享目录（付费签名/带组权限时 100% 静默）；
+/// 2. 同时将自定义 UTI (`com.goutou.smart-bridge.v1`) 写入系统剪贴板，并**原样保留用户原有的纯文本剪贴板内容**，
+///    确保免费 Apple ID + SideStore 侧载环境下无需 App Group 也能秒传下一句、配置与皮肤。
+enum GoutouSmartBridge {
+
+    static let customPasteboardType = "com.goutou.smart-bridge.v1"
+    static let bridgeDirectory = "com.example.goutouinput.bridge"
+    static let bridgeFilename = "smart_bridge_v3.json"
+    private static let lastConsumedKey = "goutou.smartbridge.lastUpdatedAt"
+
+    private static var encoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }
+
+    private static var decoder: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }
+
+    private static func appGroupFileURL() -> URL? {
+        guard let root = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: SharedConstants.appGroupID
+        ) else { return nil }
+        return root
+            .appendingPathComponent(bridgeDirectory, isDirectory: true)
+            .appendingPathComponent(bridgeFilename)
+    }
+
+    /// 宿主 App / AppIntent 调用：写入最新桥接数据（自动保留剪贴板中原有的纯文本）。
+    static func publish(_ payload: GoutouBridgePayload) {
+        guard let data = try? encoder.encode(payload) else { return }
+
+        // 通道 1：App Group（有权限就写）
+        if let url = appGroupFileURL() {
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+
+        // 通道 2：自定义 UTI 剪贴板通道（免费 Apple ID 必通，且保留用户原本复制的纯文本）
+        #if canImport(UIKit)
+        let pasteboard = UIPasteboard.general
+        var item: [String: Any] = [customPasteboardType: data]
+        if let existingString = pasteboard.string, !existingString.isEmpty {
+            item["public.utf8-plain-text"] = existingString
+        }
+        pasteboard.setItems([item], options: [
+            .expirationDate: Date().addingTimeInterval(60 * 30)
+        ])
+        #endif
+    }
+
+    /// 键盘调用：优先读取 App Group；若不可用或较旧，则安全读取自定义 UTI 剪贴板通道。
+    static func readLatest(allowPasteboard: Bool = true) -> GoutouBridgePayload? {
+        var candidates: [GoutouBridgePayload] = []
+
+        if let url = appGroupFileURL(),
+           let data = try? Data(contentsOf: url),
+           let decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
+            candidates.append(decoded)
+        }
+
+        #if canImport(UIKit)
+        if allowPasteboard,
+           let data = UIPasteboard.general.data(forPasteboardType: customPasteboardType),
+           let decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
+            candidates.append(decoded)
+        }
+        #endif
+
+        return candidates.max(by: { $0.updatedAt < $1.updatedAt })
+    }
+
+    /// 判断某份载荷是否比本端上次同步更新。
+    static func isNewer(_ payload: GoutouBridgePayload, defaults: UserDefaults = .standard) -> Bool {
+        let last = defaults.double(forKey: lastConsumedKey)
+        return payload.updatedAt.timeIntervalSince1970 > last + 0.01
+    }
+
+    static func markConsumed(_ payload: GoutouBridgePayload, defaults: UserDefaults = .standard) {
+        defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: lastConsumedKey)
+    }
+}

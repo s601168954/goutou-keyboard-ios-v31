@@ -1,299 +1,366 @@
 import SwiftUI
 import UIKit
 
-/// 主 App 根视图：极简三页原生 iOS TabView（军师 / 接口 / 设置）。
+/// 狗头军师 v3.0 旗舰四标签主界面（军师 / 人物 / 灵感 / 设置）。
 struct ContentView: View {
+    @EnvironmentObject private var vault: GoutouMemoryVault
     @State private var selectedTab: Tab = .home
-    @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
 
     enum Tab: Hashable {
         case home
-        case api
+        case people
+        case inspiration
         case settings
     }
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            HomeTabView(
-                config: $config,
-                onOpenAPIConfig: { selectedTab = .api }
-            )
-            .tabItem {
-                Label("军师", systemImage: "sparkles")
-            }
-            .tag(Tab.home)
-
-            APIConfigView(config: $config)
+            HomeDashboardView(selectedTab: $selectedTab)
                 .tabItem {
-                    Label("接口", systemImage: "cpu")
+                    Label("军师", systemImage: "sparkles")
                 }
-                .tag(Tab.api)
+                .tag(Tab.home)
 
-            SettingsTabView(
-                config: config,
-                onOpenAPIConfig: { selectedTab = .api }
-            )
-            .tabItem {
-                Label("设置", systemImage: "gearshape")
-            }
-            .tag(Tab.settings)
+            PeopleVaultView()
+                .tabItem {
+                    Label("人物", systemImage: "person.2.fill")
+                }
+                .tag(Tab.people)
+
+            InspirationHubView()
+                .tabItem {
+                    Label("灵感", systemImage: "wand.and.stars")
+                }
+                .tag(Tab.inspiration)
+
+            SettingsView()
+                .tabItem {
+                    Label("设置", systemImage: "gearshape.fill")
+                }
+                .tag(Tab.settings)
         }
-        .onAppear {
-            if let stored = GoutouConfig.load() {
-                config = stored
-            }
-        }
+        .tint(Color.accentColor)
     }
 }
 
-// MARK: - Tab 1: 军师首页（极简卡片布局）
+// MARK: - Tab 1：旗舰工作台
 
-private struct HomeTabView: View {
-    @Binding var config: GoutouConfig
-    let onOpenAPIConfig: () -> Void
+private struct HomeDashboardView: View {
+    @EnvironmentObject private var vault: GoutouMemoryVault
+    @Binding var selectedTab: ContentView.Tab
 
-    @State private var draft = ""
-    @State private var showsGuide = false
+    @State private var sampleText = ""
+    @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
+    @State private var showingBackTapGuide = false
+    @FocusState private var isTryingKeyboard: Bool
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    heroHeaderCard
-                    quickTryCard
-                    ocrFeatureCard
+                VStack(spacing: 16) {
+                    heroAuroraCard
+                    backTapShortcutBanner
+                    quickActionsGrid
+                    if let active = vault.activePerson {
+                        activePersonCard(active)
+                    }
+                    keyboardSandboxCard
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color.goutouGroupedBg.ignoresSafeArea())
             .navigationTitle("狗头军师")
-            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        showsGuide = true
+                        AppHaptics.light()
+                        showingBackTapGuide = true
                     } label: {
-                        Image(systemName: "questionmark.circle")
-                            .font(.body)
+                        Image(systemName: "bolt.circle.fill")
+                            .foregroundStyle(Color.goutouAmber)
                     }
-                    .accessibilityLabel("使用指南")
+                    .accessibilityLabel("无感识屏快捷配置")
                 }
             }
-            .sheet(isPresented: $showsGuide) {
-                QuickGuideSheet()
+            .onAppear {
+                config = GoutouConfig.load() ?? .empty
+            }
+            .sheet(isPresented: $showingBackTapGuide) {
+                BackTapGuideSheet()
             }
         }
     }
 
-    /// 品牌头 + 接口状态胶囊
-    private var heroHeaderCard: some View {
-        Button(action: onOpenAPIConfig) {
-            HStack(spacing: 14) {
-                appIconThumbnail
+    // MARK: - 动态流光 Hero 卡
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(config.isReady ? "AI 军师已就绪" : "配置你的 AI 接口")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
+    private var heroAuroraCard: some View {
+        ZStack(alignment: .bottomLeading) {
+            BreathingAuroraBackground()
 
+            Image("HeroBannerArt")
+                .resizable()
+                .scaledToFill()
+                .opacity(0.68)
+                .overlay(
+                    LinearGradient(
+                        colors: [.black.opacity(0.08), .black.opacity(0.72)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(config.isReady ? Color.green : Color.orange)
                             .frame(width: 7, height: 7)
-                        Text(config.isReady ? config.model.trimmed : "填入 API 和 Key，一键拉取模型")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        Text(config.isReady ? config.model : "未配置 AI 模型")
+                            .font(.caption2.weight(.semibold))
                             .lineLimit(1)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Capsule())
+
+                    Spacer()
+
+                    Text("v3.0 旗舰版")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Capsule())
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 36)
 
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("懂你的中文聊天军师")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text("敲两下背面无感识屏 · 自动记住 TA · 键盘顶栏点选下一句")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.86))
+                }
+
+                HStack(spacing: 8) {
+                    heroStatPill(value: "\(vault.people.count)", label: "人物")
+                    heroStatPill(value: "\(vault.totalMemoryCount)", label: "本地记忆")
+                    heroStatPill(value: "\(vault.totalAssistCount)", label: "累计助聊")
+                }
             }
             .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
         }
-        .buttonStyle(.plain)
+        .frame(height: 204)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
     }
 
-    @ViewBuilder
-    private var appIconThumbnail: some View {
-        if let image = UIImage(named: "AppIconPreview") ?? UIImage(named: "AppIcon60x60") {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 52, height: 52)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        } else {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.orange, Color.purple],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Text("🐶")
-                    .font(.system(size: 28))
-            }
-            .frame(width: 52, height: 52)
+    private func heroStatPill(value: String, label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(value)
+                .font(.caption.weight(.bold))
+            Text(label)
+                .font(.caption2)
+                .opacity(0.82)
         }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.white.opacity(0.16))
+        .clipShape(Capsule())
     }
 
-    /// 键盘试打体验卡片
-    private var quickTryCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("体验键盘", systemImage: "keyboard")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !draft.isEmpty {
-                    Button("清空") {
-                        draft = ""
-                    }
-                    .font(.footnote.weight(.medium))
-                }
-            }
+    // MARK: - 方案 A 背面轻点核心入口
 
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $draft)
-                    .frame(minHeight: 104)
-                    .scrollContentBackground(.hidden)
-                    .font(.body)
-
-                if draft.isEmpty {
-                    Text("点击这里，长按 🌐 切到「狗头军师」试试打字或点 🐶 军师…")
-                        .font(.body)
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 8)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(.tertiarySystemGroupedBackground))
-            )
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-    }
-
-    /// 核心工具卡片：截图识别聊天
-    private var ocrFeatureCard: some View {
-        NavigationLink {
-            ChatOCRView()
+    private var backTapShortcutBanner: some View {
+        Button {
+            AppHaptics.medium()
+            showingBackTapGuide = true
         } label: {
             HStack(spacing: 14) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.blue, Color.cyan],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Image(systemName: "text.viewfinder")
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color.goutouAmber, Color(hex: 0xEA580C)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "hand.tap.fill")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                 }
-                .frame(width: 44, height: 44)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("识别聊天截图")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("本机离线 OCR，自动整理左右对话")
-                        .font(.subheadline)
+                    HStack(spacing: 6) {
+                        Text("轻点背面 · 无感出下一句")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text("推荐")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.goutouAmber.opacity(0.16))
+                            .foregroundStyle(Color.goutouAmber)
+                            .clipShape(Capsule())
+                    }
+                    Text("不切微信、不存相册，1 秒后台读屏并把 3 句候选推上键盘顶栏")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .background(Color.goutouCard)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+    }
+
+    // MARK: - 双格快捷功能
+
+    private var quickActionsGrid: some View {
+        HStack(spacing: 12) {
+            NavigationLink {
+                ChatOCRView()
+            } label: {
+                quickTile(
+                    icon: "photo.on.rectangle.angled",
+                    colors: [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
+                    title: "识图存记忆",
+                    subtitle: "选截图自动分析并记住 TA"
+                )
+            }
+            .buttonStyle(PressScaleButtonStyle())
+
+            Button {
+                AppHaptics.light()
+                selectedTab = .inspiration
+            } label: {
+                quickTile(
+                    icon: "wand.and.stars",
+                    colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
+                    title: "高情商润色",
+                    subtitle: "6 种语气瞬间改写回复"
+                )
+            }
+            .buttonStyle(PressScaleButtonStyle())
+        }
+    }
+
+    private func quickTile(icon: String, colors: [Color], title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 40, height: 40)
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    // MARK: - 当前焦点联系人卡
+
+    private func activePersonCard(_ person: VaultPerson) -> some View {
+        Button {
+            AppHaptics.light()
+            selectedTab = .people
+        } label: {
+            HStack(spacing: 14) {
+                WarmthRingView(score: person.latestWarmthScore, size: 52, lineWidth: 5)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("当前关注：\(person.name)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(person.toneStyle.shortLabel)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.12))
+                            .foregroundStyle(Color.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    Text(person.activeMemories.first?.content ?? "还没有记忆，识屏一次会自动记录 TA 的喜好与近况")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-
-                Spacer(minLength: 4)
-
+                Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .padding(14)
+            .background(Color.goutouCard)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
     }
-}
 
-// MARK: - 极简使用指南 Sheet
+    // MARK: - 键盘体验沙盒
 
-private struct QuickGuideSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    GuideStepRow(number: "1", title: "添加系统键盘", detail: "设置 → 通用 → 键盘 → 添加「狗头军师」，并开启「允许完全访问」。")
-                    GuideStepRow(number: "2", title: "配置模型并同步", detail: "在「接口」页填 API 地址与 Key → 拉取并选定模型 → 点「复制到键盘」。")
-                    GuideStepRow(number: "3", title: "键盘里一键分析", detail: "切到狗头键盘 → 顶栏 🐶 → ⚙ 设置导入配置；复制对方消息 → 点「对方」→「分析」。")
-                } header: {
-                    Text("三步上手")
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("使用指南")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-private struct GuideStepRow: View {
-    let number: String
-    let title: String
-    let detail: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(number)
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(Color.accentColor))
-                .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
+    private var keyboardSandboxCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("键盘手感沙盒", systemImage: "keyboard")
                     .font(.subheadline.weight(.semibold))
-                Text(detail)
-                    .font(.footnote)
+                Spacer()
+                if !sampleText.isEmpty {
+                    Button("清空") {
+                        AppHaptics.light()
+                        sampleText = ""
+                    }
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                }
+                if isTryingKeyboard {
+                    Button("收起") {
+                        isTryingKeyboard = false
+                    }
+                    .font(.caption.weight(.semibold))
+                }
             }
-        }
-        .padding(.vertical, 4)
-    }
-}
 
-#Preview {
-    ContentView()
+            TextField("点这里体验：九键 / 26 键全拼 / 空格滑移光标 / 顶栏下一句", text: $sampleText, axis: .vertical)
+                .lineLimit(2...4)
+                .focused($isTryingKeyboard)
+                .padding(12)
+                .background(Color.goutouGroupedBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Text("小技巧：在空格键上左右滑动可精准移动光标；打一句大白话后点键盘顶栏「✨ 润色」立即变身高级回复。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
 }

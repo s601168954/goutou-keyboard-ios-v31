@@ -1,110 +1,341 @@
 import SwiftUI
 import UIKit
 
-/// Tab 3：极简苹果原生设置页（把开发/实验功能收进二级实验室，主页面保持克制干净）。
-struct SettingsTabView: View {
-    let config: GoutouConfig
-    let onOpenAPIConfig: () -> Void
+/// Tab 4：设置中心（模型接口 + 键盘 5 套皮肤与手感 + 本地记忆备份恢复 + 快捷指令 + 实验室）。
+struct SettingsView: View {
+    @EnvironmentObject private var vault: GoutouMemoryVault
 
-    private var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
-    }
-
-    private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-    }
+    @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
+    @State private var showingBackTapGuide = false
+    @State private var showingImportSheet = false
+    @State private var importJSONText = ""
+    @State private var toastMessage: String?
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Button {
-                        openSystemSettings()
-                    } label: {
-                        HStack {
-                            Label("前往系统设置开启键盘", systemImage: "keyboard.badge.ellipsis")
-                            Spacer()
-                            Image(systemName: "arrow.up.forward")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                } header: {
-                    Text("系统键盘")
-                } footer: {
-                    Text("在系统设置中开启「狗头军师」键盘并打开「允许完全访问」，军师即可读取剪贴板并请求你配置的模型。")
-                }
-
-                Section {
-                    Button(action: onOpenAPIConfig) {
-                        HStack {
-                            Label("当前模型接口", systemImage: "cpu")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text(config.isReady ? config.model.trimmed : "未配置")
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                } header: {
-                    Text("AI 服务")
-                }
-
+                // 1. 模型接口
                 Section {
                     NavigationLink {
-                        LabsView()
+                        APIConfigView(config: $config)
                     } label: {
-                        Label("实验室与诊断", systemImage: "flask")
+                        HStack(spacing: 12) {
+                            settingsIcon("cpu.fill", color: .blue)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("AI 模型接口")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(config.isReady ? config.summary : "点击配置 API 地址、Key 与模型")
+                                    .font(.caption)
+                                    .foregroundStyle(config.isReady ? .secondary : .orange)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Circle()
+                                .fill(config.isReady ? Color.green : Color.orange)
+                                .frame(width: 8, height: 8)
+                        }
                     }
                 } header: {
-                    Text("高级")
+                    Text("智能引擎")
                 }
 
+                // 2. 键盘外观皮肤与原生手感
                 Section {
-                    LabeledContent("版本", value: "v\(version) (\(buildNumber))")
-                    LabeledContent("本地词库", value: "约 2 万词 + 2 万汉字")
-                    LabeledContent("数据隐私", value: "Key 与聊天仅存本机")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("键盘主题皮肤")
+                            .font(.subheadline.weight(.semibold))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(GoutouKeyboardSkin.allCases) { skin in
+                                    skinPreviewCard(skin)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    Toggle(isOn: $vault.keyboardPrefs.hapticsEnabled) {
+                        Label("按键细腻触感震动", systemImage: "iphone.radiowaves.left.and.right")
+                    }
+                    Toggle(isOn: $vault.keyboardPrefs.keyPopupEnabled) {
+                        Label("26 键按键放大预览气泡", systemImage: "text.bubble")
+                    }
+                    Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
+                        Label("顶栏自动弹出背面识屏下一句", systemImage: "sparkles.rectangle.stack")
+                    }
+
+                    Button {
+                        AppHaptics.success()
+                        vault.syncPrefsAndPersonToKeyboard()
+                        showToast("皮肤与手感设置已同步到键盘")
+                    } label: {
+                        Label("立即应用并同步到键盘", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                    }
                 } header: {
-                    Text("关于")
+                    Text("键盘手感与皮肤")
+                } footer: {
+                    Text("键盘同时支持「中文九键」「中文 26 键全拼」「英文 26 键」、空格滑移光标、长按加速删除与分类 Emoji 面板。")
+                }
+
+                // 3. 系统入口与快捷指令
+                Section {
+                    Button {
+                        AppHaptics.light()
+                        showingBackTapGuide = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("hand.tap.fill", color: Color.goutouAmber)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("轻点背面 · 无感出下一句向导")
+                                    .foregroundStyle(.primary)
+                                Text("绑定快捷指令，微信内敲两下背面秒出回复")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Button {
+                        AppHaptics.light()
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("keyboard.fill", color: .green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("前往系统设置开启键盘与粘贴权限")
+                                    .foregroundStyle(.primary)
+                                Text("开启「允许完全访问」与「从其他 App 粘贴：允许」")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("快捷与权限")
+                }
+
+                // 4. 本地记忆隐私与备份
+                Section {
+                    Button {
+                        if let json = vault.exportBackupJSON() {
+                            UIPasteboard.general.string = json
+                            AppHaptics.success()
+                            showToast("已复制全部 \(vault.people.count) 位联系人与 \(vault.totalMemoryCount) 条记忆备份（JSON）")
+                        }
+                    } label: {
+                        Label("复制本地记忆库备份（JSON）", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
+                        importJSONText = UIPasteboard.general.string ?? ""
+                        showingImportSheet = true
+                    } label: {
+                        Label("从备份 JSON 恢复记忆库", systemImage: "square.and.arrow.down")
+                    }
+                } header: {
+                    Text("数据与隐私")
+                } footer: {
+                    Text("人物档案、记忆与模型 API Key 均仅保存在你的手机本地，不上传任何第三方中转服务器。")
+                }
+
+                // 5. 实验室与关于
+                Section {
+                    NavigationLink {
+                        LabsDiagnosticView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("flask.fill", color: .purple)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("实验室与诊断")
+                                Text("实时录屏 OCR 实验、App Group 通信探测")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    HStack {
+                        Text("版本")
+                        Spacer()
+                        Text("3.0.0（旗舰版）")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("本地拼音词库")
+                        Spacer()
+                        Text("九键 + 26 键全拼 · 约 2 万词 + 2 万字")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("更多")
                 }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.large)
+            .onAppear {
+                config = GoutouConfig.load() ?? .empty
+            }
+            .overlay(alignment: .bottom) {
+                if let toastMessage {
+                    Text(toastMessage)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .sheet(isPresented: $showingBackTapGuide) {
+                BackTapGuideSheet()
+            }
+            .sheet(isPresented: $showingImportSheet) {
+                NavigationStack {
+                    VStack(spacing: 12) {
+                        Text("粘贴之前导出的狗头军师备份 JSON：")
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        TextEditor(text: $importJSONText)
+                            .font(.system(.caption, design: .monospaced))
+                            .padding(8)
+                            .background(Color.goutouCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .padding(16)
+                    .background(Color.goutouGroupedBg.ignoresSafeArea())
+                    .navigationTitle("恢复记忆库")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showingImportSheet = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("导入恢复") {
+                                if let count = vault.importBackupJSON(importJSONText) {
+                                    AppHaptics.success()
+                                    showingImportSheet = false
+                                    showToast("已成功恢复 \(count) 位联系人档案")
+                                } else {
+                                    showToast("JSON 格式无效，请检查内容")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private func openSystemSettings() {
-        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        UIApplication.shared.open(url)
+    private func skinPreviewCard(_ skin: GoutouKeyboardSkin) -> some View {
+        let selected = vault.keyboardPrefs.skin == skin
+        return Button {
+            AppHaptics.light()
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                vault.keyboardPrefs.skin = skin
+                vault.keyboardPrefs.save()
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                // 迷你键帽缩略预览
+                VStack(spacing: 3) {
+                    HStack(spacing: 3) {
+                        RoundedRectangle(cornerRadius: 3).fill(Color(hex: skin.previewAccentHex).opacity(0.25))
+                        RoundedRectangle(cornerRadius: 3).fill(Color(hex: skin.previewAccentHex))
+                            .frame(width: 24)
+                    }
+                    .frame(height: 8)
+                    HStack(spacing: 3) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(skin == .midnight ? Color(hex: 0x262938) : Color.white.opacity(0.92))
+                        }
+                    }
+                    .frame(height: 12)
+                }
+                .padding(6)
+                .background(skinBgPreviewColor(skin))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                Text(skin.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(skin.subtitle)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: 108)
+            .padding(8)
+            .background(Color.goutouGroupedBg)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(selected ? Color(hex: skin.previewAccentHex) : .clear, lineWidth: 2)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func skinBgPreviewColor(_ skin: GoutouKeyboardSkin) -> Color {
+        switch skin {
+        case .apple: return Color(hex: 0xD1D4D9)
+        case .amber: return Color(hex: 0xEAE3D8)
+        case .aurora: return Color(hex: 0xDCE7F2)
+        case .midnight: return Color(hex: 0x12131A)
+        case .sakura: return Color(hex: 0xF3E2EA)
+        }
+    }
+
+    private func settingsIcon(_ systemName: String, color: Color) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(color)
+                .frame(width: 30, height: 30)
+            Image(systemName: systemName)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+        }
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            toastMessage = text
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            withAnimation { toastMessage = nil }
+        }
     }
 }
 
-/// 二级实验室页：把面向开发/高版本系统的调试项收在这里，不污染首页。
-private struct LabsView: View {
+private struct LabsDiagnosticView: View {
     var body: some View {
         List {
             Section {
                 NavigationLink {
                     LiveScreenCaptureView()
                 } label: {
-                    Label("动态屏幕识别（需 iOS 27+）", systemImage: "record.circle")
+                    Label("实时屏幕识别（实验）", systemImage: "record.circle")
                 }
-
                 NavigationLink {
                     AppGroupDiagnosticView()
                 } label: {
-                    Label("App Group 诊断", systemImage: "wrench.and.screwdriver")
+                    Label("App Group 共享通道诊断", systemImage: "wrench.and.screwdriver")
                 }
+            } header: {
+                Text("高级工具")
             } footer: {
-                Text("免费个人 Apple ID 签名不支持自定义 App Group，接口配置与聊天分析可通过剪贴板正常使用。")
+                Text("免费 Apple ID 侧载推荐使用「轻点背面 · 无感识屏出下一句」，无需 App Group 权限即可秒传键盘。")
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("实验室")
+        .navigationTitle("实验室与诊断")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

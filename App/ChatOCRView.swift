@@ -16,6 +16,8 @@ struct ChatOCRView: View {
     @State private var copiedNote: String?
     @State private var isShowingUnresolvedPrompt = false
     @State private var showsCandidates = false
+    @State private var isAnalyzingToVault = false
+    @State private var vaultOutcome: SmartAnalysisOutcome?
 
     private enum ExportDestination { case clipboard, sharedChat }
     @State private var exportDestination: ExportDestination = .clipboard
@@ -413,34 +415,85 @@ struct ChatOCRView: View {
     // MARK: - 底部主操作栏
 
     private var bottomActionBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                copyChat()
-            } label: {
-                Label("复制聊天文字", systemImage: "doc.on.clipboard.fill")
+        VStack(spacing: 8) {
+            if let outcome = vaultOutcome {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(.green)
+                    Text("已归档至「\(outcome.person.name)」· 记住 \(outcome.addedMemories.count) 条新信息 · 3 条下一句已推上键盘")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.green.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    analyzeIntoVaultAndKeyboard()
+                } label: {
+                    HStack(spacing: 5) {
+                        if isAnalyzingToVault {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "sparkles")
+                        }
+                        Text(isAnalyzingToVault ? "分析记忆中…" : "出下一句并存记忆")
+                    }
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
-            .disabled(!canCopy)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.goutouAmber)
+                .controlSize(.regular)
+                .disabled(!canCopy || isAnalyzingToVault)
 
-            Button {
-                exportDestination = .sharedChat
-                requestExport()
-            } label: {
-                Label("共享给键盘", systemImage: "square.and.arrow.down")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.vertical, 6)
+                Button {
+                    copyChat()
+                } label: {
+                    Label("复制", systemImage: "doc.on.clipboard")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .disabled(!canCopy)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-            .disabled(!canCopy)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
+    }
+
+    private func analyzeIntoVaultAndKeyboard() {
+        let readyMessages: [GoutouChatClipboardMessage] = messages
+            .filter { $0.isKept }
+            .map { msg in
+                let role: GoutouChatRole = (msg.role == .me) ? .me : .other
+                return GoutouChatClipboardMessage(role: role, text: msg.text)
+            }
+        guard !readyMessages.isEmpty else { return }
+        isAnalyzingToVault = true
+        notice = nil
+        Task {
+            do {
+                let result = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(messages: readyMessages)
+                await MainActor.run {
+                    vaultOutcome = result
+                    isAnalyzingToVault = false
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
+            } catch {
+                await MainActor.run {
+                    isAnalyzingToVault = false
+                    notice = error.localizedDescription
+                }
+            }
+        }
     }
 
     // MARK: - 识别任务生命周期

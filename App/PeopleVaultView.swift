@@ -1,0 +1,778 @@
+import SwiftUI
+
+/// Tab 2：本地人物档案与记忆管理中心（支持按人隔离、自动 AI 提炼 + 手动维护、情绪复盘、一键同步键盘）。
+struct PeopleVaultView: View {
+    @EnvironmentObject private var vault: GoutouMemoryVault
+
+    @State private var searchText = ""
+    @State private var selectedTag: RelationshipTag? = nil
+    @State private var showingAddPerson = false
+
+    private var filteredPeople: [VaultPerson] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return vault.people.filter { person in
+            let tagMatch = (selectedTag == nil) || (person.relationship == selectedTag)
+            let qMatch = q.isEmpty
+                || person.name.lowercased().contains(q)
+                || person.note.lowercased().contains(q)
+                || person.memories.contains { $0.content.lowercased().contains(q) }
+            return tagMatch && qMatch
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    vaultOverviewCard
+                    tagFilterStrip
+
+                    if filteredPeople.isEmpty {
+                        emptyStateCard
+                    } else {
+                        LazyVStack(spacing: 12) {
+                            ForEach(filteredPeople) { person in
+                                NavigationLink {
+                                    PersonDetailView(personID: person.id)
+                                } label: {
+                                    personRowCard(person)
+                                }
+                                .buttonStyle(PressScaleButtonStyle(scale: 0.98))
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .background(Color.goutouGroupedBg.ignoresSafeArea())
+            .navigationTitle("人物记忆库")
+            .searchable(text: $searchText, prompt: "搜联系人、备注或记忆关键词")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        AppHaptics.light()
+                        showingAddPerson = true
+                    } label: {
+                        Image(systemName: "person.badge.plus")
+                            .font(.body.weight(.semibold))
+                    }
+                }
+            }
+            .sheet(isPresented: $showingAddPerson) {
+                AddPersonSheet()
+            }
+        }
+    }
+
+    private var vaultOverviewCard: some View {
+        HStack(spacing: 14) {
+            Image("PersonaVaultArt")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("本地私密记忆库")
+                    .font(.headline)
+                Text("每次识屏或分析自动提炼并按人隔离保存，数据 100% 留在你的 iPhone 本地。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Label("\(vault.people.count) 位联系人", systemImage: "person.2.fill")
+                    Label("\(vault.totalMemoryCount) 条记忆", systemImage: "brain.head.profile")
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.goutouAmber)
+                .padding(.top, 2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var tagFilterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterPill(title: "全部", isSelected: selectedTag == nil) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        selectedTag = nil
+                    }
+                }
+                ForEach(RelationshipTag.allCases) { tag in
+                    filterPill(title: tag.rawValue, isSelected: selectedTag == tag) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                            selectedTag = (selectedTag == tag) ? nil : tag
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private func filterPill(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.light()
+            action()
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 7)
+                .background(isSelected ? Color.accentColor : Color.goutouCard)
+                .foregroundStyle(isSelected ? .white : .primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func personRowCard(_ person: VaultPerson) -> some View {
+        let isActive = vault.activePersonID == person.id
+        return HStack(spacing: 13) {
+            ZStack {
+                LinearGradient(
+                    colors: [Color(hex: person.avatarHex), Color(hex: person.avatarHex).opacity(0.68)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Text(person.avatarInitial)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 50, height: 50)
+            .clipShape(Circle())
+            .overlay(
+                Circle()
+                    .stroke(isActive ? Color.goutouAmber : .clear, lineWidth: 2.5)
+                    .padding(-3)
+            )
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(person.name)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text(person.relationship.rawValue)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color(hex: person.relationship.tintHex).opacity(0.14))
+                        .foregroundStyle(Color(hex: person.relationship.tintHex))
+                        .clipShape(Capsule())
+                    if isActive {
+                        Text("当前")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.goutouAmber.opacity(0.16))
+                            .foregroundStyle(Color.goutouAmber)
+                            .clipShape(Capsule())
+                    }
+                }
+
+                if let firstMem = person.activeMemories.first {
+                    Text(firstMem.content)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(person.note.isEmpty ? "默认风格：\(person.toneStyle.rawValue)" : person.note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 10) {
+                    Label("\(person.activeMemories.count) 条记忆", systemImage: "sparkles")
+                    Label("\(person.sessions.count) 次复盘", systemImage: "bubble.left.and.bubble.right")
+                    Label("温度 \(person.latestWarmthScore)", systemImage: "flame.fill")
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            }
+
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var emptyStateCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.system(size: 36))
+                .foregroundStyle(.secondary)
+            Text("没有匹配的联系人")
+                .font(.subheadline.weight(.semibold))
+            Text("点右上角新建联系人，或轻点背面识屏时自动为你建档。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+// MARK: - 人物详情与记忆管理页
+
+struct PersonDetailView: View {
+    @EnvironmentObject private var vault: GoutouMemoryVault
+    @Environment(\.dismiss) private var dismiss
+
+    let personID: UUID
+
+    @State private var selectedCategory: VaultMemoryCategory? = nil
+    @State private var showArchived = false
+    @State private var showingAddMemory = false
+    @State private var editingMemory: VaultMemoryItem?
+    @State private var syncToast: String?
+    @State private var showDeleteConfirm = false
+
+    private var person: VaultPerson? {
+        vault.people.first(where: { $0.id == personID })
+    }
+
+    var body: some View {
+        Group {
+            if let person = person {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        headerProfileCard(person)
+                        preferencesCard(person)
+                        memoriesSection(person)
+                        if !person.sessions.isEmpty {
+                            sessionsSection(person)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 92)
+                }
+                .background(Color.goutouGroupedBg.ignoresSafeArea())
+                .safeAreaInset(edge: .bottom) {
+                    syncBottomBar(person)
+                }
+                .navigationTitle(person.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Menu {
+                            Button {
+                                showingAddMemory = true
+                            } label: {
+                                Label("手动添加一条记忆", systemImage: "plus.circle")
+                            }
+                            Button {
+                                vault.activePersonID = person.id
+                                vault.save()
+                                AppHaptics.success()
+                                showToast("已设为当前默认聊天对象")
+                            } label: {
+                                Label("设为当前默认对象", systemImage: "checkmark.circle")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                showDeleteConfirm = true
+                            } label: {
+                                Label("删除此人档案", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                    }
+                }
+                .sheet(isPresented: $showingAddMemory) {
+                    MemoryEditorSheet(personID: person.id, existing: nil)
+                }
+                .sheet(item: $editingMemory) { item in
+                    MemoryEditorSheet(personID: person.id, existing: item)
+                }
+                .alert("删除「\(person.name)」？", isPresented: $showDeleteConfirm) {
+                    Button("取消", role: .cancel) {}
+                    Button("确认删除", role: .destructive) {
+                        vault.deletePerson(id: person.id)
+                        dismiss()
+                    }
+                } message: {
+                    Text("将一并删除本地保存的 \(person.memories.count) 条记忆与 \(person.sessions.count) 次复盘记录。")
+                }
+            } else {
+                Text("联系人已删除")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func headerProfileCard(_ person: VaultPerson) -> some View {
+        HStack(spacing: 16) {
+            WarmthRingView(score: person.latestWarmthScore, size: 68, lineWidth: 6.5)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(person.name)
+                        .font(.title3.weight(.bold))
+                    Text(person.relationship.rawValue)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(hex: person.relationship.tintHex).opacity(0.15))
+                        .foregroundStyle(Color(hex: person.relationship.tintHex))
+                        .clipShape(Capsule())
+                }
+                Text("已记住 \(person.activeMemories.count) 条有效特征 · 累计复盘 \(person.sessions.count) 次")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let latest = person.sessions.first {
+                    Text("最近状态：\(latest.tone)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.goutouAmber)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func preferencesCard(_ person: VaultPerson) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("专属沟通设定")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack {
+                Label("关系标签", systemImage: "tag.fill")
+                    .font(.subheadline)
+                Spacer()
+                Picker("关系", selection: Binding(
+                    get: { person.relationship },
+                    set: { newTag in
+                        var copy = person
+                        copy.relationship = newTag
+                        vault.updatePerson(copy)
+                    }
+                )) {
+                    ForEach(RelationshipTag.allCases) { tag in
+                        Text(tag.rawValue).tag(tag)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Divider()
+
+            HStack {
+                Label("默认回复语气", systemImage: "wand.and.stars")
+                    .font(.subheadline)
+                Spacer()
+                Picker("语气", selection: Binding(
+                    get: { person.toneStyle },
+                    set: { newTone in
+                        var copy = person
+                        copy.toneStyle = newTone
+                        vault.updatePerson(copy)
+                    }
+                )) {
+                    ForEach(ReplyToneStyle.allCases) { tone in
+                        Text(tone.rawValue).tag(tone)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .padding(16)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func memoriesSection(_ person: VaultPerson) -> some View {
+        let items = person.memories
+            .filter { showArchived ? true : !$0.isArchived }
+            .filter { selectedCategory == nil || $0.category == selectedCategory }
+            .sorted { ($0.isPinned ? 1 : 0, $0.importance, $0.updatedAt) > ($1.isPinned ? 1 : 0, $1.importance, $1.updatedAt) }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("本地记忆（\(items.count)）")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    AppHaptics.light()
+                    showingAddMemory = true
+                } label: {
+                    Label("新增记忆", systemImage: "plus")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.12))
+                        .foregroundStyle(Color.accentColor)
+                        .clipShape(Capsule())
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    catChip("全部", selected: selectedCategory == nil) { selectedCategory = nil }
+                    ForEach(VaultMemoryCategory.allCases) { cat in
+                        catChip(cat.rawValue, selected: selectedCategory == cat) {
+                            selectedCategory = (selectedCategory == cat) ? nil : cat
+                        }
+                    }
+                    catChip(showArchived ? "隐藏归档" : "含归档", selected: showArchived) {
+                        showArchived.toggle()
+                    }
+                }
+            }
+
+            if items.isEmpty {
+                VStack(spacing: 8) {
+                    Text("还没有关于 TA 的记忆")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text("使用「背面轻点识屏」或「截图识别」时，AI 会自动为你提炼并保存在这里，也可以随时手动添加。")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(items) { item in
+                        memoryItemCard(item, personID: person.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private func catChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.light()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                action()
+            }
+        } label: {
+            Text(title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(selected ? Color.goutouAmber : Color.goutouCard)
+                .foregroundStyle(selected ? .white : .primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func memoryItemCard(_ item: VaultMemoryItem, personID: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Label(item.category.rawValue, systemImage: item.category.symbol)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.12))
+                    .foregroundStyle(Color.accentColor)
+                    .clipShape(Capsule())
+
+                Text(item.source.rawValue)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                if item.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color.goutouAmber)
+                }
+                if item.isArchived {
+                    Text("已归档")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                Text(String(repeating: "★", count: item.importance))
+                    .font(.caption2)
+                    .foregroundStyle(Color.goutouAmber)
+            }
+
+            Text(item.content)
+                .font(.subheadline)
+                .foregroundStyle(item.isArchived ? .secondary : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 14) {
+                Button {
+                    AppHaptics.light()
+                    vault.togglePinMemory(id: item.id, for: personID)
+                } label: {
+                    Label(item.isPinned ? "取消置顶" : "置顶", systemImage: item.isPinned ? "pin.slash" : "pin")
+                }
+                Button {
+                    editingMemory = item
+                } label: {
+                    Label("编辑", systemImage: "pencil")
+                }
+                Button {
+                    vault.toggleArchiveMemory(id: item.id, for: personID)
+                } label: {
+                    Label(item.isArchived ? "恢复" : "归档", systemImage: "archivebox")
+                }
+                Spacer()
+                Button(role: .destructive) {
+                    vault.deleteMemory(id: item.id, for: personID)
+                } label: {
+                    Image(systemName: "trash")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func sessionsSection(_ person: VaultPerson) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("聊天情绪复盘（最近 \(person.sessions.count) 次）")
+                .font(.headline)
+
+            ForEach(person.sessions.prefix(6)) { session in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(session.tone)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.goutouAmber.opacity(0.15))
+                            .foregroundStyle(Color.goutouAmber)
+                            .clipShape(Capsule())
+                        Text("温度 \(session.warmthScore)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(session.createdAt, style: .relative)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Text(session.analysis)
+                        .font(.subheadline)
+
+                    // 双方投入比例条
+                    VStack(alignment: .leading, spacing: 3) {
+                        GeometryReader { geo in
+                            HStack(spacing: 2) {
+                                Capsule()
+                                    .fill(Color.accentColor)
+                                    .frame(width: max(8, geo.size.width * session.myRatio))
+                                Capsule()
+                                    .fill(Color.secondary.opacity(0.3))
+                            }
+                        }
+                        .frame(height: 6)
+                        HStack {
+                            Text("我 \(Int(session.myRatio * 100))%")
+                            Spacer()
+                            Text("对方 \(Int((1 - session.myRatio) * 100))%")
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(14)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        }
+    }
+
+    private func syncBottomBar(_ person: VaultPerson) -> some View {
+        VStack(spacing: 6) {
+            if let syncToast {
+                Text(syncToast)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.green)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            Button {
+                AppHaptics.success()
+                vault.activePersonID = person.id
+                vault.syncPrefsAndPersonToKeyboard(person: person)
+                showToast("已将「\(person.name)」的 \(person.activeMemories.count) 条记忆同步到键盘")
+            } label: {
+                Label("一键同步「\(person.name)」记忆到键盘", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(Color.accentColor)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(PressScaleButtonStyle())
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+        .background(.ultraThinMaterial)
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            syncToast = text
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+            withAnimation { syncToast = nil }
+        }
+    }
+}
+
+// MARK: - 新建联系人 Sheet
+
+private struct AddPersonSheet: View {
+    @EnvironmentObject private var vault: GoutouMemoryVault
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var relationship: RelationshipTag = .crush
+    @State private var toneStyle: ReplyToneStyle = .naturalEQ
+    @State private var note = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("联系人称呼（建议与微信备注一致）", text: $name)
+                    Picker("关系标签", selection: $relationship) {
+                        ForEach(RelationshipTag.allCases) { tag in
+                            Text(tag.rawValue).tag(tag)
+                        }
+                    }
+                    Picker("默认回复语气", selection: $toneStyle) {
+                        ForEach(ReplyToneStyle.allCases) { tone in
+                            Text(tone.rawValue).tag(tone)
+                        }
+                    }
+                } header: {
+                    Text("基本信息")
+                }
+
+                Section {
+                    TextField("补充背景（例如：喜欢喝拿铁、慢热型、爱看电影）", text: $note, axis: .vertical)
+                        .lineLimit(3...6)
+                } header: {
+                    Text("初始印象（可选）")
+                }
+            }
+            .navigationTitle("新建人物档案")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        AppHaptics.success()
+                        let created = vault.addPerson(name: name, relationship: relationship, toneStyle: toneStyle, note: note)
+                        if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            vault.addMemory(to: created.id, content: note, category: .fact, importance: 4, isPinned: true, source: .manual)
+                        }
+                        dismiss()
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 新增 / 编辑记忆 Sheet
+
+private struct MemoryEditorSheet: View {
+    @EnvironmentObject private var vault: GoutouMemoryVault
+    @Environment(\.dismiss) private var dismiss
+
+    let personID: UUID
+    let existing: VaultMemoryItem?
+
+    @State private var content: String = ""
+    @State private var category: VaultMemoryCategory = .preference
+    @State private var importance: Int = 4
+    @State private var isPinned: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("写下一条值得记住的信息（如：不吃香菜 / 生日 10 月 12 日 / 聊天偏慢热）", text: $content, axis: .vertical)
+                        .lineLimit(3...6)
+                } header: {
+                    Text("记忆内容")
+                }
+
+                Section {
+                    Picker("分类", selection: $category) {
+                        ForEach(VaultMemoryCategory.allCases) { cat in
+                            Text(cat.rawValue).tag(cat)
+                        }
+                    }
+                    Stepper("重要度：\(String(repeating: "★", count: importance))", value: $importance, in: 1...5)
+                    Toggle("置顶（每次优先喂给 AI）", isOn: $isPinned)
+                }
+            }
+            .navigationTitle(existing == nil ? "新增记忆" : "编辑记忆")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if let existing {
+                    content = existing.content
+                    category = existing.category
+                    importance = existing.importance
+                    isPinned = existing.isPinned
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        AppHaptics.success()
+                        if var existing {
+                            existing.content = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                            existing.category = category
+                            existing.importance = importance
+                            existing.isPinned = isPinned
+                            vault.updateMemory(existing, for: personID)
+                        } else {
+                            vault.addMemory(
+                                to: personID,
+                                content: content,
+                                category: category,
+                                importance: importance,
+                                isPinned: isPinned,
+                                source: .manual
+                            )
+                        }
+                        dismiss()
+                    }
+                    .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
