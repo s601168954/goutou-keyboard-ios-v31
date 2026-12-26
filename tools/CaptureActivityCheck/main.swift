@@ -252,11 +252,11 @@ expect(managerSource.contains("guard model.state.isCapturing else { return }"),
 // 灵动岛是辅助显示：主链路不依赖 ActivityKit 成功
 expect(!managerSource.contains("guard captureActivity"), "18g. 主链路不依赖 ActivityKit 成功")
 
-// App Info.plist 声明支持 Live Activity
+// App Info.plist：v2.0.0 已按用户要求移除灵动岛 / Live Activity
 guard let appInfo = try? String(contentsOfFile: "App/Info.plist", encoding: .utf8) else {
     fatalError("CaptureActivityCheck: 读不到 App/Info.plist")
 }
-expect(appInfo.contains("NSSupportsLiveActivities"), "19. 主 App 声明支持 Live Activity")
+expect(!appInfo.contains("NSSupportsLiveActivities"), "19. v2.0.0 主 App 已移除 Live Activity 声明")
 guard let widgetInfo = try? String(contentsOfFile: "Widget/Info.plist", encoding: .utf8) else {
     fatalError("CaptureActivityCheck: 读不到 Widget/Info.plist")
 }
