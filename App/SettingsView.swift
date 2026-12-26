@@ -26,7 +26,7 @@ struct SettingsView: View {
                                     .font(.subheadline.weight(.semibold))
                                 Text(config.isReady ? config.summary : "点击配置 API 地址、Key 与模型")
                                     .font(.caption)
-                                    .foregroundStyle(config.isReady ? .secondary : .orange)
+                                    .foregroundStyle(config.isReady ? Color.secondary : Color.orange)
                                     .lineLimit(1)
                             }
                             Spacer()
