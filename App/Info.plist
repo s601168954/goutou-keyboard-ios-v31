@@ -30,9 +30,6 @@
 	<array>
 		<string>screen-capture</string>
 	</array>
-	<!-- 动态识别的灵动岛 / 锁屏状态（Live Activity） -->
-	<key>NSSupportsLiveActivities</key>
-	<true/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

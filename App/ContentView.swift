@@ -1,164 +1,296 @@
 import SwiftUI
+import UIKit
 
-/// 宿主 App：配置军师接口 + 启用向导 + 自测输入框。
-///
-/// 配置在这里填（这里能用系统键盘、能粘贴），点「复制配置」，
-/// 回键盘的「军师 → ⚙ 设置 → 从剪贴板导入」。
-/// 接口配置仍走原有剪贴板通道；聊天内容改走「截图 OCR → 剪贴板」通道，不依赖 App Group。
+/// 主 App 根视图：极简三页原生 iOS TabView（军师 / 接口 / 设置）。
 struct ContentView: View {
-    @State private var draft = ""
-    @State private var baseURL = ""
-    @State private var model = ""
-    @State private var apiKey = ""
-    @State private var copied = false
+    @State private var selectedTab: Tab = .home
+    @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
 
-    private var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-    }
-
-    private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-    }
-
-    private var config: GoutouConfig {
-        GoutouConfig(baseURL: baseURL, model: model, apiKey: apiKey)
+    enum Tab: Hashable {
+        case home
+        case api
+        case settings
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextEditor(text: $draft)
-                        .frame(minHeight: 90)
-                        .overlay(alignment: .topLeading) {
-                            if draft.isEmpty {
-                                Text("切到「狗头军师」键盘，在这儿打几个字试试")
-                                    .foregroundStyle(.tertiary)
-                                    .padding(.top, 8)
-                                    .padding(.leading, 5)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                } header: {
-                    Text("自测输入框")
-                } footer: {
-                    Text("九键：按 6 4 4 2 6 出「你好」。顶栏「军师」进面板。")
-                }
-
-                Section {
-                    NavigationLink {
-                        ChatOCRView()
-                    } label: {
-                        Label("识别聊天截图", systemImage: "text.viewfinder")
-                    }
-                } header: {
-                    Text("聊天截图识别")
-                } footer: {
-                    Text("截一张聊天图 → 本机识别 → 你检查并修正归属 → 点「复制聊天文字」。截图只在这台手机上处理，不保存、不上传；剪贴板只在你自己点复制时才写。这一步只到你手上为止：键盘那边还没有导入入口，识别结果暂时不会进 AI 分析。")
-                }
-
-                Section {
-                    NavigationLink("动态识别测试") { LiveScreenCaptureView() }
-                } header: {
-                    Text("动态屏幕识别（实验）")
-                } footer: {
-                    Text("用户主动授权整屏共享后，主 App 会持续收到屏幕画面，并在本机把画面文字识别出来给你看。本阶段只验证捕获链路：不自动分析、不写聊天、不保存截图。")
-                }
-
-                Section {
-                    NavigationLink("App Group 诊断") { AppGroupDiagnosticView() }
-                }
-
-                Section {
-                    TextField("Base URL，例如 https://api.example.com/v1", text: $baseURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    TextField("Model，例如 gpt-4o-mini", text: $model)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("API Key", text: $apiKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button {
-                        copyConfig()
-                    } label: {
-                        Label(
-                            copied ? "已复制，去键盘点「⚙ 设置 → 从剪贴板导入」" : "复制配置到剪贴板",
-                            systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc"
-                        )
-                    }
-                    .disabled(!config.isReady)
-                } header: {
-                    Text("军师接口")
-                } footer: {
-                    Text(config.isReady
-                        ? "Base URL 填到 /v1 就行（会自动补 /chat/completions）。key 只存在这台手机上，不进代码仓库，也不上传到别处。"
-                        : "填好 Base URL 和 Model 才能复制。key 可以留空（自建接口不需要鉴权时）。")
-                }
-
-                Section("把键盘加到系统里") {
-                    StepRow(index: 1, text: "设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → 第三方键盘 → 狗头军师")
-                    StepRow(index: 2, text: "点「狗头军师」→ 打开「允许完全访问」（军师要读剪贴板、要联网，不开就用不了）")
-                    StepRow(index: 3, text: "回到输入框，长按 🌐 切到这个键盘")
-                }
-
-                Section("用军师的三步") {
-                    StepRow(index: 1, text: "长按对方的消息 → 复制")
-                    StepRow(index: 2, text: "键盘顶栏点「军师」→ 点 👤对方（自己的话点 🙋我，背景点 📝背景）")
-                    StepRow(index: 3, text: "点 ⟳ 分析 → 选一条话术上屏（不会自动发送）")
-                }
-
-                // 用 header:/footer: 的显式形式：`Section("标题") { } footer: { }` 是 iOS 17 才有的重载，
-                // 本工程 deploymentTarget 是 iOS 16，加了 footer 会编译不过。
-                Section {
-                    StepRow(index: 1, text: "截图工具截下聊天界面，回这里点「识别聊天截图」并选那张图")
-                    StepRow(index: 2, text: "检查识别结果：改错的字、定「未确定」的归属、左滑删掉状态栏和标题")
-                    StepRow(index: 3, text: "点「复制聊天文字」，结果 JSON 进剪贴板。键盘侧「导入识别聊天」还没做，复制完先放着")
-                } header: {
-                    Text("用截图 OCR 聊天记录（本阶段只到复制为止）")
-                } footer: {
-                    Text("这一步不联网、不上传截图、不保存图片，也不会自动写剪贴板。下一阶段才接键盘导入和 AI 分析。")
-                }
-
-                Section("关于") {
-                    LabeledContent("版本", value: "v\(version) (build \(buildNumber))")
-                    LabeledContent("词库", value: "20 词（与 Android 版同源）")
-                    LabeledContent("联网", value: "只发你配置的那个接口")
-                }
+        TabView(selection: $selectedTab) {
+            HomeTabView(
+                config: $config,
+                onOpenAPIConfig: { selectedTab = .api }
+            )
+            .tabItem {
+                Label("军师", systemImage: "sparkles")
             }
-            .navigationTitle("狗头军师输入法")
-            .onAppear(perform: loadStoredConfig)
+            .tag(Tab.home)
+
+            APIConfigView(config: $config)
+                .tabItem {
+                    Label("接口", systemImage: "cpu")
+                }
+                .tag(Tab.api)
+
+            SettingsTabView(
+                config: config,
+                onOpenAPIConfig: { selectedTab = .api }
+            )
+            .tabItem {
+                Label("设置", systemImage: "gearshape")
+            }
+            .tag(Tab.settings)
         }
-    }
-
-    private func copyConfig() {
-        UIPasteboard.general.string = config.exportText
-        config.save()
-        copied = true
-    }
-
-    private func loadStoredConfig() {
-        guard let stored = GoutouConfig.load() else { return }
-        baseURL = stored.baseURL
-        model = stored.model
-        apiKey = stored.apiKey
+        .onAppear {
+            if let stored = GoutouConfig.load() {
+                config = stored
+            }
+        }
     }
 }
 
-private struct StepRow: View {
-    let index: Int
-    let text: String
+// MARK: - Tab 1: 军师首页（极简卡片布局）
+
+private struct HomeTabView: View {
+    @Binding var config: GoutouConfig
+    let onOpenAPIConfig: () -> Void
+
+    @State private var draft = ""
+    @State private var showsGuide = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(index)")
-                .font(.footnote.bold())
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Circle().fill(Color.accentColor))
-            Text(text)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    heroHeaderCard
+                    quickTryCard
+                    ocrFeatureCard
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("狗头军师")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showsGuide = true
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .font(.body)
+                    }
+                    .accessibilityLabel("使用指南")
+                }
+            }
+            .sheet(isPresented: $showsGuide) {
+                QuickGuideSheet()
+            }
         }
+    }
+
+    /// 品牌头 + 接口状态胶囊
+    private var heroHeaderCard: some View {
+        Button(action: onOpenAPIConfig) {
+            HStack(spacing: 14) {
+                appIconThumbnail
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(config.isReady ? "AI 军师已就绪" : "配置你的 AI 接口")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(config.isReady ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(config.isReady ? config.model.trimmed : "填入 API 和 Key，一键拉取模型")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var appIconThumbnail: some View {
+        if let image = UIImage(named: "AppIconPreview") ?? UIImage(named: "AppIcon60x60") {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.orange, Color.purple],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Text("🐶")
+                    .font(.system(size: 28))
+            }
+            .frame(width: 52, height: 52)
+        }
+    }
+
+    /// 键盘试打体验卡片
+    private var quickTryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("体验键盘", systemImage: "keyboard")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !draft.isEmpty {
+                    Button("清空") {
+                        draft = ""
+                    }
+                    .font(.footnote.weight(.medium))
+                }
+            }
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $draft)
+                    .frame(minHeight: 104)
+                    .scrollContentBackground(.hidden)
+                    .font(.body)
+
+                if draft.isEmpty {
+                    Text("点击这里，长按 🌐 切到「狗头军师」试试打字或点 🐶 军师…")
+                        .font(.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 8)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(.tertiarySystemGroupedBackground))
+            )
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    /// 核心工具卡片：截图识别聊天
+    private var ocrFeatureCard: some View {
+        NavigationLink {
+            ChatOCRView()
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.blue, Color.cyan],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Image(systemName: "text.viewfinder")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("识别聊天截图")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("本机离线 OCR，自动整理左右对话")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 极简使用指南 Sheet
+
+private struct QuickGuideSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    GuideStepRow(number: "1", title: "添加系统键盘", detail: "设置 → 通用 → 键盘 → 添加「狗头军师」，并开启「允许完全访问」。")
+                    GuideStepRow(number: "2", title: "配置模型并同步", detail: "在「接口」页填 API 地址与 Key → 拉取并选定模型 → 点「复制到键盘」。")
+                    GuideStepRow(number: "3", title: "键盘里一键分析", detail: "切到狗头键盘 → 顶栏 🐶 → ⚙ 设置导入配置；复制对方消息 → 点「对方」→「分析」。")
+                } header: {
+                    Text("三步上手")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("使用指南")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct GuideStepRow: View {
+    let number: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(number)
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.accentColor))
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

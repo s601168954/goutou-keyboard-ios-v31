@@ -36,6 +36,24 @@ struct GoutouConfig: Codable, Equatable {
         return url
     }
 
+    /// 推导 `/models` 接口地址，支持填到 `/v1`、根域名或完整 `/chat/completions`。
+    var modelsURL: URL? {
+        var text = baseURL.trimmed
+        guard !text.isEmpty else { return nil }
+        while text.hasSuffix("/") { text.removeLast() }
+        if text.lowercased().hasSuffix("/chat/completions") {
+            text = String(text.dropLast("/chat/completions".count))
+            while text.hasSuffix("/") { text.removeLast() }
+        }
+        if !text.lowercased().hasSuffix("/models") {
+            text += "/models"
+        }
+        guard let url = URL(string: text) else { return nil }
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "https" || scheme == "http", url.host != nil else { return nil }
+        return url
+    }
+
     /// 界面上显示用，key 只露最后 4 位。
     var summary: String {
         let masked: String

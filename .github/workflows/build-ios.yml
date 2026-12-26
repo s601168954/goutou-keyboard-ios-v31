@@ -384,7 +384,7 @@ jobs:
           ls -la Payload/$APP_NAME.app
           echo "--- 扩展是否被正确嵌进 App ---"
           ls -la "Payload/$APP_NAME.app/PlugIns/" || echo "!! PlugIns 目录不存在，扩展没被嵌入"
-          for ext in GoutouKeyboard.appex GoutouCaptureWidget.appex; do
+          for ext in GoutouKeyboard.appex; do
             if [ ! -d "Payload/$APP_NAME.app/PlugIns/$ext" ]; then
               echo "!! 缺扩展 $ext —— 扩展没被正确嵌入"
               exit 1

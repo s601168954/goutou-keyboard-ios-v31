@@ -2,12 +2,9 @@ import UIKit
 
 /// 军师面板的状态。控制器算，视图只负责画。
 enum GoutouPanelState {
-    /// 还没有结果；可选带一条顶部提示（读不到剪贴板 / 没开完全访问…）。
     case empty(banner: String?)
-    /// 读不到剪贴板时的提示：额外给一个「复制开启完全访问的步骤」按钮。
     case needsFullAccess(String)
     case loading
-    /// 失败：`summary` 给人看（「分析失败，返回格式异常」），`detail` 是技术原文（放「查看详情」里）
     case failed(summary: String, detail: String)
     case ready(GoutouResult)
     case needsConfig
@@ -20,34 +17,22 @@ struct GoutouPanelSnapshot {
     var memory: [PersonMemory]
     var profiles: [GoutouPersonProfile]
     var activeProfileID: UUID
-    /// 上一次成功的结果——失败时也保留，结果区高度不会忽上忽下
     var lastResult: GoutouResult?
     var configSummary: String
-    /// 自动归纳完给一句提示（「已从本次聊天更新 X 条记忆」）
     var memoryNote: String?
-    /// 记忆管理页要的数据（控制器算好，视图只画）
     var memoryItems: [MemoryListItem] = []
-    /// 每个筛选各多少条
     var memoryCounts: [MemoryListFilter: Int] = [:]
     var memoryFilter: MemoryListFilter = .all
-    /// 当前搜索词（空 = 不搜）
     var memoryQuery: String = ""
-    /// 快捷搜索词（点一下就等于输入）
     var memoryKeywords: [String] = []
-    /// 打开某条记忆的详情；nil = 停在列表
     var memoryDetail: MemoryDetailModel? = nil
-    /// 正在编辑的草稿；nil = 不在编辑态
     var memoryEditDraft: MemoryEditDraft? = nil
-    /// 正在等二次确认的那条删除；nil = 没在确认
     var memoryPendingDeleteID: UUID? = nil
     var sharedChat: SharedChatSnapshot? = nil
     var automaticChatNotice: String? = nil
     var sharedChatError: String? = nil
-    /// 键盘正在使用的识别聊天临时上下文；nil = 只是看过预览，没在使用。
     var activeRecognizedChat: RecognizedChatContext? = nil
-    /// 阶段 12E：键盘发现 SharedChatStore 有新聊天时显示的横幅（nil = 不显示）。
     var pendingSharedChat: PendingSharedChatUpdate? = nil
-    /// 识别聊天分析区的状态（idle / loading / success / failure），由控制器算好。
     var recognizedChatAnalysis: RecognizedChatAnalysisState = .idle
 }
 
@@ -56,39 +41,30 @@ enum GoutouPanelAction {
     case importConfig
     case readAppGroupProbe
     case readRecognizedChat
-    /// 阶段 12E：用户点「使用最新聊天」——只切 Active Context，不调 AI。
     case useLatestSharedChat
-    /// 把当前预览正式变成临时上下文（只改本地状态，阶段 8 不接 AI）。
     case useRecognizedChat
-    /// 只取消使用，不删共享聊天、不动预览。
     case cancelRecognizedChatUse
-    /// 阶段 9：用户主动点「分析这段聊天」——这是唯一会发网络请求的动作。
     case analyzeRecognizedChat
     case cancelRecognizedChatAnalysis
-    /// 阶段 11：用户主动点某条候选回复，把**原文**交给控制器插进输入框（不等于发送）。
     case insertRecognizedReply(String)
     case clearConfig
     case addSegment(GoutouSpeaker)
     case deleteSegment(Int)
     case importMemory
-    /// 记忆管理：筛选 / 搜索 / 打开详情
     case setMemoryFilter(MemoryListFilter)
     case setMemoryQuery(String)
     case searchMemoryFromClipboard
     case openMemory(UUID)
     case closeMemoryDetail
-    /// 记忆管理：归档 / 恢复 / 确认仍然有效
     case archiveMemory(UUID)
     case unarchiveMemory(UUID)
     case confirmMemory(UUID)
-    /// 记忆管理：编辑（内容从剪贴板取，键盘里没法弹软键盘）
     case beginMemoryEdit(UUID)
     case cancelMemoryEdit
     case useClipboardForMemoryContent
     case cycleMemoryCategory
     case cycleMemoryImportance
     case saveMemoryEdit(UUID)
-    /// 记忆管理：删除（要二次确认，删了就找不回来）
     case requestDeleteMemory(UUID)
     case cancelDeleteMemory
     case confirmDeleteMemory(UUID)
@@ -107,28 +83,19 @@ protocol GoutouPanelViewDelegate: AnyObject {
     func goutouPanel(_ panel: GoutouPanelView, didTrigger action: GoutouPanelAction)
 }
 
-/// 军师面板：点九键上的「军师」之后整屏换成它。
-///
-/// ```
-/// 顶栏(30)   ⬅ 键盘 │ 狗头军师 │ ⚙ 设置
-/// 状态行(26)  上下文 2 段 · 1.对方 2.我     / 或一条橙色提示
-/// 归属行(46)  👤对方  🙋我  📝背景  ⟳分析
-/// 结果区(余)  一行判断 + 最多 3 条话术（可滚）
-/// ```
+/// 军师面板（Apple 卡片极简风，浅/深色自适应，保持 302pt 紧凑高度与全部交互契约）。
 final class GoutouPanelView: UIView {
 
     weak var delegate: GoutouPanelViewDelegate?
 
-    /// 没开「允许完全访问」时，一键复制这句给用户照着走。
     static let fullAccessSteps = "设置 → 通用 → 键盘 → 狗头军师 → 允许完全访问"
-    /// 上下文段数不设上限；超过这个字数就在状态行提醒一下（请求会变慢，可能撞上 60 秒超时）。
     static let contextWarningLength = 4000
 
-    private let topBarHeight: CGFloat = 30
-    private let statusHeight: CGFloat = 26
-    private let speakerHeight: CGFloat = 46
-    private let spacing: CGFloat = 5
-    private let padding: CGFloat = 6
+    private let topBarHeight: CGFloat = 32
+    private let statusHeight: CGFloat = 24
+    private let speakerHeight: CGFloat = 40
+    private let spacing: CGFloat = 6
+    private let padding: CGFloat = 8
 
     private let bodyScroll = UIScrollView()
     private let bodyStack = UIStackView()
@@ -157,17 +124,13 @@ final class GoutouPanelView: UIView {
     private var memoryEditDraft: MemoryEditDraft?
     private var memoryPendingDeleteID: UUID?
     private var configSummary = ""
-    /// 状态行点开＝看上下文明细；结果区默认只给结论 + 推荐回复，布局稳定
     private var showsContextDetail = false
     private var contextListPage = 0
     private var contextTextPage = 0
     private var contextTextIndex: Int?
     private static let contextRowsPerPage = 4
-    /// 失败时是否展开了技术详情
     private var showsFailureDetail = false
-    /// 正在管理哪个人物（重命名 / 删除都放这儿，主界面不放）
     private var managingProfileID: UUID?
-    /// 删除要二次确认
     private var confirmingDelete = false
     private var sharedChat: SharedChatSnapshot?
     private var automaticChatNotice: String?
@@ -191,7 +154,7 @@ final class GoutouPanelView: UIView {
     // MARK: - 骨架
 
     private func setup() {
-        backgroundColor = GoutouTheme.background
+        backgroundColor = GoutouTheme.panelBackground
 
         let main = UIStackView(arrangedSubviews: [
             makeTopBar(),
@@ -206,8 +169,8 @@ final class GoutouPanelView: UIView {
         NSLayoutConstraint.activate([
             main.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padding),
             main.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padding),
-            main.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            main.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+            main.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            main.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
     }
 
@@ -215,15 +178,16 @@ final class GoutouPanelView: UIView {
         let container = UIView()
         container.heightAnchor.constraint(equalToConstant: topBarHeight).isActive = true
 
-        let back = makeKey(title: "⬅ 键盘", background: GoutouTheme.function, fontSize: 13, action: #selector(didTapBack))
-        // 顶栏中间改成「当前人物」——点它进档案列表
+        let back = makeKey(title: "‹ 键盘", background: GoutouTheme.panelControl, fontSize: 13, weight: .medium, action: #selector(didTapBack))
+
         profileButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        profileButton.applyStyle(background: GoutouTheme.function)
+        profileButton.applyStyle(background: GoutouTheme.card, cornerRadius: 10)
         profileButton.accessibilityLabel = "切换人物档案"
         profileButton.addTarget(self, action: #selector(didTapProfiles), for: .touchUpInside)
+
         settingsButton.setTitle("⚙ 设置", for: .normal)
-        settingsButton.titleLabel?.font = .systemFont(ofSize: 13)
-        settingsButton.applyStyle(background: GoutouTheme.function)
+        settingsButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        settingsButton.applyStyle(background: GoutouTheme.panelControl, cornerRadius: 10)
         settingsButton.addTarget(self, action: #selector(didTapSettings), for: .touchUpInside)
 
         for view in [back, profileButton, settingsButton] as [UIView] {
@@ -232,17 +196,17 @@ final class GoutouPanelView: UIView {
         }
         NSLayoutConstraint.activate([
             back.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            back.widthAnchor.constraint(equalToConstant: 76),
+            back.widthAnchor.constraint(equalToConstant: 68),
             back.topAnchor.constraint(equalTo: container.topAnchor),
             back.bottomAnchor.constraint(equalTo: container.bottomAnchor),
 
             settingsButton.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            settingsButton.widthAnchor.constraint(equalToConstant: 70),
+            settingsButton.widthAnchor.constraint(equalToConstant: 68),
             settingsButton.topAnchor.constraint(equalTo: container.topAnchor),
             settingsButton.bottomAnchor.constraint(equalTo: container.bottomAnchor),
 
-            profileButton.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 4),
-            profileButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -4),
+            profileButton.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 6),
+            profileButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -6),
             profileButton.topAnchor.constraint(equalTo: container.topAnchor),
             profileButton.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
@@ -252,16 +216,12 @@ final class GoutouPanelView: UIView {
     private func makeStatusRow() -> UIView {
         let container = UIView()
         container.heightAnchor.constraint(equalToConstant: statusHeight).isActive = true
-        // 状态行只写「上下文 N 段 · M 字」；点一下才展开说话人明细（后者的旧写法太挤）
-        statusButton.titleLabel?.font = .systemFont(ofSize: 12)
+
+        statusButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
         statusButton.titleLabel?.lineBreakMode = .byTruncatingTail
         statusButton.contentHorizontalAlignment = .leading
         statusButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
-        statusButton.normalColor = .clear
-        statusButton.pressedColor = GoutouTheme.pressed
-        statusButton.layer.cornerRadius = 5
-        statusButton.layer.masksToBounds = true
-        statusButton.layer.borderWidth = 0
+        statusButton.applyStyle(background: .clear, cornerRadius: 6, foreground: GoutouTheme.secondary)
         statusButton.accessibilityLabel = "上下文明细"
         statusButton.addTarget(self, action: #selector(didTapStatus), for: .touchUpInside)
         statusButton.translatesAutoresizingMaskIntoConstraints = false
@@ -283,25 +243,25 @@ final class GoutouPanelView: UIView {
         row.heightAnchor.constraint(equalToConstant: speakerHeight).isActive = true
 
         for speaker in [GoutouSpeaker.opponent, .me, .background] {
-            let button = makeClosureKey(title: speaker.buttonTitle, background: GoutouTheme.function, fontSize: 13) {
+            let button = makeClosureKey(title: speaker.buttonTitle, background: GoutouTheme.card, fontSize: 12.5, weight: .medium) {
                 self.delegate?.goutouPanel(self, didTrigger: .addSegment(speaker))
             }
             button.titleLabel?.adjustsFontSizeToFitWidth = true
-            button.titleLabel?.minimumScaleFactor = 0.75
+            button.titleLabel?.minimumScaleFactor = 0.72
             speakerButtons[speaker] = button
             row.addArrangedSubview(button)
         }
 
-        memoryButton.titleLabel?.font = .systemFont(ofSize: 13)
+        memoryButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
         memoryButton.titleLabel?.adjustsFontSizeToFitWidth = true
-        memoryButton.titleLabel?.minimumScaleFactor = 0.75
-        memoryButton.applyStyle(background: GoutouTheme.function)
+        memoryButton.titleLabel?.minimumScaleFactor = 0.72
+        memoryButton.applyStyle(background: GoutouTheme.card, cornerRadius: 10)
         memoryButton.accessibilityLabel = "长期档案（记忆）"
         memoryButton.addTarget(self, action: #selector(didTapMemory), for: .touchUpInside)
         row.addArrangedSubview(memoryButton)
 
         analyzeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        analyzeButton.applyStyle(background: GoutouTheme.blue)
+        analyzeButton.applyStyle(background: GoutouTheme.blue, cornerRadius: 10, foreground: .white)
         analyzeButton.accessibilityLabel = "开始分析"
         analyzeButton.addTarget(self, action: #selector(didTapAnalyze), for: .touchUpInside)
         analyzeSpinner.color = .white
@@ -317,7 +277,7 @@ final class GoutouPanelView: UIView {
     }
 
     private var memoryButtonTitle: String {
-        memory.isEmpty ? "🧠 记忆" : "🧠 记忆（\(memory.count)）"
+        memory.isEmpty ? "🧠 记忆" : "🧠 \(memory.count)"
     }
 
     private func makeBodyArea() -> UIView {
@@ -327,7 +287,7 @@ final class GoutouPanelView: UIView {
         bodyScroll.translatesAutoresizingMaskIntoConstraints = false
 
         bodyStack.axis = .vertical
-        bodyStack.spacing = 4
+        bodyStack.spacing = 6
         bodyStack.alignment = .fill
         bodyStack.translatesAutoresizingMaskIntoConstraints = false
         bodyScroll.addSubview(bodyStack)
@@ -378,23 +338,29 @@ final class GoutouPanelView: UIView {
         updateButtons()
     }
 
-    /// 顶部入口 + 归属键的状态：停在那一屏显示「返回」、已有内容的键打勾、没内容的淡一点。
     private func updateButtons() {
         analyzeButton.isHidden = activeRecognizedChat != nil
-        settingsButton.setTitle(screen == .settings ? "⬅ 返回" : "⚙ 设置", for: .normal)
-        memoryButton.setTitle(screen == .memory ? "⬅ 返回" : memoryButtonTitle, for: .normal)
-        let name = profiles.first { $0.id == activeProfileID }?.name ?? "当前人物"
-        profileButton.setTitle(screen == .profiles ? "⬅ 返回" : "狗头军师 · \(name)", for: .normal)
+        settingsButton.setTitle(screen == .settings ? "‹ 返回" : "⚙ 设置", for: .normal)
+        memoryButton.setTitle(screen == .memory ? "‹ 返回" : memoryButtonTitle, for: .normal)
+        let name = profiles.first { $0.id == activeProfileID }?.name ?? "默认"
+        profileButton.setTitle(screen == .profiles ? "‹ 返回" : "🐶 \(name) ▾", for: .normal)
 
-        // 归属键：加了就打勾，没加就淡一点
         for (speaker, button) in speakerButtons {
             let filled = segments.contains { $0.speaker == speaker }
             button.setTitle("\(speaker.buttonTitle)\(filled ? " ✓" : "")", for: .normal)
-            button.alpha = filled ? 1 : 0.6
+            button.applyStyle(
+                background: filled ? GoutouTheme.candidatePrimary : GoutouTheme.card,
+                cornerRadius: 10,
+                foreground: filled ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+            )
+            button.alpha = filled ? 1.0 : 0.85
         }
-        memoryButton.alpha = memory.isEmpty ? 0.6 : 1
+        memoryButton.applyStyle(
+            background: (screen == .memory || !memory.isEmpty) ? GoutouTheme.candidatePrimary : GoutouTheme.card,
+            cornerRadius: 10,
+            foreground: (screen == .memory || !memory.isEmpty) ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+        )
 
-        // 分析键三态：分析 → 分析中…（转圈 + 禁用）→ 重新分析
         if case .loading = state {
             analyzeButton.setTitle("", for: .normal)
             analyzeButton.isEnabled = false
@@ -403,12 +369,11 @@ final class GoutouPanelView: UIView {
         } else {
             analyzeSpinner.stopAnimating()
             analyzeButton.isEnabled = true
-            analyzeButton.setTitle(lastResult == nil ? "⟳分析" : "重新分析", for: .normal)
+            analyzeButton.setTitle(lastResult == nil ? "分析" : "重分析", for: .normal)
         }
     }
 
     private func renderStatus() {
-        // 有需要提醒的事情（读不到剪贴板等）优先显示提示，否则只写「上下文 N 段 · M 字」
         var banner: String?
         switch state {
         case .empty(let text):
@@ -425,7 +390,7 @@ final class GoutouPanelView: UIView {
         }
         let total = segments.reduce(0) { $0 + $1.text.count }
         let tooLong = total > GoutouPanelView.contextWarningLength
-        let suffix = showsContextDetail ? "（点一下收起明细）" : ""
+        let suffix = showsContextDetail ? "（收起）" : (segments.isEmpty ? "" : " ›")
         statusButton.setTitle("上下文 \(segments.count) 段 · \(total) 字\(tooLong ? "（偏长）" : "")\(suffix)", for: .normal)
         statusButton.setTitleColor(tooLong ? GoutouTheme.warning : GoutouTheme.secondary, for: .normal)
     }
@@ -451,13 +416,10 @@ final class GoutouPanelView: UIView {
             buildPendingSharedChatBanner(pending)
         }
         if let active = activeRecognizedChat {
-            // 主屏也要看得出「正在使用识别聊天」，别和「只是看过预览」混起来。
             bodyStack.addArrangedSubview(makeNoticeLabel(automaticChatNotice ?? "当前聊天 · \(active.messageCount) 条", color: GoutouTheme.secondary))
             buildRecognizedChatAnalysis()
-            bodyStack.addArrangedSubview(makeReadChatButton())
             return
         }
-        bodyStack.addArrangedSubview(makeReadChatButton())
         if showsContextDetail {
             buildContextDetailBody()
         } else {
@@ -465,8 +427,6 @@ final class GoutouPanelView: UIView {
         }
     }
 
-    /// 主屏：状态块（加载/失败/缺配置）+ 固定结构的「分析结论 / 推荐回复」。
-    /// 结构固定是有意的——有没有结果都长一样，高度不会忽上忽下。
     private func buildResultBody() {
         switch state {
         case .loading:
@@ -477,28 +437,28 @@ final class GoutouPanelView: UIView {
             actions.axis = .horizontal
             actions.spacing = 6
             actions.distribution = .fillEqually
-            actions.addArrangedSubview(makeActionButton(title: "重试", background: GoutouTheme.blue, fontSize: 14) {
+            actions.addArrangedSubview(makeActionButton(title: "重试", background: GoutouTheme.blue, fontSize: 13.5, foreground: .white) {
                 self.delegate?.goutouPanel(self, didTrigger: .analyze)
             })
             actions.addArrangedSubview(makeActionButton(
                 title: showsFailureDetail ? "收起详情" : "查看详情",
-                background: GoutouTheme.function,
-                fontSize: 14
+                background: GoutouTheme.panelControl,
+                fontSize: 13.5
             ) {
                 self.showsFailureDetail.toggle()
                 self.rebuildBody()
             })
             bodyStack.addArrangedSubview(actions)
             if showsFailureDetail {
-                bodyStack.addArrangedSubview(makeNoticeLabel(detail, color: GoutouTheme.secondary))
+                bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(detail, color: GoutouTheme.secondary)))
             }
         case .needsConfig:
-            bodyStack.addArrangedSubview(makeNoticeLabel("还没配置 AI 接口（Base URL / Model / Key）。", color: GoutouTheme.warning))
-            bodyStack.addArrangedSubview(makeActionButton(title: "去配置", background: GoutouTheme.blue, fontSize: 14) {
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel("还没配置 AI 接口，去主 App 复制后在这里导入。", color: GoutouTheme.warning)))
+            bodyStack.addArrangedSubview(makeActionButton(title: "去导入配置", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
                 self.setScreen(.settings)
             })
         case .needsFullAccess:
-            bodyStack.addArrangedSubview(makeActionButton(title: "复制开启完全访问的步骤", background: GoutouTheme.function, fontSize: 13) {
+            bodyStack.addArrangedSubview(makeActionButton(title: "复制开启完全访问的步骤", background: GoutouTheme.panelControl, fontSize: 13) {
                 self.delegate?.goutouPanel(self, didTrigger: .copyFullAccessSteps)
             })
         case .empty(let banner):
@@ -509,27 +469,29 @@ final class GoutouPanelView: UIView {
             break
         }
 
-        bodyStack.addArrangedSubview(makeSectionHeader("分析结论"))
         if let note = memoryNote, !note.isEmpty {
             bodyStack.addArrangedSubview(makeNoticeLabel(note, color: GoutouTheme.secondary))
         }
+
         if let headline = lastResult?.headline, !headline.isEmpty {
-            bodyStack.addArrangedSubview(makeHeadlineLabel(headline))
+            bodyStack.addArrangedSubview(makeSectionHeader("分析结论"))
+            bodyStack.addArrangedSubview(makeHeadlineCard(headline))
+
+            bodyStack.addArrangedSubview(makeSectionHeader("推荐回复"))
+            let replies = lastResult?.replies ?? []
+            if replies.isEmpty {
+                bodyStack.addArrangedSubview(makeNoticeLabel("还没有候选。", color: GoutouTheme.secondary))
+            } else {
+                for (index, reply) in replies.enumerated() {
+                    bodyStack.addArrangedSubview(makeReplyRow(index: index, text: reply))
+                }
+            }
         } else {
-            bodyStack.addArrangedSubview(makeNoticeLabel(
-                "还没有结论。复制对方的对话 → 点 👤对方 → 点 ⟳分析。",
+            let emptyCard = makeCardContainer(containing: makeNoticeLabel(
+                "复制对方消息 → 点「👤对方」→ 点「分析」\nAI 将给出判断与高情商回复，点一下即可上屏。",
                 color: GoutouTheme.secondary
             ))
-        }
-
-        bodyStack.addArrangedSubview(makeSectionHeader("推荐回复"))
-        let replies = lastResult?.replies ?? []
-        if replies.isEmpty {
-            bodyStack.addArrangedSubview(makeNoticeLabel("还没有候选。", color: GoutouTheme.secondary))
-        } else {
-            for (index, reply) in replies.enumerated() {
-                bodyStack.addArrangedSubview(makeReplyRow(index: index, text: reply))
-            }
+            bodyStack.addArrangedSubview(emptyCard)
         }
     }
 
@@ -541,34 +503,43 @@ final class GoutouPanelView: UIView {
     }
 
     private func makeReadChatButton() -> NineKeyButton {
-        makeActionButton(title: "读取识别聊天（手动诊断）", background: GoutouTheme.function, fontSize: 12) {
+        makeActionButton(title: "读取识别聊天", background: GoutouTheme.panelControl, fontSize: 13) {
             self.delegate?.goutouPanel(self, didTrigger: .readRecognizedChat)
         }
     }
 
-    /// 阶段 12E：发现共享聊天有更新时只**提示**，绝不自动替换上下文、清结果或调 AI。
     private func buildPendingSharedChatBanner(_ pending: PendingSharedChatUpdate) {
         let formatter = DateFormatter()
         formatter.dateStyle = .none
         formatter.timeStyle = .medium
-        bodyStack.addArrangedSubview(makeSectionHeader("发现新聊天 · \(pending.messageCount) 条"))
-        bodyStack.addArrangedSubview(makeNoticeLabel(
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.addArrangedSubview(makeSectionHeader("发现新聊天 · \(pending.messageCount) 条"))
+        stack.addArrangedSubview(makeNoticeLabel(
             "保存时间：\(formatter.string(from: pending.updatedAt))",
             color: GoutouTheme.secondary
         ))
         if activeRecognizedChat != nil {
-            bodyStack.addArrangedSubview(makeNoticeLabel("使用后会替换当前聊天。", color: GoutouTheme.secondary))
+            stack.addArrangedSubview(makeNoticeLabel("使用后会替换当前聊天。", color: GoutouTheme.secondary))
         }
-        bodyStack.addArrangedSubview(makeActionButton(title: "使用最新聊天", background: GoutouTheme.blue, fontSize: 14) {
+        stack.addArrangedSubview(makeActionButton(title: "使用最新聊天", background: GoutouTheme.blue, fontSize: 13.5, foreground: .white) {
             self.delegate?.goutouPanel(self, didTrigger: .useLatestSharedChat)
         })
+        bodyStack.addArrangedSubview(makeCardContainer(containing: stack))
     }
 
     private func buildSharedChatBody() {
-        bodyStack.addArrangedSubview(makeReadChatButton())
-        bodyStack.addArrangedSubview(makeActionButton(title: "返回军师面板", background: GoutouTheme.function, fontSize: 13) {
+        let navRow = UIStackView()
+        navRow.axis = .horizontal
+        navRow.spacing = 6
+        navRow.distribution = .fillEqually
+        navRow.addArrangedSubview(makeReadChatButton())
+        navRow.addArrangedSubview(makeActionButton(title: "返回军师面板", background: GoutouTheme.panelControl, fontSize: 13) {
             self.setScreen(.main)
         })
+        bodyStack.addArrangedSubview(navRow)
+
         if let error = sharedChatError {
             bodyStack.addArrangedSubview(makeNoticeLabel(error, color: GoutouTheme.warning))
             return
@@ -584,50 +555,47 @@ final class GoutouPanelView: UIView {
         if chat.isOlderThanThirtyMinutes() {
             bodyStack.addArrangedSubview(makeNoticeLabel("聊天内容可能较旧", color: GoutouTheme.warning))
         }
-        // 「看到了聊天」和「狗头军师正在使用这份聊天」必须一眼分得开。
         if let active = activeRecognizedChat {
             bodyStack.addArrangedSubview(makeNoticeLabel("已使用识别聊天 · \(active.messageCount) 条", color: GoutouTheme.text))
-            bodyStack.addArrangedSubview(makeActionButton(title: "取消使用识别聊天", background: GoutouTheme.function, fontSize: 13) {
+            bodyStack.addArrangedSubview(makeActionButton(title: "取消使用识别聊天", background: GoutouTheme.panelControl, fontSize: 13) {
                 self.delegate?.goutouPanel(self, didTrigger: .cancelRecognizedChatUse)
             })
             buildRecognizedChatAnalysis()
         } else {
             bodyStack.addArrangedSubview(makeNoticeLabel("已读取 \(chat.messages.count) 条聊天", color: GoutouTheme.secondary))
-            bodyStack.addArrangedSubview(makeActionButton(title: "使用这份聊天", background: GoutouTheme.blue, fontSize: 14) {
+            bodyStack.addArrangedSubview(makeActionButton(title: "使用这份聊天", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
                 self.delegate?.goutouPanel(self, didTrigger: .useRecognizedChat)
             })
         }
         bodyStack.addArrangedSubview(makeNoticeLabel("仅供预览与准备上下文；再次点击读取可刷新。", color: GoutouTheme.secondary))
         for (index, message) in chat.messages.enumerated() {
-            bodyStack.addArrangedSubview(makeNoticeLabel("\(index + 1). \(message.role.displayName)：\(message.text)", color: GoutouTheme.text))
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel("\(index + 1). \(message.role.displayName)：\(message.text)", color: GoutouTheme.text)))
         }
     }
 
-    /// 阶段 9 / 10：只有「正在使用」的识别聊天才出现分析区。
-    /// 成功时画「分析 / 对方状态 / 恰好 3 条候选」三段；候选在本阶段只展示，不可点。
     private func buildRecognizedChatAnalysis() {
         switch recognizedChatAnalysis {
         case .success(let result):
             buildRecognizedChatResult(result)
         case .idle:
             bodyStack.addArrangedSubview(makeSectionHeader("【聊天分析】"))
-            bodyStack.addArrangedSubview(makeNoticeLabel(
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(
                 "还没分析。点下面的按钮，才会把这份聊天交给狗头军师分析。",
                 color: GoutouTheme.secondary
-            ))
+            )))
         case .loading:
             bodyStack.addArrangedSubview(makeSectionHeader("【聊天分析】"))
-            bodyStack.addArrangedSubview(makeNoticeLabel(
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(
                 "正在分析…（超时 \(Int(GoutouAIClient.timeout)) 秒）",
                 color: GoutouTheme.secondary
-            ))
+            )))
         case .failure(let error):
             bodyStack.addArrangedSubview(makeSectionHeader("【聊天分析】"))
-            bodyStack.addArrangedSubview(makeNoticeLabel(error.message, color: GoutouTheme.warning))
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(error.message, color: GoutouTheme.warning)))
         }
 
         if case .loading = recognizedChatAnalysis {
-            bodyStack.addArrangedSubview(makeActionButton(title: "取消分析", background: GoutouTheme.function, fontSize: 13) {
+            bodyStack.addArrangedSubview(makeActionButton(title: "取消分析", background: GoutouTheme.panelControl, fontSize: 13) {
                 self.delegate?.goutouPanel(self, didTrigger: .cancelRecognizedChatAnalysis)
             })
         } else {
@@ -636,19 +604,19 @@ final class GoutouPanelView: UIView {
             bodyStack.addArrangedSubview(makeActionButton(
                 title: hasResult ? "重新分析" : "分析这段聊天",
                 background: GoutouTheme.blue,
-                fontSize: 14
+                fontSize: 14,
+                foreground: .white
             ) {
                 self.delegate?.goutouPanel(self, didTrigger: .analyzeRecognizedChat)
             })
         }
     }
 
-    /// 阶段 10 的正式结果：聊天分析 + 对方状态 + 恰好三条推荐回复。
     private func buildRecognizedChatResult(_ result: RecognizedChatResult) {
         bodyStack.addArrangedSubview(makeSectionHeader("【聊天分析】"))
-        bodyStack.addArrangedSubview(makeNoticeLabel(result.analysis, color: GoutouTheme.text))
+        bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(result.analysis, color: GoutouTheme.text)))
         bodyStack.addArrangedSubview(makeSectionHeader("【对方状态】"))
-        bodyStack.addArrangedSubview(makeNoticeLabel(result.tone, color: GoutouTheme.text))
+        bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(result.tone, color: GoutouTheme.text)))
         bodyStack.addArrangedSubview(makeSectionHeader("【推荐回复】"))
         for (index, reply) in result.replies.enumerated() {
             bodyStack.addArrangedSubview(makeReplyCard(index: index, text: reply))
@@ -658,25 +626,22 @@ final class GoutouPanelView: UIView {
 
     private static let replyCardMarks = ["①", "②", "③"]
 
-    /// 阶段 11：候选卡片可以点——点一下把**原文**交给控制器插入输入框。
-    /// 序号只属于标题；带出去的是 `text` 本身，不加前缀、空格或换行，也不是「发送」。
     private func makeReplyCard(index: Int, text: String) -> NineKeyButton {
         let mark = index < Self.replyCardMarks.count ? Self.replyCardMarks[index] : "\(index + 1)."
         let card = NineKeyButton(type: .system)
         card.setTitle("\(mark) \(text)", for: .normal)
-        card.titleLabel?.font = .systemFont(ofSize: 13)
+        card.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .regular)
         card.titleLabel?.numberOfLines = 0
         card.titleLabel?.lineBreakMode = .byWordWrapping
         card.contentHorizontalAlignment = .left
-        card.titleEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
-        card.applyStyle(background: GoutouTheme.key, cornerRadius: 6)
+        card.titleEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        card.applyStyle(background: GoutouTheme.card, cornerRadius: 12)
         card.accessibilityLabel = "在第 \(index + 1) 条候选上上屏"
         card.payload = text
         card.addTarget(self, action: #selector(didTapRecognizedReply(_:)), for: .touchUpInside)
         return card
     }
 
-    /// 点一条候选：只把原文交给控制器（序号不进正文，也不发送）。
     @objc private func didTapRecognizedReply(_ sender: NineKeyButton) {
         guard let reply = sender.payload else { return }
         delegate?.goutouPanel(self, didTrigger: .insertRecognizedReply(reply))
@@ -684,11 +649,56 @@ final class GoutouPanelView: UIView {
 
     private func makeSectionHeader(_ title: String) -> UILabel {
         let label = makeNoticeLabel(title, color: GoutouTheme.secondary)
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.font = .systemFont(ofSize: 11.5, weight: .semibold)
         return label
     }
 
-    /// 一条推荐回复：文字（点一下也能插入）+ 右侧「插入」按钮。
+    private func makeHeadlineCard(_ text: String) -> UIView {
+        let container = UIView()
+        container.backgroundColor = GoutouTheme.card
+        container.layer.cornerRadius = 12
+        container.layer.cornerCurve = .continuous
+
+        let accent = UIView()
+        accent.backgroundColor = GoutouTheme.brand
+        accent.layer.cornerRadius = 2
+        accent.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = makeHeadlineLabel(text)
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(accent)
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            accent.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            accent.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            accent.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+            accent.widthAnchor.constraint(equalToConstant: 3.5),
+
+            label.leadingAnchor.constraint(equalTo: accent.trailingAnchor, constant: 9),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+        ])
+        return container
+    }
+
+    private func makeCardContainer(containing content: UIView) -> UIView {
+        let card = UIView()
+        card.backgroundColor = GoutouTheme.card
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        content.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+        ])
+        return card
+    }
+
     private func makeReplyRow(index: Int, text: String) -> UIView {
         let row = UIStackView()
         row.axis = .horizontal
@@ -700,25 +710,24 @@ final class GoutouPanelView: UIView {
 
         let insert = NineKeyButton(type: .system)
         insert.setTitle("插入", for: .normal)
-        insert.titleLabel?.font = .systemFont(ofSize: 13)
-        insert.applyStyle(background: GoutouTheme.blue)
+        insert.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        insert.applyStyle(background: GoutouTheme.blue, cornerRadius: 12, foreground: .white)
         insert.accessibilityLabel = "插入第 \(index + 1) 条"
         insert.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.delegate?.goutouPanel(self, didTrigger: .insertReply(text))
         }, for: .touchUpInside)
-        insert.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        insert.widthAnchor.constraint(equalToConstant: 54).isActive = true
         row.addArrangedSubview(insert)
         return row
     }
 
-    /// 点状态行展开的上下文明细：逐段列出 + 单段删除 + 清空。
     private func buildContextDetailBody() {
         if segments.isEmpty {
-            bodyStack.addArrangedSubview(makeNoticeLabel(
-                "1. 长按对方的消息 → 复制\n2. 点上面 👤对方 / 🙋我 把内容加进来（段数不限，越多等得越久）\n3. 点 ⟳ 分析，选一条话术上屏",
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(
+                "1. 复制对方的消息\n2. 点上方 👤对方 / 🙋我 添加对话\n3. 点「分析」获取高情商回复",
                 color: GoutouTheme.secondary
-            ))
+            )))
             return
         }
         let pageCount = (segments.count - 1) / Self.contextRowsPerPage + 1
@@ -734,12 +743,11 @@ final class GoutouPanelView: UIView {
             self?.rebuildBody()
             self?.bodyScroll.setContentOffset(.zero, animated: false)
         }
-        bodyStack.addArrangedSubview(makeActionButton(title: "✕ 清空上下文", background: GoutouTheme.function, fontSize: 13) {
+        bodyStack.addArrangedSubview(makeActionButton(title: "清空上下文", background: GoutouTheme.panelControl, fontSize: 13) {
             self.delegate?.goutouPanel(self, didTrigger: .clearSegments)
         })
     }
 
-    /// 一行上下文：左边是内容，右边一个 ✕ 单独删掉这一段。
     private func makeSegmentRow(index: Int, segment: GoutouSegment) -> UIView {
         let row = UIStackView()
         row.axis = .horizontal
@@ -754,10 +762,9 @@ final class GoutouPanelView: UIView {
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let content = UIStackView(arrangedSubviews: [label])
         content.axis = .vertical
-        content.spacing = 4
-        row.addArrangedSubview(content)
+        content.spacing = 6
         if pages.count > 1 {
-            content.addArrangedSubview(makeActionButton(title: "查看第 \(index + 1) 段全文（\(segment.text.count) 字）", background: GoutouTheme.function, fontSize: 13) { [weak self] in
+            content.addArrangedSubview(makeActionButton(title: "查看第 \(index + 1) 段全文（\(segment.text.count) 字）", background: GoutouTheme.panelControl, fontSize: 12.5) { [weak self] in
                 guard let self = self else { return }
                 self.contextTextIndex = index
                 self.contextTextPage = 0
@@ -765,11 +772,12 @@ final class GoutouPanelView: UIView {
                 self.bodyScroll.setContentOffset(.zero, animated: false)
             })
         }
+        row.addArrangedSubview(makeCardContainer(containing: content))
 
         let delete = NineKeyButton(type: .system)
         delete.setTitle("✕", for: .normal)
-        delete.titleLabel?.font = .systemFont(ofSize: 14)
-        delete.applyStyle(background: GoutouTheme.function)
+        delete.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        delete.applyStyle(background: GoutouTheme.panelControl, cornerRadius: 12)
         delete.accessibilityLabel = "删掉第 \(index + 1) 段"
         delete.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
@@ -781,7 +789,7 @@ final class GoutouPanelView: UIView {
     }
 
     private func buildContextTextBody() {
-        bodyStack.addArrangedSubview(makeActionButton(title: "返回上下文明细", background: GoutouTheme.function, fontSize: 13) { [weak self] in
+        bodyStack.addArrangedSubview(makeActionButton(title: "返回上下文明细", background: GoutouTheme.panelControl, fontSize: 13) { [weak self] in
             guard let self = self else { return }
             self.showsContextDetail = true
             self.setScreen(.main)
@@ -796,7 +804,7 @@ final class GoutouPanelView: UIView {
         guard !pages.isEmpty else { return }
         contextTextPage = min(contextTextPage, pages.count - 1)
         bodyStack.addArrangedSubview(makeSectionHeader("第 \(index + 1) 段 · \(segment.speaker.promptLabel) · 全文 \(segment.text.count) 字 · 第 \(contextTextPage + 1)/\(pages.count) 页"))
-        bodyStack.addArrangedSubview(makeNoticeLabel(pages[contextTextPage], color: GoutouTheme.text))
+        bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(pages[contextTextPage], color: GoutouTheme.text)))
         addPageControls(page: contextTextPage, count: pages.count) { [weak self] page in
             self?.contextTextPage = page
             self?.rebuildBody()
@@ -810,10 +818,12 @@ final class GoutouPanelView: UIView {
         row.axis = .horizontal
         row.spacing = 6
         row.distribution = .fillEqually
-        let previous = makeActionButton(title: "上一页", background: GoutouTheme.function, fontSize: 13) { change(page - 1) }
+        let previous = makeActionButton(title: "上一页", background: GoutouTheme.panelControl, fontSize: 13) { change(page - 1) }
         previous.isEnabled = page > 0
-        let next = makeActionButton(title: "下一页", background: GoutouTheme.function, fontSize: 13) { change(page + 1) }
+        previous.alpha = page > 0 ? 1 : 0.45
+        let next = makeActionButton(title: "下一页", background: GoutouTheme.panelControl, fontSize: 13) { change(page + 1) }
         next.isEnabled = page + 1 < count
+        next.alpha = page + 1 < count ? 1 : 0.45
         row.addArrangedSubview(previous)
         row.addArrangedSubview(next)
         bodyStack.addArrangedSubview(row)
@@ -827,61 +837,75 @@ final class GoutouPanelView: UIView {
     }
 
     private func buildSettingsBody() {
-        bodyStack.addArrangedSubview(makeNoticeLabel(appGroupDiagnosticStatus, color: GoutouTheme.text))
-        bodyStack.addArrangedSubview(makeActionButton(title: "读取 App Group 测试", background: GoutouTheme.function, fontSize: 13) {
-            self.delegate?.goutouPanel(self, didTrigger: .readAppGroupProbe)
-        })
-        bodyStack.addArrangedSubview(makeNoticeLabel(
-            configSummary.isEmpty ? "当前配置：未导入" : "当前配置：\(configSummary)",
+        let summaryLabel = makeNoticeLabel(
+            configSummary.isEmpty ? "当前接口：尚未导入" : "当前接口：\(configSummary)",
             color: GoutouTheme.text
-        ))
-        bodyStack.addArrangedSubview(makeActionButton(title: "⬇️ 从剪贴板导入配置", background: GoutouTheme.blue, fontSize: 14) {
+        )
+        bodyStack.addArrangedSubview(makeCardContainer(containing: summaryLabel))
+
+        bodyStack.addArrangedSubview(makeActionButton(title: "从剪贴板导入配置", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
             self.delegate?.goutouPanel(self, didTrigger: .importConfig)
         })
-        bodyStack.addArrangedSubview(makeActionButton(title: "🗑 清空配置", background: GoutouTheme.function, fontSize: 13) {
+
+        let secondaryRow = UIStackView()
+        secondaryRow.axis = .horizontal
+        secondaryRow.spacing = 6
+        secondaryRow.distribution = .fillEqually
+        secondaryRow.addArrangedSubview(makeReadChatButton())
+        secondaryRow.addArrangedSubview(makeActionButton(title: "清空配置", background: GoutouTheme.panelControl, fontSize: 13) {
             self.delegate?.goutouPanel(self, didTrigger: .clearConfig)
         })
+        bodyStack.addArrangedSubview(secondaryRow)
+
         bodyStack.addArrangedSubview(makeNoticeLabel(
-            "在「狗头军师」App 里填好 Base URL / Model / Key → 点「复制配置」→ 回这里导入。\nkey 只存在这台手机的键盘里，不进代码仓库。",
+            "在主 App「接口」页选好模型并复制，回到这里一键导入。",
             color: GoutouTheme.secondary
         ))
+
+        if appGroupDiagnosticStatus != "App Group：尚未测试" {
+            bodyStack.addArrangedSubview(makeNoticeLabel(appGroupDiagnosticStatus, color: GoutouTheme.secondary))
+        }
     }
 
-    /// 人物档案列表：一人一份上下文 / 记忆 / 总结，切谁用谁。
     private func buildProfilesBody() {
         if let managingID = managingProfileID, let profile = profiles.first(where: { $0.id == managingID }) {
             buildProfileManageBody(profile)
             return
         }
         bodyStack.addArrangedSubview(makeNoticeLabel(
-            "每个档案的上下文、记忆、上次总结都是分开的；人格（分析风格）共用一份。点一下切换，长按进管理。",
+            "每个人物独立保存上下文与记忆。点一下切换，长按管理。",
             color: GoutouTheme.secondary
         ))
         for profile in profiles {
             bodyStack.addArrangedSubview(makeProfileRow(profile))
         }
-        bodyStack.addArrangedSubview(makeActionButton(title: "➕ 新建人物", background: GoutouTheme.blue, fontSize: 14) {
+        bodyStack.addArrangedSubview(makeActionButton(title: "+ 新建人物", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
             self.delegate?.goutouPanel(self, didTrigger: .createProfile)
         })
     }
 
-    /// 长按人物进来的管理页：改名和删除都收在这儿，列表页不放 ✕。
     private func buildProfileManageBody(_ profile: GoutouPersonProfile) {
-        bodyStack.addArrangedSubview(makeNoticeLabel("管理「\(profile.name)」", color: GoutouTheme.text))
+        let info = UIStackView()
+        info.axis = .vertical
+        info.spacing = 4
+        info.addArrangedSubview(makeHeadlineLabel("管理「\(profile.name)」"))
         let detail = "\(profile.segments.count) 段上下文 · \(profile.memory.count) 条记忆"
             + (profile.summary == nil ? "" : " · 有上次总结")
-        bodyStack.addArrangedSubview(makeNoticeLabel(detail, color: GoutouTheme.secondary))
+        info.addArrangedSubview(makeNoticeLabel(detail, color: GoutouTheme.secondary))
+        bodyStack.addArrangedSubview(makeCardContainer(containing: info))
+
         bodyStack.addArrangedSubview(makeActionButton(
-            title: "✏️ 用剪贴板第一行改名",
-            background: GoutouTheme.function,
-            fontSize: 14
+            title: "用剪贴板第一行改名",
+            background: GoutouTheme.card,
+            fontSize: 13.5
         ) {
             self.delegate?.goutouPanel(self, didTrigger: .renameProfile(profile.id))
         })
         bodyStack.addArrangedSubview(makeActionButton(
-            title: confirmingDelete ? "⚠️ 再点一次确认删除" : "🗑 删除这个人",
-            background: confirmingDelete ? GoutouTheme.warning : GoutouTheme.function,
-            fontSize: 14
+            title: confirmingDelete ? "再点一次确认删除" : "删除人物",
+            background: confirmingDelete ? GoutouTheme.warning : GoutouTheme.panelControl,
+            fontSize: 13.5,
+            foreground: confirmingDelete ? .white : GoutouTheme.text
         ) {
             if self.confirmingDelete {
                 self.confirmingDelete = false
@@ -892,7 +916,7 @@ final class GoutouPanelView: UIView {
                 self.rebuildBody()
             }
         })
-        bodyStack.addArrangedSubview(makeActionButton(title: "⬅ 返回人物列表", background: GoutouTheme.key, fontSize: 13) {
+        bodyStack.addArrangedSubview(makeActionButton(title: "‹ 返回人物列表", background: GoutouTheme.panelControl, fontSize: 13) {
             self.managingProfileID = nil
             self.confirmingDelete = false
             self.rebuildBody()
@@ -901,22 +925,21 @@ final class GoutouPanelView: UIView {
 
     private func makeProfileRow(_ profile: GoutouPersonProfile) -> UIView {
         let isActive = profile.id == activeProfileID
-        let row = UIStackView()
-        row.axis = .horizontal
-        row.spacing = 6
-        row.alignment = .fill
-
         let title = NineKeyButton(type: .system)
         title.setTitle(
-            "\(isActive ? "✅" : "👤") \(profile.name)　\(profile.segments.count) 段 · \(profile.memory.count) 条记忆",
+            "\(isActive ? "✓ " : "")\(profile.name)   \(profile.segments.count) 段 · \(profile.memory.count) 记忆",
             for: .normal
         )
-        title.titleLabel?.font = .systemFont(ofSize: 13)
+        title.titleLabel?.font = .systemFont(ofSize: 13.5, weight: isActive ? .semibold : .regular)
         title.titleLabel?.numberOfLines = 0
         title.titleLabel?.lineBreakMode = .byWordWrapping
         title.contentHorizontalAlignment = .left
-        title.titleEdgeInsets = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
-        title.applyStyle(background: isActive ? GoutouTheme.candidatePrimary : GoutouTheme.key)
+        title.titleEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        title.applyStyle(
+            background: isActive ? GoutouTheme.candidatePrimary : GoutouTheme.card,
+            cornerRadius: 12,
+            foreground: isActive ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+        )
         title.accessibilityLabel = "切到 \(profile.name)"
         title.accessibilityIdentifier = profile.id.uuidString
         title.addAction(UIAction { [weak self] _ in
@@ -926,8 +949,7 @@ final class GoutouPanelView: UIView {
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(didLongPressProfile(_:)))
         longPress.minimumPressDuration = 0.4
         title.addGestureRecognizer(longPress)
-        row.addArrangedSubview(title)
-        return row
+        return title
     }
 
     @objc private func didLongPressProfile(_ gesture: UILongPressGestureRecognizer) {
@@ -941,31 +963,31 @@ final class GoutouPanelView: UIView {
         rebuildBody()
     }
 
-    /// 记忆管理（列表）：顶部条 + 筛选 + 搜索 + 快捷词 + 记忆行。
-    /// 全部数据由控制器算好（`MemoryManagement`），这里只负责画。
     private func buildMemoryBody() {
-        let name = profiles.first { $0.id == activeProfileID }?.name ?? "当前人物"
+        let name = profiles.first { $0.id == activeProfileID }?.name ?? "默认"
         let archivedCount = memoryCounts[.archived] ?? 0
         let header = archivedCount > 0
-            ? "🧠 \(name) · \(memory.count) 条记忆（已归档 \(archivedCount)）"
-            : "🧠 \(name) · \(memory.count) 条记忆"
+            ? "\(name) · \(memory.count) 条记忆（归档 \(archivedCount)）"
+            : "\(name) · \(memory.count) 条记忆"
         bodyStack.addArrangedSubview(makeHeadlineLabel(header))
 
         if let note = memoryNote, !note.isEmpty {
             bodyStack.addArrangedSubview(makeNoticeLabel(note, color: GoutouTheme.secondary))
         }
 
-        // 筛选条：全部 / 近期 / 可能过期 / 已归档（带条数）
         let chips = UIStackView()
         chips.axis = .horizontal
         chips.spacing = 4
         chips.distribution = .fillEqually
         for filter in MemoryListFilter.allCases {
             let count = memoryCounts[filter] ?? 0
+            let isSelected = memoryFilter == filter
             let chip = makeClosureKey(
                 title: "\(filter.label) \(count)",
-                background: memoryFilter == filter ? GoutouTheme.candidatePrimary : GoutouTheme.key,
-                fontSize: 12
+                background: isSelected ? GoutouTheme.candidatePrimary : GoutouTheme.card,
+                fontSize: 12,
+                weight: isSelected ? .semibold : .regular,
+                foreground: isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
             ) {
                 self.delegate?.goutouPanel(self, didTrigger: .setMemoryFilter(filter))
             }
@@ -977,39 +999,39 @@ final class GoutouPanelView: UIView {
         }
         bodyStack.addArrangedSubview(chips)
 
-        // 搜索：键盘扩展里没法弹软键盘，所以搜索词来自剪贴板或下面的快捷词
         let searchRow = UIStackView()
         searchRow.axis = .horizontal
-        searchRow.spacing = 5
-        let queryText = memoryQuery.isEmpty ? "🔍 搜索记忆（点右边取词）" : "🔍 搜索：\(memoryQuery)"
+        searchRow.spacing = 6
+        let queryText = memoryQuery.isEmpty ? "搜索记忆（点右侧取词）" : "搜索：\(memoryQuery)"
         let queryLabel = makeNoticeLabel(queryText, color: memoryQuery.isEmpty ? GoutouTheme.secondary : GoutouTheme.text)
         queryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        searchRow.addArrangedSubview(queryLabel)
-        let clearButton = makeClosureKey(title: "✕", background: GoutouTheme.function, fontSize: 13) {
+        searchRow.addArrangedSubview(makeCardContainer(containing: queryLabel))
+        let clearButton = makeClosureKey(title: "✕", background: GoutouTheme.panelControl, fontSize: 12.5) {
             self.delegate?.goutouPanel(self, didTrigger: .setMemoryQuery(""))
         }
         clearButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
         clearButton.accessibilityLabel = "清除搜索"
         searchRow.addArrangedSubview(clearButton)
-        let clipboardButton = makeClosureKey(title: "📋 取词", background: GoutouTheme.function, fontSize: 13) {
+        let clipboardButton = makeClosureKey(title: "取词", background: GoutouTheme.panelControl, fontSize: 12.5, weight: .medium) {
             self.delegate?.goutouPanel(self, didTrigger: .searchMemoryFromClipboard)
         }
-        clipboardButton.widthAnchor.constraint(equalToConstant: 74).isActive = true
+        clipboardButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
         clipboardButton.accessibilityLabel = "用剪贴板第一行当搜索词"
         searchRow.addArrangedSubview(clipboardButton)
         bodyStack.addArrangedSubview(searchRow)
 
-        // 快捷词：这两条以上记忆里都出现过的词，点一下等于输入它
         if !memoryKeywords.isEmpty {
             let keywordRow = UIStackView()
             keywordRow.axis = .horizontal
             keywordRow.spacing = 4
             keywordRow.distribution = .fillEqually
             for keyword in memoryKeywords.prefix(6) {
+                let isSelected = memoryQuery == keyword
                 let chip = makeClosureKey(
                     title: keyword,
-                    background: memoryQuery == keyword ? GoutouTheme.candidatePrimary : GoutouTheme.key,
-                    fontSize: 12
+                    background: isSelected ? GoutouTheme.candidatePrimary : GoutouTheme.card,
+                    fontSize: 12,
+                    foreground: isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
                 ) {
                     self.delegate?.goutouPanel(self, didTrigger: .setMemoryQuery(keyword))
                 }
@@ -1020,68 +1042,62 @@ final class GoutouPanelView: UIView {
             bodyStack.addArrangedSubview(keywordRow)
         }
 
-        // 列表
         if memoryItems.isEmpty {
-            bodyStack.addArrangedSubview(makeNoticeLabel(
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(
                 memory.isEmpty
-                    ? "还没有记忆。分析一次聊天会自动归纳；也可以把「她生日 3 月 5 日」这类事实复制过来手工导入。"
-                    : "这个筛选／搜索词下没有记忆。",
+                    ? "还没有记忆。每次分析后会自动提炼长期事实，也可从剪贴板手动导入。"
+                    : "当前筛选条件下没有记忆。",
                 color: GoutouTheme.secondary
-            ))
+            )))
         } else {
             bodyStack.addArrangedSubview(makeSectionHeader("\(memoryFilter.label) · \(memoryItems.count) 条"))
             for item in memoryItems { bodyStack.addArrangedSubview(makeMemoryRow(item)) }
         }
 
-        bodyStack.addArrangedSubview(makeActionButton(title: "⬇️ 从剪贴板导入一条", background: GoutouTheme.blue, fontSize: 14) {
+        bodyStack.addArrangedSubview(makeActionButton(title: "+ 从剪贴板导入记忆", background: GoutouTheme.blue, fontSize: 13.5, foreground: .white) {
             self.delegate?.goutouPanel(self, didTrigger: .importMemory)
         })
     }
 
-    /// 记忆详情：字段 + 操作（编辑 / 归档 / 恢复 / 确认仍然有效）
     private func buildMemoryDetailBody() {
         guard let detail = memoryDetail else {
             buildMemoryBody()
             return
         }
-        bodyStack.addArrangedSubview(makeActionButton(title: "⬅ 返回列表", background: GoutouTheme.function, fontSize: 13) {
+        bodyStack.addArrangedSubview(makeActionButton(title: "‹ 返回列表", background: GoutouTheme.panelControl, fontSize: 13) {
             self.delegate?.goutouPanel(self, didTrigger: .closeMemoryDetail)
         })
 
         if let draft = memoryEditDraft {
             bodyStack.addArrangedSubview(makeSectionHeader("编辑记忆"))
-            bodyStack.addArrangedSubview(makeNoticeLabel("内容：\(draft.content)", color: GoutouTheme.text))
-            bodyStack.addArrangedSubview(makeNoticeLabel(
-                "id / 归属 / 创建时间都不会变；保存只更新内容和时间戳。",
-                color: GoutouTheme.secondary
-            ))
-            bodyStack.addArrangedSubview(makeActionButton(title: "📋 用剪贴板第一行替换内容", background: GoutouTheme.function, fontSize: 13) {
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel("内容：\(draft.content)", color: GoutouTheme.text)))
+            bodyStack.addArrangedSubview(makeActionButton(title: "用剪贴板第一行替换内容", background: GoutouTheme.card, fontSize: 13) {
                 self.delegate?.goutouPanel(self, didTrigger: .useClipboardForMemoryContent)
             })
             bodyStack.addArrangedSubview(makeActionButton(
                 title: "分类：\(MemoryManagement.categoryTitle(draft.category)) ›",
-                background: GoutouTheme.function,
+                background: GoutouTheme.card,
                 fontSize: 13
             ) {
                 self.delegate?.goutouPanel(self, didTrigger: .cycleMemoryCategory)
             })
             bodyStack.addArrangedSubview(makeActionButton(
                 title: "重要度：\(draft.importance)/5 ›",
-                background: GoutouTheme.function,
+                background: GoutouTheme.card,
                 fontSize: 13
             ) {
                 self.delegate?.goutouPanel(self, didTrigger: .cycleMemoryImportance)
             })
             let saveRow = UIStackView()
             saveRow.axis = .horizontal
-            saveRow.spacing = 5
+            saveRow.spacing = 6
             saveRow.distribution = .fillEqually
-            let save = makeClosureKey(title: "✅ 保存", background: GoutouTheme.blue, fontSize: 14) {
+            let save = makeClosureKey(title: "保存", background: GoutouTheme.blue, fontSize: 14, weight: .semibold, foreground: .white) {
                 self.delegate?.goutouPanel(self, didTrigger: .saveMemoryEdit(detail.id))
             }
             save.accessibilityLabel = "保存这条记忆"
             saveRow.addArrangedSubview(save)
-            let cancel = makeClosureKey(title: "取消", background: GoutouTheme.function, fontSize: 14) {
+            let cancel = makeClosureKey(title: "取消", background: GoutouTheme.panelControl, fontSize: 14) {
                 self.delegate?.goutouPanel(self, didTrigger: .cancelMemoryEdit)
             }
             cancel.accessibilityLabel = "取消编辑"
@@ -1090,36 +1106,40 @@ final class GoutouPanelView: UIView {
             return
         }
 
+        let fieldsStack = UIStackView()
+        fieldsStack.axis = .vertical
+        fieldsStack.spacing = 4
         for field in detail.fields {
-            bodyStack.addArrangedSubview(makeNoticeLabel("\(field.name)：\(field.value)", color: GoutouTheme.text))
+            fieldsStack.addArrangedSubview(makeNoticeLabel("\(field.name)：\(field.value)", color: GoutouTheme.text))
         }
         if !detail.badges.isEmpty {
-            bodyStack.addArrangedSubview(makeNoticeLabel(detail.badges.map { "[\($0)]" }.joined(separator: " "), color: GoutouTheme.warning))
+            fieldsStack.addArrangedSubview(makeNoticeLabel(detail.badges.map { "[\($0)]" }.joined(separator: " "), color: GoutouTheme.warning))
         }
+        bodyStack.addArrangedSubview(makeCardContainer(containing: fieldsStack))
 
         if detail.isStale {
-            bodyStack.addArrangedSubview(makeActionButton(title: "✅ 确认仍然有效", background: GoutouTheme.blue, fontSize: 14) {
+            bodyStack.addArrangedSubview(makeActionButton(title: "确认仍然有效", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
                 self.delegate?.goutouPanel(self, didTrigger: .confirmMemory(detail.id))
             })
         }
 
         let actions = UIStackView()
         actions.axis = .horizontal
-        actions.spacing = 5
+        actions.spacing = 6
         actions.distribution = .fillEqually
         if detail.archived {
-            let restore = makeClosureKey(title: "↩️ 恢复", background: GoutouTheme.blue, fontSize: 14) {
+            let restore = makeClosureKey(title: "恢复", background: GoutouTheme.blue, fontSize: 14, weight: .semibold, foreground: .white) {
                 self.delegate?.goutouPanel(self, didTrigger: .unarchiveMemory(detail.id))
             }
             restore.accessibilityLabel = "恢复这条记忆"
             actions.addArrangedSubview(restore)
         } else {
-            let edit = makeClosureKey(title: "✏️ 编辑", background: GoutouTheme.key, fontSize: 14) {
+            let edit = makeClosureKey(title: "编辑", background: GoutouTheme.card, fontSize: 14) {
                 self.delegate?.goutouPanel(self, didTrigger: .beginMemoryEdit(detail.id))
             }
             edit.accessibilityLabel = "编辑这条记忆"
             actions.addArrangedSubview(edit)
-            let archive = makeClosureKey(title: "📥 手动归档", background: GoutouTheme.function, fontSize: 14) {
+            let archive = makeClosureKey(title: "归档", background: GoutouTheme.panelControl, fontSize: 14) {
                 self.delegate?.goutouPanel(self, didTrigger: .archiveMemory(detail.id))
             }
             archive.accessibilityLabel = "手动归档这条记忆"
@@ -1127,35 +1147,33 @@ final class GoutouPanelView: UIView {
         }
         bodyStack.addArrangedSubview(actions)
 
-        // 删除：删了就找不回来（和归档不一样），所以一定要二次确认
         if memoryPendingDeleteID == detail.id {
             bodyStack.addArrangedSubview(makeNoticeLabel(
-                "⚠️ 确认删除？删掉就找不回来了（归档还能恢复，删除不能）。",
+                "确认永久删除？删除后无法恢复（归档可随时恢复）。",
                 color: GoutouTheme.warning
             ))
             let confirmRow = UIStackView()
             confirmRow.axis = .horizontal
-            confirmRow.spacing = 5
+            confirmRow.spacing = 6
             confirmRow.distribution = .fillEqually
-            let confirm = makeClosureKey(title: "🗑 确认删除", background: GoutouTheme.function, fontSize: 14) {
+            let confirm = makeClosureKey(title: "确认删除", background: GoutouTheme.warning, fontSize: 14, weight: .semibold, foreground: .white) {
                 self.delegate?.goutouPanel(self, didTrigger: .confirmDeleteMemory(detail.id))
             }
             confirm.accessibilityLabel = "确认删除这条记忆"
             confirmRow.addArrangedSubview(confirm)
-            let cancel = makeClosureKey(title: "取消", background: GoutouTheme.function, fontSize: 14) {
+            let cancel = makeClosureKey(title: "取消", background: GoutouTheme.panelControl, fontSize: 14) {
                 self.delegate?.goutouPanel(self, didTrigger: .cancelDeleteMemory)
             }
             cancel.accessibilityLabel = "取消删除"
             confirmRow.addArrangedSubview(cancel)
             bodyStack.addArrangedSubview(confirmRow)
         } else {
-            bodyStack.addArrangedSubview(makeActionButton(title: "🗑 删除这条记忆", background: GoutouTheme.function, fontSize: 13) {
+            bodyStack.addArrangedSubview(makeActionButton(title: "删除这条记忆", background: GoutouTheme.panelControl, fontSize: 13) {
                 self.delegate?.goutouPanel(self, didTrigger: .requestDeleteMemory(detail.id))
             })
         }
     }
 
-    /// 一条记忆：整行可点，进详情。按 6.9 要求**这里没有删除键**（要清理就归档）。
     private func makeMemoryRow(_ item: MemoryListItem) -> UIView {
         let button = NineKeyButton(type: .system)
         let badges = item.badges.isEmpty ? "" : "  " + item.badges.map { "[\($0)]" }.joined()
@@ -1164,8 +1182,8 @@ final class GoutouPanelView: UIView {
         button.titleLabel?.numberOfLines = 3
         button.titleLabel?.lineBreakMode = .byTruncatingTail
         button.contentHorizontalAlignment = .left
-        button.titleEdgeInsets = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
-        button.applyStyle(background: item.archived ? GoutouTheme.function : GoutouTheme.key)
+        button.titleEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        button.applyStyle(background: item.archived ? GoutouTheme.panelControl : GoutouTheme.card, cornerRadius: 12)
         button.accessibilityLabel = "记忆：\(item.content)"
         button.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
@@ -1191,17 +1209,17 @@ final class GoutouPanelView: UIView {
         label.textColor = GoutouTheme.secondary
         row.addArrangedSubview(label)
 
-        let cancel = makeKey(title: "取消", background: GoutouTheme.function, fontSize: 13, action: #selector(didTapCancel))
-        cancel.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        cancel.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        let cancel = makeKey(title: "取消", background: GoutouTheme.panelControl, fontSize: 12.5, weight: .medium, action: #selector(didTapCancel))
+        cancel.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        cancel.heightAnchor.constraint(equalToConstant: 28).isActive = true
         row.addArrangedSubview(cancel)
-        return row
+        return makeCardContainer(containing: row)
     }
 
     private func makeHeadlineLabel(_ text: String) -> UILabel {
         let label = UILabel()
         label.text = text
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
+        label.font = .systemFont(ofSize: 14.5, weight: .semibold)
         label.textColor = GoutouTheme.text
         label.numberOfLines = 2
         return label
@@ -1210,12 +1228,12 @@ final class GoutouPanelView: UIView {
     private func makeReplyButton(_ text: String) -> NineKeyButton {
         let button = NineKeyButton(type: .system)
         button.setTitle(text, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 14)
+        button.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .regular)
         button.titleLabel?.numberOfLines = 0
         button.titleLabel?.lineBreakMode = .byWordWrapping
         button.contentHorizontalAlignment = .left
-        button.titleEdgeInsets = UIEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
-        button.applyStyle(background: GoutouTheme.key)
+        button.titleEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 10)
+        button.applyStyle(background: GoutouTheme.card, cornerRadius: 12)
         button.accessibilityLabel = "话术：\(text)"
         button.addTarget(self, action: #selector(didTapReply(_:)), for: .touchUpInside)
         button.payload = text
@@ -1231,29 +1249,49 @@ final class GoutouPanelView: UIView {
         return label
     }
 
-    private func makeActionButton(title: String, background: UIColor, fontSize: CGFloat, action: @escaping () -> Void) -> NineKeyButton {
+    private func makeActionButton(
+        title: String,
+        background: UIColor,
+        fontSize: CGFloat,
+        foreground: UIColor? = nil,
+        action: @escaping () -> Void
+    ) -> NineKeyButton {
         let button = NineKeyButton(type: .system)
         button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: fontSize)
-        button.applyStyle(background: background)
+        button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: background == GoutouTheme.blue ? .semibold : .medium)
+        button.applyStyle(background: background, cornerRadius: 10, foreground: foreground)
+        button.contentEdgeInsets = UIEdgeInsets(top: 9, left: 12, bottom: 9, right: 12)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
     }
 
-    private func makeClosureKey(title: String, background: UIColor, fontSize: CGFloat, action: @escaping () -> Void) -> NineKeyButton {
+    private func makeClosureKey(
+        title: String,
+        background: UIColor,
+        fontSize: CGFloat,
+        weight: UIFont.Weight = .regular,
+        foreground: UIColor? = nil,
+        action: @escaping () -> Void
+    ) -> NineKeyButton {
         let button = NineKeyButton(type: .system)
         button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: fontSize)
-        button.applyStyle(background: background)
+        button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: weight)
+        button.applyStyle(background: background, cornerRadius: 10, foreground: foreground)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
     }
 
-    private func makeKey(title: String, background: UIColor, fontSize: CGFloat, action: Selector) -> NineKeyButton {
+    private func makeKey(
+        title: String,
+        background: UIColor,
+        fontSize: CGFloat,
+        weight: UIFont.Weight = .regular,
+        action: Selector
+    ) -> NineKeyButton {
         let button = NineKeyButton(type: .system)
         button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: fontSize)
-        button.applyStyle(background: background)
+        button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: weight)
+        button.applyStyle(background: background, cornerRadius: 10)
         button.addTarget(self, action: action, for: .touchUpInside)
         return button
     }
@@ -1272,7 +1310,6 @@ final class GoutouPanelView: UIView {
         let leaving = screen == .memory
         setScreen(.memory)
         if leaving {
-            // 离开记忆页：把详情和草稿收起来，下次进来是干净的列表
             delegate?.goutouPanel(self, didTrigger: .closeMemoryDetail)
         }
     }
@@ -1305,7 +1342,6 @@ final class GoutouPanelView: UIView {
         delegate?.goutouPanel(self, didTrigger: .insertReply(text))
     }
 
-    /// 切到某一屏；再点同一次标题就回到主屏。
     private func setScreen(_ target: Screen) {
         screen = (screen == target) ? .main : target
         managingProfileID = nil
@@ -1314,7 +1350,6 @@ final class GoutouPanelView: UIView {
         rebuildBody()
     }
 
-    /// 回到主屏（控制器在每次打开面板时调用）。
     func resetScreen() {
         screen = .main
         managingProfileID = nil

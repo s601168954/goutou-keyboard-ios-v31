@@ -12,9 +12,11 @@ final class KeyboardViewController: UIInputViewController {
 
     private enum EnglishPage { case letters, numbers, symbols }
 
-    private let englishKeyHeight: CGFloat = 46
+    private let englishKeyHeight: CGFloat = 44
     private let englishSpacing: CGFloat = 6
-    private let englishHeight: CGFloat = 216
+    private let englishHeight: CGFloat = 252
+    private weak var englishContainer: UIView?
+    private var heightConstraint: NSLayoutConstraint?
 
     private var englishPage: EnglishPage = .letters
     private var shiftOn = false
@@ -121,7 +123,9 @@ final class KeyboardViewController: UIInputViewController {
             view.removeConstraint(constraint)
         }
         nineKeyView = nil
+        englishContainer = nil
         mentorPanel = nil
+        heightConstraint = nil
         nineKeyEngine.clear()
         page = .nineKey
         // segments / panelState / 正在跑的请求都不在这里清：
@@ -158,13 +162,9 @@ final class KeyboardViewController: UIInputViewController {
         root.spacing = englishSpacing
         root.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(root)
+        englishContainer = root
 
-        NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: englishSpacing),
-            root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -englishSpacing),
-            root.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-        ])
+        root.addArrangedSubview(makeEnglishTopBar())
 
         switch englishPage {
         case .letters:
@@ -184,10 +184,64 @@ final class KeyboardViewController: UIInputViewController {
         }
         root.addArrangedSubview(makeEnglishBottomRow())
 
-        // 键盘高度写死（和 iOS 自带键盘一致，横屏不做特殊处理）。
-        let height = view.heightAnchor.constraint(equalToConstant: englishHeight)
+        let panel = GoutouPanelView()
+        panel.delegate = self
+        panel.isHidden = true
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panel)
+        mentorPanel = panel
+
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: englishSpacing),
+            root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -englishSpacing),
+            root.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
+            root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -7),
+
+            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: view.topAnchor),
+            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        let height = view.heightAnchor.constraint(equalToConstant: isPanelVisible ? nineKeyHeight : englishHeight)
         height.priority = UILayoutPriority(999)
         height.isActive = true
+        heightConstraint = height
+    }
+
+    private func makeEnglishTopBar() -> UIView {
+        let bar = UIView()
+        bar.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+        let title = UILabel()
+        title.text = englishPage == .letters ? "English" : (englishPage == .numbers ? "数字" : "符号")
+        title.font = .systemFont(ofSize: 13, weight: .medium)
+        title.textColor = GoutouTheme.secondary
+        title.translatesAutoresizingMaskIntoConstraints = false
+
+        let mentor = NineKeyButton(type: .system)
+        mentor.setTitle("🐶 军师", for: .normal)
+        mentor.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        mentor.applyStyle(background: GoutouTheme.brand, cornerRadius: 13, foreground: .white)
+        mentor.accessibilityLabel = "打开狗头军师面板"
+        mentor.addTarget(self, action: #selector(handleOpenMentorFromEnglish), for: .touchUpInside)
+        mentor.translatesAutoresizingMaskIntoConstraints = false
+
+        bar.addSubview(title)
+        bar.addSubview(mentor)
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 6),
+            title.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            mentor.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            mentor.widthAnchor.constraint(equalToConstant: 74),
+            mentor.topAnchor.constraint(equalTo: bar.topAnchor, constant: 3),
+            mentor.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -3),
+        ])
+        return bar
+    }
+
+    @objc private func handleOpenMentorFromEnglish() {
+        showMentorPanel()
     }
 
     /// 一行键：按权重分宽度（权重和不要求等于 1，内部按比例算）。
@@ -356,15 +410,8 @@ final class KeyboardViewController: UIInputViewController {
         let key = NineKeyButton(type: .system)
         key.setTitle(title, for: .normal)
         key.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
-        key.applyStyle(background: background, cornerRadius: 5)
-        key.setTitleColor(GoutouTheme.englishText, for: .normal)
+        key.applyKeycapStyle(background: background, cornerRadius: 5.5)
         key.pressedColor = GoutouTheme.englishKeyPressed
-        key.layer.borderWidth = 0
-        key.layer.masksToBounds = false
-        key.layer.shadowColor = UIColor.black.cgColor
-        key.layer.shadowOpacity = 0.22
-        key.layer.shadowRadius = 0
-        key.layer.shadowOffset = CGSize(width: 0, height: 1)
         key.addTarget(self, action: action, for: .touchUpInside)
         key.heightAnchor.constraint(equalToConstant: englishKeyHeight).isActive = true
         return key
@@ -450,6 +497,7 @@ final class KeyboardViewController: UIInputViewController {
         let height = view.heightAnchor.constraint(equalToConstant: nineKeyHeight)
         height.priority = UILayoutPriority(999)
         height.isActive = true
+        heightConstraint = height
 
         nineKeyView = keyboard
         mentorPanel = panel
@@ -460,7 +508,9 @@ final class KeyboardViewController: UIInputViewController {
 
     private func showMentorPanel() {
         isPanelVisible = true
+        heightConstraint?.constant = nineKeyHeight
         nineKeyView?.isHidden = true
+        englishContainer?.isHidden = true
         mentorPanel?.isHidden = false
         mentorPanel?.resetScreen()
         // FINAL：狗头入口事件自动读取并采用最新的合法聊天。
@@ -486,7 +536,9 @@ final class KeyboardViewController: UIInputViewController {
         recognizedChatTask = nil
         recognizedChatAnalysis.cancelInFlight()
         mentorPanel?.isHidden = true
+        heightConstraint?.constant = mode == .englishQWERTY ? englishHeight : nineKeyHeight
         nineKeyView?.isHidden = false
+        englishContainer?.isHidden = false
         refreshNineKeyView()
     }
 

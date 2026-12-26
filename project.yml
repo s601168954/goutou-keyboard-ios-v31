@@ -14,7 +14,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: 1
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
@@ -36,16 +36,13 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.goutouinput
         PRODUCT_NAME: GoutouInput
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: App/GoutouInput.entitlements
         INFOPLIST_FILE: App/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         VERSIONING_SYSTEM: apple-generic
     dependencies:
       - target: GoutouKeyboard
-        embed: true
-        codeSign: true
-      # 灵动岛 / 锁屏状态 + 控制中心快捷入口（WidgetKit 扩展）
-      - target: GoutouCaptureWidget
         embed: true
         codeSign: true
 
