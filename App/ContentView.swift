@@ -135,7 +135,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v5.0 Ultimate · 43篇Skill")
+                    Text("v4.0.1 · 43篇Skill")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)

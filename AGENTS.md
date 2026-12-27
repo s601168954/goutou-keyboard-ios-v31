@@ -70,8 +70,11 @@
 
 ---
 
-## 4. CI 回归测试红线（改代码必守）
+## 4. CI 回归测试与版本改动红线（改代码必守）
 
+0. **版本递增与改动克制铁律（用户明确规定）**：
+   - **每次改动版本号只递增 `+0.0.1`**（补丁位，例如 `4.0.1 → 4.0.2 → 4.0.3`），严禁擅自大跨度跳主版本/次版本；
+   - **严禁擅自大改**：只做用户明确要求的小步增量修改，不主动重构或大改无关页面与架构，除非用户明确提出“大改”。
 1. **`SharedChatUpdateCheck`**：`Keyboard/KeyboardViewController.swift` 中**严禁出现** `Timer.scheduledTimer`、`Timer(` 或 `while true`（轮询监听器必须在 `Shared/GoutouSmartBridge.swift` 用 `DispatchSourceTimer` 实现，延时动作使用 `DispatchQueue.main.asyncAfter`）。
 2. **`NineKeyCheck`**：不要改动 `NineKeyInputEngine.pinyinHint`、`candidates`、`flushText()` 以及 `GoutouPinyinTable.syllablesByDigits` 的原有语义；微信输入法增强逻辑走 `weTypeState()` / `GoutouLexiconPro`。
 3. **`GoutouPanelTests`**：经典全屏 `GoutouPanelView` 的高度 `302pt`、分页断言及按钮文案契约必须保持不变；新增 `Shared/` 文件如果被 `Keyboard/` 引用，必须同时加进 `project.yml` 的 `GoutouKeyboard` 和 `GoutouPanelTests` 两个 Target。
@@ -94,13 +97,13 @@
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
 - **最新已产出并安装到手机的版本**：`v4.0.0 Pro`（[GoutouInput-v4.0.0-Pro-100MB-unsigned.ipa](C:/Users/Administrator/Desktop/GoutouInput-v4.0.0-Pro-100MB-unsigned.ipa)，`102.46 MB`）+ `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`）已于 2026-12-27 通过 Sideloadly 安装至手机。
-- **正在构建的新版本**：`v5.0.0 Ultimate`（已完成全部代码开发与本地自检，准备推送 `private-v31` 云端编译）：
+- **正在构建的新版本**：`v4.0.1`（遵循每次只递增 `+0.0.1` 规范，准备推送 `private-v31` 云端编译）：
   - 融合完整版 `shengjidaguai-china/goutoujunshi` 43 篇知识库 + 键盘/主 App 按需路由 + 主 App 43 篇典籍离线阅读页；
   - 修复 iOS 26 键盘顶栏越界，整体键盘高度降低 30pt（`224pt`），去除九宫格角落数字，去除冗余双狗头（仅留左上角唯一 `🐶` 菜单，发送键上方改为「换行」，顶栏最右仅留纯净向下箭头 `⌄` 收起键盘）；
   - 修复微信内识屏/下一句「网络失败」（补充 ATS 配置、显式校验完全访问、改用独立 ephemeral `URLSession` + 断网自动切 43 篇离线锦囊兜底）；
   - 新增 `ChatScreenCropper` 自动裁剪键盘以外区域 + 支持点 `⚡` 自动收起键盘唤起快捷指令「狗头识屏」；
   - 新增键盘内 4-Tab「✨ 狗头军师豪华工作台」（策略下句 + 潜台词 + 3 种后续预演 / 6 风格润色大师 / 8 大场景 43 篇离线锦囊 / 档案速切与记忆速记）。
 - **下一步待办**：
-  1. 推送 `v5.0.0` 到 `private-v31`（`s601168954/goutou-keyboard-ios-v31`），跟进 GitHub Actions 编译全绿；
-  2. 下载 `GoutouInput-v5.0.0-Ultimate-unsigned.ipa` 到桌面并校验；
-  3. 协助用户通过 SideStore（手机本地续签）或 Sideloadly 安装体验 `v5.0.0`。
+  1. 推送 `v4.0.1` 到 `private-v31`（`s601168954/goutou-keyboard-ios-v31`），跟进 GitHub Actions 编译全绿；
+  2. 下载 `GoutouInput-v4.0.1-unsigned.ipa` 到桌面并校验；
+  3. 协助用户通过 SideStore（手机本地续签）或 Sideloadly 安装体验 `v4.0.1`。
