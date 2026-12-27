@@ -643,92 +643,95 @@ struct EmotionRadarChartView: View {
     var body: some View {
         GeometryReader { geo in
             let size = min(geo.size.width, geo.size.height)
-            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            let center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
             let radius = size * 0.34
             let count = max(3, dimensions.count)
 
             ZStack {
-                // 3 层同心多边形网格
-                ForEach([0.33, 0.66, 1.0], id: \.self) { level in
-                    Path { path in
-                        for i in 0..<count {
-                            let angle = Double(i) / Double(count) * 2 * .pi - .pi / 2
-                            let pt = CGPoint(
-                                x: center.x + CGFloat(cos(angle)) * radius * level,
-                                y: center.y + CGFloat(sin(angle)) * radius * level
-                            )
-                            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-                        }
-                        path.closeSubpath()
-                    }
-                    .stroke(Color.primary.opacity(0.10), lineWidth: 1)
-                }
-
-                // 径向轴线
-                ForEach(0..<count, id: \.self) { i in
-                    Path { path in
-                        let angle = Double(i) / Double(count) * 2 * .pi - .pi / 2
-                        path.move(to: center)
-                        path.addLine(to: CGPoint(
-                            x: center.x + CGFloat(cos(angle)) * radius,
-                            y: center.y + CGFloat(sin(angle)) * radius
-                        ))
-                    }
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
-                }
-
-                // 数据填充区域
-                Path { path in
-                    for i in 0..<dimensions.count {
-                        let angle = Double(i) / Double(count) * 2 * .pi - .pi / 2
-                        let val = dimensions[i].score * progress
-                        let pt = CGPoint(
-                            x: center.x + CGFloat(cos(angle)) * radius * val,
-                            y: center.y + CGFloat(sin(angle)) * radius * val
-                        )
-                        if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-                    }
-                    path.closeSubpath()
-                }
-                .fill(LinearGradient(
-                    colors: [Color(hex: 0x07C160).opacity(0.36), Color.goutouAmber.opacity(0.28)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ))
-
-                Path { path in
-                    for i in 0..<dimensions.count {
-                        let angle = Double(i) / Double(count) * 2 * .pi - .pi / 2
-                        let val = dimensions[i].score * progress
-                        let pt = CGPoint(
-                            x: center.x + CGFloat(cos(angle)) * radius * val,
-                            y: center.y + CGFloat(sin(angle)) * radius * val
-                        )
-                        if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-                    }
-                    path.closeSubpath()
-                }
-                .stroke(Color(hex: 0x07C160), lineWidth: 2)
-
-                // 外圈文字标签 + 分数
-                ForEach(Array(dimensions.enumerated()), id: \.offset) { i, dim in
-                    let angle = Double(i) / Double(count) * 2 * .pi - .pi / 2
-                    let lx = center.x + CGFloat(cos(angle)) * (radius + 28)
-                    let ly = center.y + CGFloat(sin(angle)) * (radius + 22)
-                    VStack(spacing: 0) {
-                        Text(dim.label)
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("\(Int(dim.score * 100))")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color(hex: 0x07C160))
-                    }
-                    .position(x: lx, y: ly)
-                }
+                gridLayer(center: center, radius: radius, count: count)
+                axisLayer(center: center, radius: radius, count: count)
+                dataLayer(center: center, radius: radius, count: count)
+                labelsLayer(center: center, radius: radius, count: count)
             }
         }
         .onAppear {
             withAnimation(.spring(response: 0.7, dampingFraction: 0.75)) {
                 progress = 1.0
+            }
+        }
+    }
+
+    private func point(index: Int, count: Int, center: CGPoint, dist: CGFloat) -> CGPoint {
+        let angle = Double(index) / Double(count) * 2.0 * Double.pi - Double.pi * 0.5
+        return CGPoint(
+            x: center.x + CGFloat(cos(angle)) * dist,
+            y: center.y + CGFloat(sin(angle)) * dist
+        )
+    }
+
+    private func gridLayer(center: CGPoint, radius: CGFloat, count: Int) -> some View {
+        let levels: [CGFloat] = [0.33, 0.66, 1.0]
+        return ZStack {
+            ForEach(0..<levels.count, id: \.self) { idx in
+                let dist = radius * levels[idx]
+                Path { path in
+                    for i in 0..<count {
+                        let pt = point(index: i, count: count, center: center, dist: dist)
+                        if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                    }
+                    path.closeSubpath()
+                }
+                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+            }
+        }
+    }
+
+    private func axisLayer(center: CGPoint, radius: CGFloat, count: Int) -> some View {
+        Path { path in
+            for i in 0..<count {
+                path.move(to: center)
+                path.addLine(to: point(index: i, count: count, center: center, dist: radius))
+            }
+        }
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    }
+
+    private func dataPath(center: CGPoint, radius: CGFloat, count: Int) -> Path {
+        Path { path in
+            for i in 0..<dimensions.count {
+                let factor = CGFloat(dimensions[i].score * progress)
+                let pt = point(index: i, count: count, center: center, dist: radius * factor)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            path.closeSubpath()
+        }
+    }
+
+    private func dataLayer(center: CGPoint, radius: CGFloat, count: Int) -> some View {
+        let shape = dataPath(center: center, radius: radius, count: count)
+        return ZStack {
+            shape.fill(LinearGradient(
+                colors: [Color(hex: 0x07C160).opacity(0.36), Color.goutouAmber.opacity(0.28)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ))
+            shape.stroke(Color(hex: 0x07C160), lineWidth: 2)
+        }
+    }
+
+    private func labelsLayer(center: CGPoint, radius: CGFloat, count: Int) -> some View {
+        ZStack {
+            ForEach(0..<dimensions.count, id: \.self) { i in
+                let dim = dimensions[i]
+                let pt = point(index: i, count: count, center: center, dist: radius + 25)
+                VStack(spacing: 0) {
+                    Text(dim.label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("\(Int(dim.score * 100))")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color(hex: 0x07C160))
+                }
+                .position(pt)
             }
         }
     }
