@@ -7,20 +7,20 @@
 ## 1. 项目概览与工作目录
 
 - **项目名称**：狗头军师（`GoutouInput` / `goutou-keyboard-ios`），面向 iPhone 的高情商中文聊天军师 + 微信输入法风格九宫格/26键全拼键盘。
-- **代码仓库路径**：`C:\Users\Administrator\.t3\scratch\2026-12-26-https-github-com-wennnjieee-goutou-2cce249f\repo`
-- **桌面 IPA 输出目录**：`C:\Users\Administrator\Desktop\`
+- **代码仓库路径**：本地工作区 `repo/` 子目录
+- **桌面 IPA 输出目录**：本地桌面目录（`Desktop/`）
 - **真机环境**：
-  - 设备：`个人测试 iPhone`（iPhone 16 Pro，`iOS 26.7.3`，UDID `<redacted-udid>`）
-  - 签名方式：免费 Apple ID（`<redacted-apple-id>`）+ **SideStore**（`LiveContainer+SideStore`，配合 `LocalDevVPN` 手机本地续签）或电脑端 **Sideloadly**（`D:\Sideloadly\sideloadly.exe`）。
+  - 设备：个人自测 iPhone（详见本地工作区外层 `AGENTS.md`，此处已脱敏）
+  - 签名方式：免费 Apple ID + **SideStore**（`LiveContainer+SideStore`，配合 `LocalDevVPN` 手机本地续签）或电脑端 **Sideloadly**。
   - **关键约束**：免费 Apple ID 有 **3 个激活 App 上限**与 **10 个 App ID / 周上限**，且不支持付费 App Group 权限。因此：
     1. 严禁把 `GoutouCaptureWidget` 灵动岛扩展重新打包进宿主 App（保留 `GoutouInput.app` + `GoutouKeyboard.appex` 共 2 个 Target）；
     2. 宿主 App ↔ 键盘扩展跨进程通信必须同时走 **App Group（可选）+ 自定义 UTI 剪贴板通道 `com.goutou.smart-bridge.v1`（免费 Apple ID 必通，且保留用户原纯文本）**，详见 [Shared/GoutouSmartBridge.swift](Shared/GoutouSmartBridge.swift)。
 
 ---
 
-## 2. GitHub 私有仓库与云端 macOS CI 构建
+## 2. GitHub 仓库与云端 macOS CI 构建
 
-- **唯一有效私有构建库**：`https://github.com/s601168954/goutou-keyboard-ios-v31`（Git remote 名：`private-v31`，Private 私有库；`shen6011` 为协作者，本地 git 凭证可直接推送）。
+- **唯一有效构建库**：`https://github.com/s601168954/goutou-keyboard-ios-v31`（Git remote 名：`private-v31`；附带严格「保留所有权利 · 禁止二开与商用」[`LICENSE`](LICENSE)，切换为 Public 后享有 GitHub Actions 免费无限 macOS 编译额度）。
 - **注意**：
   - `shen6011` 自己名下私有库的免费 Actions 额度已耗尽，**不要**推去 `shen6011/goutou-keyboard-ios` 编包；一律推 `private-v31` 的 `main` 分支。
   - Windows 环境下访问 GitHub API / 下载 Artifact 必须走代理且加证书参数：
@@ -97,7 +97,8 @@
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
 - **最新已产出成品**：
-  - `v4.0.1`（Run `#10` 一次全绿通过，[GoutouInput-v4.0.1-unsigned.ipa](C:/Users/Administrator/Desktop/GoutouInput-v4.0.1-unsigned.ipa)，约 `102.7 MB`）：含完整版 43 篇 `goutoujunshi` Skill 典籍、紧凑不越界 iOS 26 键盘（224pt、去数字、去双狗头、发送上方换行、右端纯向下箭头）、修复微信识屏网络失败与键盘外区域裁剪。
+  - `v4.0.1`（Run `#10` 一次全绿通过，`GoutouInput-v4.0.1-unsigned.ipa`，约 `102.7 MB`）：含完整版 43 篇 `goutoujunshi` Skill 典籍、紧凑不越界 iOS 26 键盘（224pt、去数字、去双狗头、发送上方换行、右端纯向下箭头）、修复微信识屏网络失败与键盘外区域裁剪。
+  - `v4.0.3`（Run `#12` 一次全绿通过，`GoutouInput-v4.0.3-unsigned.ipa`，约 `102.98 MB`）：已下载至桌面验证完毕。
   - 手机已装：`v4.0.0 Pro` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`）。
 - **正在构建的新版本**：`v4.0.5`（遵循每次只递增 `+0.0.1` 规范，「地表最强全栈情商操作系统」10 大前沿系统合体，累计 17 合 1 超级兵器库）：
   1. **🕸️ 人物关系知识图谱星图**（[Shared/GoutouKnowledgeGraph.swift](Shared/GoutouKnowledgeGraph.swift) + [App/KnowledgeGraphView.swift](App/KnowledgeGraphView.swift)）：6 大簇辐射星图可视化 + 盲区侦测 + 点选星点一键生成话题切入；
@@ -108,6 +109,9 @@
   6. **🏆 高难 Boss 实战闯关道场**（[App/EQBossArenaView.swift](App/EQBossArenaView.swift)）：6 大地狱级社交 Boss 实时过招 + 军师评判打分；
   7. **📊 每周情商成长战报**（[App/WeeklyEQReportView.swift](App/WeeklyEQReportView.swift)）：6 维能力雷达 + 全联系人关系温度排行；
   8. **🚀 军师超级兵器库（17 合 1 总指挥中心）**（[App/SuperHubView.swift](App/SuperHubView.swift)）：优雅收纳全部 17 大系统（含前序 43 篇 Skill、大语料 Tone DNA、短句连发、亲密度滑块、发前防翻车体检、朋友圈视觉破冰、AI 分身预演沙盘、关系心电图、群聊生存大师、约会现场暗袋、语音提词导演、斜杠极速代写）。
+- **CI 与协议更新（2026-12-28）**：
+  - 已新增中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
+  - 已彻底清理 `repo/` 及历史提交中的个人设备 UDID / Apple ID 邮箱信息，安全准备切换为 Public 公开库以恢复免费无限 macOS 云端编译；
+  - 全部 `v4.0.5` 代码（107/107 Swift 文件自检通过）已就绪，待仓库设为 Public 后立即编译并下载 `GoutouInput-v4.0.5-unsigned.ipa` 到桌面。
 - **下一步待办**：
-  1. 跟进 `v4.0.5` 云端编译（`private-v31` Run `#14`）全绿并下载 `GoutouInput-v4.0.5-unsigned.ipa` 到桌面；
-  2. 协助用户用 SideStore（支持 7 天手机本地续签）安装地表最强终极版 `v4.0.5`。
+  1. 将 `s601168954/goutou-keyboard-ios-v31` 设为 Public 后，触发/重跑 CI 编译 `v4.0.5` 并下载 `GoutouInput-v4.0.5-unsigned.ipa` 到桌面。

@@ -1,0 +1,81 @@
+================================================================================
+                    狗头军师输入法 · 源码可见与禁止二开许可协议
+          Source-Available / All Rights Reserved (No-Derivatives, Non-Commercial)
+================================================================================
+
+Copyright (c) 2026 s601168954. All Rights Reserved.
+版权所有 (c) 2026 s601168954，保留所有权利。
+
+本协议适用于本仓库中所有由版权持有人创作、重构、新增的源代码、界面设计、架构逻辑、
+文案提示词、词库/知识库打包脚本及原创美术音频资源（以下简称“本作品”）。
+本作品中引用的第三方开源组件与上游项目仍遵循其各自原有许可，详见 THIRD-PARTY.md。
+
+--------------------------------------------------------------------------------
+一、有限许可范围（允许事项 / Permitted Uses）
+--------------------------------------------------------------------------------
+在严格遵守本协议全部条款的前提下，版权持有人仅授予个人用户一项有限的、非独占的、
+不可转让的、可随时撤销的许可：
+1. 仅供个人学习与技术研究之目的查看、阅读本仓库源代码；
+2. 仅供个人在本人自有 iOS 设备上自行编译、签名安装与非商业自用。
+
+--------------------------------------------------------------------------------
+二、明确禁止事项（严禁二开、分发与商用 / Prohibited Uses）
+--------------------------------------------------------------------------------
+未经版权持有人书面明确授权，任何个人、团队、公司或组织均【严禁】实施以下任何行为：
+1. 【禁止二次开发与修改衍生（No Derivatives）】
+   不得对本作品进行任何形式的二次开发、修改、改编、裁剪、换皮、反编译重构、融合进
+   其他项目或基于本作品创建任何衍生软件/插件/提示词包；
+2. 【禁止重新分发与公开传播（No Redistribution）】
+   不得将本作品的源代码、编译产物（包括但不限于 .ipa、.app、.appex、资源包）以任何
+   形式重新上传、镜像、分发、共享下载链接、发布至第三方软件源或应用商店（包括但不限于
+   Apple App Store、TestFlight、企业签分发站、网盘与社群付费群）；
+3. 【禁止任何商业用途（No Commercial Use）】
+   不得将本作品用于任何直接或间接的商业用途，包括但不限于售卖源码、售卖安装包/签名、
+   付费教学课程、SaaS/API 服务、广告变现、引流变现、公司内部商用产品集成等；
+4. 【禁止移除版权声明】
+   不得删除、隐藏、篡改本协议文件、版权标识或 THIRD-PARTY.md 中的第三方声明。
+
+--------------------------------------------------------------------------------
+三、开源定义声明与违约追责（Legal Notice & Enforcement）
+--------------------------------------------------------------------------------
+1. 本仓库设为公开（Public）仅用于个人云端 CI 编译与技术学习展示，**并非** OSI 认证
+   的自由开源软件（如 MIT / Apache / GPL）。GitHub 的仓库公开与 Fork 功能仅属平台基础
+   机制，不构成对上述禁止条款的任何豁免或二次开发授权。
+2. 任何违反本协议的行为均自动终止您获得的全部许可；版权持有人保留依据《中华人民共和
+   国著作权法》、美国《数字千年版权法案（DMCA）》及相关国际版权条约，要求平台下架、
+   停止侵权并追究法律责任与经济赔偿的全部权利。
+
+--------------------------------------------------------------------------------
+ENGLISH SUMMARY (Binding Alongside Chinese Text)
+--------------------------------------------------------------------------------
+Copyright (c) 2026 s601168954. All Rights Reserved.
+
+This repository is made publicly visible ONLY for personal study and personal
+non-commercial self-compilation. It is NOT open-source software under OSI terms.
+
+YOU MAY:
+- View and read the source code for personal learning and research.
+- Compile and install the software solely on your own personal iOS device for
+  private, non-commercial use.
+
+YOU MAY NOT (without prior written permission from the copyright holder):
+- Modify, adapt, translate, reskin, create derivative works, or perform any
+  secondary development based on this software or its original assets/prompts.
+- Redistribute, mirror, republish, upload, or distribute the source code or any
+  compiled binaries (.ipa / .app / .appex) to any third party, software repo,
+  file host, TestFlight, or App Store.
+- Use this software, in whole or in part, for any direct or indirect commercial
+  purpose, paid service, paid group, or monetization.
+- Remove or alter any copyright or third-party attribution notices.
+
+Platform features such as GitHub public visibility or cloning/forking do NOT
+grant any license beyond the narrow personal permissions stated above. Any
+unauthorized use, derivative development, redistribution, or commercial
+exploitation constitutes copyright infringement and will be subject to DMCA
+takedown notices and legal enforcement.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,
+DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.
+
+For licensing inquiries or commercial authorization, contact the repository owner.

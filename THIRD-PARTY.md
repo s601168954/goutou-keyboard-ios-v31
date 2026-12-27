@@ -14,7 +14,8 @@
 生成脚本做了三件事：去声调统一成 ASCII 拼音；用词频给候选排序；把结果压成两份 TSV
 （`#rank` 行是全局常用度排序，用来把不同音节的候选字混排）。
 
-## 军师人格
+## 军师人格与上游基础项目
 
-`Keyboard/GoutouSkill.md` 是 Android 仓库里 `function-kits/goutoujunshi/skills/goutoujunshi/SKILL.md`
-的原样拷贝（sha256 一致），两边共用同一份人格口径。
+- 本项目初始最小工程骨架参考自上游项目 [`wennnjieee/goutou-keyboard-ios`](https://github.com/wennnjieee/goutou-keyboard-ios)（基于 `tiantianlaolao/ios-cicd-no-mac` 的 CI 思路）。
+- 军师实战指南与知识库参考源自 [`shengjidaguai-china/goutoujunshi`](https://github.com/shengjidaguai-china/goutoujunshi)（`Keyboard/GoutouSkill.md` 与 `SkillKB` 离线索引）。
+- 上述第三方及上游部分归各自原作者所有；本仓库中新增与重构的全部代码、界面、架构、提示词系统与原创资源均受根目录 [`LICENSE`](LICENSE) 保护（**保留所有权利，禁止二开、分发与商用**）。
