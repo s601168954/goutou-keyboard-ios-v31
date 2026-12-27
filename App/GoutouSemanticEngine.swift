@@ -91,17 +91,20 @@ final class GoutouSemanticEngine {
     }
 
     private static func readU32(_ data: Data, at offset: Int) -> UInt32 {
-        data.withUnsafeBytes { raw in
-            UInt32(raw[offset])
-                | (UInt32(raw[offset + 1]) << 8)
-                | (UInt32(raw[offset + 2]) << 16)
-                | (UInt32(raw[offset + 3]) << 24)
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UInt32 in
+            let b0 = UInt32(raw[offset])
+            let b1 = UInt32(raw[offset + 1]) << 8
+            let b2 = UInt32(raw[offset + 2]) << 16
+            let b3 = UInt32(raw[offset + 3]) << 24
+            return b0 | b1 | b2 | b3
         }
     }
 
     private static func readU16(_ data: Data, at offset: Int) -> UInt16 {
-        data.withUnsafeBytes { raw in
-            UInt16(raw[offset]) | (UInt16(raw[offset + 1]) << 8)
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UInt16 in
+            let b0 = UInt16(raw[offset])
+            let b1 = UInt16(raw[offset + 1]) << 8
+            return b0 | b1
         }
     }
 
