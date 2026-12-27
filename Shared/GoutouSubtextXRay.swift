@@ -147,6 +147,26 @@ enum GoutouSubtextXRay {
             }
         }
 
+        // 衔接中国微信黑话 / 微表情破译词典（精准识别「我去洗澡了 / 在干嘛 / [微笑] / 原则上可以」等！）
+        if let dictHit = GoutouWeChatSubtextDict.match(text) {
+            let badge: String
+            switch dictHit.riskLevel {
+            case 0: badge = "🟢 绿旗信号 · \(dictHit.category)"
+            case 1: badge = "🟡 细品信号 · \(dictHit.category)"
+            case 2: badge = "🟠 暗语预警 · \(dictHit.category)"
+            default: badge = "🔴 红旗警报 · \(dictHit.category)"
+            }
+            return GoutouXRayReport(
+                originalText: text,
+                verdictBadge: badge,
+                riskLevel: dictHit.riskLevel,
+                surfaceMeaning: dictHit.surface,
+                realSubtext: dictHit.decoded,
+                tacticName: "微信暗语破译「\(dictHit.phrase)」",
+                counterReplies: dictHit.bestReplies
+            )
+        }
+
         // 未命中负面套路 → 判断正向信号强度
         let positiveSignals = ["想你", "见面", "一起", "照片", "分享", "哈哈", "关心", "早点睡", "到了告诉我", "喜欢"]
         let posHits = positiveSignals.filter { text.contains($0) }.count

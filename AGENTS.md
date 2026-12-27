@@ -99,12 +99,15 @@
 - **最新已产出成品**：
   - `v4.0.1`（Run `#10` 一次全绿通过，[GoutouInput-v4.0.1-unsigned.ipa](C:/Users/Administrator/Desktop/GoutouInput-v4.0.1-unsigned.ipa)，约 `102.7 MB`）：含完整版 43 篇 `goutoujunshi` Skill 典籍、紧凑不越界 iOS 26 键盘（224pt、去数字、去双狗头、发送上方换行、右端纯向下箭头）、修复微信识屏网络失败与键盘外区域裁剪。
   - 手机已装：`v4.0.0 Pro` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`）。
-- **正在构建的新版本**：`v4.0.4`（遵循每次只递增 `+0.0.1` 规范，叠加 4 大行业首创终极能力，累计集齐全栈 17 项核心能力）：
-  1. **键盘极速斜杠指令（Slash-Command Ghostwriter）**（[Shared/GoutouSlashCommands.swift](Shared/GoutouSlashCommands.swift)）：微信输入框直接打 `/约 /哄 /拒 /夸 /撩 /怼 /撤 /借 + 几个字` 再点 `⚡/✨`，原地替换为 3 条零 AI 味神句（断网也有 0ms 离线模板兜底）；
-  2. **群聊高情商生存大师**（[App/GroupChatMasterView.swift](App/GroupChatMasterView.swift)）：覆盖暗恋对象在场的共同群 / 职场大群 / 亲戚催婚群 / 朋友局 / 客户群，给出「冒泡/潜水判决 + 3 条端水神回复 + 顺手切私聊神句」；
-  3. **约会全链路现场急救暗袋**（[App/DateEmergencyKitView.swift](App/DateEmergencyKitView.swift)）：洗手间 0.1 秒离线抽反查户口分级话题卡 + 冷场/买单/转场救急暗卡 + 约会结束 2 小时黄金售后生成器；
-  4. **语音消息提词导演**（[App/VoiceScriptDirectorView.swift](App/VoiceScriptDirectorView.swift)）：把文字改编为 6–12 秒带 `[轻笑]` `[停顿0.5秒]` `[尾音放轻]` 标注的高杀伤力微信语音提词稿 + 内建试读倒计时器。
-  *(完整包含前序 `v4.0.1` 43 篇 Skill + 紧凑不越界键盘、`v4.0.2` 大语料 Tone DNA + 真人连发 + 亲密度滑块 + 发前体检 + 朋友圈识图 + 记忆提醒、`v4.0.3` AI 数字分身预演沙盘 + 双人关系心电图 + X 光照妖镜 + 1 秒战略意图胶囊。)*
+- **正在构建的新版本**：`v4.0.5`（遵循每次只递增 `+0.0.1` 规范，「地表最强全栈情商操作系统」10 大前沿系统合体，累计 17 合 1 超级兵器库）：
+  1. **🕸️ 人物关系知识图谱星图**（[Shared/GoutouKnowledgeGraph.swift](Shared/GoutouKnowledgeGraph.swift) + [App/KnowledgeGraphView.swift](App/KnowledgeGraphView.swift)）：6 大簇辐射星图可视化 + 盲区侦测 + 点选星点一键生成话题切入；
+  2. **⚔️ 博弈论 3 步先手预测树**（[App/GameTheoryPlannerView.swift](App/GameTheoryPlannerView.swift)）：Depth-3 Lookahead，3 条战略路径 × 3 步推演（你发 → TA 反应概率 → 反手杀招 + 胜率评分）；
+  3. **🧪 无限自定义军师技能工坊**（[Shared/GoutouSkillStudio.swift](Shared/GoutouSkillStudio.swift) + [App/SkillStudioView.swift](App/SkillStudioView.swift)）：12 套进阶高阶插件一键启停 + 无限自建专属 Skill 与斜杠指令，实时同步至键盘执行；
+  4. **🏥 关系危机 72 小时急救中心**（[App/CrisisERView.swift](App/CrisisERView.swift)）：吵架/已读不回/社死/冷淡 30 秒止血 + 0-2h/2-24h/24-72h 分时段 SOP + AI 定制急救包；
+  5. **🧠 微信黑话 & 微表情权威破译词典**（[Shared/GoutouWeChatSubtextDict.swift](Shared/GoutouWeChatSubtextDict.swift) + [App/SubtextDictView.swift](App/SubtextDictView.swift)）：深度接入键盘 X 光照妖镜，0ms 离线破译「改天/洗澡/嗯/[微笑]/原则上可以」等 21 组核心暗语；
+  6. **🏆 高难 Boss 实战闯关道场**（[App/EQBossArenaView.swift](App/EQBossArenaView.swift)）：6 大地狱级社交 Boss 实时过招 + 军师评判打分；
+  7. **📊 每周情商成长战报**（[App/WeeklyEQReportView.swift](App/WeeklyEQReportView.swift)）：6 维能力雷达 + 全联系人关系温度排行；
+  8. **🚀 军师超级兵器库（17 合 1 总指挥中心）**（[App/SuperHubView.swift](App/SuperHubView.swift)）：优雅收纳全部 17 大系统（含前序 43 篇 Skill、大语料 Tone DNA、短句连发、亲密度滑块、发前防翻车体检、朋友圈视觉破冰、AI 分身预演沙盘、关系心电图、群聊生存大师、约会现场暗袋、语音提词导演、斜杠极速代写）。
 - **下一步待办**：
-  1. 跟进 `v4.0.4` 云端编译（`private-v31` Run `#13`）全绿并下载 `GoutouInput-v4.0.4-unsigned.ipa` 到桌面；
-  2. 协助用户通过 SideStore（支持 7 天手机本地续签）安装终极版 `v4.0.4`。
+  1. 跟进 `v4.0.5` 云端编译（`private-v31` Run `#14`）全绿并下载 `GoutouInput-v4.0.5-unsigned.ipa` 到桌面；
+  2. 协助用户用 SideStore（支持 7 天手机本地续签）安装地表最强终极版 `v4.0.5`。

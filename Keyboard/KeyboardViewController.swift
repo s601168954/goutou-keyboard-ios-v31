@@ -103,6 +103,7 @@ final class KeyboardViewController: UIInputViewController {
     private var activeInvestmentCalibration: String = ""
     private var activeStrategicIntentTitle: String?
     private var activeStrategicIntentInstruction: String?
+    private var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
     /// 真人短句拆条连发队列（发完第 1 泡后，第 2/3 泡自动挂在顶栏，一点即上屏）
     private var pendingBurstQueue: [String] = []
     private var deluxeLoading: Bool = false
@@ -1908,6 +1909,7 @@ extension KeyboardViewController {
             xrayReport: xrayReport,
             investmentBadge: activeInvestmentBadge,
             activeIntentTitle: activeStrategicIntentTitle,
+            enabledCustomSkills: customSkills.filter(\.isEnabled),
             rewriteReplies: activeRewriteReplies,
             reminders: localReminders,
             personalizedTopics: topics,
@@ -2204,6 +2206,10 @@ extension KeyboardViewController {
         if let invCal = payload.investmentCalibration {
             activeInvestmentCalibration = invCal
         }
+        if let syncedSkills = payload.customSkills, !syncedSkills.isEmpty {
+            customSkills = syncedSkills
+            GoutouSkillStudioStore.save(syncedSkills)
+        }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             activeSmartPersonName = packet.personName
             activeSmartHeadline = packet.analysis
@@ -2303,7 +2309,7 @@ extension KeyboardViewController {
     private func runQuickNextSentence(overrideText: String? = nil) {
         if overrideText == nil,
            let rawDraft = textDocumentProxy.documentContextBeforeInput,
-           let slash = GoutouSlashCommands.parse(rawDraft) {
+           let slash = GoutouSkillStudioStore.matchCustomSlash(rawDraft, in: customSkills) ?? GoutouSlashCommands.parse(rawDraft) {
             runSlashCommand(slash)
             return
         }
@@ -2360,11 +2366,18 @@ extension KeyboardViewController {
         let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
         let mbtiBlock = GoutouMBTIGuide.strategy(for: keyboardPrefs.activeTargetMBTI)
         let intentBlock = activeStrategicIntentInstruction ?? ""
+        let activePluginBlock = customSkills
+            .filter(\.isEnabled)
+            .prefix(3)
+            .map { "[\($0.name)] \($0.systemRule)" }
+            .joined(separator: "\n")
+        let pluginHeader = activePluginBlock.isEmpty ? "" : "【用户已启用的自定义军师插件】\n\(activePluginBlock)"
         let memoryHints = memory.prefix(8).map { "- \($0.content)" }.joined(separator: "\n")
         let systemPrompt = """
         你是狗头军师（融合完整版 goutoujunshi 43 篇心理学与实战知识库 + 用户个人口癖克隆）。
         【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
         \(intentBlock)
+        \(pluginHeader)
         \(activeInvestmentCalibration)
         \(dnaBlock)
         \(routed.promptBlock)
@@ -2664,9 +2677,9 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapQuickNext(_ bar: WeTypeTopBarView) {
         hasUnreadSmartReply = false
         setOverlay(.none)
-        // 若输入框正写着极速斜杠短令（如 `/约 周六看电影`），优先原地变身神句！
+        // 若输入框正写着极速斜杠短令（含自定义技能工坊指令，如 `/催款` `/约 周六看电影`），优先原地变身神句！
         if let rawDraft = textDocumentProxy.documentContextBeforeInput,
-           let slash = GoutouSlashCommands.parse(rawDraft) {
+           let slash = GoutouSkillStudioStore.matchCustomSlash(rawDraft, in: customSkills) ?? GoutouSlashCommands.parse(rawDraft) {
             runSlashCommand(slash)
             return
         }
@@ -2694,7 +2707,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
         let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let slash = GoutouSlashCommands.parse(draft) {
+        if let slash = GoutouSkillStudioStore.matchCustomSlash(draft, in: customSkills) ?? GoutouSlashCommands.parse(draft) {
             setOverlay(.none)
             runSlashCommand(slash)
             return

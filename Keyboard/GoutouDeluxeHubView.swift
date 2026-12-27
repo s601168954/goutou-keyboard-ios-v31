@@ -27,6 +27,7 @@ struct GoutouDeluxeSnapshot {
     var xrayReport: GoutouXRayReport?
     var investmentBadge: String?
     var activeIntentTitle: String?
+    var enabledCustomSkills: [GoutouCustomSkill]
     var rewriteReplies: [String]
     var reminders: [GoutouMemoryReminder]
     var personalizedTopics: [String]
@@ -644,6 +645,18 @@ final class GoutouDeluxeHubView: UIView {
             btn.payload = "\(spec.triggers[0]) "
             btn.tag = 0
             btn.applyStyle(background: GoutouTheme.candidatePrimary, cornerRadius: 10, foreground: GoutouTheme.candidatePrimaryText)
+            btn.addTarget(self, action: #selector(didTapReplyCard(_:)), for: .touchUpInside)
+            slashStack.addArrangedSubview(btn)
+        }
+        // 同时展示用户在「无限技能工坊」启用的自定义斜杠插件！
+        for skill in snap.enabledCustomSkills where !skill.slashTrigger.isEmpty {
+            let btn = NineKeyButton(type: .system)
+            btn.setTitle("\(skill.slashTrigger) \(skill.name)", for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
+            btn.payload = "\(skill.slashTrigger) "
+            btn.tag = 0
+            btn.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.16), cornerRadius: 10, foreground: GoutouTheme.brand)
             btn.addTarget(self, action: #selector(didTapReplyCard(_:)), for: .touchUpInside)
             slashStack.addArrangedSubview(btn)
         }

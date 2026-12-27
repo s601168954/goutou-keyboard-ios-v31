@@ -66,6 +66,7 @@ private struct HomeDashboardView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     heroAuroraCard
+                    superHubEntryBanner
                     if let firstReminder = vault.todayReminders.first {
                         memoryReminderBanner(firstReminder)
                     }
@@ -138,7 +139,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v4.0.4 · 终极进化版")
+                    Text("v4.0.5 · 地表最强版")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -184,6 +185,57 @@ private struct HomeDashboardView: View {
         .padding(.vertical, 5)
         .background(Color.white.opacity(0.16))
         .clipShape(Capsule())
+    }
+
+    // MARK: - 17 合 1 超级兵器库总入口
+
+    private var superHubEntryBanner: some View {
+        NavigationLink {
+            SuperHubView()
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(hex: 0x6366F1), Color(hex: 0xEC4899)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "square.grid.2x2.fill")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("🚀 军师超级兵器库（17 合 1）")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text("全功能")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(hex: 0x6366F1).opacity(0.16))
+                            .foregroundStyle(Color(hex: 0x6366F1))
+                            .clipShape(Capsule())
+                    }
+                    Text("关系星图 · 博弈3步树 · 危机72h急救 · 无限技能工坊 · Boss道场 · 战报")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .background(Color.goutouCard)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
     }
 
     // MARK: - 今日记忆锚点主动提醒

@@ -259,6 +259,7 @@ final class GoutouMemoryVault: ObservableObject {
     @Published private(set) var totalAssistCount: Int = 0
     @Published var keyboardPrefs: GoutouKeyboardPrefs = .load()
     @Published var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
+    @Published var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
 
     private static let palette: [UInt32] = [
         0xF58220, 0x007AFF, 0xAF52DE, 0xFF2D55, 0x34C759, 0x0EA5E9, 0x5856D6, 0xFF9500
@@ -537,7 +538,8 @@ final class GoutouMemoryVault: ObservableObject {
             toneDNA: toneDNA,
             reminders: todayReminders,
             investmentCalibration: ecg?.calibrationInstruction,
-            investmentBadge: ecg?.stageBadge
+            investmentBadge: ecg?.stageBadge,
+            customSkills: customSkills
         )
         GoutouSmartBridge.publish(payload)
     }
