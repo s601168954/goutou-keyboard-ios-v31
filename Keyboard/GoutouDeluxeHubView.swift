@@ -28,6 +28,7 @@ struct GoutouDeluxeSnapshot {
     var investmentBadge: String?
     var activeIntentTitle: String?
     var enabledCustomSkills: [GoutouCustomSkill]
+    var lovePlaybook: GoutouLovePlaybook?
     var rewriteReplies: [String]
     var reminders: [GoutouMemoryReminder]
     var personalizedTopics: [String]
@@ -39,6 +40,7 @@ struct GoutouDeluxeSnapshot {
 enum GoutouDeluxeAction {
     case close
     case triggerScanOrAnalyze
+    case triggerPlaybookAI
     case triggerIntent(title: String, instruction: String)
     case triggerOfflineFallback
     case openClassicMentor
@@ -57,13 +59,15 @@ enum GoutouDeluxeAction {
 final class GoutouDeluxeHubView: UIView {
 
     enum Tab: Int, CaseIterable {
-        case strategy = 0
-        case rewrite = 1
-        case tactics = 2
-        case profile = 3
+        case playbook = 0
+        case strategy = 1
+        case rewrite = 2
+        case tactics = 3
+        case profile = 4
 
         var title: String {
             switch self {
+            case .playbook: return "💘 战略"
             case .strategy: return "⚡ 下句"
             case .rewrite: return "🛡️ 体检"
             case .tactics: return "📖 锦囊"
@@ -74,7 +78,7 @@ final class GoutouDeluxeHubView: UIView {
 
     var onAction: ((GoutouDeluxeAction) -> Void)?
 
-    private var activeTab: Tab = .strategy
+    private var activeTab: Tab = .playbook
     private var selectedDeckIndex = 0
     private var latestSnapshot: GoutouDeluxeSnapshot?
 
@@ -124,7 +128,7 @@ final class GoutouDeluxeHubView: UIView {
         for tab in Tab.allCases {
             let btn = NineKeyButton(type: .system)
             btn.setTitle(tab.title, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            btn.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .semibold)
             btn.tag = tab.rawValue
             btn.addTarget(self, action: #selector(didTapTab(_:)), for: .touchUpInside)
             tabButtons.append(btn)
@@ -210,6 +214,8 @@ final class GoutouDeluxeHubView: UIView {
         }
 
         switch activeTab {
+        case .playbook:
+            buildPlaybookTab(snap)
         case .strategy:
             buildStrategyTab(snap)
         case .rewrite:
@@ -220,6 +226,251 @@ final class GoutouDeluxeHubView: UIView {
             buildProfileTab(snap)
         }
         scrollView.setContentOffset(.zero, animated: false)
+    }
+
+    // MARK: - Tab 0: 💘 顶级恋爱高手全周期推进战略 + 实时 AI 亲密度 + 女生情报探测 + 及时止损判决
+
+    private func buildPlaybookTab(_ snap: GoutouDeluxeSnapshot) {
+        let pb = snap.lovePlaybook ?? GoutouLovePlaybookEngine.localBaseline(
+            personName: snap.personName,
+            memories: [],
+            warmthScore: snap.intimacyLevel
+        )
+
+        // 顶部一键 AI 战略推演按钮行
+        let topRow = UIStackView()
+        topRow.axis = .horizontal
+        topRow.spacing = 6
+        topRow.distribution = .fillEqually
+        let aiBtn = makeActionChip(
+            title: snap.isLoading ? "AI 深度推演中…" : "🧠 AI 重算亲密度与战略",
+            primary: true,
+            action: #selector(didTapPlaybookAI)
+        )
+        aiBtn.isEnabled = !snap.isLoading
+        let scanBtn = makeActionChip(
+            title: "⚡ 识屏/出下句",
+            primary: false,
+            action: #selector(didTapScanOrAnalyze)
+        )
+        topRow.addArrangedSubview(aiBtn)
+        topRow.addArrangedSubview(scanBtn)
+        contentStack.addArrangedSubview(topRow)
+
+        // 1. 🚨 及时止损红/橙/黄牌警报卡（若触发，直接置顶保护用户绝不当舔狗！）
+        if pb.stopLoss.level >= 1 {
+            let alertColor: UIColor = pb.stopLoss.level >= 3 ? .systemRed : (pb.stopLoss.level == 2 ? .systemOrange : GoutouTheme.warning)
+            let slCard = UIView()
+            slCard.backgroundColor = alertColor.withAlphaComponent(0.16)
+            slCard.layer.cornerRadius = 11
+            slCard.layer.cornerCurve = .continuous
+
+            let sv = UIStackView()
+            sv.axis = .vertical
+            sv.spacing = 4
+            sv.translatesAutoresizingMaskIntoConstraints = false
+            slCard.addSubview(sv)
+
+            let head = UILabel()
+            head.text = "🚨 及时止损判决：\(pb.stopLoss.badge)"
+            head.font = .systemFont(ofSize: 12.5, weight: .bold)
+            head.textColor = alertColor
+            sv.addArrangedSubview(head)
+
+            let reason = UILabel()
+            reason.text = "真相：\(pb.stopLoss.reason)"
+            reason.font = .systemFont(ofSize: 11.5, weight: .semibold)
+            reason.textColor = GoutouTheme.text
+            reason.numberOfLines = 3
+            sv.addArrangedSubview(reason)
+
+            if !pb.stopLoss.evidence.isEmpty {
+                let ev = UILabel()
+                ev.text = "信号依据：\(pb.stopLoss.evidence)"
+                ev.font = .systemFont(ofSize: 11)
+                ev.textColor = GoutouTheme.secondary
+                ev.numberOfLines = 2
+                sv.addArrangedSubview(ev)
+            }
+
+            if !pb.stopLoss.action.isEmpty {
+                let act = UILabel()
+                act.text = "立刻行动：\(pb.stopLoss.action)"
+                act.font = .systemFont(ofSize: 11.5, weight: .semibold)
+                act.textColor = alertColor
+                act.numberOfLines = 2
+                sv.addArrangedSubview(act)
+            }
+
+            NSLayoutConstraint.activate([
+                sv.topAnchor.constraint(equalTo: slCard.topAnchor, constant: 8),
+                sv.bottomAnchor.constraint(equalTo: slCard.bottomAnchor, constant: -8),
+                sv.leadingAnchor.constraint(equalTo: slCard.leadingAnchor, constant: 10),
+                sv.trailingAnchor.constraint(equalTo: slCard.trailingAnchor, constant: -10),
+            ])
+            contentStack.addArrangedSubview(slCard)
+
+            if !pb.stopLoss.gracefulExitLine.isEmpty {
+                contentStack.addArrangedSubview(makeReplyCard(
+                    badge: "🛡️ 体面抽离 / 亮底线（点一下直接上屏）",
+                    text: pb.stopLoss.gracefulExitLine,
+                    replaceDraft: false,
+                    isSmartBurst: false
+                ))
+            }
+        }
+
+        // 2. 实时 AI 亲密度 & 6 阶段恋爱推进路线图
+        let stageCard = UIView()
+        stageCard.backgroundColor = GoutouTheme.card
+        stageCard.layer.cornerRadius = 11
+        stageCard.layer.cornerCurve = .continuous
+
+        let stv = UIStackView()
+        stv.axis = .vertical
+        stv.spacing = 6
+        stv.translatesAutoresizingMaskIntoConstraints = false
+        stageCard.addSubview(stv)
+
+        let titleRow = UIStackView()
+        titleRow.axis = .horizontal
+        let nameLbl = UILabel()
+        nameLbl.text = "\(pb.stage.emoji) \(pb.personName) · 亲密度 \(pb.intimacyScore)°"
+        nameLbl.font = .systemFont(ofSize: 13, weight: .bold)
+        nameLbl.textColor = GoutouTheme.text
+        let srcLbl = UILabel()
+        srcLbl.text = pb.isFromLLM ? "🧠 AI实时推算" : "点上方AI深算"
+        srcLbl.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        srcLbl.textColor = pb.isFromLLM ? GoutouTheme.brand : GoutouTheme.secondary
+        titleRow.addArrangedSubview(nameLbl)
+        titleRow.addArrangedSubview(UIView())
+        titleRow.addArrangedSubview(srcLbl)
+        stv.addArrangedSubview(titleRow)
+
+        // 6 阶段紧凑胶囊进度条（S1破冰 → S6确认）
+        let ladder = UIStackView()
+        ladder.axis = .horizontal
+        ladder.spacing = 3
+        ladder.distribution = .fillEqually
+        for st in GoutouLoveStage.allCases {
+            let pill = UILabel()
+            pill.text = st.shortName
+            pill.textAlignment = .center
+            pill.font = .systemFont(ofSize: 10, weight: st == pb.stage ? .bold : .medium)
+            pill.layer.cornerRadius = 6
+            pill.clipsToBounds = true
+            if st == pb.stage {
+                pill.backgroundColor = GoutouTheme.brand
+                pill.textColor = .white
+            } else if st.stepIndex < pb.stage.stepIndex {
+                pill.backgroundColor = GoutouTheme.brand.withAlphaComponent(0.22)
+                pill.textColor = GoutouTheme.brand
+            } else {
+                pill.backgroundColor = GoutouTheme.panelControl
+                pill.textColor = GoutouTheme.secondary
+            }
+            pill.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            ladder.addArrangedSubview(pill)
+        }
+        stv.addArrangedSubview(ladder)
+
+        let goalLbl = UILabel()
+        goalLbl.text = "🎯 本阶目标：\(pb.stageGoal)"
+        goalLbl.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        goalLbl.textColor = GoutouTheme.text
+        goalLbl.numberOfLines = 2
+        stv.addArrangedSubview(goalLbl)
+
+        let mileLbl = UILabel()
+        mileLbl.text = "🪜 下步晋级：\(pb.nextMilestone)"
+        mileLbl.font = .systemFont(ofSize: 11)
+        mileLbl.textColor = GoutouTheme.brand
+        mileLbl.numberOfLines = 2
+        stv.addArrangedSubview(mileLbl)
+
+        let confLbl = UILabel()
+        confLbl.text = "💍 确认关系窗：\(pb.confessionReadiness)"
+        confLbl.font = .systemFont(ofSize: 11)
+        confLbl.textColor = GoutouTheme.secondary
+        confLbl.numberOfLines = 2
+        stv.addArrangedSubview(confLbl)
+
+        NSLayoutConstraint.activate([
+            stv.topAnchor.constraint(equalTo: stageCard.topAnchor, constant: 8),
+            stv.bottomAnchor.constraint(equalTo: stageCard.bottomAnchor, constant: -8),
+            stv.leadingAnchor.constraint(equalTo: stageCard.leadingAnchor, constant: 10),
+            stv.trailingAnchor.constraint(equalTo: stageCard.trailingAnchor, constant: -10),
+        ])
+        contentStack.addArrangedSubview(stageCard)
+
+        // 3. 🧠 本轮顶级高手战略打法 + 必做 / 禁忌
+        let planCard = UIView()
+        planCard.backgroundColor = GoutouTheme.card
+        planCard.layer.cornerRadius = 11
+        planCard.layer.cornerCurve = .continuous
+
+        let pv = UIStackView()
+        pv.axis = .vertical
+        pv.spacing = 4
+        pv.translatesAutoresizingMaskIntoConstraints = false
+        planCard.addSubview(pv)
+
+        let pHead = UILabel()
+        pHead.text = "♟️ 顶级军师本轮打法思路"
+        pHead.font = .systemFont(ofSize: 11.5, weight: .bold)
+        pHead.textColor = GoutouTheme.brand
+        pv.addArrangedSubview(pHead)
+
+        let pBody = UILabel()
+        pBody.text = pb.strategyBrief
+        pBody.font = .systemFont(ofSize: 12)
+        pBody.textColor = GoutouTheme.text
+        pBody.numberOfLines = 4
+        pv.addArrangedSubview(pBody)
+
+        for item in pb.mustDo.prefix(2) {
+            let l = UILabel()
+            l.text = "✅ 必做：\(item)"
+            l.font = .systemFont(ofSize: 11)
+            l.textColor = UIColor(red: 0.03, green: 0.65, blue: 0.34, alpha: 1)
+            l.numberOfLines = 2
+            pv.addArrangedSubview(l)
+        }
+        for item in pb.mustAvoid.prefix(2) {
+            let l = UILabel()
+            l.text = "🚫 禁忌：\(item)"
+            l.font = .systemFont(ofSize: 11)
+            l.textColor = .systemRed
+            l.numberOfLines = 2
+            pv.addArrangedSubview(l)
+        }
+        NSLayoutConstraint.activate([
+            pv.topAnchor.constraint(equalTo: planCard.topAnchor, constant: 8),
+            pv.bottomAnchor.constraint(equalTo: planCard.bottomAnchor, constant: -8),
+            pv.leadingAnchor.constraint(equalTo: planCard.leadingAnchor, constant: 10),
+            pv.trailingAnchor.constraint(equalTo: planCard.trailingAnchor, constant: -10),
+        ])
+        contentStack.addArrangedSubview(planCard)
+
+        // 4. 🕵️ AI 急需了解的女生详细情报 + 顺嘴自然套话（点一下直发！）
+        if !pb.missingIntel.isEmpty {
+            let intelHeader = UILabel()
+            intelHeader.text = "🕵️ AI 急需补全的女生情报（点自然套话顺嘴了解，绝不查户口）"
+            intelHeader.font = .systemFont(ofSize: 11, weight: .bold)
+            intelHeader.textColor = GoutouTheme.secondary
+            intelHeader.numberOfLines = 2
+            contentStack.addArrangedSubview(intelHeader)
+
+            for gap in pb.missingIntel.prefix(3) {
+                let badge = "🔍 探知「\(gap.dimension)」· \(gap.whyNeeded)"
+                contentStack.addArrangedSubview(makeReplyCard(
+                    badge: badge,
+                    text: gap.naturalProbe,
+                    replaceDraft: false,
+                    isSmartBurst: false
+                ))
+            }
+        }
     }
 
     // MARK: - Tab 1: 策略下一句 + 亲密度滑块 + 短句连发开关 + 发送时机 + 记忆提醒
@@ -906,6 +1157,11 @@ final class GoutouDeluxeHubView: UIView {
     @objc private func didTapScanOrAnalyze() {
         GoutouHaptics.medium()
         onAction?(.triggerScanOrAnalyze)
+    }
+
+    @objc private func didTapPlaybookAI() {
+        GoutouHaptics.medium()
+        onAction?(.triggerPlaybookAI)
     }
 
     @objc private func didTapQuickIntent(_ sender: NineKeyButton) {

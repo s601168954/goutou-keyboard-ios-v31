@@ -32,11 +32,12 @@ final class GoutouPinyinTable {
     private(set) var charRank: [Character: Int] = [:]
     private(set) var isLoaded = false
 
-    /// 可选挂载的 30 万 Pro 词库 & Bigram & 模糊音钩子（由键盘主控注入，保持纯 Foundation 零外部依赖）
+    /// 可选挂载的 30 万 Pro 词库 & Bigram & 模糊音 & 个人打字高频自学习钩子（保持纯 Foundation 零外部依赖）
     var externalExactLookup: ((String) -> [(bucket: Int, word: String)])?
     var externalPrefixLookup: ((String, Int) -> [(bucket: Int, word: String)])?
     var externalNextWordLookup: ((String, Int) -> [String])?
     var externalFuzzyVariants: ((String) -> [String])?
+    var externalUserBoostLookup: ((String, [String]) -> [String])?
 
     private(set) var syllableCount = 0
     private(set) var wordKeyCount = 0
@@ -900,9 +901,13 @@ final class GoutouPinyinTable {
             add(orderedChars)
         }
 
+        // 个人打字习惯置顶：把用户高频/最近常选字词稳定放到第 1、第 2 位
+        let habitKey = pinyinDisplay.replacingOccurrences(of: "'", with: "")
+        let finalCandidates = externalUserBoostLookup?(habitKey, result) ?? result
+
         return WeTypeNineKeyResult(
             pinyinDisplay: pinyinDisplay,
-            candidates: result,
+            candidates: Array(finalCandidates.prefix(limit)),
             syllableOptions: options,
             bestSegments: bestSegments
         )
@@ -1050,9 +1055,12 @@ final class GoutouPinyinTable {
             add(prefixChars.map { String($0.ch) })
         }
 
+        // 个人打字习惯置顶：把用户高频/最近常选字词稳定放到第 1、第 2 位
+        let finalCandidates = externalUserBoostLookup?(joinedLetters, result) ?? result
+
         return WeTypeFullPinyinResult(
             pinyinDisplay: pinyinDisplay,
-            candidates: result,
+            candidates: Array(finalCandidates.prefix(limit)),
             bestSegments: displaySegments
         )
     }

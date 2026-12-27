@@ -108,6 +108,7 @@ final class KeyboardViewController: UIInputViewController {
     private var activeInvestmentCalibration: String = ""
     private var activeStrategicIntentTitle: String?
     private var activeStrategicIntentInstruction: String?
+    private var activeLovePlaybook: GoutouLovePlaybook?
     private var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
     /// 真人短句拆条连发队列（发完第 1 泡后，第 2/3 泡自动挂在顶栏，一点即上屏）
     private var pendingBurstQueue: [String] = []
@@ -179,6 +180,9 @@ final class KeyboardViewController: UIInputViewController {
         GoutouPinyinTable.shared.externalNextWordLookup = { GoutouLexiconPro.shared.nextWordPredictions(after: $0, limit: $1) }
         GoutouPinyinTable.shared.externalFuzzyVariants = { [weak self] py in
             (self?.keyboardPrefs.fuzzyPinyinEnabled ?? true) ? GoutouLexiconPro.fuzzyVariants(of: py) : []
+        }
+        GoutouPinyinTable.shared.externalUserBoostLookup = { py, cands in
+            GoutouUserFrequencyStore.shared.boostCandidates(forPinyin: py, candidates: cands)
         }
         // 上次没清掉的上下文接着用（退出面板、键盘被回收都不会丢）
         refreshProfiles()
@@ -1804,7 +1808,13 @@ extension KeyboardViewController {
         } else {
             updateKeyboardHeight(for: weTypeIdleHeight)
             let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
-            weTypeTopBar?.render(.toolbar(personName: name, hasUnreadSmartReply: hasUnreadSmartReply))
+            let pb = currentLivePlaybook(forName: name ?? "默认对象")
+            weTypeTopBar?.render(.toolbar(
+                personName: name,
+                hasUnreadSmartReply: hasUnreadSmartReply,
+                intimacyBadge: pb.topBarBadgeText,
+                stopLossLevel: pb.stopLoss.level
+            ))
         }
     }
 
@@ -1921,6 +1931,7 @@ extension KeyboardViewController {
             investmentBadge: activeInvestmentBadge,
             activeIntentTitle: activeStrategicIntentTitle,
             enabledCustomSkills: customSkills.filter(\.isEnabled),
+            lovePlaybook: currentLivePlaybook(forName: currentName),
             rewriteReplies: activeRewriteReplies,
             reminders: localReminders,
             personalizedTopics: topics,
@@ -1940,6 +1951,7 @@ extension KeyboardViewController {
         // 排除纯数字/验证码/网址
         if raw.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
         if raw.lowercased().contains("http") || raw.contains("@") { return }
+        GoutouUserFrequencyStore.shared.recordSentText(raw)
         let added = toneDNA.ingest([GoutouToneDNASample(
             scenario: "微信实发",
             incoming: "",
@@ -1978,6 +1990,11 @@ extension KeyboardViewController {
             activeStrategicIntentInstruction = nil
             deluxeBanner = nil
             runQuickNextSentence()
+
+        case .triggerPlaybookAI:
+            deluxeBanner = "🧠 大模型正在推算实时亲密度、恋爱阶段框架、女生情报缺口与止损判决…"
+            refreshDeluxeHub()
+            runKeyboardLovePlaybookWithAI()
 
         case .triggerIntent(let title, let instruction):
             activeStrategicIntentTitle = title
@@ -2096,6 +2113,16 @@ extension KeyboardViewController {
     }
 
     private func commitExpandedCandidate(_ word: String) {
+        let committedPinyin: String
+        switch mode {
+        case .chineseNineKey:
+            committedPinyin = nineKeyEngine.weTypeState(limit: 2).pinyinDisplay.replacingOccurrences(of: "'", with: "")
+        case .chineseFullPinyin:
+            committedPinyin = fullPinyinEngine.letters.replacingOccurrences(of: "'", with: "")
+        case .englishQWERTY:
+            committedPinyin = ""
+        }
+        GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word)
         textDocumentProxy.insertText(word)
         let wasComposing: Bool
         switch mode {
@@ -2220,6 +2247,12 @@ extension KeyboardViewController {
         if let syncedSkills = payload.customSkills, !syncedSkills.isEmpty {
             customSkills = syncedSkills
             GoutouSkillStudioStore.save(syncedSkills)
+        }
+        if let syncedPB = payload.lovePlaybook {
+            activeLovePlaybook = syncedPB
+            var updatedPrefs = keyboardPrefs
+            updatedPrefs.intimacyLevel = syncedPB.intimacyScore
+            applyKeyboardPrefs(updatedPrefs, rebuildIfSkinChanged: false)
         }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             activeSmartPersonName = packet.personName
@@ -2818,6 +2851,106 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBarDidTapOpenMentor(_ bar: WeTypeTopBarView) {
         openDeluxeHub(tab: .strategy)
+    }
+
+    func weTypeTopBarDidTapIntimacyBadge(_ bar: WeTypeTopBarView) {
+        openDeluxeHub(tab: .playbook)
+    }
+
+    /// 返回当前联系人最新的 AI 恋爱推进战略（若尚未跑过大模型，先给出基于本地记忆的实时基线）。
+    private func currentLivePlaybook(forName name: String) -> GoutouLovePlaybook {
+        if let pb = activeLovePlaybook {
+            return pb
+        }
+        let memTexts = memory.map(\.content)
+        let lastIncoming = recognizedChat.active?.messages.last(where: { $0.role == .other })?.text ?? ""
+        return GoutouLovePlaybookEngine.localBaseline(
+            personName: name,
+            memories: memTexts,
+            warmthScore: keyboardPrefs.intimacyLevel,
+            lastIncoming: lastIncoming
+        )
+    }
+
+    /// 键盘内直接调用大模型深度推算：实时 AI 亲密度 + S1~S6 恋爱推进框架 + 女生情报缺口自然套话 + 及时止损判决！
+    private func runKeyboardLovePlaybookWithAI() {
+        guard hasFullAccess else {
+            deluxeBanner = "请先在系统设置 → 键盘 → 狗头军师打开「允许完全访问」"
+            refreshDeluxeHub()
+            return
+        }
+        guard let cfg = config ?? GoutouConfig.load(), cfg.isReady else {
+            deluxeBanner = "请先在主 App「设置 → AI 模型接口」配置模型并导入键盘"
+            refreshDeluxeHub()
+            return
+        }
+        let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "对方"
+        let memTexts = memory.map(\.content)
+        let chatCtx = latestAvailableContextText()
+        let prevScore = activeLovePlaybook?.intimacyScore ?? keyboardPrefs.intimacyLevel
+        let ecgNote = activeInvestmentBadge ?? "结合聊天判断投入天平"
+
+        let systemPrompt = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
+            personName: name,
+            relationship: "重点发展对象",
+            memories: memTexts,
+            ecgSummary: ecgNote,
+            previousScore: prevScore
+        ) + "\n请严格只输出包含 `playbook` 对象的 JSON，不要输出额外解释。"
+
+        let userPrompt = chatCtx.isEmpty
+            ? "当前暂无最新聊天摘录，请结合已有档案情报给出本阶段最佳破冰/推进策略与急需了解的女生关键信息套话。"
+            : "最新聊天上下文：\n\(chatCtx)"
+
+        guard let req = try? GoutouAIClient.buildURLRequest(config: cfg, systemPrompt: systemPrompt, userMessage: userPrompt) else {
+            deluxeBanner = "模型地址格式无效"
+            refreshDeluxeHub()
+            return
+        }
+
+        deluxeLoading = true
+        refreshDeluxeHub()
+        let session = URLSession(configuration: .ephemeral)
+        session.dataTask(with: req) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.deluxeLoading = false
+                if let err {
+                    self.deluxeBanner = "战略推演失败：\(err.localizedDescription)"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                guard let data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choices = root["choices"] as? [[String: Any]],
+                      let msg = choices.first?["message"] as? [String: Any] else {
+                    self.deluxeBanner = "未能解析模型返回，请重试"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                if let payload = GoutouAIClient.decodePayload(rawText) {
+                    let parsed = GoutouLovePlaybookEngine.parsePlaybook(
+                        from: payload,
+                        personName: name,
+                        memories: memTexts,
+                        fallbackScore: prevScore
+                    )
+                    self.activeLovePlaybook = parsed
+                    var nextPrefs = self.keyboardPrefs
+                    nextPrefs.intimacyLevel = parsed.intimacyScore
+                    self.applyKeyboardPrefs(nextPrefs, rebuildIfSkinChanged: false)
+                    self.deluxeBanner = parsed.stopLoss.level >= 2
+                        ? "🚨 \(parsed.stopLoss.badge)（亲密度 \(parsed.intimacyScore)°）"
+                        : "✨ 已推算实时亲密度 \(parsed.intimacyScore)° · \(parsed.stage.rawValue)"
+                    self.refreshDeluxeHub()
+                    self.refreshTopBarAndComposing()
+                } else {
+                    self.deluxeBanner = "返回 JSON 解析失败，建议切换非推理高速模型重试"
+                    self.refreshDeluxeHub()
+                }
+            }
+        }.resume()
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String) {

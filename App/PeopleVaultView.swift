@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Tab 2：本地人物档案与记忆管理中心（支持按人隔离、自动 AI 提炼 + 手动维护、情绪复盘、一键同步键盘）。
 struct PeopleVaultView: View {
@@ -240,6 +241,7 @@ struct PersonDetailView: View {
     @State private var editingMemory: VaultMemoryItem?
     @State private var syncToast: String?
     @State private var showDeleteConfirm = false
+    @State private var isRecalculatingPlaybook = false
 
     private var person: VaultPerson? {
         vault.people.first(where: { $0.id == personID })
@@ -251,6 +253,7 @@ struct PersonDetailView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         headerProfileCard(person)
+                        lovePlaybookCard(person)
                         preferencesCard(person)
                         memoriesSection(person)
                         if !person.sessions.isEmpty {
@@ -346,6 +349,127 @@ struct PersonDetailView: View {
         .padding(16)
         .background(Color.goutouCard)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func lovePlaybookCard(_ person: VaultPerson) -> some View {
+        let pb = person.lovePlaybook ?? GoutouLovePlaybookEngine.localBaseline(
+            personName: person.name,
+            memories: person.activeMemories.map(\.content),
+            warmthScore: person.latestWarmthScore
+        )
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("💘 顶级恋爱全周期推进战略")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                Button {
+                    Task {
+                        isRecalculatingPlaybook = true
+                        defer { isRecalculatingPlaybook = false }
+                        do {
+                            let fresh = try await vault.recalculateLovePlaybook(for: person.id)
+                            AppHaptics.success()
+                            showToast("AI 已更新亲密度 \(fresh.intimacyScore)°（\(fresh.stage.rawValue)）并同步键盘")
+                        } catch {
+                            showToast(error.localizedDescription)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isRecalculatingPlaybook { ProgressView().scaleEffect(0.7) }
+                        Text(isRecalculatingPlaybook ? "推演中…" : "🧠 AI 重算同步键盘")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.goutouAmber)
+                    .foregroundStyle(.white)
+                    .clipShape(Capsule())
+                }
+                .disabled(isRecalculatingPlaybook)
+            }
+
+            HStack(spacing: 4) {
+                ForEach(GoutouLoveStage.allCases) { st in
+                    Text(st.shortName)
+                        .font(.system(size: 10, weight: st == pb.stage ? .bold : .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            st == pb.stage
+                                ? Color.goutouAmber
+                                : (st.stepIndex < pb.stage.stepIndex ? Color.goutouAmber.opacity(0.2) : Color.goutouGroupedBg)
+                        )
+                        .foregroundStyle(st == pb.stage ? .white : (st.stepIndex < pb.stage.stepIndex ? Color.goutouAmber : .secondary))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
+
+            if pb.stopLoss.level >= 1 {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("🚨 及时止损判决：\(pb.stopLoss.badge)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(pb.stopLoss.level >= 3 ? .red : .orange)
+                    Text(pb.stopLoss.reason)
+                        .font(.caption)
+                    if !pb.stopLoss.action.isEmpty {
+                        Text("行动：\(pb.stopLoss.action)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(pb.stopLoss.level >= 3 ? .red : .orange)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background((pb.stopLoss.level >= 3 ? Color.red : Color.orange).opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("🎯 本阶目标：\(pb.stageGoal)")
+                    .font(.caption.weight(.semibold))
+                Text("🪜 晋级里程碑：\(pb.nextMilestone)")
+                    .font(.caption)
+                    .foregroundStyle(Color.goutouAmber)
+                Text("♟️ 本轮打法：\(pb.strategyBrief)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("💍 确认窗口：\(pb.confessionReadiness)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !pb.missingIntel.isEmpty {
+                Divider()
+                Text("🕵️ AI 急需补全的女生情报（点击自然套话即复制）")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                ForEach(pb.missingIntel.prefix(3)) { gap in
+                    Button {
+                        UIPasteboard.general.string = gap.naturalProbe
+                        AppHaptics.success()
+                        showToast("已复制「\(gap.dimension)」自然套话")
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("🔍 \(gap.dimension) · \(gap.whyNeeded)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.goutouAmber)
+                            Text("「\(gap.naturalProbe)」")
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(9)
+                        .background(Color.goutouGroupedBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func preferencesCard(_ person: VaultPerson) -> some View {

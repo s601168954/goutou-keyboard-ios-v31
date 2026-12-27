@@ -174,6 +174,7 @@ struct GoutouBridgePayload: Codable, Equatable {
     var investmentCalibration: String? = nil
     var investmentBadge: String? = nil
     var customSkills: [GoutouCustomSkill]? = nil
+    var lovePlaybook: GoutouLovePlaybook? = nil
 }
 
 /// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。

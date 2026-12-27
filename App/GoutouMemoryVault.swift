@@ -191,6 +191,7 @@ struct VaultPerson: Codable, Equatable, Identifiable {
     var note: String
     var memories: [VaultMemoryItem]
     var sessions: [SavedChatSession]
+    var lovePlaybook: GoutouLovePlaybook?
     var updatedAt: Date
 
     init(
@@ -202,6 +203,7 @@ struct VaultPerson: Codable, Equatable, Identifiable {
         note: String = "",
         memories: [VaultMemoryItem] = [],
         sessions: [SavedChatSession] = [],
+        lovePlaybook: GoutouLovePlaybook? = nil,
         updatedAt: Date = Date()
     ) {
         self.id = id
@@ -212,6 +214,7 @@ struct VaultPerson: Codable, Equatable, Identifiable {
         self.note = note
         self.memories = memories
         self.sessions = sessions
+        self.lovePlaybook = lovePlaybook
         self.updatedAt = updatedAt
     }
 
@@ -220,7 +223,7 @@ struct VaultPerson: Codable, Equatable, Identifiable {
     }
 
     var latestWarmthScore: Int {
-        sessions.first?.warmthScore ?? 68
+        lovePlaybook?.intimacyScore ?? sessions.first?.warmthScore ?? 55
     }
 
     var avatarInitial: String {
@@ -529,6 +532,16 @@ final class GoutouMemoryVault: ObservableObject {
                 sessions: p.sessions.map { ($0.createdAt, $0.warmthScore, $0.messages) }
             )
         }
+        let resolvedPlaybook: GoutouLovePlaybook? = target.map { p in
+            if let existing = p.lovePlaybook { return existing }
+            return GoutouLovePlaybookEngine.localBaseline(
+                personName: p.name,
+                memories: p.activeMemories.map(\.content),
+                warmthScore: p.latestWarmthScore,
+                myCharRatio: ecg?.myCharRatio ?? 0.5,
+                lastIncoming: p.sessions.first?.messages.last(where: { $0.role == .other })?.text ?? ""
+            )
+        }
         let payload = GoutouBridgePayload(
             updatedAt: Date(),
             smartReply: smartReply,
@@ -540,7 +553,8 @@ final class GoutouMemoryVault: ObservableObject {
             reminders: todayReminders,
             investmentCalibration: ecg?.calibrationInstruction,
             investmentBadge: ecg?.stageBadge,
-            customSkills: customSkills
+            customSkills: customSkills,
+            lovePlaybook: resolvedPlaybook
         )
         let isForeground = UIApplication.shared.applicationState == .active
         GoutouSmartBridge.publish(payload, preservePlainText: isForeground)
@@ -639,22 +653,35 @@ final class GoutouMemoryVault: ObservableObject {
         let intimacyBlock = GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel)
         let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
         let mbtiBlock = GoutouMBTIGuide.strategy(for: keyboardPrefs.activeTargetMBTI)
+        let ecg = GoutouRelationshipECG.analyze(
+            personName: person.name,
+            sessions: person.sessions.map { ($0.createdAt, $0.warmthScore, $0.messages) }
+        )
+        let grandmasterSchema = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
+            personName: person.name,
+            relationship: person.relationship.rawValue,
+            memories: chosenMemories.map(\.content),
+            ecgSummary: "\(ecg.stageBadge)（我方字数占比 \(Int((ecg.myCharRatio * 100).rounded()))%）",
+            previousScore: person.latestWarmthScore
+        )
 
         let systemPrompt = """
-        你是「狗头军师」（完整融合 goutoujunshi 43 篇心理学与高情商实战知识库 + 用户真实口癖克隆）。
-        核心原则：先接住情绪，再分清事实，最后给能执行的选择；保持松弛、真诚、有边界、不油腻不操控。
+        你是「狗头军师」（完整融合 goutoujunshi 43 篇心理学与高情商实战知识库 + 用户真实口癖克隆 + 顶级恋爱高手全周期关系推进框架）。
+        核心原则：先接住情绪，再分清事实，最后给能执行的选择；保持松弛、真诚、有边界、不油腻不操控；若对方持续消耗/养鱼/画饼必须客观提示及时止损。
         【当前亲密度与人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
         \(dnaBlock)
         \(routed.promptBlock)
+        \(grandmasterSchema)
 
         你的目标：根据当前聊天上下文、按需参考知识库和已有的人物长期记忆，一次性给出：
         1. 一句精炼的局势洞察（≤24字）
         2. 对方当前情绪与意图（≤14字）
         3. 一句潜台词透视（≤42字）
-        4. 关系温度分（0-100 整数）
+        4. 关系温度/亲密度分（0-100 整数）
         5. 恰好 6 条角度拉开的「下一句回复」（可直接发微信，口语自然、不带序号，依次涵盖：稳健接住、轻松幽默、温柔共情、自然推进、反客为主、清晰边界）
         6. 3 条发送后对方可能反应的应对分支（例如「对方积极：…」「对方含糊：…」「对方冷淡：…」）
         7. 从本段聊天中值得长期记住的「关于对方的新事实/偏好/关系进展/沟通习惯/重要事件/近况」（最多 3 条；没有值得记的就返回空数组 []，不要重复已有记忆）
+        8. 完整的 `playbook` 顶级恋爱推进战略、女生情报缺口与及时止损判决对象
 
         必须只返回严格合法 JSON，不要输出任何额外解释或代码块：
         {
@@ -666,7 +693,8 @@ final class GoutouMemoryVault: ObservableObject {
           "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],
           "new_memories": [
             {"content": "记住的一句具体事实", "category": "偏好", "importance": 4}
-          ]
+          ],
+          "playbook": { ...如上结构... }
         }
         category 只能取：事实 / 偏好 / 关系 / 沟通 / 事件 / 近况 / 其他。
         """
@@ -682,12 +710,12 @@ final class GoutouMemoryVault: ObservableObject {
         """
 
         let raw = try await sendChatCompletion(config: config, url: url, system: systemPrompt, user: userPrompt)
-        let parsed = try parseSmartJSON(raw)
+        let parsed = try parseSmartJSON(raw, personName: person.name, existingMemories: chosenMemories.map(\.content), fallbackScore: person.latestWarmthScore)
 
         // 1. 自动提炼并去重写入本地记忆
         let added = mergeAutoMemories(parsed.memories, for: person.id)
 
-        // 2. 记录历史复盘会话
+        // 2. 记录历史复盘会话 + 实时更新 AI 恋爱全周期推进战略与亲密度
         let session = SavedChatSession(
             id: UUID(),
             createdAt: Date(),
@@ -695,13 +723,17 @@ final class GoutouMemoryVault: ObservableObject {
             analysis: parsed.analysis,
             tone: parsed.tone,
             replies: parsed.replies,
-            warmthScore: parsed.warmth,
+            warmthScore: parsed.playbook?.intimacyScore ?? parsed.warmth,
             addedMemoriesCount: added.count
         )
         if let idx = people.firstIndex(where: { $0.id == person.id }) {
             people[idx].sessions.insert(session, at: 0)
             if people[idx].sessions.count > 20 {
                 people[idx].sessions = Array(people[idx].sessions.prefix(20))
+            }
+            if let pb = parsed.playbook {
+                people[idx].lovePlaybook = pb
+                keyboardPrefs.intimacyLevel = pb.intimacyScore
             }
             people[idx].updatedAt = Date()
         }
@@ -797,6 +829,58 @@ final class GoutouMemoryVault: ObservableObject {
         return try await sendChatCompletion(config: config, url: url, system: system, user: user)
     }
 
+    /// 主动调用大模型为指定联系人重算「实时 AI 亲密度 + S1~S6 恋爱推进框架 + 女生情报缺口 + 及时止损判决」，并同步到键盘！
+    func recalculateLovePlaybook(for personID: UUID) async throws -> GoutouLovePlaybook {
+        guard let cfg = GoutouConfig.load(), cfg.isReady, let url = cfg.chatCompletionsURL else {
+            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> AI 模型接口」配置模型"])
+        }
+        guard let idx = people.firstIndex(where: { $0.id == personID }) else {
+            throw NSError(domain: "GoutouVault", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到该联系人档案"])
+        }
+        let p = people[idx]
+        let mems = p.activeMemories.map(\.content)
+        let ecg = GoutouRelationshipECG.analyze(
+            personName: p.name,
+            sessions: p.sessions.map { ($0.createdAt, $0.warmthScore, $0.messages) }
+        )
+        let recentChat = p.sessions.prefix(3).flatMap(\.messages).suffix(20).map { msg in
+            "\(msg.role == .me ? "我" : "对方"): \(msg.text)"
+        }.joined(separator: "\n")
+
+        let system = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
+            personName: p.name,
+            relationship: p.relationship.rawValue,
+            memories: mems,
+            ecgSummary: "\(ecg.stageBadge)（我方字数占比 \(Int((ecg.myCharRatio * 100).rounded()))%，我提问\(ecg.myQuestionCount)次 vs TA提问\(ecg.otherQuestionCount)次）",
+            previousScore: p.latestWarmthScore
+        ) + "\n只返回严格 JSON 对象（含 `playbook` 字段），不要输出额外说明。"
+
+        let user = recentChat.isEmpty
+            ? "当前备注：\(p.note.isEmpty ? "无" : p.note)\n暂无完整聊天记录，请根据已有档案情报推算当前阶段、推进策略与急需了解的女生关键信息套话。"
+            : "当前备注：\(p.note.isEmpty ? "无" : p.note)\n近期聊天摘录：\n\(recentChat)"
+
+        let raw = try await sendChatCompletion(config: cfg, url: url, system: system, user: user)
+        let jsonText = extractJSONObject(from: raw)
+        guard let data = jsonText.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSError(domain: "GoutouVault", code: 6, userInfo: [NSLocalizedDescriptionKey: "未能解析大模型战略 JSON"])
+        }
+        let pb = GoutouLovePlaybookEngine.parsePlaybook(
+            from: dict,
+            personName: p.name,
+            memories: mems,
+            fallbackScore: p.latestWarmthScore
+        )
+        people[idx].lovePlaybook = pb
+        people[idx].updatedAt = Date()
+        if activePersonID == p.id {
+            keyboardPrefs.intimacyLevel = pb.intimacyScore
+        }
+        save()
+        syncPrefsAndPersonToKeyboard(person: people[idx])
+        return pb
+    }
+
     // MARK: - 网络与 JSON 解析
 
     private func sendChatCompletion(
@@ -860,9 +944,15 @@ final class GoutouMemoryVault: ObservableObject {
         let replies: [String]
         let followUps: [String]
         let memories: [(content: String, category: VaultMemoryCategory, importance: Int)]
+        let playbook: GoutouLovePlaybook?
     }
 
-    private func parseSmartJSON(_ raw: String) throws -> ParsedSmartPayload {
+    private func parseSmartJSON(
+        _ raw: String,
+        personName: String = "对方",
+        existingMemories: [String] = [],
+        fallbackScore: Int = 60
+    ) throws -> ParsedSmartPayload {
         let jsonText = extractJSONObject(from: raw)
         guard let data = jsonText.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -872,7 +962,7 @@ final class GoutouMemoryVault: ObservableObject {
         let analysis = (dict["analysis"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "已分析当前上下文"
         let tone = (dict["tone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "平稳自然"
         let subtext = (dict["subtext"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let warmth = min(100, max(0, (dict["warmth"] as? Int) ?? 72))
+        let warmth = min(100, max(0, (dict["warmth"] as? Int) ?? fallbackScore))
         let replies = ((dict["replies"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -893,14 +983,22 @@ final class GoutouMemoryVault: ObservableObject {
                 }
             }
         }
+        let combinedMems = existingMemories + mems.map(\.0)
+        let playbook = GoutouLovePlaybookEngine.parsePlaybook(
+            from: dict,
+            personName: personName,
+            memories: combinedMems,
+            fallbackScore: warmth
+        )
         return ParsedSmartPayload(
             analysis: analysis,
             tone: tone,
             subtext: (subtext?.isEmpty == false) ? subtext : nil,
-            warmth: warmth,
+            warmth: playbook.intimacyScore,
             replies: Array(replies.prefix(6)),
             followUps: Array(followUps.prefix(3)),
-            memories: mems
+            memories: mems,
+            playbook: playbook
         )
     }
 

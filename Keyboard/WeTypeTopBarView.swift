@@ -16,6 +16,7 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapLayoutSwitch(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapDismissKeyboard(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapOpenMentor(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapIntimacyBadge(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String)
     func weTypeTopBarDidTapExpandCandidates(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool)
@@ -25,7 +26,7 @@ protocol WeTypeTopBarDelegate: AnyObject {
 final class WeTypeTopBarView: UIView {
 
     enum DisplayState: Equatable {
-        case toolbar(personName: String?, hasUnreadSmartReply: Bool)
+        case toolbar(personName: String?, hasUnreadSmartReply: Bool, intimacyBadge: String? = nil, stopLossLevel: Int = 0)
         case composing(pinyin: String, candidates: [String], expanded: Bool)
         case loading(String)
         case smartReplies(personName: String?, items: [String], isRewrite: Bool)
@@ -44,8 +45,9 @@ final class WeTypeTopBarView: UIView {
     private let composingContainer = UIView()
     private let smartContainer = UIView()
 
-    // Toolbar controls (极简防越界排布：唯一狗头菜单 + 4 核心工具 + 纯净向下箭头收起)
+    // Toolbar controls (极简防越界排布：唯一狗头菜单 + 实时亲密度微胶囊 + 4 核心工具 + 纯净向下箭头收起)
     private let brandButton = NineKeyButton(type: .system)
+    private let intimacyBadgeButton = NineKeyButton(type: .system)
     private let toolsStack = UIStackView()
     private let nextIconButton = NineKeyButton(type: .system)
     private let nextUnreadDot = UIView()
@@ -132,6 +134,18 @@ final class WeTypeTopBarView: UIView {
         brandButton.addGestureRecognizer(brandLong)
         brandButton.translatesAutoresizingMaskIntoConstraints = false
 
+        // 实时 AI 亲密度 & 恋爱阶段微胶囊（点开直达键盘「💘 战略总控台」，零越界极简排布）
+        intimacyBadgeButton.setTitle("✨55° 吸引", for: .normal)
+        intimacyBadgeButton.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .bold)
+        intimacyBadgeButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        intimacyBadgeButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
+        intimacyBadgeButton.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.14), cornerRadius: 11, foreground: GoutouTheme.brand)
+        intimacyBadgeButton.accessibilityLabel = "实时 AI 亲密度与恋爱推进战略"
+        intimacyBadgeButton.addTarget(self, action: #selector(didTapIntimacyBadge), for: .touchUpInside)
+        intimacyBadgeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        intimacyBadgeButton.setContentHuggingPriority(.required, for: .horizontal)
+        intimacyBadgeButton.translatesAutoresizingMaskIntoConstraints = false
+
         // 中间 4 个克制清晰的线性图标（彻底去掉冗余的双狗头与多余的切换键盘键）
         configureIconButton(nextIconButton, symbol: "bolt.circle.fill", size: 17, tint: GoutouTheme.brand, action: #selector(didTapQuickNext))
         nextIconButton.accessibilityLabel = "自动识屏与下一句"
@@ -176,6 +190,7 @@ final class WeTypeTopBarView: UIView {
         dismissButton.translatesAutoresizingMaskIntoConstraints = false
 
         toolbarContainer.addSubview(brandButton)
+        toolbarContainer.addSubview(intimacyBadgeButton)
         toolbarContainer.addSubview(toolsStack)
         toolbarContainer.addSubview(dismissButton)
 
@@ -185,13 +200,18 @@ final class WeTypeTopBarView: UIView {
             brandButton.widthAnchor.constraint(equalToConstant: 26),
             brandButton.heightAnchor.constraint(equalToConstant: 26),
 
+            intimacyBadgeButton.leadingAnchor.constraint(equalTo: brandButton.trailingAnchor, constant: 6),
+            intimacyBadgeButton.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
+            intimacyBadgeButton.heightAnchor.constraint(equalToConstant: 23),
+            intimacyBadgeButton.widthAnchor.constraint(lessThanOrEqualToConstant: 96),
+
             dismissButton.trailingAnchor.constraint(equalTo: toolbarContainer.trailingAnchor),
             dismissButton.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
-            dismissButton.widthAnchor.constraint(equalToConstant: 30),
-            dismissButton.heightAnchor.constraint(equalToConstant: 30),
+            dismissButton.widthAnchor.constraint(equalToConstant: 28),
+            dismissButton.heightAnchor.constraint(equalToConstant: 28),
 
-            toolsStack.leadingAnchor.constraint(equalTo: brandButton.trailingAnchor, constant: 10),
-            toolsStack.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -10),
+            toolsStack.leadingAnchor.constraint(equalTo: intimacyBadgeButton.trailingAnchor, constant: 6),
+            toolsStack.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -6),
             toolsStack.topAnchor.constraint(equalTo: toolbarContainer.topAnchor),
             toolsStack.bottomAnchor.constraint(equalTo: toolbarContainer.bottomAnchor),
         ])
@@ -331,12 +351,29 @@ final class WeTypeTopBarView: UIView {
         currentState = state
 
         switch state {
-        case .toolbar(_, let hasUnread):
+        case .toolbar(_, let hasUnread, let intimacyBadge, let stopLossLevel):
             heightConstraint?.constant = Self.idleHeight
             toolbarContainer.isHidden = false
             composingContainer.isHidden = true
             smartContainer.isHidden = true
             nextUnreadDot.isHidden = !hasUnread
+            let badgeText = (intimacyBadge?.isEmpty == false) ? intimacyBadge! : "✨55° 吸引"
+            intimacyBadgeButton.setTitle(badgeText, for: .normal)
+            let badgeTint: UIColor
+            if stopLossLevel >= 3 {
+                badgeTint = .systemRed
+            } else if stopLossLevel == 2 {
+                badgeTint = .systemOrange
+            } else if stopLossLevel == 1 {
+                badgeTint = GoutouTheme.warning
+            } else {
+                badgeTint = GoutouTheme.brand
+            }
+            intimacyBadgeButton.applyStyle(
+                background: badgeTint.withAlphaComponent(stopLossLevel >= 2 ? 0.20 : 0.14),
+                cornerRadius: 11,
+                foreground: badgeTint
+            )
 
         case .composing(let pinyin, let candidates, let expanded):
             heightConstraint?.constant = Self.composingHeight
@@ -539,6 +576,11 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapOpenMentor() {
         GoutouHaptics.medium()
         delegate?.weTypeTopBarDidTapOpenMentor(self)
+    }
+
+    @objc private func didTapIntimacyBadge() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidTapIntimacyBadge(self)
     }
 
     @objc private func didTapCandidate(_ sender: NineKeyButton) {

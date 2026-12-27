@@ -97,21 +97,20 @@
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
 - **最新已产出成品**：
-  - **`v4.0.7`（编译中，四大核心真机体验升级）**：
-    1. **彻底根治 iPhone 16 Pro (ARM64e PAC / iOS 26) 点键盘 `⚡` 闪退回系统键盘**：移除导致 PAC 校验 SIGSEGV 的 `unsafeBitCast(IMP)`，改用 Swift `AnyObject` 动态 `objc_msgSend` 调用 3 参 `openURL:options:completionHandler:`，并新增一次性 `v407AutoScanMigrated` 迁移，确保老用户升级后 `自动识屏` 默认开启；
-    2. **九宫格 + 26 键全拼「长句多字连打引擎」**：接入 30 万 Pro 词库 + 11,756 Bigram，新增 Viterbi DP 整句拼装（支持 3～16+ 字一口气连打）、多字前缀词分段上屏、6 位简拼、以及九宫格长数字串 Beam Search 切分，彻底打破只能连打 2 个字的瓶颈；
-    3. **Tone DNA「无限对练」全面大模型随机出题**：告别固定数组循环，每次随机结合关系/气氛/生活事件由大模型实时原创无限不重样场景与自然接茬；
-    4. **全功能「大模型优先思考」升级**：关系心电图 & 照妖镜、微信黑话词典、知识图谱星图、每周情商战报、约会现场抽话题卡全部升级为大模型优先深度思考（无网/未配模型再无感降级离线兜底）。
-  - **`v4.0.6`（Run `#16` 全绿，`GoutouInput-v4.0.6-unsigned.ipa`，`103.22 MB`）**。
-  - **`v4.0.5`（Run `#15` 全绿，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB`）**。
+  - **`v4.0.8`（编译中，顶级恋爱高手全周期推进 OS + 打字习惯字词自学习置顶）**：
+    1. **打字习惯高频字词自学习置顶 (`Shared/GoutouUserFrequencyStore.swift`)**：实时学习用户在九宫格/26 键下最常打、最常选的字词与个人上下文 Bigram，自动把高频/常用字词稳定置顶到候选栏第 1、第 2 位；
+    2. **顶级恋爱高手「全周期 6 阶段关系推进框架 + 女生 12 维深度情报 + 及时止损判决」引擎 (`Shared/GoutouLovePlaybookEngine.swift`)**：
+       - AI 结合微信资料、长期记忆与聊天记录实时推算客观亲密度（`0°–100°`）与所处阶段（`S1 破冰 → S2 熟悉 → S3 吸引 → S4 暧昧 → S5 锁定 → S6 确认关系`）；
+       - 主动侦测 AI 最想了解女生的详细情报盲区（作息/口味/约会偏好/雷区/感情观/情绪缺口等）并生成「绝不查户口的顺嘴自然套话」，点一下直接上屏；
+       - 实时评估确认关系窗口，同时一旦检测到敷衍冷暴力/养鱼画饼/严重单向内耗，立即亮出「及时止损红/橙/黄牌」+ 铁证依据 + 体面撤退句；
+    3. **键盘实时呈现**：键盘顶栏左侧新增紧凑实时 AI 亲密度微胶囊（如 `🔥68° 暧昧` / `🛑止损 22°`），点一下直达键盘内新增的第 1 标签页 **`💘 战略`（恋爱高手关系总控台）**，支持键盘内一键调大模型实时重算！
+  - **`v4.0.7`（Run `#17`）**：ARM64e PAC 安全 `⚡` 识屏 + 九宫格/26 键 Viterbi DP 长句多字连打 + Tone DNA 无限随机大模型出题 + 全功能大模型优先思考。
+  - **`v4.0.6`（Run `#16` 全绿，`GoutouInput-v4.0.6-unsigned.ipa`，`103.22 MB`）** 与 **`v4.0.5`（Run `#15` 全绿，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB`）**。
   - **图文使用说明书 PDF**：[狗头军师-v4.0.5-使用说明书.pdf](file:///C:/Users/Administrator/Desktop/狗头军师-v4.0.5-使用说明书.pdf)（9 页全彩苹果风图文手册，已输出至桌面）。
-  - **`v4.0.5`（Run `#15` 一次全绿通过，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB` / `108,235,402` bytes，SHA-256 `319DF347796F787705DF0E6DAA4025361E3C4EB6B9F167DB629523CE86E318C7`，主 App 与键盘均验证为 `4.0.5 build 1`）**：已下载至桌面验证完毕！累计集成 **17 合 1 全栈情商操作系统**（43 篇 `goutoujunshi` Skill + 大语料 Tone DNA + 真人短句拆条连发 + 亲密度滑块 + 发前防翻车体检 + 朋友圈视觉破冰 + 记忆雷达 + AI 数字分身预演 + 关系心电图 + 键盘 X 光照妖镜 + 斜杠极速代写 + 群聊生存大师 + 约会急救暗袋 + 语音提词导演 + 知识图谱星图 + 博弈论 3 步先手树 + 无限自定义 Skill 工坊 + 72h 危机急救中心 + 微信黑话微表情词典 + 高难 Boss 闯关道场 + 每周情商成长战报 + 超级兵器库总指挥中心）。
-  - `v4.0.3`（Run `#12` 全绿，`GoutouInput-v4.0.3-unsigned.ipa`，`102.98 MB`）与 `v4.0.1`（Run `#10` 全绿，`GoutouInput-v4.0.1-unsigned.ipa`，`102.7 MB`）。
-  - 手机此前已装：`v4.0.5` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`），待装入最新 `v4.0.6`。
 - **协议与隐私保护（2026-12-28 完成）**：
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 等待 `v4.0.6` 云端编译出包并自动拉取 `GoutouInput-v4.0.6-unsigned.ipa` 到桌面；
-  2. 将桌面 `GoutouInput-v4.0.6-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**）覆盖安装到 iPhone 验收键盘 `⚡` 一键识屏；
-  3. 后续版本严格遵守 `+0.0.1` 规则（下一版本为 `v4.0.7`）。
+  1. 等待 `v4.0.8` 云端编译出包并自动拉取 `GoutouInput-v4.0.8-unsigned.ipa` 到桌面；
+  2. 将桌面 `GoutouInput-v4.0.8-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**）覆盖安装到 iPhone 验收；
+  3. 后续版本严格遵守 `+0.0.1` 规则（下一版本为 `v4.0.9`）。
