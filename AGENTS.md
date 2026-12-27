@@ -97,21 +97,13 @@
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
 - **最新已产出成品**：
-  - `v4.0.1`（Run `#10` 一次全绿通过，`GoutouInput-v4.0.1-unsigned.ipa`，约 `102.7 MB`）：含完整版 43 篇 `goutoujunshi` Skill 典籍、紧凑不越界 iOS 26 键盘（224pt、去数字、去双狗头、发送上方换行、右端纯向下箭头）、修复微信识屏网络失败与键盘外区域裁剪。
-  - `v4.0.3`（Run `#12` 一次全绿通过，`GoutouInput-v4.0.3-unsigned.ipa`，约 `102.98 MB`）：已下载至桌面验证完毕。
-  - 手机已装：`v4.0.0 Pro` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`）。
-- **正在构建的新版本**：`v4.0.5`（遵循每次只递增 `+0.0.1` 规范，「地表最强全栈情商操作系统」10 大前沿系统合体，累计 17 合 1 超级兵器库）：
-  1. **🕸️ 人物关系知识图谱星图**（[Shared/GoutouKnowledgeGraph.swift](Shared/GoutouKnowledgeGraph.swift) + [App/KnowledgeGraphView.swift](App/KnowledgeGraphView.swift)）：6 大簇辐射星图可视化 + 盲区侦测 + 点选星点一键生成话题切入；
-  2. **⚔️ 博弈论 3 步先手预测树**（[App/GameTheoryPlannerView.swift](App/GameTheoryPlannerView.swift)）：Depth-3 Lookahead，3 条战略路径 × 3 步推演（你发 → TA 反应概率 → 反手杀招 + 胜率评分）；
-  3. **🧪 无限自定义军师技能工坊**（[Shared/GoutouSkillStudio.swift](Shared/GoutouSkillStudio.swift) + [App/SkillStudioView.swift](App/SkillStudioView.swift)）：12 套进阶高阶插件一键启停 + 无限自建专属 Skill 与斜杠指令，实时同步至键盘执行；
-  4. **🏥 关系危机 72 小时急救中心**（[App/CrisisERView.swift](App/CrisisERView.swift)）：吵架/已读不回/社死/冷淡 30 秒止血 + 0-2h/2-24h/24-72h 分时段 SOP + AI 定制急救包；
-  5. **🧠 微信黑话 & 微表情权威破译词典**（[Shared/GoutouWeChatSubtextDict.swift](Shared/GoutouWeChatSubtextDict.swift) + [App/SubtextDictView.swift](App/SubtextDictView.swift)）：深度接入键盘 X 光照妖镜，0ms 离线破译「改天/洗澡/嗯/[微笑]/原则上可以」等 21 组核心暗语；
-  6. **🏆 高难 Boss 实战闯关道场**（[App/EQBossArenaView.swift](App/EQBossArenaView.swift)）：6 大地狱级社交 Boss 实时过招 + 军师评判打分；
-  7. **📊 每周情商成长战报**（[App/WeeklyEQReportView.swift](App/WeeklyEQReportView.swift)）：6 维能力雷达 + 全联系人关系温度排行；
-  8. **🚀 军师超级兵器库（17 合 1 总指挥中心）**（[App/SuperHubView.swift](App/SuperHubView.swift)）：优雅收纳全部 17 大系统（含前序 43 篇 Skill、大语料 Tone DNA、短句连发、亲密度滑块、发前防翻车体检、朋友圈视觉破冰、AI 分身预演沙盘、关系心电图、群聊生存大师、约会现场暗袋、语音提词导演、斜杠极速代写）。
-- **CI 与协议更新（2026-12-28）**：
-  - 已新增中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
-  - 已彻底清理 `repo/` 及历史提交中的个人设备 UDID / Apple ID 邮箱信息，安全准备切换为 Public 公开库以恢复免费无限 macOS 云端编译；
-  - 全部 `v4.0.5` 代码（107/107 Swift 文件自检通过）已就绪，待仓库设为 Public 后立即编译并下载 `GoutouInput-v4.0.5-unsigned.ipa` 到桌面。
+  - **`v4.0.5`（最新旗舰版，Run `#15` 一次全绿通过，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB` / `108,235,402` bytes，SHA-256 `319DF347796F787705DF0E6DAA4025361E3C4EB6B9F167DB629523CE86E318C7`，主 App 与键盘均验证为 `4.0.5 build 1`）**：已下载至桌面验证完毕！累计集成 **17 合 1 全栈情商操作系统**（43 篇 `goutoujunshi` Skill + 大语料 Tone DNA + 真人短句拆条连发 + 亲密度滑块 + 发前防翻车体检 + 朋友圈视觉破冰 + 记忆雷达 + AI 数字分身预演 + 关系心电图 + 键盘 X 光照妖镜 + 斜杠极速代写 + 群聊生存大师 + 约会急救暗袋 + 语音提词导演 + 知识图谱星图 + 博弈论 3 步先手树 + 无限自定义 Skill 工坊 + 72h 危机急救中心 + 微信黑话微表情词典 + 高难 Boss 闯关道场 + 每周情商成长战报 + 超级兵器库总指挥中心）。
+  - `v4.0.3`（Run `#12` 全绿，`GoutouInput-v4.0.3-unsigned.ipa`，`102.98 MB`）与 `v4.0.1`（Run `#10` 全绿，`GoutouInput-v4.0.1-unsigned.ipa`，`102.7 MB`）。
+  - 手机此前已装：`v4.0.0 Pro` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`），待装入最新 `v4.0.5`。
+- **协议与隐私保护（2026-12-28 完成）**：
+  - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
+  - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 将 `s601168954/goutou-keyboard-ios-v31` 设为 Public 后，触发/重跑 CI 编译 `v4.0.5` 并下载 `GoutouInput-v4.0.5-unsigned.ipa` 到桌面。
+  1. 若用户希望编译完后锁回闭源，可随时在 GitHub Settings 将 `s601168954/goutou-keyboard-ios-v31`（及之前误公开的 `-v3`）切回 `Private`；
+  2. 将桌面 `GoutouInput-v4.0.5-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**，支持手机端 7 天续签）或 Sideloadly 安装到 iPhone 验收；
+  3. 后续版本严格遵守 `+0.0.1` 规则（下一版本为 `v4.0.6`）。
