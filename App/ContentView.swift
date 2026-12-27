@@ -138,7 +138,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v4.0.3 · 遥遥领先版")
+                    Text("v4.0.4 · 终极进化版")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -341,6 +341,43 @@ private struct HomeDashboardView: View {
             }
             HStack(spacing: 12) {
                 NavigationLink {
+                    GroupChatMasterView()
+                } label: {
+                    quickTile(
+                        icon: "person.3.sequence.fill",
+                        colors: [Color(hex: 0x14B8A6), Color(hex: 0x0284C7)],
+                        title: "群聊生存大师",
+                        subtitle: "职场/暗恋群冒泡判决与端水"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+
+                NavigationLink {
+                    DateEmergencyKitView()
+                } label: {
+                    quickTile(
+                        icon: "heart.text.square.fill",
+                        colors: [Color(hex: 0xF43F5E), Color(hex: 0xF97316)],
+                        title: "约会现场暗袋",
+                        subtitle: "抽话题卡 / 救急 / 黄金售后"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
+            HStack(spacing: 12) {
+                NavigationLink {
+                    VoiceScriptDirectorView()
+                } label: {
+                    quickTile(
+                        icon: "waveform.circle.fill",
+                        colors: [Color(hex: 0x8B5CF6), Color(hex: 0x6366F1)],
+                        title: "语音提词导演",
+                        subtitle: "10秒呼吸感口语脚本 + 计时"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+
+                NavigationLink {
                     SkillLibraryView()
                 } label: {
                     quickTile(
@@ -351,7 +388,8 @@ private struct HomeDashboardView: View {
                     )
                 }
                 .buttonStyle(PressScaleButtonStyle())
-
+            }
+            HStack(spacing: 12) {
                 NavigationLink {
                     ChatOCRView()
                 } label: {
@@ -360,6 +398,18 @@ private struct HomeDashboardView: View {
                         colors: [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
                         title: "识图存记忆",
                         subtitle: "自动裁剪键盘区 · 记住 TA"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+
+                NavigationLink {
+                    LexiconCenterView()
+                } label: {
+                    quickTile(
+                        icon: "character.book.closed.fill",
+                        colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
+                        title: "30 万 Pro 词库",
+                        subtitle: "联想 / 模糊音 / 机械音效"
                     )
                 }
                 .buttonStyle(PressScaleButtonStyle())

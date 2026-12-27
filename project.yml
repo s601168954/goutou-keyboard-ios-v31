@@ -14,7 +14,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "4.0.3"
+    MARKETING_VERSION: "4.0.4"
     CURRENT_PROJECT_VERSION: 1
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
@@ -109,6 +109,7 @@ targets:
       - path: Shared/GoutouMemoryRadar.swift
       - path: Shared/GoutouRelationshipECG.swift
       - path: Shared/GoutouSubtextXRay.swift
+      - path: Shared/GoutouSlashCommands.swift
       # 军师人格：和 Android / Web 共用同一个 SKILL.md，打进键盘 bundle 当 system prompt。
       # 阶段 12E：共享聊天指纹两端共用，免得 App 与 Keyboard 对「是不是同一份聊天」判断不一致。
       - path: Shared/SharedChatFingerprint.swift
@@ -172,6 +173,7 @@ targets:
       - path: Shared/GoutouMemoryRadar.swift
       - path: Shared/GoutouRelationshipECG.swift
       - path: Shared/GoutouSubtextXRay.swift
+      - path: Shared/GoutouSlashCommands.swift
       - path: Shared/SharedChatFingerprint.swift
     dependencies:
       - target: GoutouPanelTestHost

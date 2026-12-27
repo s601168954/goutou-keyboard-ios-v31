@@ -620,6 +620,42 @@ final class GoutouDeluxeHubView: UIView {
     // MARK: - Tab 3: 43 篇离线锦囊 + 基于 TA 记忆的冷场救命专属话题
 
     private func buildTacticsTab(_ snap: GoutouDeluxeSnapshot) {
+        // ⚡ 极速斜杠指令速插条（手不离键盘：点 `/约 ` 补 3 个字再点 ⚡ 直接原地变神句！）
+        let slashHeader = UILabel()
+        slashHeader.text = "⚡ 极速斜杠短令（点入输入框补几字再点 ⚡/✨ 原地变神句）"
+        slashHeader.font = .systemFont(ofSize: 11, weight: .bold)
+        slashHeader.textColor = GoutouTheme.secondary
+        contentStack.addArrangedSubview(slashHeader)
+
+        let slashScroll = UIScrollView()
+        slashScroll.showsHorizontalScrollIndicator = false
+        slashScroll.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let slashStack = UIStackView()
+        slashStack.axis = .horizontal
+        slashStack.spacing = 6
+        slashStack.translatesAutoresizingMaskIntoConstraints = false
+        slashScroll.addSubview(slashStack)
+
+        for spec in GoutouSlashCommands.catalog {
+            let btn = NineKeyButton(type: .system)
+            btn.setTitle("\(spec.triggers[0]) \(spec.label)", for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
+            btn.payload = "\(spec.triggers[0]) "
+            btn.tag = 0
+            btn.applyStyle(background: GoutouTheme.candidatePrimary, cornerRadius: 10, foreground: GoutouTheme.candidatePrimaryText)
+            btn.addTarget(self, action: #selector(didTapReplyCard(_:)), for: .touchUpInside)
+            slashStack.addArrangedSubview(btn)
+        }
+        NSLayoutConstraint.activate([
+            slashStack.leadingAnchor.constraint(equalTo: slashScroll.contentLayoutGuide.leadingAnchor),
+            slashStack.trailingAnchor.constraint(equalTo: slashScroll.contentLayoutGuide.trailingAnchor),
+            slashStack.topAnchor.constraint(equalTo: slashScroll.contentLayoutGuide.topAnchor),
+            slashStack.bottomAnchor.constraint(equalTo: slashScroll.contentLayoutGuide.bottomAnchor),
+            slashStack.heightAnchor.constraint(equalTo: slashScroll.frameLayoutGuide.heightAnchor),
+        ])
+        contentStack.addArrangedSubview(slashScroll)
+
         if !snap.personalizedTopics.isEmpty {
             let topicTitle = UILabel()
             topicTitle.text = "🎯 冷场救命 · 基于「\(snap.personName)」记忆的专属新话题"

@@ -99,11 +99,12 @@
 - **最新已产出成品**：
   - `v4.0.1`（Run `#10` 一次全绿通过，[GoutouInput-v4.0.1-unsigned.ipa](C:/Users/Administrator/Desktop/GoutouInput-v4.0.1-unsigned.ipa)，约 `102.7 MB`）：含完整版 43 篇 `goutoujunshi` Skill 典籍、紧凑不越界 iOS 26 键盘（224pt、去数字、去双狗头、发送上方换行、右端纯向下箭头）、修复微信识屏网络失败与键盘外区域裁剪。
   - 手机已装：`v4.0.0 Pro` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`）。
-- **正在构建的新版本**：`v4.0.3`（遵循每次只递增 `+0.0.1` 规范，完整集齐「遥遥领先」4 大行业独创黑科技 + `v4.0.2` 全部 9 大王牌）：
-  1. **AI 数字分身预演沙盘**（[App/DigitalTwinChatView.swift](App/DigitalTwinChatView.swift)）：基于 TA 的本地记忆 + 历史聊天样本 + MBTI 1:1 克隆“数字分身 TA”，发关键消息前先试聊预演，实时跳动「💓 心动值 / 🛡️ 防御值」双仪表盘 + 军师场边复盘与更优通关句；
-  2. **双人关系心电图 · 量化投入天平 & K 线**（[Shared/GoutouRelationshipECG.swift](Shared/GoutouRelationshipECG.swift) + [App/RelationshipECGView.swift](App/RelationshipECGView.swift)）：量化字数投入比、提问密度比、温度 K 线与段位判决，投入严重失衡时自动向键盘注入「减字保框架校准指令」；
-  3. **反向读心 · 话术 X 光照妖镜**（[Shared/GoutouSubtextXRay.swift](Shared/GoutouSubtextXRay.swift)）：<1ms 纯离线识别画饼/养鱼/情感勒索/煤气灯/资金诈骗等 8 大红旗套路，键盘内与主 App 双端一键透视潜台词并出 3 句体面反制神句；
-  4. **键盘内「🎯 1 秒定战略意图」10 大胶囊**（试探邀约/极限拉扯/温柔哄好/反客为主/优雅拒绝/查探真心/借坡下驴/幽默自嘲/冷战破冰/体面收尾）+ `v4.0.2` 全部大语料 Tone DNA 克隆 / 真人短句连发 / 亲密度滑块 / 发前防翻车体检 / 朋友圈识图破冰 / 记忆锚点主动提醒。
+- **正在构建的新版本**：`v4.0.4`（遵循每次只递增 `+0.0.1` 规范，叠加 4 大行业首创终极能力，累计集齐全栈 17 项核心能力）：
+  1. **键盘极速斜杠指令（Slash-Command Ghostwriter）**（[Shared/GoutouSlashCommands.swift](Shared/GoutouSlashCommands.swift)）：微信输入框直接打 `/约 /哄 /拒 /夸 /撩 /怼 /撤 /借 + 几个字` 再点 `⚡/✨`，原地替换为 3 条零 AI 味神句（断网也有 0ms 离线模板兜底）；
+  2. **群聊高情商生存大师**（[App/GroupChatMasterView.swift](App/GroupChatMasterView.swift)）：覆盖暗恋对象在场的共同群 / 职场大群 / 亲戚催婚群 / 朋友局 / 客户群，给出「冒泡/潜水判决 + 3 条端水神回复 + 顺手切私聊神句」；
+  3. **约会全链路现场急救暗袋**（[App/DateEmergencyKitView.swift](App/DateEmergencyKitView.swift)）：洗手间 0.1 秒离线抽反查户口分级话题卡 + 冷场/买单/转场救急暗卡 + 约会结束 2 小时黄金售后生成器；
+  4. **语音消息提词导演**（[App/VoiceScriptDirectorView.swift](App/VoiceScriptDirectorView.swift)）：把文字改编为 6–12 秒带 `[轻笑]` `[停顿0.5秒]` `[尾音放轻]` 标注的高杀伤力微信语音提词稿 + 内建试读倒计时器。
+  *(完整包含前序 `v4.0.1` 43 篇 Skill + 紧凑不越界键盘、`v4.0.2` 大语料 Tone DNA + 真人连发 + 亲密度滑块 + 发前体检 + 朋友圈识图 + 记忆提醒、`v4.0.3` AI 数字分身预演沙盘 + 双人关系心电图 + X 光照妖镜 + 1 秒战略意图胶囊。)*
 - **下一步待办**：
-  1. 跟进 `v4.0.3` 云端编译（`private-v31` Run `#12`）全绿并下载 `GoutouInput-v4.0.3-unsigned.ipa` 到桌面；
-  2. 协助用户用 SideStore（手机本地续签）安装最终旗舰版 `v4.0.3`。
+  1. 跟进 `v4.0.4` 云端编译（`private-v31` Run `#13`）全绿并下载 `GoutouInput-v4.0.4-unsigned.ipa` 到桌面；
+  2. 协助用户通过 SideStore（支持 7 天手机本地续签）安装终极版 `v4.0.4`。

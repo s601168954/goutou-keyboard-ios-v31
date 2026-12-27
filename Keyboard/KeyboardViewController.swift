@@ -2295,11 +2295,18 @@ extension KeyboardViewController {
     }
 
     /// 顶栏「⚡ 下一句」：
-    /// 1. 先检查刚识屏返回的最新桥接结果；
+    /// 0. 极速斜杠指令优先：若微信输入框以 `/约 /哄 /拒 /夸 /撩 /怼 /撤 /借` 开头，秒变 3 条神句原地替换！
+    /// 1. 检查刚识屏返回的最新桥接结果；
     /// 2. 校验完全访问权限与接口配置（彻底告别微信内莫名「网络失败」）；
     /// 3. 按需挂载 43 篇 `goutoujunshi` 知识库 + 本地人物记忆 + 独立 ephemeral URLSession；
     /// 4. 若断网则自动兜底离线 43 篇锦囊回复。
     private func runQuickNextSentence(overrideText: String? = nil) {
+        if overrideText == nil,
+           let rawDraft = textDocumentProxy.documentContextBeforeInput,
+           let slash = GoutouSlashCommands.parse(rawDraft) {
+            runSlashCommand(slash)
+            return
+        }
         if overrideText == nil,
            let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
            GoutouSmartBridge.isNewer(payload),
@@ -2382,6 +2389,45 @@ extension KeyboardViewController {
             loadingText: "军师正结合 43 篇秘籍思考…",
             isRewrite: false,
             fallbackSourceText: contextText
+        )
+    }
+
+    /// 执行极速斜杠短令（`/约 /哄 /拒 /夸 /撩 /怼 /撤 /借`）：联网按 Tone DNA 定制，断网 0ms 离线模板兜底，点击直接原地替换！
+    private func runSlashCommand(_ slash: GoutouSlashCommandMatch) {
+        flushComposing()
+        flushFullPinyin()
+        draftLengthBeforeRewrite = slash.rawDraftLength
+        activeRewriteDraft = "\(slash.command) \(slash.argument)".trimmed
+
+        if !hasFullAccess || config == nil || !(config?.isReady ?? false) {
+            activeSmartReplies = slash.offlineTemplates
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.smartReplies(
+                personName: "\(slash.command)\(slash.label)",
+                items: slash.offlineTemplates,
+                isRewrite: true
+            ))
+            return
+        }
+
+        guard let cfg = config else { return }
+        let dnaBlock = toneDNA.promptInjectionBlock(forContext: slash.argument, multiBubbleEnabled: false)
+        let intimacyBlock = GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel)
+        let systemPrompt = """
+        你是狗头军师极速斜杠指令代写专家（当前指令：\(slash.command) · \(slash.label)）。
+        【指令任务】\(slash.systemDirective)
+        【亲密度】\(intimacyBlock)
+        \(dnaBlock)
+        只返回严格 JSON：{"replies": ["版本1", "版本2", "版本3"]}，每条可直接发微信，零 AI 味不带序号。
+        """
+        let userPrompt = slash.argument.isEmpty ? "请按「\(slash.label)」场景生成 3 条自然高情商微信。" : "核心内容：\(slash.argument)"
+        requestInlineReplies(
+            config: cfg,
+            system: systemPrompt,
+            user: userPrompt,
+            loadingText: "正在执行 \(slash.command) \(slash.label)…",
+            isRewrite: true,
+            fallbackSourceText: slash.argument
         )
     }
 
@@ -2618,6 +2664,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapQuickNext(_ bar: WeTypeTopBarView) {
         hasUnreadSmartReply = false
         setOverlay(.none)
+        // 若输入框正写着极速斜杠短令（如 `/约 周六看电影`），优先原地变身神句！
+        if let rawDraft = textDocumentProxy.documentContextBeforeInput,
+           let slash = GoutouSlashCommands.parse(rawDraft) {
+            runSlashCommand(slash)
+            return
+        }
         // 若刚通过背面轻点/快捷指令传回了最新识屏结果，立刻上屏展示
         if let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
            GoutouSmartBridge.isNewer(payload),
@@ -2642,6 +2694,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
         let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let slash = GoutouSlashCommands.parse(draft) {
+            setOverlay(.none)
+            runSlashCommand(slash)
+            return
+        }
         if !draft.isEmpty {
             // 有草稿时直接打开「🛡️ 体检 & 润色」标签：1 毫秒展示防翻车体检报告，并可一键微人设改写！
             openDeluxeHub(tab: .rewrite)
