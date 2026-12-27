@@ -128,7 +128,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v3.0 旗舰版")
+                    Text("v3.1 微信布局版")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -355,7 +355,7 @@ private struct HomeDashboardView: View {
                 .background(Color.goutouGroupedBg)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            Text("小技巧：在空格键上左右滑动可精准移动光标；打一句大白话后点键盘顶栏「✨ 润色」立即变身高级回复。")
+            Text("小技巧：26 键字母上滑直接打数字/符号，删除键左滑清空拼音，空格键左右滑动移光标，左上角 🐶 打开快捷中控。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

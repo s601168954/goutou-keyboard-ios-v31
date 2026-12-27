@@ -76,7 +76,7 @@ struct SettingsView: View {
                 } header: {
                     Text("键盘手感与皮肤")
                 } footer: {
-                    Text("键盘同时支持「中文九键」「中文 26 键全拼」「英文 26 键」、空格滑移光标、长按加速删除与分类 Emoji 面板。")
+                    Text("微信输入法级极简布局（九宫格 + 26 键上滑快输 + 剪贴板 + 全屏候选 + 5 套皮肤）。")
                 }
 
                 // 3. 系统入口与快捷指令
@@ -161,7 +161,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("3.0.0（旗舰版）")
+                        Text("3.1.0（微信布局旗舰版）")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

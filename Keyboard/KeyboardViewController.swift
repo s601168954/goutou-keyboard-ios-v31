@@ -44,23 +44,44 @@ final class KeyboardViewController: UIInputViewController {
         case englishQWERTY
     }
 
+    private enum WeTypeOverlay: Equatable {
+        case none
+        case candidates
+        case symbols
+        case numbers
+        case clipboard
+        case emoji
+        case quickMenu
+    }
+
     private static let modeStorageKey = "goutou.keyboard.mode"
+    private static let lastChineseModeKey = "goutou.keyboard.lastChineseMode"
     private let nineKeyHeight: CGFloat = 302
-    private let fullKeyboardHeight: CGFloat = 266
+    private let fullKeyboardHeight: CGFloat = 302
 
     private var mode: Mode = .chineseNineKey
+    private var lastChineseMode: Mode = .chineseNineKey
     private var page: NineKeyPage = .nineKey
     private let nineKeyEngine = NineKeyInputEngine()
     private let fullPinyinEngine = FullPinyinInputEngine()
+    private weak var weTypeTopBar: WeTypeTopBarView?
+    private weak var contentAreaView: UIView?
     private weak var nineKeyView: NineKeyKeyboardView?
     private weak var fullKeyboardView: FullPinyinKeyboardView?
+    private weak var candidateGridView: WeTypeCandidateGridView?
+    private weak var symbolPanelView: WeTypeSymbolPanelView?
+    private weak var numberPadView: WeTypeNumberPadView?
+    private weak var clipboardPanelView: WeTypeClipboardPanelView?
     private weak var emojiPickerView: EmojiPickerView?
+    private weak var quickMenuView: WeTypeQuickMenuView?
+    private var activeOverlay: WeTypeOverlay = .none
     private var isEmojiVisible = false
     private var keyboardPrefs: GoutouKeyboardPrefs = .load()
     private var activeSmartReplies: [String] = []
     private var activeSmartPersonName: String?
     private var smartStripTask: URLSessionTask?
     private var draftLengthBeforeRewrite: Int = 0
+    private var hasUnreadSmartReply = false
 
     // MARK: - 军师面板状态（新增）
 
@@ -108,6 +129,12 @@ final class KeyboardViewController: UIInputViewController {
         applyKeyboardPrefs(keyboardPrefs, rebuildIfSkinChanged: false)
         let stored = UserDefaults.standard.string(forKey: KeyboardViewController.modeStorageKey)
         mode = Mode(rawValue: stored ?? "") ?? .chineseNineKey
+        if let savedCn = UserDefaults.standard.string(forKey: KeyboardViewController.lastChineseModeKey),
+           let cnMode = Mode(rawValue: savedCn), cnMode != .englishQWERTY {
+            lastChineseMode = cnMode
+        } else if mode != .englishQWERTY {
+            lastChineseMode = mode
+        }
         skillText = KeyboardViewController.loadSkillText()
         // 词库 400KB 左右，提前读进来，别等到第一次按键时卡一下。
         GoutouPinyinTable.shared.loadIfNeeded()
@@ -135,33 +162,33 @@ final class KeyboardViewController: UIInputViewController {
         for constraint in view.constraints {
             view.removeConstraint(constraint)
         }
+        weTypeTopBar = nil
+        contentAreaView = nil
         nineKeyView = nil
         fullKeyboardView = nil
         englishContainer = nil
+        candidateGridView = nil
+        symbolPanelView = nil
+        numberPadView = nil
+        clipboardPanelView = nil
         emojiPickerView = nil
+        quickMenuView = nil
         mentorPanel = nil
         heightConstraint = nil
         nineKeyEngine.clear()
         fullPinyinEngine.clear()
         page = .nineKey
+        activeOverlay = .none
         isEmojiVisible = false
 
-        switch mode {
-        case .englishQWERTY:
-            view.backgroundColor = GoutouTheme.background
-            buildFullKeyboardLayout(isChinese: false)
-        case .chineseFullPinyin:
-            view.backgroundColor = GoutouTheme.background
-            buildFullKeyboardLayout(isChinese: true)
-        case .chineseNineKey:
-            view.backgroundColor = GoutouTheme.background
-            buildNineKeyLayout()
-        }
+        view.backgroundColor = GoutouTheme.background
+        buildWeTypeShell()
 
         if isPanelVisible {
             showMentorPanel()
         } else {
-            refreshSmartStrip()
+            updateReturnKeyTitle()
+            refreshTopBarAndComposing()
         }
     }
 
@@ -487,22 +514,126 @@ final class KeyboardViewController: UIInputViewController {
         advanceToNextInputMode()
     }
 
-    // MARK: - 中文九键（新增）
+    // MARK: - 微信输入法一体化键盘骨架（44pt 顶栏 + 258pt 主键盘/抽屉区 = 302pt）
 
-    private func buildFullKeyboardLayout(isChinese: Bool) {
-        let keyboard = FullPinyinKeyboardView(isChineseMode: isChinese, showsGlobeKey: needsInputModeSwitchKey)
-        keyboard.delegate = self
-        keyboard.smartStrip.delegate = self
-        keyboard.keyPopupEnabled = keyboardPrefs.keyPopupEnabled
-        keyboard.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(keyboard)
+    private func buildWeTypeShell() {
+        let topBar = WeTypeTopBarView()
+        topBar.delegate = self
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topBar)
+
+        let contentArea = UIView()
+        contentArea.backgroundColor = GoutouTheme.background
+        contentArea.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(contentArea)
+
+        // 主键盘区：按当前模式挂载九宫格 / 26 键全拼 / 英文 26 键
+        switch mode {
+        case .chineseNineKey:
+            let kb = NineKeyKeyboardView(showsGlobeKey: needsInputModeSwitchKey)
+            kb.delegate = self
+            kb.translatesAutoresizingMaskIntoConstraints = false
+            contentArea.addSubview(kb)
+            pinEdges(kb, to: contentArea)
+            nineKeyView = kb
+        case .chineseFullPinyin:
+            let kb = FullPinyinKeyboardView(isChineseMode: true, showsGlobeKey: needsInputModeSwitchKey)
+            kb.delegate = self
+            kb.keyPopupEnabled = keyboardPrefs.keyPopupEnabled
+            kb.translatesAutoresizingMaskIntoConstraints = false
+            contentArea.addSubview(kb)
+            pinEdges(kb, to: contentArea)
+            fullKeyboardView = kb
+        case .englishQWERTY:
+            let kb = FullPinyinKeyboardView(isChineseMode: false, showsGlobeKey: needsInputModeSwitchKey)
+            kb.delegate = self
+            kb.keyPopupEnabled = keyboardPrefs.keyPopupEnabled
+            kb.translatesAutoresizingMaskIntoConstraints = false
+            contentArea.addSubview(kb)
+            pinEdges(kb, to: contentArea)
+            fullKeyboardView = kb
+        }
+
+        // 微信输入法同款抽屉面板矩阵（复用同一个 contentArea，顶栏始终保持连贯）
+        let candGrid = WeTypeCandidateGridView()
+        candGrid.isHidden = true
+        candGrid.onSelect = { [weak self] word in
+            self?.commitExpandedCandidate(word)
+        }
+        candGrid.onClose = { [weak self] in
+            self?.setOverlay(.none)
+        }
+        candGrid.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(candGrid)
+        pinEdges(candGrid, to: contentArea)
+
+        let symPanel = WeTypeSymbolPanelView()
+        symPanel.isHidden = true
+        symPanel.onInsert = { [weak self] text in
+            self?.textDocumentProxy.insertText(text)
+        }
+        symPanel.onDelete = { [weak self] in
+            self?.textDocumentProxy.deleteBackward()
+        }
+        symPanel.onClose = { [weak self] in
+            self?.setOverlay(.none)
+        }
+        symPanel.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(symPanel)
+        pinEdges(symPanel, to: contentArea)
+
+        let numPad = WeTypeNumberPadView()
+        numPad.isHidden = true
+        numPad.onInsert = { [weak self] text in
+            self?.textDocumentProxy.insertText(text)
+        }
+        numPad.onDelete = { [weak self] in
+            self?.textDocumentProxy.deleteBackward()
+        }
+        numPad.onReturn = { [weak self] in
+            self?.textDocumentProxy.insertText("\n")
+        }
+        numPad.onClose = { [weak self] in
+            self?.setOverlay(.none)
+        }
+        numPad.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(numPad)
+        pinEdges(numPad, to: contentArea)
+
+        let clipPanel = WeTypeClipboardPanelView()
+        clipPanel.isHidden = true
+        clipPanel.onInsert = { [weak self] text in
+            self?.textDocumentProxy.insertText(text)
+            self?.setOverlay(.none)
+        }
+        clipPanel.onAnalyzeAsNext = { [weak self] text in
+            self?.setOverlay(.none)
+            self?.runQuickNextSentence(overrideText: text)
+        }
+        clipPanel.onClose = { [weak self] in
+            self?.setOverlay(.none)
+        }
+        clipPanel.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(clipPanel)
+        pinEdges(clipPanel, to: contentArea)
 
         let emoji = EmojiPickerView()
         emoji.delegate = self
         emoji.isHidden = true
         emoji.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(emoji)
+        contentArea.addSubview(emoji)
+        pinEdges(emoji, to: contentArea)
 
+        let quickMenu = WeTypeQuickMenuView()
+        quickMenu.isHidden = true
+        quickMenu.onAction = { [weak self] action in
+            self?.handleQuickMenuAction(action)
+        }
+        quickMenu.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(quickMenu)
+        pinEdges(quickMenu, to: contentArea)
+
+        // 全屏军师分析 / 人物记忆面板（保持原 302pt 完整兼容）
         let panel = GoutouPanelView()
         panel.delegate = self
         panel.isHidden = true
@@ -510,62 +641,14 @@ final class KeyboardViewController: UIInputViewController {
         view.addSubview(panel)
 
         NSLayoutConstraint.activate([
-            keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            keyboard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            keyboard.topAnchor.constraint(equalTo: view.topAnchor),
-            keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topBar.topAnchor.constraint(equalTo: view.topAnchor),
 
-            emoji.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            emoji.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            emoji.topAnchor.constraint(equalTo: view.topAnchor),
-            emoji.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            panel.topAnchor.constraint(equalTo: view.topAnchor),
-            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-
-        let height = view.heightAnchor.constraint(equalToConstant: isPanelVisible ? nineKeyHeight : fullKeyboardHeight)
-        height.priority = UILayoutPriority(999)
-        height.isActive = true
-        heightConstraint = height
-
-        fullKeyboardView = keyboard
-        emojiPickerView = emoji
-        mentorPanel = panel
-        keyboard.renderComposing(text: fullPinyinEngine.composingDisplay, candidates: fullPinyinEngine.candidates)
-    }
-
-    private func buildNineKeyLayout() {
-        let keyboard = NineKeyKeyboardView(showsGlobeKey: needsInputModeSwitchKey)
-        keyboard.delegate = self
-        keyboard.smartStrip.delegate = self
-        keyboard.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(keyboard)
-
-        let emoji = EmojiPickerView()
-        emoji.delegate = self
-        emoji.isHidden = true
-        emoji.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(emoji)
-
-        let panel = GoutouPanelView()
-        panel.delegate = self
-        panel.isHidden = true
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(panel)
-
-        NSLayoutConstraint.activate([
-            keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            keyboard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            keyboard.topAnchor.constraint(equalTo: view.topAnchor),
-            keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            emoji.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            emoji.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            emoji.topAnchor.constraint(equalTo: view.topAnchor),
-            emoji.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            contentArea.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            contentArea.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            contentArea.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            contentArea.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -578,33 +661,47 @@ final class KeyboardViewController: UIInputViewController {
         height.isActive = true
         heightConstraint = height
 
-        nineKeyView = keyboard
+        weTypeTopBar = topBar
+        contentAreaView = contentArea
+        candidateGridView = candGrid
+        symbolPanelView = symPanel
+        numberPadView = numPad
+        clipboardPanelView = clipPanel
         emojiPickerView = emoji
+        quickMenuView = quickMenu
         mentorPanel = panel
-        refreshNineKeyView()
     }
 
-    // MARK: - 军师面板（新增）
+    private func pinEdges(_ child: UIView, to parent: UIView) {
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+            child.topAnchor.constraint(equalTo: parent.topAnchor),
+            child.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+        ])
+    }
+
+    // MARK: - 军师面板（完整保留原有功能）
 
     private func showMentorPanel() {
         isPanelVisible = true
-        isEmojiVisible = false
+        setOverlay(.none)
         heightConstraint?.constant = nineKeyHeight
-        nineKeyView?.isHidden = true
-        fullKeyboardView?.isHidden = true
-        englishContainer?.isHidden = true
-        emojiPickerView?.isHidden = true
+        weTypeTopBar?.isHidden = true
+        contentAreaView?.isHidden = true
         mentorPanel?.isHidden = false
         mentorPanel?.resetScreen()
-        // FINAL：狗头入口事件自动读取并采用最新的合法聊天。
         syncFromSmartBridge(allowPasteboard: hasFullAccess)
         checkForSharedChatUpdate()
         refreshPanel()
     }
 
-    /// 阶段 12E + v3.0：键盘出现时自动检测无感识屏桥接载荷（皮肤/配置/下一句回复）。
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        updateReturnKeyTitle()
+        if hasFullAccess, let clip = UIPasteboard.general.string {
+            WeTypeClipboardHistory.record(clip)
+        }
         if keyboardPrefs.smartBarAutoDetect {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
         }
@@ -615,6 +712,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        updateReturnKeyTitle()
         if keyboardPrefs.smartBarAutoDetect {
             syncFromSmartBridge(allowPasteboard: false)
         }
@@ -624,18 +722,14 @@ final class KeyboardViewController: UIInputViewController {
         isPanelVisible = false
         panelTask?.cancel()
         panelTask = nil
-        // 阶段 9：面板收起就作废在途的分析请求；已经拿到的分析留着，不塞进记忆也不落盘。
         recognizedChatTask?.cancel()
         recognizedChatTask = nil
         recognizedChatAnalysis.cancelInFlight()
         mentorPanel?.isHidden = true
-        emojiPickerView?.isHidden = true
-        heightConstraint?.constant = (mode == .chineseNineKey) ? nineKeyHeight : fullKeyboardHeight
-        nineKeyView?.isHidden = false
-        fullKeyboardView?.isHidden = false
-        englishContainer?.isHidden = false
-        refreshNineKeyView()
-        refreshSmartStrip()
+        weTypeTopBar?.isHidden = false
+        contentAreaView?.isHidden = false
+        heightConstraint?.constant = nineKeyHeight
+        refreshTopBarAndComposing()
     }
 
     /// 换人物时把记忆管理页的状态清干净，免得看到上一个人的筛选结果
@@ -1108,6 +1202,7 @@ final class KeyboardViewController: UIInputViewController {
             candidates: nineKeyEngine.candidates,
             page: page
         )
+        refreshTopBarAndComposing()
     }
 
     /// Android `flushComposing()`：把正在拼的拼音按首候选上屏。
@@ -1158,18 +1253,22 @@ final class KeyboardViewController: UIInputViewController {
         case .openMentor:
             showMentorPanel()
 
-        case .showLetters, .showNumbers, .showSymbols:
+        case .showLetters:
+            setOverlay(.none)
+
+        case .showNumbers:
             flushComposing()
-            switch action {
-            case .showNumbers: page = .numbers
-            case .showSymbols: page = .symbols
-            default: page = .nineKey
-            }
-            refreshNineKeyView()
+            setOverlay(activeOverlay == .numbers ? .none : .numbers)
+
+        case .showSymbols:
+            flushComposing()
+            setOverlay(activeOverlay == .symbols ? .none : .symbols)
 
         case .toggleMode:
             flushComposing()
-            switchToMode(.chineseFullPinyin)
+            lastChineseMode = .chineseNineKey
+            UserDefaults.standard.set(lastChineseMode.rawValue, forKey: KeyboardViewController.lastChineseModeKey)
+            switchToMode(.englishQWERTY)
 
         case .returnKey:
             flushComposing()
@@ -1187,6 +1286,10 @@ final class KeyboardViewController: UIInputViewController {
     private func switchToMode(_ newMode: Mode) {
         mode = newMode
         UserDefaults.standard.set(newMode.rawValue, forKey: KeyboardViewController.modeStorageKey)
+        if newMode != .englishQWERTY {
+            lastChineseMode = newMode
+            UserDefaults.standard.set(newMode.rawValue, forKey: KeyboardViewController.lastChineseModeKey)
+        }
         rebuildKeyboard()
     }
 
@@ -1445,15 +1548,25 @@ extension KeyboardViewController: GoutouPanelViewDelegate {
     }
 }
 
-// MARK: - v3.0 智能桥接、顶栏下一句推荐条、26 键全拼与 Emoji 面板
+// MARK: - v3.1 微信输入法一体化顶栏、抽屉矩阵、26 键全拼与智能桥接
 
 extension KeyboardViewController {
 
-    private var activeSmartStrip: SmartReplyStripView? {
-        if mode == .chineseNineKey {
-            return nineKeyView?.smartStrip
+    private func updateReturnKeyTitle() {
+        let title: String
+        switch textDocumentProxy.returnKeyType {
+        case .send: title = "发送"
+        case .search: title = "搜索"
+        case .go: title = "前往"
+        case .done: title = "完成"
+        case .next: title = "下一项"
+        case .join: title = "加入"
+        case .route: title = "路线"
+        default: title = (mode == .englishQWERTY) ? "return" : "换行"
         }
-        return fullKeyboardView?.smartStrip
+        nineKeyView?.setReturnTitle(title)
+        fullKeyboardView?.setReturnTitle(title)
+        numberPadView?.setReturnTitle(title)
     }
 
     private func applyKeyboardPrefs(_ prefs: GoutouKeyboardPrefs, rebuildIfSkinChanged: Bool) {
@@ -1466,20 +1579,141 @@ extension KeyboardViewController {
         if skinChanged && rebuildIfSkinChanged {
             rebuildKeyboard()
         } else {
-            activeSmartStrip?.refreshTheme()
+            weTypeTopBar?.refreshTheme()
         }
     }
 
-    private func refreshSmartStrip() {
+    private func currentComposingInfo() -> (pinyin: String, candidates: [String])? {
+        switch mode {
+        case .chineseNineKey:
+            guard !nineKeyEngine.digits.isEmpty else { return nil }
+            let hint = nineKeyEngine.pinyinHint.isEmpty ? nineKeyEngine.digitsDisplay : nineKeyEngine.pinyinHint
+            return (hint, nineKeyEngine.candidates)
+        case .chineseFullPinyin:
+            guard !fullPinyinEngine.isEmpty else { return nil }
+            return (fullPinyinEngine.composingDisplay, fullPinyinEngine.candidates)
+        case .englishQWERTY:
+            return nil
+        }
+    }
+
+    private func refreshTopBarAndComposing() {
+        if let comp = currentComposingInfo() {
+            weTypeTopBar?.render(.composing(
+                pinyin: comp.pinyin,
+                candidates: comp.candidates,
+                expanded: activeOverlay == .candidates
+            ))
+            if activeOverlay == .candidates {
+                candidateGridView?.render(candidates: comp.candidates)
+            }
+            return
+        }
+
+        if activeOverlay == .candidates {
+            setOverlay(.none)
+        }
+
         if !activeSmartReplies.isEmpty {
-            activeSmartStrip?.render(.replies(
+            weTypeTopBar?.render(.smartReplies(
                 personName: activeSmartPersonName,
                 items: activeSmartReplies,
                 isRewrite: draftLengthBeforeRewrite > 0
             ))
         } else {
             let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
-            activeSmartStrip?.render(.idle(personName: name))
+            weTypeTopBar?.render(.toolbar(personName: name, hasUnreadSmartReply: hasUnreadSmartReply))
+        }
+    }
+
+    private func setOverlay(_ overlay: WeTypeOverlay) {
+        activeOverlay = overlay
+        isEmojiVisible = (overlay == .emoji)
+
+        let showKeyboard = (overlay == .none)
+        nineKeyView?.isHidden = !showKeyboard
+        fullKeyboardView?.isHidden = !showKeyboard
+
+        candidateGridView?.isHidden = (overlay != .candidates)
+        symbolPanelView?.isHidden = (overlay != .symbols)
+        numberPadView?.isHidden = (overlay != .numbers)
+        clipboardPanelView?.isHidden = (overlay != .clipboard)
+        emojiPickerView?.isHidden = (overlay != .emoji)
+        quickMenuView?.isHidden = (overlay != .quickMenu)
+
+        switch overlay {
+        case .candidates:
+            if let comp = currentComposingInfo() {
+                candidateGridView?.render(candidates: comp.candidates)
+            }
+        case .clipboard:
+            let clip = hasFullAccess ? UIPasteboard.general.string : nil
+            clipboardPanelView?.reload(currentPasteboard: clip)
+        case .quickMenu:
+            let tag: Int
+            switch mode {
+            case .chineseNineKey: tag = 0
+            case .chineseFullPinyin: tag = 1
+            case .englishQWERTY: tag = 2
+            }
+            quickMenuView?.render(activeModeTag: tag, skinName: keyboardPrefs.skin.title)
+        default:
+            break
+        }
+
+        if let comp = currentComposingInfo() {
+            weTypeTopBar?.render(.composing(
+                pinyin: comp.pinyin,
+                candidates: comp.candidates,
+                expanded: overlay == .candidates
+            ))
+        }
+    }
+
+    private func commitExpandedCandidate(_ word: String) {
+        switch mode {
+        case .chineseNineKey:
+            nineKeyEngine.clear()
+        case .chineseFullPinyin:
+            fullPinyinEngine.clear()
+        case .englishQWERTY:
+            break
+        }
+        textDocumentProxy.insertText(word)
+        setOverlay(.none)
+        refreshNineKeyView()
+    }
+
+    private func handleQuickMenuAction(_ action: WeTypeQuickMenuAction) {
+        switch action {
+        case .modeNineKey:
+            setOverlay(.none)
+            switchToMode(.chineseNineKey)
+        case .modeFullPinyin:
+            setOverlay(.none)
+            switchToMode(.chineseFullPinyin)
+        case .modeEnglish:
+            setOverlay(.none)
+            switchToMode(.englishQWERTY)
+        case .openMentor:
+            showMentorPanel()
+        case .quickNext:
+            setOverlay(.none)
+            runQuickNextSentence()
+        case .rewriteDraft:
+            setOverlay(.none)
+            runInlineDraftRewrite()
+        case .openClipboard:
+            setOverlay(.clipboard)
+        case .cycleSkin:
+            let all = GoutouKeyboardSkin.allCases
+            if let idx = all.firstIndex(of: keyboardPrefs.skin) {
+                var nextPrefs = keyboardPrefs
+                nextPrefs.skin = all[(idx + 1) % all.count]
+                applyKeyboardPrefs(nextPrefs, rebuildIfSkinChanged: true)
+            }
+        case .close:
+            setOverlay(.none)
         }
     }
 
@@ -1506,43 +1740,25 @@ extension KeyboardViewController {
             activeSmartPersonName = packet.personName
             activeSmartReplies = packet.replies
             draftLengthBeforeRewrite = 0
-            // 同步更新面板识别聊天上下文，方便用户点开军师看详细分析
+            hasUnreadSmartReply = false
             let snapshot = SharedChatSnapshot(messages: packet.messages, updatedAt: packet.generatedAt)
             recognizedChat.adoptActive(snapshot)
             knownSharedChatFingerprint = packet.fingerprint
-            refreshSmartStrip()
+            refreshTopBarAndComposing()
         }
-    }
-
-    private func showEmojiPicker() {
-        isEmojiVisible = true
-        nineKeyView?.isHidden = true
-        fullKeyboardView?.isHidden = true
-        mentorPanel?.isHidden = true
-        emojiPickerView?.isHidden = false
-    }
-
-    private func hideEmojiPicker() {
-        isEmojiVisible = false
-        emojiPickerView?.isHidden = true
-        nineKeyView?.isHidden = false
-        fullKeyboardView?.isHidden = false
     }
 
     private func flushFullPinyin() {
         if let text = fullPinyinEngine.flushText() {
             textDocumentProxy.insertText(text)
         }
-        fullKeyboardView?.renderComposing(
-            text: fullPinyinEngine.composingDisplay,
-            candidates: fullPinyinEngine.candidates
-        )
+        refreshTopBarAndComposing()
     }
 
     /// 顶栏「⚡ 下一句」：先查背面轻点无感识屏结果；若无新结果则用剪贴板或现有上下文直接算 3 句！
-    private func runQuickNextSentence() {
-        // 1. 先检查有没有刚刚背面轻点/App 推过来的新鲜下一句
-        if let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
+    private func runQuickNextSentence(overrideText: String? = nil) {
+        if overrideText == nil,
+           let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
            GoutouSmartBridge.isNewer(payload),
            let packet = payload.smartReply,
            !packet.replies.isEmpty {
@@ -1551,16 +1767,20 @@ extension KeyboardViewController {
         }
 
         guard let cfg = config, cfg.isReady else {
-            activeSmartStrip?.render(.notice("请先在狗头军师 App 配好模型接口"))
+            weTypeTopBar?.render(.notice("请先在狗头军师 App 配好模型接口"))
             return
         }
 
-        // 2. 组装上下文：优先取剪贴板新句子，其次取已加载聊天或历史片段
         var contextText = ""
-        if hasFullAccess,
+        if let overrideText, !overrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            contextText = "对方刚发来：\(overrideText.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+        if contextText.isEmpty,
+           hasFullAccess,
            let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
            !clip.isEmpty,
            !clip.hasPrefix(GoutouConfig.marker) {
+            WeTypeClipboardHistory.record(clip)
             if let parsedChat = try? GoutouChatClipboardCodec.decode(clip) {
                 contextText = parsedChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
             } else if clip.count <= 800 {
@@ -1577,7 +1797,7 @@ extension KeyboardViewController {
             contextText = "我正在输入：\(before)"
         }
         guard !contextText.isEmpty else {
-            activeSmartStrip?.render(.notice("先轻点背面识屏，或复制对方一句再点 ⚡"))
+            weTypeTopBar?.render(.notice("轻点背面识屏，或复制对方一句再点 ⚡"))
             return
         }
 
@@ -1601,12 +1821,12 @@ extension KeyboardViewController {
         flushFullPinyin()
 
         guard let cfg = config, cfg.isReady else {
-            activeSmartStrip?.render(.notice("请先在狗头军师 App 配好模型接口"))
+            weTypeTopBar?.render(.notice("请先在狗头军师 App 配好模型接口"))
             return
         }
         let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawDraft.isEmpty else {
-            activeSmartStrip?.render(.notice("先在输入框打一句大白话，再点 ✨ 润色"))
+            weTypeTopBar?.render(.notice("先在输入框打一句大白话，再点 ✨ 润色"))
             return
         }
         let targetDraft = rawDraft.count > 120 ? String(rawDraft.suffix(120)) : rawDraft
@@ -1627,10 +1847,10 @@ extension KeyboardViewController {
         isRewrite: Bool
     ) {
         smartStripTask?.cancel()
-        activeSmartStrip?.render(.loading(loadingText))
+        weTypeTopBar?.render(.loading(loadingText))
 
         guard let request = try? GoutouAIClient.buildURLRequest(config: config, systemPrompt: system, userMessage: user) else {
-            activeSmartStrip?.render(.notice("模型地址格式无效"))
+            weTypeTopBar?.render(.notice("模型地址格式无效"))
             return
         }
 
@@ -1639,11 +1859,11 @@ extension KeyboardViewController {
                 guard let self else { return }
                 if let err = error as NSError?, err.code == NSURLErrorCancelled { return }
                 if let err = error {
-                    self.activeSmartStrip?.render(.notice("网络失败：\(err.localizedDescription)"))
+                    self.weTypeTopBar?.render(.notice("网络失败：\(err.localizedDescription)"))
                     return
                 }
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    self.activeSmartStrip?.render(.notice("接口 HTTP \(http.statusCode)"))
+                    self.weTypeTopBar?.render(.notice("接口 HTTP \(http.statusCode)"))
                     return
                 }
                 guard let data,
@@ -1652,7 +1872,7 @@ extension KeyboardViewController {
                       let msg = choices.first?["message"] as? [String: Any],
                       var content = msg["content"] as? String
                 else {
-                    self.activeSmartStrip?.render(.notice("模型返回为空，请重试"))
+                    self.weTypeTopBar?.render(.notice("模型返回为空，请重试"))
                     return
                 }
                 if let s = content.range(of: "<think>"), let e = content.range(of: "</think>") {
@@ -1668,16 +1888,16 @@ extension KeyboardViewController {
                       let dict = try? JSONSerialization.jsonObject(with: jData) as? [String: Any],
                       let arr = dict["replies"] as? [String]
                 else {
-                    self.activeSmartStrip?.render(.notice("解析失败，点 ↻ 重试"))
+                    self.weTypeTopBar?.render(.notice("解析失败，点 ↻ 重试"))
                     return
                 }
                 let replies = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                 guard !replies.isEmpty else {
-                    self.activeSmartStrip?.render(.notice("未生成候选回复"))
+                    self.weTypeTopBar?.render(.notice("未生成候选回复"))
                     return
                 }
                 self.activeSmartReplies = Array(replies.prefix(3))
-                self.activeSmartStrip?.render(.replies(
+                self.weTypeTopBar?.render(.smartReplies(
                     personName: self.activeSmartPersonName,
                     items: self.activeSmartReplies,
                     isRewrite: isRewrite
@@ -1689,16 +1909,103 @@ extension KeyboardViewController {
     }
 }
 
+// MARK: - 微信输入法顶栏回调
+
+extension KeyboardViewController: WeTypeTopBarDelegate {
+    func weTypeTopBarDidTapBrandMenu(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        setOverlay(activeOverlay == .quickMenu ? .none : .quickMenu)
+    }
+
+    func weTypeTopBarDidTapQuickNext(_ bar: WeTypeTopBarView) {
+        setOverlay(.none)
+        runQuickNextSentence()
+    }
+
+    func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
+        setOverlay(.none)
+        runInlineDraftRewrite()
+    }
+
+    func weTypeTopBarDidTapClipboard(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        setOverlay(activeOverlay == .clipboard ? .none : .clipboard)
+    }
+
+    func weTypeTopBarDidTapEmoji(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        setOverlay(activeOverlay == .emoji ? .none : .emoji)
+    }
+
+    func weTypeTopBarDidTapLayoutSwitch(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        setOverlay(.none)
+        switch mode {
+        case .chineseNineKey:
+            switchToMode(.chineseFullPinyin)
+        case .chineseFullPinyin:
+            switchToMode(.englishQWERTY)
+        case .englishQWERTY:
+            switchToMode(.chineseNineKey)
+        }
+    }
+
+    func weTypeTopBarDidTapDismissKeyboard(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        dismissKeyboard()
+    }
+
+    func weTypeTopBarDidTapOpenMentor(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        showMentorPanel()
+    }
+
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String) {
+        commitExpandedCandidate(word)
+    }
+
+    func weTypeTopBarDidTapExpandCandidates(_ bar: WeTypeTopBarView) {
+        setOverlay(activeOverlay == .candidates ? .none : .candidates)
+    }
+
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool) {
+        if isRewrite && draftLengthBeforeRewrite > 0 {
+            for _ in 0..<draftLengthBeforeRewrite {
+                textDocumentProxy.deleteBackward()
+            }
+            draftLengthBeforeRewrite = 0
+        }
+        textDocumentProxy.insertText(text)
+        segments.append(GoutouSegment(speaker: .me, text: text))
+        GoutouSegmentStore.save(segments)
+        activeSmartReplies = []
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidDismissSmartReplies(_ bar: WeTypeTopBarView) {
+        smartStripTask?.cancel()
+        smartStripTask = nil
+        activeSmartReplies = []
+        draftLengthBeforeRewrite = 0
+        refreshTopBarAndComposing()
+    }
+}
+
+// MARK: - 26 键全拼 & 英文键盘回调
+
 extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
     func fullKeyboard(_ view: FullPinyinKeyboardView, didTrigger action: FullKeyboardAction) {
         switch action {
         case .letter(let ch):
             if mode == .chineseFullPinyin {
                 fullPinyinEngine.appendLetter(ch)
-                view.renderComposing(
-                    text: fullPinyinEngine.composingDisplay,
-                    candidates: fullPinyinEngine.candidates
-                )
+                refreshTopBarAndComposing()
             } else {
                 textDocumentProxy.insertText(String(ch))
                 if shiftOn {
@@ -1712,9 +2019,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             textDocumentProxy.insertText(text)
 
         case .candidate(let word):
-            fullPinyinEngine.clear()
-            textDocumentProxy.insertText(word)
-            view.renderComposing(text: "", candidates: [])
+            commitExpandedCandidate(word)
 
         case .space:
             if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
@@ -1725,10 +2030,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
         case .delete:
             if mode == .chineseFullPinyin && fullPinyinEngine.deleteBackward() {
-                view.renderComposing(
-                    text: fullPinyinEngine.composingDisplay,
-                    candidates: fullPinyinEngine.candidates
-                )
+                refreshTopBarAndComposing()
             } else {
                 textDocumentProxy.deleteBackward()
             }
@@ -1743,11 +2045,21 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
         case .toggleMode:
             flushFullPinyin()
-            if mode == .chineseFullPinyin {
-                switchToMode(.englishQWERTY)
+            if mode == .englishQWERTY {
+                switchToMode(lastChineseMode)
             } else {
-                switchToMode(.chineseNineKey)
+                lastChineseMode = .chineseFullPinyin
+                UserDefaults.standard.set(lastChineseMode.rawValue, forKey: KeyboardViewController.lastChineseModeKey)
+                switchToMode(.englishQWERTY)
             }
+
+        case .showSymbols:
+            flushFullPinyin()
+            setOverlay(activeOverlay == .symbols ? .none : .symbols)
+
+        case .showNumbers:
+            flushFullPinyin()
+            setOverlay(activeOverlay == .numbers ? .none : .numbers)
 
         case .nextKeyboard:
             advanceToNextInputMode()
@@ -1758,53 +2070,15 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
         case .clearComposing:
             fullPinyinEngine.clear()
-            view.renderComposing(text: "", candidates: [])
-        }
-    }
-}
+            refreshTopBarAndComposing()
 
-extension KeyboardViewController: SmartReplyStripViewDelegate {
-    func smartReplyStripDidTapQuickNext(_ view: SmartReplyStripView) {
-        runQuickNextSentence()
-    }
-
-    func smartReplyStripDidTapRewriteDraft(_ view: SmartReplyStripView) {
-        runInlineDraftRewrite()
-    }
-
-    func smartReplyStripDidTapEmoji(_ view: SmartReplyStripView) {
-        flushComposing()
-        flushFullPinyin()
-        showEmojiPicker()
-    }
-
-    func smartReplyStripDidTapOpenMentor(_ view: SmartReplyStripView) {
-        flushComposing()
-        flushFullPinyin()
-        showMentorPanel()
-    }
-
-    func smartReplyStrip(_ view: SmartReplyStripView, didSelectReply text: String, isRewrite: Bool) {
-        if isRewrite && draftLengthBeforeRewrite > 0 {
-            for _ in 0..<draftLengthBeforeRewrite {
-                textDocumentProxy.deleteBackward()
+        case .boundary:
+            if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
+                flushFullPinyin()
+            } else {
+                textDocumentProxy.insertText("，")
             }
-            draftLengthBeforeRewrite = 0
         }
-        textDocumentProxy.insertText(text)
-        // 顺手把发出去的这句话记进本轮上下文，连续聊天不断片
-        segments.append(GoutouSegment(speaker: .me, text: text))
-        GoutouSegmentStore.save(segments)
-        activeSmartReplies = []
-        refreshSmartStrip()
-    }
-
-    func smartReplyStripDidDismissReplies(_ view: SmartReplyStripView) {
-        smartStripTask?.cancel()
-        smartStripTask = nil
-        activeSmartReplies = []
-        draftLengthBeforeRewrite = 0
-        refreshSmartStrip()
     }
 }
 
@@ -1818,6 +2092,6 @@ extension KeyboardViewController: EmojiPickerViewDelegate {
     }
 
     func emojiPickerDidTapBack(_ view: EmojiPickerView) {
-        hideEmojiPicker()
+        setOverlay(.none)
     }
 }

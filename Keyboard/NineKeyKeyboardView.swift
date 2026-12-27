@@ -1,6 +1,6 @@
 import UIKit
 
-// MARK: - Apple 原生自适应主题（全面支持浅色 / 深色模式）
+// MARK: - 触感引擎 & 微信输入法清爽多皮肤主题
 
 enum GoutouHaptics {
     static var isEnabled: Bool = true
@@ -27,19 +27,19 @@ enum GoutouHaptics {
 enum GoutouTheme {
     static var activeSkin: GoutouKeyboardSkin = .apple
 
-    /// 键盘底色（支持 5 套精选皮肤 + 苹果浅/深色自适应）
+    /// 键盘底色（微信输入法浅灰/深炭质感 + 5 套精选皮肤）
     static var background: UIColor {
         switch activeSkin {
         case .apple:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1C1C1E) : UIColor(goutouHex: 0xD1D4D9) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1B1B1D) : UIColor(goutouHex: 0xECEEF1) }
         case .amber:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1D1914) : UIColor(goutouHex: 0xEAE3D8) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1D1914) : UIColor(goutouHex: 0xEFE8DD) }
         case .aurora:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x0F172A) : UIColor(goutouHex: 0xDCE7F2) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x0F172A) : UIColor(goutouHex: 0xE2ECF5) }
         case .midnight:
             return UIColor(goutouHex: 0x12131A)
         case .sakura:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x22171D) : UIColor(goutouHex: 0xF3E2EA) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x22171D) : UIColor(goutouHex: 0xF5E6EE) }
         }
     }
 
@@ -53,7 +53,7 @@ enum GoutouTheme {
         }
     }
 
-    /// 军师面板卡片底色
+    /// 卡片 / 面板底色
     static var card: UIColor {
         switch activeSkin {
         case .midnight:
@@ -63,11 +63,11 @@ enum GoutouTheme {
         }
     }
 
-    /// 键盘主键帽
+    /// 键盘主键帽（微信输入法纯白清透微立体键帽）
     static var key: UIColor {
         switch activeSkin {
         case .apple:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x454548) : UIColor(goutouHex: 0xFFFFFF) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x3A3A3D) : UIColor(goutouHex: 0xFFFFFF) }
         case .amber:
             return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x352E25) : UIColor(goutouHex: 0xFFFDF9) }
         case .aurora:
@@ -79,23 +79,23 @@ enum GoutouTheme {
         }
     }
 
-    /// 键盘功能键帽
+    /// 键盘功能键帽（微信输入法柔和浅蓝灰/深灰功能键）
     static var function: UIColor {
         switch activeSkin {
         case .apple:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2C2C2E) : UIColor(goutouHex: 0xAEB4BE) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2B2B2E) : UIColor(goutouHex: 0xDCE0E6) }
         case .amber:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x28221B) : UIColor(goutouHex: 0xD7C9B4) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x28221B) : UIColor(goutouHex: 0xDDD0BC) }
         case .aurora:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x162032) : UIColor(goutouHex: 0xB8CDE0) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x162032) : UIColor(goutouHex: 0xC4D6E8) }
         case .midnight:
             return UIColor(goutouHex: 0x1B1D28)
         case .sakura:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2D1E26) : UIColor(goutouHex: 0xE2C4D3) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2D1E26) : UIColor(goutouHex: 0xE7CAD9) }
         }
     }
 
-    /// 军师面板次级按钮底色
+    /// 次级控制底色
     static var panelControl: UIColor {
         switch activeSkin {
         case .midnight:
@@ -105,10 +105,10 @@ enum GoutouTheme {
         }
     }
 
-    /// 主强调色
+    /// 主强调色（默认微信输入法清翠绿，其余皮肤各有专属强调色）
     static var blue: UIColor {
         switch activeSkin {
-        case .apple: return UIColor.systemBlue
+        case .apple: return UIColor(goutouHex: 0x07C160)
         case .amber: return UIColor(goutouHex: 0xD97706)
         case .aurora: return UIColor(goutouHex: 0x0284C7)
         case .midnight: return UIColor(goutouHex: 0x6366F1)
@@ -135,13 +135,13 @@ enum GoutouTheme {
         case .midnight:
             return UIColor(goutouHex: 0x383C52)
         default:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x5E5E62) : UIColor(goutouHex: 0xDCE0E6) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x525256) : UIColor(goutouHex: 0xD2D6DC) }
         }
     }
 
     /// 首候选胶囊底色
     static var candidatePrimary: UIColor {
-        blue.withAlphaComponent(0.16)
+        blue.withAlphaComponent(0.15)
     }
 
     /// 首候选文字色
@@ -152,17 +152,14 @@ enum GoutouTheme {
     /// 警示色
     static let warning = UIColor.systemOrange
 
-    /// 军师品牌胶囊色
+    /// 品牌强调色（默认微信输入法清翠绿 / 琥珀皮肤暖金）
     static var brand: UIColor {
         switch activeSkin {
-        case .apple, .amber:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0xFF9F0A) : UIColor(goutouHex: 0xF58220) }
-        case .aurora:
-            return UIColor(goutouHex: 0x0EA5E9)
-        case .midnight:
-            return UIColor(goutouHex: 0x6366F1)
-        case .sakura:
-            return UIColor(goutouHex: 0xEC4899)
+        case .apple: return UIColor(goutouHex: 0x07C160)
+        case .amber: return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0xFF9F0A) : UIColor(goutouHex: 0xF58220) }
+        case .aurora: return UIColor(goutouHex: 0x0EA5E9)
+        case .midnight: return UIColor(goutouHex: 0x6366F1)
+        case .sakura: return UIColor(goutouHex: 0xEC4899)
         }
     }
 
@@ -184,10 +181,11 @@ private extension UIColor {
     }
 }
 
-// MARK: - 键盘与面板通用按钮（支持连续圆角、系统键帽阴影与浅深色自适应）
+// MARK: - 键盘与面板通用按钮（支持连续圆角、柔和微投影与浅深色自适应）
 
 final class NineKeyButton: UIButton {
     var payload: String?
+    var swipeUpPayload: String?
     var normalColor: UIColor = .clear
     var pressedColor: UIColor = GoutouTheme.pressed
 
@@ -204,7 +202,7 @@ final class NineKeyButton: UIButton {
         }
     }
 
-    /// 面板卡片 / 胶囊风格：无生硬边框，使用连续圆角。
+    /// 面板卡片 / 胶囊风格
     func applyStyle(background: UIColor, cornerRadius: CGFloat = 10, foreground: UIColor? = nil) {
         normalColor = background
         backgroundColor = background
@@ -217,8 +215,8 @@ final class NineKeyButton: UIButton {
         setTitleColor(resolvedText, for: .normal)
     }
 
-    /// iOS 原生键帽风格：柔和底部 1pt 阴影，无边框。
-    func applyKeycapStyle(background: UIColor, cornerRadius: CGFloat = 6.5, foreground: UIColor? = nil) {
+    /// 微信输入法键帽风格：圆润连续圆角 + 轻盈 0.8pt 底部投影
+    func applyKeycapStyle(background: UIColor, cornerRadius: CGFloat = 7.5, foreground: UIColor? = nil) {
         normalColor = background
         backgroundColor = background
         layer.cornerRadius = cornerRadius
@@ -226,8 +224,8 @@ final class NineKeyButton: UIButton {
         layer.masksToBounds = false
         layer.borderWidth = 0
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.24
-        layer.shadowRadius = 0
+        layer.shadowOpacity = 0.14
+        layer.shadowRadius = 0.5
         layer.shadowOffset = CGSize(width: 0, height: 1)
         let resolvedText = foreground ?? Self.defaultForeground(for: background)
         setTitleColor(resolvedText, for: .normal)
@@ -241,7 +239,7 @@ final class NineKeyButton: UIButton {
     }
 }
 
-// MARK: - 键盘 → 控制器的动作
+// MARK: - 动作定义
 
 enum NineKeyAction {
     case digit(Character)
@@ -272,50 +270,35 @@ protocol NineKeyKeyboardViewDelegate: AnyObject {
     func nineKeyKeyboardView(_ view: NineKeyKeyboardView, didTrigger action: NineKeyAction)
 }
 
-// MARK: - 中文九键键盘（iOS 原生极简视觉）
+// MARK: - 微信输入法（WeType）标准中文九宫格骨架
+//
+// 布局结构（严格对齐微信输入法 iOS 九宫格）：
+// - 左列（48pt）：独立圆角垂直可滚动常用标点栏（，。？！、：；…～「」（））
+// - 中间（3 列 × 3 行）：超大圆角 T9 键帽（2~9 支持上滑直接输入对应数字！）
+// - 右列（58pt）：⌫（长按加速删 + 左滑清拼音）、重输/🐶 军师（智能切换）、2 行高标志性主操作「发送/换行」大键
+// - 底行：符 | 123 | [🌐] | 空格（左右滑动移光标） | 中/英
 
 final class NineKeyKeyboardView: UIView {
 
     weak var delegate: NineKeyKeyboardViewDelegate?
 
-    private let compositionHeight: CGFloat = 32
-    private let candidateHeight: CGFloat = 40
-    private let bottomHeight: CGFloat = 45
+    private let showsGlobeKey: Bool
     private let keySpacing: CGFloat = 6
     private let outerPadding: CGFloat = 6
-    private let punctuationWidth: CGFloat = 50
-    private let functionColumnWidth: CGFloat = 64
 
-    private let showsGlobeKey: Bool
-    let smartStrip = SmartReplyStripView()
-    private let compositionRow = UIView()
-    private let compositionLabel = UILabel()
-    private let candidateScroll = UIScrollView()
-    private let candidateStack = UIStackView()
-    private let clearCandidateButton = NineKeyButton(type: .system)
-    private let keysContainer = UIStackView()
+    private let contextRightButton = NineKeyButton(type: .system)
+    private let returnButton = NineKeyButton(type: .system)
     private var deleteRepeatTimer: Timer?
     private var spaceTrackAccumX: CGFloat = 0
+    private var isComposingState = false
 
-    private var page: NineKeyPage = .nineKey
-    private var hasRenderedKeys = false
-    private var renderedCandidateSignature = ""
+    private let leftPunctuations = ["，", "。", "？", "！", "、", "：", "；", "…", "～", "「", "」", "（", "）"]
 
-    private let numberRows: [[String]] = [
-        ["1", "2", "3"],
-        ["4", "5", "6"],
-        ["7", "8", "9"],
-        ["ABC", "0", "⌫"],
+    private let nineKeySpecs: [[(digit: String, letters: String)]] = [
+        [("1", "分词"), ("2", "ABC"), ("3", "DEF")],
+        [("4", "GHI"), ("5", "JKL"), ("6", "MNO")],
+        [("7", "PQRS"), ("8", "TUV"), ("9", "WXYZ")],
     ]
-
-    private let symbolRows: [[String]] = [
-        ["，", "。", "？", "！"],
-        ["、", "；", "：", "…"],
-        ["@", "#", "￥", "&"],
-        ["ABC", "%", "*", "⌫"],
-    ]
-
-    private let punctuationKeys = ["，", "。", "？", "！"]
 
     init(showsGlobeKey: Bool) {
         self.showsGlobeKey = showsGlobeKey
@@ -328,437 +311,261 @@ final class NineKeyKeyboardView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    // MARK: - 骨架
+    deinit {
+        deleteRepeatTimer?.invalidate()
+    }
+
+    func setReturnTitle(_ title: String) {
+        returnButton.setTitle(title, for: .normal)
+    }
+
+    func render(digits: String, pinyinHint: String, candidates: [String], page: NineKeyPage) {
+        let composing = !digits.isEmpty
+        if composing != isComposingState {
+            isComposingState = composing
+            updateContextRightButton()
+        }
+    }
+
+    private func updateContextRightButton() {
+        if isComposingState {
+            contextRightButton.setTitle("重输", for: .normal)
+            contextRightButton.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .medium)
+            contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
+        } else {
+            contextRightButton.setTitle("🐶", for: .normal)
+            contextRightButton.titleLabel?.font = .systemFont(ofSize: 20)
+            contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
+        }
+    }
+
+    // MARK: - 搭建微信输入法九宫格骨架
 
     private func setup() {
         backgroundColor = GoutouTheme.background
 
-        keysContainer.axis = .vertical
-        keysContainer.spacing = keySpacing
-        keysContainer.distribution = .fillEqually
+        // 顶部 3 行区（左标点纵条 + 中 3×3 九宫格 + 右 ⌫/重输/大发送）
+        // 注意：微信输入法九宫格的「发送/换行」跨第 3、4 行（2 行高），所以整块按左右分栏！
+        let mainHStack = UIStackView()
+        mainHStack.axis = .horizontal
+        mainHStack.spacing = keySpacing
+        mainHStack.alignment = .fill
+        mainHStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(mainHStack)
 
-        let main = UIStackView(arrangedSubviews: [
-            makeCompositionStrip(),
-            makeCandidateBar(),
-            keysContainer,
-            makeBottomRow(),
-        ])
-        main.axis = .vertical
-        main.spacing = 5
-        main.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(main)
+        // 1. 最左列：上 3 行高垂直滚动标点栏 + 底行「符」键
+        let leftCol = UIStackView()
+        leftCol.axis = .vertical
+        leftCol.spacing = keySpacing
+        leftCol.widthAnchor.constraint(equalToConstant: 50).isActive = true
 
-        NSLayoutConstraint.activate([
-            main.leadingAnchor.constraint(equalTo: leadingAnchor, constant: outerPadding),
-            main.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -outerPadding),
-            main.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            main.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-        ])
-    }
+        let puncCard = makeVerticalPunctuationStrip()
+        let symbolKey = makeFunctionKey(title: "符", fontSize: 15, action: #selector(didTapShowSymbols))
+        leftCol.addArrangedSubview(puncCard)
+        leftCol.addArrangedSubview(symbolKey)
+        puncCard.heightAnchor.constraint(equalTo: symbolKey.heightAnchor, multiplier: 3, constant: keySpacing * 2).isActive = true
 
-    private func makeCompositionStrip() -> UIView {
-        let container = UIView()
-        container.heightAnchor.constraint(equalToConstant: compositionHeight).isActive = true
+        // 2. 中间主区：3 行九宫格 + 底行（123 / [🌐] / 空格 / 中英）
+        let centerCol = UIStackView()
+        centerCol.axis = .vertical
+        centerCol.spacing = keySpacing
+        centerCol.distribution = .fillEqually
 
-        smartStrip.translatesAutoresizingMaskIntoConstraints = false
-        compositionRow.translatesAutoresizingMaskIntoConstraints = false
-        compositionRow.isHidden = true
-
-        compositionLabel.font = .systemFont(ofSize: 14, weight: .medium)
-        compositionLabel.textColor = GoutouTheme.secondary
-        compositionLabel.lineBreakMode = .byTruncatingTail
-        compositionLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let mentor = NineKeyButton(type: .system)
-        mentor.setTitle("🐶 军师", for: .normal)
-        mentor.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        mentor.applyStyle(background: GoutouTheme.brand, cornerRadius: 13, foreground: .white)
-        mentor.translatesAutoresizingMaskIntoConstraints = false
-        mentor.accessibilityLabel = "打开狗头军师面板"
-        mentor.addTarget(self, action: #selector(didTapMentor), for: .touchUpInside)
-
-        compositionRow.addSubview(compositionLabel)
-        compositionRow.addSubview(mentor)
-        container.addSubview(smartStrip)
-        container.addSubview(compositionRow)
-
-        NSLayoutConstraint.activate([
-            smartStrip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            smartStrip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            smartStrip.topAnchor.constraint(equalTo: container.topAnchor),
-            smartStrip.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-
-            compositionRow.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            compositionRow.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            compositionRow.topAnchor.constraint(equalTo: container.topAnchor),
-            compositionRow.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-
-            compositionLabel.leadingAnchor.constraint(equalTo: compositionRow.leadingAnchor, constant: 6),
-            compositionLabel.trailingAnchor.constraint(lessThanOrEqualTo: mentor.leadingAnchor, constant: -8),
-            compositionLabel.centerYAnchor.constraint(equalTo: compositionRow.centerYAnchor),
-
-            mentor.trailingAnchor.constraint(equalTo: compositionRow.trailingAnchor),
-            mentor.widthAnchor.constraint(equalToConstant: 70),
-            mentor.topAnchor.constraint(equalTo: compositionRow.topAnchor, constant: 3),
-            mentor.bottomAnchor.constraint(equalTo: compositionRow.bottomAnchor, constant: -3),
-        ])
-        return container
-    }
-
-    private func makeCandidateBar() -> UIView {
-        let container = UIView()
-        container.heightAnchor.constraint(equalToConstant: candidateHeight).isActive = true
-
-        candidateScroll.showsHorizontalScrollIndicator = false
-        candidateScroll.alwaysBounceHorizontal = true
-        candidateScroll.translatesAutoresizingMaskIntoConstraints = false
-
-        candidateStack.axis = .horizontal
-        candidateStack.spacing = 6
-        candidateStack.alignment = .fill
-        candidateStack.translatesAutoresizingMaskIntoConstraints = false
-        candidateScroll.addSubview(candidateStack)
-
-        clearCandidateButton.setTitle("清空", for: .normal)
-        clearCandidateButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        clearCandidateButton.applyStyle(background: GoutouTheme.function, cornerRadius: 8)
-        clearCandidateButton.accessibilityLabel = "清空"
-        clearCandidateButton.addTarget(self, action: #selector(didTapClear), for: .touchUpInside)
-        clearCandidateButton.translatesAutoresizingMaskIntoConstraints = false
-
-        container.addSubview(candidateScroll)
-        container.addSubview(clearCandidateButton)
-
-        NSLayoutConstraint.activate([
-            candidateScroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            candidateScroll.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
-            candidateScroll.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
-            candidateScroll.trailingAnchor.constraint(equalTo: clearCandidateButton.leadingAnchor, constant: -6),
-
-            candidateStack.leadingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.leadingAnchor),
-            candidateStack.trailingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.trailingAnchor),
-            candidateStack.topAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.topAnchor),
-            candidateStack.bottomAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.bottomAnchor),
-            candidateStack.heightAnchor.constraint(equalTo: candidateScroll.frameLayoutGuide.heightAnchor),
-
-            clearCandidateButton.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            clearCandidateButton.widthAnchor.constraint(equalToConstant: 50),
-            clearCandidateButton.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
-            clearCandidateButton.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4),
-        ])
-        return container
-    }
-
-    private func makeBottomRow() -> UIView {
-        let row = UIView()
-        row.heightAnchor.constraint(equalToConstant: bottomHeight).isActive = true
-
-        let symbolsKey = makeFunctionKey(title: "符", action: #selector(didTapShowSymbols))
-        let numbersKey = makeFunctionKey(title: "123", action: #selector(didTapShowNumbers))
-        let spaceKey = makeKeycap(title: "空格", background: GoutouTheme.key, fontSize: 15, weight: .regular, action: #selector(didTapSpace))
-        let spacePan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacebarPan(_:)))
-        spaceKey.addGestureRecognizer(spacePan)
-        let languageKey = makeFunctionKey(title: "全拼", action: #selector(didTapToggleMode))
-        let returnKey = makeKeycap(title: "换行", background: GoutouTheme.blue, fontSize: 14, weight: .semibold, foreground: .white, action: #selector(didTapReturn))
-
-        let leftPair = UIStackView(arrangedSubviews: [symbolsKey, numbersKey])
-        leftPair.axis = .horizontal
-        leftPair.spacing = keySpacing
-        leftPair.distribution = .fillEqually
-
-        let rightPair = UIStackView(arrangedSubviews: [languageKey, returnKey])
-        rightPair.axis = .horizontal
-        rightPair.spacing = keySpacing
-        rightPair.distribution = .fillEqually
-
-        let outer = UIStackView()
-        outer.axis = .horizontal
-        outer.spacing = keySpacing
-        outer.distribution = .fill
-        outer.translatesAutoresizingMaskIntoConstraints = false
-
-        if showsGlobeKey {
-            let globe = makeFunctionKey(title: "🌐", fontSize: 17, action: #selector(didTapNextKeyboard))
-            globe.widthAnchor.constraint(equalToConstant: 44).isActive = true
-            outer.addArrangedSubview(globe)
-        }
-        outer.addArrangedSubview(leftPair)
-        outer.addArrangedSubview(spaceKey)
-        outer.addArrangedSubview(rightPair)
-
-        row.addSubview(outer)
-        NSLayoutConstraint.activate([
-            outer.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            outer.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            outer.topAnchor.constraint(equalTo: row.topAnchor),
-            outer.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            leftPair.widthAnchor.constraint(equalTo: rightPair.widthAnchor),
-            spaceKey.widthAnchor.constraint(equalTo: leftPair.widthAnchor, multiplier: 2.2 / 1.8),
-        ])
-        return row
-    }
-
-    // MARK: - 键盘区
-
-    private func rebuildKeys() {
-        for subview in keysContainer.arrangedSubviews {
-            keysContainer.removeArrangedSubview(subview)
-            subview.removeFromSuperview()
-        }
-        switch page {
-        case .nineKey:
-            keysContainer.addArrangedSubview(makeNineKeyArea())
-        case .numbers:
-            for row in numberRows {
-                keysContainer.addArrangedSubview(makePageRow(row))
-            }
-        case .symbols:
-            for row in symbolRows {
-                keysContainer.addArrangedSubview(makePageRow(row))
-            }
-        }
-    }
-
-    private func makeNineKeyArea() -> UIView {
-        let area = UIStackView()
-        area.axis = .horizontal
-        area.spacing = keySpacing
-        area.distribution = .fill
-
-        let punctuation = makePunctuationColumn()
-        let grid = makeNumberGrid()
-        let functions = makeFunctionColumn()
-
-        area.addArrangedSubview(punctuation)
-        area.addArrangedSubview(grid)
-        area.addArrangedSubview(functions)
-
-        punctuation.widthAnchor.constraint(equalToConstant: punctuationWidth).isActive = true
-        functions.widthAnchor.constraint(equalToConstant: functionColumnWidth).isActive = true
-        return area
-    }
-
-    private func makePunctuationColumn() -> UIView {
-        let container = UIView()
-        container.backgroundColor = GoutouTheme.function
-        container.layer.cornerRadius = 8
-        container.layer.cornerCurve = .continuous
-        container.layer.masksToBounds = true
-
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.distribution = .fillEqually
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: container.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-
-        for symbol in punctuationKeys {
-            let button = NineKeyButton(type: .system)
-            button.setTitle(symbol, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 18, weight: .regular)
-            button.applyStyle(background: .clear, cornerRadius: 0)
-            button.payload = symbol
-            button.accessibilityLabel = "标点 \(symbol)"
-            button.addTarget(self, action: #selector(didTapLiteral(_:)), for: .touchUpInside)
-            stack.addArrangedSubview(button)
-        }
-        return container
-    }
-
-    private func makeNumberGrid() -> UIView {
-        let grid = UIStackView()
-        grid.axis = .vertical
-        grid.spacing = keySpacing
-        grid.distribution = .fillEqually
-
-        for keys in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]] {
+        for rowSpec in nineKeySpecs {
             let row = UIStackView()
             row.axis = .horizontal
             row.spacing = keySpacing
             row.distribution = .fillEqually
-            for key in keys {
-                row.addArrangedSubview(makeDigitKey(key))
+            for item in rowSpec {
+                row.addArrangedSubview(makeT9Key(digit: item.digit, letters: item.letters))
             }
-            grid.addArrangedSubview(row)
+            centerCol.addArrangedSubview(row)
         }
-        return grid
+        centerCol.addArrangedSubview(makeCenterBottomRow())
+
+        // 3. 最右列：⌫（1 行）+ 重输/🐶（1 行）+ 发送/换行（2 行高大主按钮！）
+        let rightCol = UIStackView()
+        rightCol.axis = .vertical
+        rightCol.spacing = keySpacing
+        rightCol.widthAnchor.constraint(equalToConstant: 60).isActive = true
+
+        let deleteKey = makeDeleteKey()
+        contextRightButton.addTarget(self, action: #selector(didTapContextRight), for: .touchUpInside)
+        updateContextRightButton()
+
+        returnButton.setTitle("换行", for: .normal)
+        returnButton.titleLabel?.font = .systemFont(ofSize: 15.5, weight: .semibold)
+        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 8, foreground: .white)
+        returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)
+
+        rightCol.addArrangedSubview(deleteKey)
+        rightCol.addArrangedSubview(contextRightButton)
+        rightCol.addArrangedSubview(returnButton)
+
+        deleteKey.heightAnchor.constraint(equalTo: contextRightButton.heightAnchor).isActive = true
+        returnButton.heightAnchor.constraint(equalTo: deleteKey.heightAnchor, multiplier: 2, constant: keySpacing).isActive = true
+
+        mainHStack.addArrangedSubview(leftCol)
+        mainHStack.addArrangedSubview(centerCol)
+        mainHStack.addArrangedSubview(rightCol)
+
+        NSLayoutConstraint.activate([
+            mainHStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: outerPadding),
+            mainHStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -outerPadding),
+            mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            mainHStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
     }
 
-    private func makeDigitKey(_ digit: String) -> NineKeyButton {
-        let secondary = digit == "1" ? "分词" : NineKeyMapper.group(for: Character(digit)).uppercased()
-        let button = makeKeycap(title: digit, background: GoutouTheme.key, fontSize: 20, weight: .regular, action: #selector(didTapDigit(_:)))
-        button.payload = digit
-        button.accessibilityLabel = "按键 \(digit)，包含 \(secondary)"
+    private func makeVerticalPunctuationStrip() -> UIView {
+        let card = UIView()
+        card.backgroundColor = GoutouTheme.function
+        card.layer.cornerRadius = 7.5
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
 
-        guard !secondary.isEmpty else { return button }
+        let scroll = UIScrollView()
+        scroll.showsVerticalScrollIndicator = false
+        scroll.alwaysBounceVertical = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
 
-        let title = NSMutableAttributedString(
-            string: digit,
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 20, weight: .regular),
-                .foregroundColor: GoutouTheme.text,
-            ]
-        )
-        title.append(NSAttributedString(
-            string: "\n" + secondary,
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 9.5, weight: .medium),
-                .foregroundColor: GoutouTheme.secondary,
-            ]
-        ))
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        title.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: title.length))
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        card.addSubview(scroll)
 
-        button.setAttributedTitle(title, for: .normal)
-        button.titleLabel?.numberOfLines = 2
-        button.titleLabel?.textAlignment = .center
-        return button
+        for (index, symbol) in leftPunctuations.enumerated() {
+            let btn = NineKeyButton(type: .system)
+            btn.setTitle(symbol, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 17, weight: .regular)
+            btn.payload = symbol
+            btn.applyStyle(background: .clear, cornerRadius: 0)
+            btn.heightAnchor.constraint(equalToConstant: 41).isActive = true
+            btn.addTarget(self, action: #selector(didTapLiteral(_:)), for: .touchUpInside)
+            stack.addArrangedSubview(btn)
+
+            if index < leftPunctuations.count - 1 {
+                let sep = UIView()
+                sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.28)
+                sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                stack.addArrangedSubview(sep)
+            }
+        }
+
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: card.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+        ])
+        return card
     }
 
-    private func makeFunctionColumn() -> UIView {
-        let column = UIStackView()
-        column.axis = .vertical
-        column.spacing = keySpacing
-        column.distribution = .fillEqually
+    private func makeT9Key(digit: String, letters: String) -> NineKeyButton {
+        let btn = NineKeyButton(type: .system)
+        btn.payload = digit
+        btn.swipeUpPayload = (digit != "1") ? digit : nil
+        btn.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7.5)
+        btn.accessibilityLabel = digit == "1" ? "分词" : "\(digit) \(letters)"
 
-        let delete = makeKeycap(title: "⌫", background: GoutouTheme.function, fontSize: 19, weight: .regular, action: #selector(didTapDelete))
-        delete.accessibilityLabel = "删除"
-        let retype = makeFunctionKey(title: "重输", action: #selector(didTapClear))
-        let zero = makeKeycap(title: "0", background: GoutouTheme.function, fontSize: 19, weight: .regular, action: #selector(didTapZero))
-        zero.accessibilityLabel = "数字 0"
+        // 微信输入法经典排版：中间大字母（或分词），右上角小数字提示（上滑直出数字）
+        let mainLabel = UILabel()
+        mainLabel.text = letters
+        mainLabel.font = .systemFont(ofSize: digit == "1" ? 15 : 17.5, weight: .medium)
+        mainLabel.textColor = GoutouTheme.text
+        mainLabel.textAlignment = .center
+        mainLabel.isUserInteractionEnabled = false
+        mainLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        column.addArrangedSubview(delete)
-        column.addArrangedSubview(retype)
-        column.addArrangedSubview(zero)
-        return column
+        let hintLabel = UILabel()
+        hintLabel.text = digit == "1" ? "@/" : digit
+        hintLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
+        hintLabel.textColor = GoutouTheme.secondary.withAlphaComponent(0.75)
+        hintLabel.isUserInteractionEnabled = false
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        btn.addSubview(mainLabel)
+        btn.addSubview(hintLabel)
+
+        NSLayoutConstraint.activate([
+            mainLabel.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            mainLabel.centerYAnchor.constraint(equalTo: btn.centerYAnchor, constant: 3),
+
+            hintLabel.topAnchor.constraint(equalTo: btn.topAnchor, constant: 4),
+            hintLabel.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -6),
+        ])
+
+        btn.addTarget(self, action: #selector(didTapDigit(_:)), for: .touchUpInside)
+
+        // 微信输入法经典：在 2~9 键帽上轻向上滑，直接输入对应数字！
+        if digit != "1" {
+            let swipeUp = UISwipeGestureRecognizer(target: self, action: #selector(didSwipeUpDigit(_:)))
+            swipeUp.direction = .up
+            btn.addGestureRecognizer(swipeUp)
+        }
+        return btn
     }
 
-    private func makePageRow(_ keys: [String]) -> UIView {
+    private func makeCenterBottomRow() -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = keySpacing
-        row.distribution = .fillEqually
+        row.alignment = .fill
 
-        for key in keys {
-            let isDigit = key.count == 1 && key >= "0" && key <= "9"
-            let background = isDigit ? GoutouTheme.key : GoutouTheme.function
-            let button = makeKeycap(title: key, background: background, fontSize: 19, weight: .regular, action: #selector(didTapPageKey(_:)))
-            button.payload = key
-            if key == "ABC" {
-                button.accessibilityLabel = "回到九键字母"
-            } else if key == "⌫" {
-                button.accessibilityLabel = "删除"
-            } else {
-                button.accessibilityLabel = "按键 \(key)"
-            }
-            row.addArrangedSubview(button)
+        let numKey = makeFunctionKey(title: "123", fontSize: 14.5, action: #selector(didTapShowNumbers))
+        numKey.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        row.addArrangedSubview(numKey)
+
+        if showsGlobeKey {
+            let globe = makeFunctionKey(title: "🌐", fontSize: 15.5, action: #selector(didTapNextKeyboard))
+            globe.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            row.addArrangedSubview(globe)
         }
+
+        let spaceKey = NineKeyButton(type: .system)
+        spaceKey.setTitle("空格", for: .normal)
+        spaceKey.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)
+        spaceKey.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7.5)
+        spaceKey.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
+        let spacePan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacebarPan(_:)))
+        spaceKey.addGestureRecognizer(spacePan)
+        row.addArrangedSubview(spaceKey)
+
+        let modeKey = makeFunctionKey(title: "中/英", fontSize: 13.5, action: #selector(didTapToggleMode))
+        modeKey.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        row.addArrangedSubview(modeKey)
+
         return row
     }
 
-    // MARK: - 候选项
+    private func makeDeleteKey() -> NineKeyButton {
+        let del = makeFunctionKey(title: "⌫", fontSize: 18, action: #selector(didTapDelete))
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDeleteLongPress(_:)))
+        longPress.minimumPressDuration = 0.35
+        del.addGestureRecognizer(longPress)
 
-    private func rebuildCandidates(_ candidates: [String], digits: String) {
-        for subview in candidateStack.arrangedSubviews {
-            candidateStack.removeArrangedSubview(subview)
-            subview.removeFromSuperview()
-        }
-        clearCandidateButton.alpha = digits.isEmpty ? 0.35 : 1.0
-        clearCandidateButton.isEnabled = !digits.isEmpty
-
-        if candidates.isEmpty {
-            let label = UILabel()
-            label.text = digits.isEmpty ? "" : "无匹配候选"
-            label.font = .systemFont(ofSize: 13)
-            label.textColor = GoutouTheme.secondary
-            label.textAlignment = .left
-            candidateStack.addArrangedSubview(label)
-        } else {
-            for (index, word) in candidates.enumerated() {
-                candidateStack.addArrangedSubview(makeCandidateKey(word: word, primary: index == 0))
-            }
-        }
-        candidateScroll.setContentOffset(.zero, animated: false)
+        // 微信输入法神技：在 ⌫ 键上向左轻滑一键清空当前拼音！
+        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(didSwipeLeftDelete))
+        swipeLeft.direction = .left
+        del.addGestureRecognizer(swipeLeft)
+        return del
     }
 
-    private func makeCandidateKey(word: String, primary: Bool) -> NineKeyButton {
-        let button = NineKeyButton(type: .system)
-        button.setTitle(word, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: primary ? 17 : 16, weight: primary ? .semibold : .regular)
-        button.applyStyle(
-            background: primary ? GoutouTheme.candidatePrimary : .clear,
-            cornerRadius: 8,
-            foreground: primary ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
-        )
-        button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        button.payload = word
-        button.accessibilityLabel = "候选词 \(word)"
-        button.addTarget(self, action: #selector(didTapCandidate(_:)), for: .touchUpInside)
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: word.count > 2 ? 64 : 44).isActive = true
-        return button
-    }
-
-    // MARK: - 对外渲染入口
-
-    func render(digits: String, pinyinHint: String, candidates: [String], page: NineKeyPage) {
-        let isComposing = !digits.isEmpty
-        compositionRow.isHidden = !isComposing
-        smartStrip.isHidden = isComposing
-        compositionLabel.text = compositionText(digits: digits, pinyinHint: pinyinHint, page: page)
-        compositionLabel.textColor = digits.isEmpty ? GoutouTheme.secondary : GoutouTheme.text
-
-        let signature = candidates.joined(separator: "|") + "#" + digits
-        if signature != renderedCandidateSignature {
-            renderedCandidateSignature = signature
-            rebuildCandidates(candidates, digits: digits)
-        }
-
-        if !hasRenderedKeys || page != self.page {
-            self.page = page
-            hasRenderedKeys = true
-            rebuildKeys()
-        }
-    }
-
-    private func compositionText(digits: String, pinyinHint: String, page: NineKeyPage) -> String {
-        if !digits.isEmpty {
-            return pinyinHint.isEmpty ? digits : "\(digits) · \(pinyinHint)"
-        }
-        switch page {
-        case .numbers: return "数字"
-        case .symbols: return "符号"
-        case .nineKey: return "九键拼音"
-        }
-    }
-
-    // MARK: - 造键
-
-    private func makeKeycap(
-        title: String,
-        background: UIColor,
-        fontSize: CGFloat,
-        weight: UIFont.Weight = .regular,
-        foreground: UIColor? = nil,
-        action: Selector
-    ) -> NineKeyButton {
-        let button = NineKeyButton(type: .system)
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: weight)
-        button.applyKeycapStyle(background: background, foreground: foreground)
-        button.addTarget(self, action: action, for: .touchUpInside)
-        return button
-    }
-
-    private func makeFunctionKey(title: String, fontSize: CGFloat = 13.5, action: Selector) -> NineKeyButton {
-        let button = makeKeycap(title: title, background: GoutouTheme.function, fontSize: fontSize, weight: .medium, action: action)
-        button.accessibilityLabel = title
-        return button
+    private func makeFunctionKey(title: String, fontSize: CGFloat, action: Selector) -> NineKeyButton {
+        let btn = NineKeyButton(type: .system)
+        btn.setTitle(title, for: .normal)
+        btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
+        btn.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
+        btn.addTarget(self, action: action, for: .touchUpInside)
+        return btn
     }
 
     // MARK: - 按键回调
@@ -769,9 +576,10 @@ final class NineKeyKeyboardView: UIView {
         delegate?.nineKeyKeyboardView(self, didTrigger: key == "1" ? .boundary : .digit(key))
     }
 
-    @objc private func didTapZero() {
-        GoutouHaptics.light()
-        delegate?.nineKeyKeyboardView(self, didTrigger: .zero)
+    @objc private func didSwipeUpDigit(_ gesture: UISwipeGestureRecognizer) {
+        guard let btn = gesture.view as? NineKeyButton, let digit = btn.swipeUpPayload else { return }
+        GoutouHaptics.medium()
+        delegate?.nineKeyKeyboardView(self, didTrigger: .literal(digit))
     }
 
     @objc private func didTapLiteral(_ sender: NineKeyButton) {
@@ -780,10 +588,45 @@ final class NineKeyKeyboardView: UIView {
         delegate?.nineKeyKeyboardView(self, didTrigger: .literal(payload))
     }
 
-    @objc private func didTapCandidate(_ sender: NineKeyButton) {
-        GoutouHaptics.selection()
-        guard let payload = sender.payload else { return }
-        delegate?.nineKeyKeyboardView(self, didTrigger: .candidate(payload))
+    @objc private func didTapDelete() {
+        GoutouHaptics.light()
+        delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
+    }
+
+    @objc private func didSwipeLeftDelete() {
+        GoutouHaptics.medium()
+        delegate?.nineKeyKeyboardView(self, didTrigger: .clear)
+    }
+
+    @objc private func handleDeleteLongPress(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            deleteRepeatTimer?.invalidate()
+            deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                GoutouHaptics.light()
+                self.delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
+            }
+        case .ended, .cancelled, .failed:
+            deleteRepeatTimer?.invalidate()
+            deleteRepeatTimer = nil
+        default:
+            break
+        }
+    }
+
+    @objc private func didTapContextRight() {
+        GoutouHaptics.medium()
+        if isComposingState {
+            delegate?.nineKeyKeyboardView(self, didTrigger: .clear)
+        } else {
+            delegate?.nineKeyKeyboardView(self, didTrigger: .openMentor)
+        }
+    }
+
+    @objc private func didTapSpace() {
+        GoutouHaptics.light()
+        delegate?.nineKeyKeyboardView(self, didTrigger: .space)
     }
 
     @objc private func handleSpacebarPan(_ gesture: UIPanGestureRecognizer) {
@@ -807,51 +650,28 @@ final class NineKeyKeyboardView: UIView {
         }
     }
 
-    @objc private func didTapPageKey(_ sender: NineKeyButton) {
-        guard let payload = sender.payload else { return }
-        switch payload {
-        case "ABC":
-            delegate?.nineKeyKeyboardView(self, didTrigger: .showLetters)
-        case "⌫":
-            delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
-        default:
-            delegate?.nineKeyKeyboardView(self, didTrigger: .literal(payload))
-        }
-    }
-
-    @objc private func didTapDelete() {
-        delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
-    }
-
-    @objc private func didTapSpace() {
-        delegate?.nineKeyKeyboardView(self, didTrigger: .space)
-    }
-
-    @objc private func didTapClear() {
-        delegate?.nineKeyKeyboardView(self, didTrigger: .clear)
-    }
-
     @objc private func didTapShowNumbers() {
-        delegate?.nineKeyKeyboardView(self, didTrigger: page == .numbers ? .showLetters : .showNumbers)
+        GoutouHaptics.light()
+        delegate?.nineKeyKeyboardView(self, didTrigger: .showNumbers)
     }
 
     @objc private func didTapShowSymbols() {
-        delegate?.nineKeyKeyboardView(self, didTrigger: page == .symbols ? .showLetters : .showSymbols)
+        GoutouHaptics.light()
+        delegate?.nineKeyKeyboardView(self, didTrigger: .showSymbols)
     }
 
     @objc private func didTapToggleMode() {
+        GoutouHaptics.light()
         delegate?.nineKeyKeyboardView(self, didTrigger: .toggleMode)
     }
 
     @objc private func didTapReturn() {
+        GoutouHaptics.medium()
         delegate?.nineKeyKeyboardView(self, didTrigger: .returnKey)
     }
 
     @objc private func didTapNextKeyboard() {
+        GoutouHaptics.light()
         delegate?.nineKeyKeyboardView(self, didTrigger: .nextKeyboard)
-    }
-
-    @objc private func didTapMentor() {
-        delegate?.nineKeyKeyboardView(self, didTrigger: .openMentor)
     }
 }

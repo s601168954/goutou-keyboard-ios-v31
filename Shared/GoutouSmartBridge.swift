@@ -16,7 +16,7 @@ enum GoutouKeyboardSkin: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .apple: return "苹果原生"
+        case .apple: return "微信极简"
         case .amber: return "琥珀军师"
         case .aurora: return "极光深海"
         case .midnight: return "午夜极客"
@@ -26,7 +26,7 @@ enum GoutouKeyboardSkin: String, Codable, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .apple: return "随系统浅/深色切换"
+        case .apple: return "清翠绿 · 浅深色自适应"
         case .amber: return "暖金点缀 · 温润质感"
         case .aurora: return "清透冰蓝 · 冷静克制"
         case .midnight: return "深邃炭黑 · 夜间护眼"
@@ -36,7 +36,7 @@ enum GoutouKeyboardSkin: String, Codable, CaseIterable, Identifiable {
 
     var previewAccentHex: UInt32 {
         switch self {
-        case .apple: return 0x007AFF
+        case .apple: return 0x07C160
         case .amber: return 0xF58220
         case .aurora: return 0x0EA5E9
         case .midnight: return 0x6366F1
