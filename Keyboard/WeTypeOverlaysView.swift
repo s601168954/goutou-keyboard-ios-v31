@@ -44,10 +44,10 @@ final class WeTypeCandidateGridView: UIView {
             stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
 
-            backBtn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            backBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            backBtn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            backBtn.heightAnchor.constraint(equalToConstant: 38),
+            backBtn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            backBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            backBtn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            backBtn.heightAnchor.constraint(equalToConstant: 34),
         ])
     }
 
@@ -80,8 +80,8 @@ final class WeTypeCandidateGridView: UIView {
         let row = UIStackView()
         row.axis = .horizontal
         row.distribution = .fillEqually
-        row.spacing = 6
-        row.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        row.spacing = 5
+        row.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
         for word in items {
             let btn = NineKeyButton(type: .system)
@@ -254,8 +254,8 @@ final class WeTypeSymbolPanelView: UIView {
 
             bottomRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             bottomRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            bottomRow.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            bottomRow.heightAnchor.constraint(equalToConstant: 40),
+            bottomRow.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            bottomRow.heightAnchor.constraint(equalToConstant: 34),
         ])
 
         renderCategory(0)
@@ -295,8 +295,8 @@ final class WeTypeSymbolPanelView: UIView {
         let stack = UIStackView()
         stack.axis = .horizontal
         stack.distribution = .fillEqually
-        stack.spacing = 6
-        stack.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        stack.spacing = 5
+        stack.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
         for sym in items {
             let btn = NineKeyButton(type: .system)
@@ -430,10 +430,10 @@ final class WeTypeNumberPadView: UIView {
         root.addArrangedSubview(rightCol)
 
         NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            root.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            root.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            root.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            root.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
     }
 
@@ -751,20 +751,20 @@ final class WeTypeQuickMenuView: UIView {
         addSubview(grid)
 
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            header.heightAnchor.constraint(equalToConstant: 30),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            header.heightAnchor.constraint(equalToConstant: 26),
 
             title.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             close.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             close.centerYAnchor.constraint(equalTo: header.centerYAnchor),
 
-            grid.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
-            grid.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            grid.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            grid.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            grid.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            grid.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            grid.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            grid.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
         ])
     }
 
@@ -782,7 +782,7 @@ final class WeTypeQuickMenuView: UIView {
             ("sparkles", "军师面板", .openMentor, false),
         ]
         let row2: [(String, String, WeTypeQuickMenuAction, Bool)] = [
-            ("bolt.fill", "下一句", .quickNext, false),
+            ("bolt.circle.fill", "识屏/下句", .quickNext, false),
             ("wand.and.stars", "润色草稿", .rewriteDraft, false),
             ("doc.on.clipboard", "剪贴板", .openClipboard, false),
             ("paintpalette.fill", skinName, .cycleSkin, false),

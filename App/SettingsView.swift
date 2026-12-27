@@ -161,7 +161,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("3.1.0（微信布局旗舰版）")
+                        Text("3.2.0（微信精准版）")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

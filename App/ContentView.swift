@@ -128,7 +128,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v3.1 微信布局版")
+                    Text("v3.2 微信精准版")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)

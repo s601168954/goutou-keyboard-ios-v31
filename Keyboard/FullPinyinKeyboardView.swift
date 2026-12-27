@@ -91,7 +91,7 @@ final class FullPinyinKeyboardView: UIView {
         backgroundColor = GoutouTheme.background
 
         rowsStack.axis = .vertical
-        rowsStack.spacing = 7
+        rowsStack.spacing = 7.5
         rowsStack.distribution = .fillEqually
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rowsStack)
@@ -100,10 +100,10 @@ final class FullPinyinKeyboardView: UIView {
         addSubview(keyPopover)
 
         NSLayoutConstraint.activate([
-            rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3.5),
+            rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.5),
             rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
 
         rebuildKeys()
@@ -124,7 +124,7 @@ final class FullPinyinKeyboardView: UIView {
     private func makeDualRow(_ specs: [(String, String)]) -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
-        row.spacing = 4.5
+        row.spacing = 4
         row.distribution = .fillEqually
 
         for (main, alt) in specs {
@@ -159,8 +159,8 @@ final class FullPinyinKeyboardView: UIView {
         NSLayoutConstraint.activate([
             row.topAnchor.constraint(equalTo: wrap.topAnchor),
             row.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
-            row.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 16),
-            row.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -16),
+            row.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 15),
+            row.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -15),
         ])
         return wrap
     }
@@ -168,27 +168,27 @@ final class FullPinyinKeyboardView: UIView {
     private func makeThirdRow(_ specs: [(String, String)]) -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
-        row.spacing = 5
+        row.spacing = 4.5
         row.alignment = .fill
 
         let leftKey: NineKeyButton
         if isChineseMode {
-            leftKey = makeFuncKey(title: "分词", fontSize: 13.5, action: #selector(didTapBoundary))
+            leftKey = makeFuncKey(title: "分词", fontSize: 13, action: #selector(didTapBoundary))
         } else {
             leftKey = makeFuncKey(
                 title: shiftOn ? "⬆︎" : "⇧",
-                fontSize: 17,
+                fontSize: 16.5,
                 background: shiftOn ? GoutouTheme.key : GoutouTheme.function,
                 action: #selector(didTapShift)
             )
         }
-        leftKey.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        leftKey.widthAnchor.constraint(equalToConstant: 40).isActive = true
         row.addArrangedSubview(leftKey)
 
         row.addArrangedSubview(makeDualRow(specs))
 
         let del = makeDeleteKey()
-        del.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        del.widthAnchor.constraint(equalToConstant: 40).isActive = true
         row.addArrangedSubview(del)
         return row
     }
@@ -197,39 +197,50 @@ final class FullPinyinKeyboardView: UIView {
     private func makeWeTypeBottomRow() -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
-        row.spacing = 5
+        row.spacing = 4.5
 
-        let symBtn = makeFuncKey(title: "符", fontSize: 14.5, action: #selector(didTapShowSymbols))
-        symBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        let symBtn = makeFuncKey(title: "符", fontSize: 14, action: #selector(didTapShowSymbols))
+        symBtn.widthAnchor.constraint(equalToConstant: 38).isActive = true
         row.addArrangedSubview(symBtn)
 
-        let numBtn = makeFuncKey(title: "123", fontSize: 14, action: #selector(didTapShowNumbers))
-        numBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        let numBtn = makeFuncKey(title: "123", fontSize: 13.5, action: #selector(didTapShowNumbers))
+        numBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
         row.addArrangedSubview(numBtn)
 
         if showsGlobeKey {
-            let globe = makeFuncKey(title: "🌐", fontSize: 15.5, action: #selector(didTapGlobe))
-            globe.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            let globe = makeFuncKey(title: "🌐", fontSize: 15, action: #selector(didTapGlobe))
+            globe.widthAnchor.constraint(equalToConstant: 34).isActive = true
             row.addArrangedSubview(globe)
         }
 
         let space = NineKeyButton(type: .system)
         space.setTitle(isChineseMode ? "空格" : "space", for: .normal)
-        space.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .regular)
-        space.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7)
+        space.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
+        space.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 5.5)
         space.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacePan(_:)))
         space.addGestureRecognizer(pan)
         row.addArrangedSubview(space)
 
-        let modeBtn = makeFuncKey(title: isChineseMode ? "中/英" : "英/中", fontSize: 13.5, action: #selector(didTapToggleMode))
-        modeBtn.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        let modeBtn = NineKeyButton(type: .system)
+        modeBtn.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 5.5)
+        let attr = NSMutableAttributedString(
+            string: isChineseMode ? "中" : "英",
+            attributes: [.font: UIFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: GoutouTheme.text]
+        )
+        attr.append(NSAttributedString(
+            string: isChineseMode ? "/英" : "/中",
+            attributes: [.font: UIFont.systemFont(ofSize: 11, weight: .regular), .foregroundColor: GoutouTheme.secondary]
+        ))
+        modeBtn.setAttributedTitle(attr, for: .normal)
+        modeBtn.addTarget(self, action: #selector(didTapToggleMode), for: .touchUpInside)
+        modeBtn.widthAnchor.constraint(equalToConstant: 46).isActive = true
         row.addArrangedSubview(modeBtn)
 
         returnButton.setTitle(isChineseMode ? "换行" : "return", for: .normal)
-        returnButton.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .semibold)
-        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 7, foreground: .white)
-        returnButton.widthAnchor.constraint(equalToConstant: 66).isActive = true
+        returnButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 5.5, foreground: .white)
+        returnButton.widthAnchor.constraint(equalToConstant: 62).isActive = true
         returnButton.removeTarget(nil, action: nil, for: .allEvents)
         returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)
         row.addArrangedSubview(returnButton)
@@ -241,7 +252,7 @@ final class FullPinyinKeyboardView: UIView {
         let btn = NineKeyButton(type: .system)
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
-        btn.applyKeycapStyle(background: background ?? GoutouTheme.function, cornerRadius: 7)
+        btn.applyKeycapStyle(background: background ?? GoutouTheme.function, cornerRadius: 5.5)
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
@@ -372,23 +383,23 @@ private final class WeTypeSwipeKey: UIControl {
         super.init(frame: .zero)
 
         backgroundColor = GoutouTheme.key
-        layer.cornerRadius = 6.5
+        layer.cornerRadius = 5.5
         layer.cornerCurve = .continuous
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.14
-        layer.shadowRadius = 0.5
-        layer.shadowOffset = CGSize(width: 0, height: 1)
+        layer.shadowOpacity = 0.12
+        layer.shadowRadius = 0.4
+        layer.shadowOffset = CGSize(width: 0, height: 0.8)
 
         mainLabel.text = mainText
-        mainLabel.font = .systemFont(ofSize: 20.5, weight: .regular)
+        mainLabel.font = .systemFont(ofSize: 19.5, weight: .regular)
         mainLabel.textColor = GoutouTheme.text
         mainLabel.textAlignment = .center
         mainLabel.isUserInteractionEnabled = false
         mainLabel.translatesAutoresizingMaskIntoConstraints = false
 
         subLabel.text = subText
-        subLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
-        subLabel.textColor = GoutouTheme.secondary.withAlphaComponent(0.7)
+        subLabel.font = .systemFont(ofSize: 9, weight: .regular)
+        subLabel.textColor = GoutouTheme.secondary.withAlphaComponent(0.55)
         subLabel.textAlignment = .right
         subLabel.isUserInteractionEnabled = false
         subLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -398,10 +409,10 @@ private final class WeTypeSwipeKey: UIControl {
 
         NSLayoutConstraint.activate([
             mainLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            mainLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 3),
+            mainLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 2.5),
 
-            subLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
-            subLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.5),
+            subLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            subLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
         ])
     }
 

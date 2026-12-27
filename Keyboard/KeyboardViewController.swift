@@ -56,8 +56,16 @@ final class KeyboardViewController: UIInputViewController {
 
     private static let modeStorageKey = "goutou.keyboard.mode"
     private static let lastChineseModeKey = "goutou.keyboard.lastChineseMode"
-    private let nineKeyHeight: CGFloat = 302
-    private let fullKeyboardHeight: CGFloat = 302
+    /// 严格对齐微信输入法 iOS 真实高度（40pt 顶栏 + 214pt 键区 = 254pt，拼字 46+214 = 260pt）；
+    /// 全屏军师面板保持 302pt 以保证分析卡片舒展并兼容 GoutouPanelTests。
+    private let weTypeIdleHeight: CGFloat = 254
+    private let weTypeComposingHeight: CGFloat = 260
+    private let weTypeSmartHeight: CGFloat = 256
+    private let mentorPanelHeight: CGFloat = 302
+    private var nineKeyHeight: CGFloat { weTypeIdleHeight }
+
+    private var bridgeWatchTimer: Timer?
+    private var lastObservedPasteboardChangeCount: Int = -1
 
     private var mode: Mode = .chineseNineKey
     private var lastChineseMode: Mode = .chineseNineKey
@@ -656,7 +664,7 @@ final class KeyboardViewController: UIInputViewController {
             panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        let height = view.heightAnchor.constraint(equalToConstant: nineKeyHeight)
+        let height = view.heightAnchor.constraint(equalToConstant: weTypeIdleHeight)
         height.priority = UILayoutPriority(999)
         height.isActive = true
         heightConstraint = height
@@ -686,7 +694,7 @@ final class KeyboardViewController: UIInputViewController {
     private func showMentorPanel() {
         isPanelVisible = true
         setOverlay(.none)
-        heightConstraint?.constant = nineKeyHeight
+        heightConstraint?.constant = mentorPanelHeight
         weTypeTopBar?.isHidden = true
         contentAreaView?.isHidden = true
         mentorPanel?.isHidden = false
@@ -699,15 +707,55 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         updateReturnKeyTitle()
+        lastObservedPasteboardChangeCount = UIPasteboard.general.changeCount
         if hasFullAccess, let clip = UIPasteboard.general.string {
             WeTypeClipboardHistory.record(clip)
         }
         if keyboardPrefs.smartBarAutoDetect {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
+            startBridgeWatcher()
         }
         guard isPanelVisible else { return }
         checkForSharedChatUpdate()
         refreshPanel()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopBridgeWatcher()
+    }
+
+    deinit {
+        bridgeWatchTimer?.invalidate()
+    }
+
+    /// 轻量后台桥接监听（每 1.2 秒仅读整数 changeCount，绝不触发 iOS 粘贴弹窗）：
+    /// 当你在微信里敲两下背面 / 按操作按钮 / 点悬浮小白点完成无感识屏后，1 秒内自动把 3 条下一句推上键盘顶栏！
+    private func startBridgeWatcher() {
+        bridgeWatchTimer?.invalidate()
+        bridgeWatchTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+            guard let self, self.keyboardPrefs.smartBarAutoDetect else { return }
+            let currentCount = UIPasteboard.general.changeCount
+            if currentCount != self.lastObservedPasteboardChangeCount {
+                self.lastObservedPasteboardChangeCount = currentCount
+                if self.hasFullAccess {
+                    if UIPasteboard.general.pasteboardTypes.contains(GoutouSmartBridge.customPasteboardType) {
+                        self.syncFromSmartBridge(allowPasteboard: true)
+                    } else if !self.isPanelVisible {
+                        self.hasUnreadSmartReply = true
+                        self.refreshTopBarAndComposing()
+                    }
+                }
+            } else {
+                // App Group 通道（如有权限）静默探测
+                self.syncFromSmartBridge(allowPasteboard: false)
+            }
+        }
+    }
+
+    private func stopBridgeWatcher() {
+        bridgeWatchTimer?.invalidate()
+        bridgeWatchTimer = nil
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
@@ -728,7 +776,7 @@ final class KeyboardViewController: UIInputViewController {
         mentorPanel?.isHidden = true
         weTypeTopBar?.isHidden = false
         contentAreaView?.isHidden = false
-        heightConstraint?.constant = nineKeyHeight
+        heightConstraint?.constant = weTypeIdleHeight
         refreshTopBarAndComposing()
     }
 
@@ -1196,24 +1244,27 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func refreshNineKeyView() {
+        let state = nineKeyEngine.weTypeState(limit: 28)
         nineKeyView?.render(
             digits: nineKeyEngine.digitsDisplay,
-            pinyinHint: nineKeyEngine.pinyinHint,
-            candidates: nineKeyEngine.candidates,
-            page: page
+            pinyinHint: state.pinyinDisplay,
+            candidates: state.candidates,
+            page: page,
+            syllableOptions: state.syllableOptions,
+            lockedSyllable: nineKeyEngine.lockedSyllable
         )
         refreshTopBarAndComposing()
     }
 
-    /// Android `flushComposing()`：把正在拼的拼音按首候选上屏。
+    /// 把正在拼的拼音按首候选上屏。
     private func flushComposing() {
-        if let text = nineKeyEngine.flushText() {
+        if let text = nineKeyEngine.flushWeTypeText() {
             textDocumentProxy.insertText(text)
         }
         refreshNineKeyView()
     }
 
-    /// Android `handleKey()` 的 iOS 版分支。
+    /// 微信输入法九宫格按键分发。
     private func handleNineKeyAction(_ action: NineKeyAction) {
         switch action {
         case .digit(let key):
@@ -1222,6 +1273,10 @@ final class KeyboardViewController: UIInputViewController {
 
         case .boundary:
             nineKeyEngine.toggleBoundaryAtEnd()
+            refreshNineKeyView()
+
+        case .selectSyllable(let syllable):
+            nineKeyEngine.toggleLockedSyllable(syllable)
             refreshNineKeyView()
 
         case .zero, .space:
@@ -1236,9 +1291,7 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.insertText(text)
 
         case .candidate(let word):
-            nineKeyEngine.clear()
-            textDocumentProxy.insertText(word)
-            refreshNineKeyView()
+            commitExpandedCandidate(word)
 
         case .delete:
             if !nineKeyEngine.deleteBackward() {
@@ -1587,8 +1640,8 @@ extension KeyboardViewController {
         switch mode {
         case .chineseNineKey:
             guard !nineKeyEngine.digits.isEmpty else { return nil }
-            let hint = nineKeyEngine.pinyinHint.isEmpty ? nineKeyEngine.digitsDisplay : nineKeyEngine.pinyinHint
-            return (hint, nineKeyEngine.candidates)
+            let state = nineKeyEngine.weTypeState(limit: 28)
+            return (state.pinyinDisplay, state.candidates)
         case .chineseFullPinyin:
             guard !fullPinyinEngine.isEmpty else { return nil }
             return (fullPinyinEngine.composingDisplay, fullPinyinEngine.candidates)
@@ -1597,8 +1650,16 @@ extension KeyboardViewController {
         }
     }
 
+    private func updateKeyboardHeight(for height: CGFloat) {
+        guard !isPanelVisible else { return }
+        if heightConstraint?.constant != height {
+            heightConstraint?.constant = height
+        }
+    }
+
     private func refreshTopBarAndComposing() {
         if let comp = currentComposingInfo() {
+            updateKeyboardHeight(for: weTypeComposingHeight)
             weTypeTopBar?.render(.composing(
                 pinyin: comp.pinyin,
                 candidates: comp.candidates,
@@ -1615,12 +1676,14 @@ extension KeyboardViewController {
         }
 
         if !activeSmartReplies.isEmpty {
+            updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
                 personName: activeSmartPersonName,
                 items: activeSmartReplies,
                 isRewrite: draftLengthBeforeRewrite > 0
             ))
         } else {
+            updateKeyboardHeight(for: weTypeIdleHeight)
             let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
             weTypeTopBar?.render(.toolbar(personName: name, hasUnreadSmartReply: hasUnreadSmartReply))
         }
@@ -1671,17 +1734,24 @@ extension KeyboardViewController {
     }
 
     private func commitExpandedCandidate(_ word: String) {
+        textDocumentProxy.insertText(word)
         switch mode {
         case .chineseNineKey:
-            nineKeyEngine.clear()
+            nineKeyEngine.commitCandidate(word)
+            if nineKeyEngine.digits.isEmpty {
+                setOverlay(.none)
+            }
+            refreshNineKeyView()
         case .chineseFullPinyin:
-            fullPinyinEngine.clear()
+            fullPinyinEngine.commitCandidate(word)
+            if fullPinyinEngine.isEmpty {
+                setOverlay(.none)
+            }
+            refreshTopBarAndComposing()
         case .englishQWERTY:
-            break
+            setOverlay(.none)
+            refreshTopBarAndComposing()
         }
-        textDocumentProxy.insertText(word)
-        setOverlay(.none)
-        refreshNineKeyView()
     }
 
     private func handleQuickMenuAction(_ action: WeTypeQuickMenuAction) {
@@ -1767,6 +1837,7 @@ extension KeyboardViewController {
         }
 
         guard let cfg = config, cfg.isReady else {
+            updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.notice("请先在狗头军师 App 配好模型接口"))
             return
         }
@@ -1797,7 +1868,8 @@ extension KeyboardViewController {
             contextText = "我正在输入：\(before)"
         }
         guard !contextText.isEmpty else {
-            weTypeTopBar?.render(.notice("轻点背面识屏，或复制对方一句再点 ⚡"))
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.notice("敲背面/点小白点无感识屏，或复制一句再点 ⚡"))
             return
         }
 
@@ -1821,11 +1893,13 @@ extension KeyboardViewController {
         flushFullPinyin()
 
         guard let cfg = config, cfg.isReady else {
+            updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.notice("请先在狗头军师 App 配好模型接口"))
             return
         }
         let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawDraft.isEmpty else {
+            updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.notice("先在输入框打一句大白话，再点 ✨ 润色"))
             return
         }
@@ -1847,6 +1921,7 @@ extension KeyboardViewController {
         isRewrite: Bool
     ) {
         smartStripTask?.cancel()
+        updateKeyboardHeight(for: weTypeSmartHeight)
         weTypeTopBar?.render(.loading(loadingText))
 
         guard let request = try? GoutouAIClient.buildURLRequest(config: config, systemPrompt: system, userMessage: user) else {
@@ -1919,8 +1994,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBarDidTapQuickNext(_ bar: WeTypeTopBarView) {
+        hasUnreadSmartReply = false
         setOverlay(.none)
         runQuickNextSentence()
+    }
+
+    func weTypeTopBarDidLongPressQuickNext(_ bar: WeTypeTopBarView) {
+        updateKeyboardHeight(for: weTypeSmartHeight)
+        weTypeTopBar?.render(.notice("iOS 禁止键盘直接截屏：绑小白点/背面轻点即可无感秒推此处"))
     }
 
     func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
@@ -2074,7 +2155,8 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
         case .boundary:
             if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
-                flushFullPinyin()
+                fullPinyinEngine.appendBoundary()
+                refreshTopBarAndComposing()
             } else {
                 textDocumentProxy.insertText("，")
             }

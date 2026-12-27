@@ -141,8 +141,8 @@ final class EmojiPickerView: UIView {
 
             bottomBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             bottomBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            bottomBar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            bottomBar.heightAnchor.constraint(equalToConstant: 40),
+            bottomBar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            bottomBar.heightAnchor.constraint(equalToConstant: 36),
 
             backBtn.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
             backBtn.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 2),
