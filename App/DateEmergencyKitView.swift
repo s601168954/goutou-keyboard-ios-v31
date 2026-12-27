@@ -52,7 +52,9 @@ struct DateEmergencyKitView: View {
     ]
 
     @State private var tab: KitTab = .cards
-    @State private var cardIndex = 0
+    @State private var cardIndex = Int.random(in: 0..<Self.allCards.count)
+    @State private var aiCard: TopicCard?
+    @State private var isDrawingAICard = false
     @State private var dateHighlight = ""
     @State private var isGeneratingAftercare = false
     @State private var aftercareLines: [String] = []
@@ -101,7 +103,7 @@ struct DateEmergencyKitView: View {
     }
 
     private var cardsSection: some View {
-        let card = Self.allCards[cardIndex % Self.allCards.count]
+        let card = aiCard ?? Self.allCards[cardIndex % Self.allCards.count]
         return VStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -113,7 +115,7 @@ struct DateEmergencyKitView: View {
                         .foregroundStyle(Color.goutouAmber)
                         .clipShape(Capsule())
                     Spacer()
-                    Text("\(cardIndex % Self.allCards.count + 1) / \(Self.allCards.count)")
+                    Text(aiCard != nil ? "🧠 大模型现编" : "离线精选")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -138,24 +140,29 @@ struct DateEmergencyKitView: View {
             HStack(spacing: 12) {
                 Button {
                     AppHaptics.medium()
-                    cardIndex = Int.random(in: 0..<Self.allCards.count)
+                    Task { await drawRandomCardWithLLM() }
                 } label: {
-                    Label("随机抽一题", systemImage: "shuffle")
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(Color.goutouAmber)
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    HStack(spacing: 6) {
+                        if isDrawingAICard { ProgressView().tint(.white) }
+                        Text(isDrawingAICard ? "大模型构思中…" : "🧠 大模型随机抽一题")
+                            .font(.subheadline.weight(.bold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(Color.goutouAmber)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
+                .disabled(isDrawingAICard)
 
                 Button {
                     AppHaptics.light()
-                    cardIndex = (cardIndex + 1) % Self.allCards.count
+                    aiCard = nil
+                    cardIndex = Int.random(in: 0..<Self.allCards.count)
                 } label: {
-                    Text("下一张 →")
+                    Text("离线换卡")
                         .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 13)
                         .background(Color.goutouCard)
                         .foregroundStyle(.primary)
@@ -243,6 +250,43 @@ struct DateEmergencyKitView: View {
                 }
             }
         }
+    }
+
+    @MainActor
+    private func drawRandomCardWithLLM() async {
+        guard let cfg = GoutouConfig.load(), cfg.isReady else {
+            aiCard = nil
+            cardIndex = Int.random(in: 0..<Self.allCards.count)
+            return
+        }
+        isDrawingAICard = true
+        defer { isDrawingAICard = false }
+        let levels = ["Lv.1 轻松破冰", "Lv.2 深度共鸣", "Lv.3 轻暧昧火花"]
+        let pickedLevel = levels.randomElement() ?? "Lv.2 深度共鸣"
+        let memHint = vault.activePerson?.activeMemories.prefix(6).map(\.content).joined(separator: "；") ?? ""
+        let seed = Int.random(in: 10000...99999)
+        let system = """
+        你是约会氛围大师。请完全随机原创 1 个绝对反查户口、自然有趣、容易聊开的约会现场口语问题（随机种子#\(seed)，层次：\(pickedLevel)），并附一句追击心法。
+        严格只输出 JSON：{"level":"\(pickedLevel)","question":"自然好聊的一句话提问","follow_up":"对方回答后怎么顺势接话升温"}
+        """
+        let user = memHint.isEmpty ? "请随机原创一个新鲜有趣、绝不老套的约会问题。" : "参考对方兴趣/背景（自然融入不生硬）：\(memHint)"
+        do {
+            let raw = try await vault.rawQuickChat(config: cfg, system: system, user: user)
+            if let a = raw.firstIndex(of: "{"), let b = raw.lastIndex(of: "}"),
+               let data = String(raw[a...b]).data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let q = dict["question"] as? String, !q.isEmpty {
+                aiCard = TopicCard(
+                    level: (dict["level"] as? String) ?? pickedLevel,
+                    question: q,
+                    followUp: (dict["follow_up"] as? String) ?? "听完后顺着细节真诚夸一句并分享你的经历"
+                )
+                AppHaptics.success()
+                return
+            }
+        } catch {}
+        aiCard = nil
+        cardIndex = Int.random(in: 0..<Self.allCards.count)
     }
 
     @MainActor

@@ -8,6 +8,10 @@ struct RelationshipECGView: View {
     @State private var selectedPersonID: UUID?
     @State private var xrayInput = ""
     @State private var xrayReport: GoutouXRayReport?
+    @State private var isAnalyzingXRay = false
+    @State private var xrayIsLLM = false
+    @State private var aiECGInsight = ""
+    @State private var isAnalyzingECG = false
     @State private var toast: String?
 
     private var currentPerson: VaultPerson? {
@@ -110,6 +114,32 @@ struct RelationshipECGView: View {
                         ECGLineChartView(points: report.points)
                             .frame(height: 140)
                     }
+
+                    Button {
+                        Task { await runLLMECGDiagnosis() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isAnalyzingECG { ProgressView().tint(.white) }
+                            Text(isAnalyzingECG ? "大模型正在深度复盘关系走势…" : "🧠 大模型深度复盘当前关系与投入天平")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color(hex: 0x6366F1))
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .disabled(isAnalyzingECG)
+
+                    if !aiECGInsight.isEmpty {
+                        Text(aiECGInsight)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.goutouGroupedBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,23 +169,32 @@ struct RelationshipECGView: View {
 
                     Button {
                         AppHaptics.medium()
-                        xrayReport = GoutouSubtextXRay.inspect(xrayInput)
+                        Task { await runLLMXRay() }
                     } label: {
-                        Text("⚡ 1 毫秒 X 光透视潜台词")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.goutouAmber)
-                            .foregroundStyle(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        HStack(spacing: 6) {
+                            if isAnalyzingXRay { ProgressView().tint(.white) }
+                            Text(isAnalyzingXRay ? "大模型正在深度拆解潜台词…" : "🧠 大模型深度 X 光透视潜台词")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.goutouAmber)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .disabled(xrayInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(xrayInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAnalyzingXRay)
 
                     if let xr = xrayReport {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("\(xr.verdictBadge) · \(xr.tacticName)")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(xr.riskLevel >= 3 ? .red : (xr.riskLevel == 2 ? Color.goutouAmber : Color(hex: 0x07C160)))
+                            HStack {
+                                Text("\(xr.verdictBadge) · \(xr.tacticName)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(xr.riskLevel >= 3 ? .red : (xr.riskLevel == 2 ? Color.goutouAmber : Color(hex: 0x07C160)))
+                                Spacer()
+                                Text(xrayIsLLM ? "🧠 大模型分析" : "⚡ 离线快检")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
                             Text("表面意思：\(xr.surfaceMeaning)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -220,6 +259,86 @@ struct RelationshipECGView: View {
         .padding(8)
         .background(Color.goutouGroupedBg)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    @MainActor
+    private func runLLMXRay() async {
+        let input = xrayInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+        // 先立即给出离线快检结果，再优先由大模型深度覆盖思考！
+        xrayReport = GoutouSubtextXRay.inspect(input)
+        xrayIsLLM = false
+
+        guard let cfg = GoutouConfig.load(), cfg.isReady else { return }
+        isAnalyzingXRay = true
+        defer { isAnalyzingXRay = false }
+
+        let personCtx = currentPerson.map { p in
+            let mems = p.activeMemories.prefix(8).map(\.content).joined(separator: "；")
+            return "对方：\(p.name)（\(p.relationship.rawValue)，当前温度\(p.latestWarmthScore)°，我方字数投入比\(Int((report.myCharRatio * 100).rounded()))%），已知记忆：\(mems.isEmpty ? "暂无" : mems)"
+        } ?? "对方：普通聊天对象"
+        let dnaPrompt = vault.toneDNA.promptInjectionBlock(forContext: input, multiBubbleEnabled: false)
+
+        let system = """
+        你是顶级反操控与亲密关系潜台词透视专家。请深度剖析对方发的这句话背后隐藏的真实动机、是否有画饼/养鱼/推责/情绪勒索/真诚好感，并给出 3 条极具松弛感、不卑不亢且贴合用户口癖的反制/接招微信回复。
+        \(dnaPrompt)
+        严格只输出 JSON：
+        {
+          "risk_level": 0到3的整数(0安全绿旗,1观望,2警惕画饼/推拉,3高危红旗/PUA),
+          "verdict_badge": "如🔴高危画饼/🟠试探拉扯/🟢真诚信号",
+          "tactic_name": "4~10字手法命名",
+          "surface_meaning": "表面意思(<=30字)",
+          "real_subtext": "一针见血的真实潜台词剖析(30~80字)",
+          "counter_replies": ["反制神句1", "反制神句2", "反制神句3"]
+        }
+        """
+        let user = "\(personCtx)\n对方发来的原话：「\(input)」"
+        do {
+            let raw = try await vault.rawQuickChat(config: cfg, system: system, user: user)
+            if let a = raw.firstIndex(of: "{"), let b = raw.lastIndex(of: "}"),
+               let data = String(raw[a...b]).data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let realSub = dict["real_subtext"] as? String, !realSub.isEmpty {
+                let risk = (dict["risk_level"] as? Int) ?? 1
+                let badge = (dict["verdict_badge"] as? String) ?? "🧠 深度透视"
+                let tactic = (dict["tactic_name"] as? String) ?? "潜台词深度解析"
+                let surface = (dict["surface_meaning"] as? String) ?? "字面表达"
+                let replies = (dict["counter_replies"] as? [String])?.filter { !$0.isEmpty } ?? []
+                xrayReport = GoutouXRayReport(
+                    originalText: input,
+                    verdictBadge: badge,
+                    riskLevel: risk,
+                    surfaceMeaning: surface,
+                    realSubtext: realSub,
+                    tacticName: tactic,
+                    counterReplies: replies
+                )
+                xrayIsLLM = true
+                AppHaptics.success()
+            }
+        } catch {}
+    }
+
+    @MainActor
+    private func runLLMECGDiagnosis() async {
+        guard let cfg = GoutouConfig.load(), cfg.isReady else {
+            showToast("请先在「设置 -> AI 模型接口」配置模型")
+            return
+        }
+        isAnalyzingECG = true
+        defer { isAnalyzingECG = false }
+        let p = currentPerson
+        let mems = p?.activeMemories.prefix(10).map(\.content).joined(separator: "；") ?? "暂无"
+        let recent = p?.sessions.prefix(4).map { "温度\($0.warmthScore)°: \($0.analysis)" }.joined(separator: "\n") ?? "暂无历史记录"
+        let system = "你是顶级关系军师。根据双人投入天平与温度轨迹，用不超过 120 字犀利点出当前局势核心问题，并给出未来 3 天最具体的一步行动指令（直接输出中文段落，不要 Markdown 符号）。"
+        let user = "联系人：\(p?.name ?? "默认")（\(p?.relationship.rawValue ?? "朋友")）\n段位：\(report.stageBadge) · 温度 \(report.latestWarmth)°\n投入比：我 \(Int((report.myCharRatio * 100).rounded()))% vs TA \(100 - Int((report.myCharRatio * 100).rounded()))%（我提问\(report.myQuestionCount)次 vs TA提问\(report.otherQuestionCount)次）\n记忆：\(mems)\n近期曲线：\n\(recent)"
+        do {
+            let raw = try await vault.rawQuickChat(config: cfg, system: system, user: user)
+            aiECGInsight = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppHaptics.success()
+        } catch {
+            showToast("大模型复盘失败：\(error.localizedDescription)")
+        }
     }
 
     private func showToast(_ msg: String) {

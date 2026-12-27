@@ -21,8 +21,13 @@ struct ToneDNATrainerView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isImportingPhotos = false
 
-    // 自由对练
-    @State private var scenarioIndex = 0
+    // 自由对练（v4.0.7：真正无限随机，优先大模型实时生成新场景与真实对手回应）
+    @State private var scenarioIndex = Int.random(in: 0..<max(1, GoutouToneDNA.trainingScenarios.count))
+    @State private var currentScenarioTitle = "准备随机生成场景…"
+    @State private var currentScenarioHint = "像平时发微信一样随便回一句…"
+    @State private var recentScenarioTopics: [String] = []
+    @State private var isGeneratingScenario = false
+    @State private var scenarioIsFromLLM = false
     @State private var chatDraft = ""
     @State private var chatHistory: [(isMe: Bool, text: String)] = []
     @State private var isAIReplying = false
@@ -77,8 +82,13 @@ struct ToneDNATrainerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             dna = GoutouToneDNA.load()
-            if chatHistory.isEmpty, let first = GoutouToneDNA.trainingScenarios.first {
-                chatHistory = [(false, first.incoming)]
+            if chatHistory.isEmpty {
+                Task { await generateRandomScenario(resetChat: true) }
+            }
+        }
+        .onChange(of: activeMode) { mode in
+            if mode == .liveChat && chatHistory.isEmpty && !isGeneratingScenario {
+                Task { await generateRandomScenario(resetChat: true) }
             }
         }
         .overlay(alignment: .bottom) {
@@ -400,38 +410,62 @@ struct ToneDNATrainerView: View {
         }
     }
 
-    // MARK: - Tab 3: 无限仿微信自由对练采样
+    // MARK: - Tab 3: 真正无限随机的仿微信大模型对练采样
 
     private var liveChatSection: some View {
-        let scenarios = GoutouToneDNA.trainingScenarios
-        let current = scenarios[scenarioIndex % scenarios.count]
-
-        return VStack(spacing: 12) {
-            HStack {
-                Text("场景 \(scenarioIndex % scenarios.count + 1)/\(scenarios.count) · \(current.title)")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.goutouAmber)
-                Spacer()
-                Button("换个话题 ↻") {
-                    scenarioIndex = (scenarioIndex + 1) % scenarios.count
-                    let next = scenarios[scenarioIndex]
-                    chatHistory.append((false, next.incoming))
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Text(scenarioIsFromLLM ? "🧠 AI 随机场景" : "🎲 随机场景")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(scenarioIsFromLLM ? Color(hex: 0x07C160).opacity(0.16) : Color.goutouAmber.opacity(0.16))
+                        .foregroundStyle(scenarioIsFromLLM ? Color(hex: 0x07C160) : Color.goutouAmber)
+                        .clipShape(Capsule())
+                    Text(currentScenarioTitle)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                 }
-                .font(.caption.weight(.semibold))
+                Spacer()
+                Button {
+                    Task { await generateRandomScenario(resetChat: true) }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isGeneratingScenario {
+                            ProgressView().scaleEffect(0.7)
+                        }
+                        Text(isGeneratingScenario ? "构思中…" : "随机换场景 🎲")
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                .disabled(isGeneratingScenario || isAIReplying)
             }
 
             VStack(spacing: 8) {
-                ForEach(Array(chatHistory.suffix(8).enumerated()), id: \.offset) { _, msg in
-                    HStack {
-                        if msg.isMe { Spacer(minLength: 48) }
-                        Text(msg.text)
-                            .font(.subheadline)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(msg.isMe ? Color(hex: 0x07C160) : Color.goutouCard)
-                            .foregroundStyle(msg.isMe ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        if !msg.isMe { Spacer(minLength: 48) }
+                if chatHistory.isEmpty && isGeneratingScenario {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("大模型正在为你随机生成全新微信对练场景…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                } else {
+                    ForEach(Array(chatHistory.suffix(10).enumerated()), id: \.offset) { _, msg in
+                        HStack {
+                            if msg.isMe { Spacer(minLength: 48) }
+                            Text(msg.text)
+                                .font(.subheadline)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(msg.isMe ? Color(hex: 0x07C160) : Color.goutouCard)
+                                .foregroundStyle(msg.isMe ? .white : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            if !msg.isMe { Spacer(minLength: 48) }
+                        }
                     }
                 }
             }
@@ -440,7 +474,7 @@ struct ToneDNATrainerView: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             HStack(spacing: 8) {
-                TextField(current.hint, text: $chatDraft)
+                TextField(currentScenarioHint, text: $chatDraft)
                     .padding(10)
                     .background(Color.goutouCard)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -456,10 +490,10 @@ struct ToneDNATrainerView: View {
                         .foregroundStyle(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .disabled(chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAIReplying)
+                .disabled(chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAIReplying || isGeneratingScenario)
             }
 
-            Text("每发一句都会实时入库并重算口癖指纹；若已配好 AI 模型，对手还会根据你的话持续接茬陪你无限聊下去。")
+            Text("优先由大模型实时随机生成无限不重样场景与对手接茬；每发一句都会实时入库并进化你的 Tone DNA。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -521,7 +555,7 @@ struct ToneDNATrainerView: View {
         let reply = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reply.isEmpty else { return }
         let lastIncoming = chatHistory.last(where: { !$0.isMe })?.text ?? ""
-        let scenarioTitle = GoutouToneDNA.trainingScenarios[scenarioIndex % GoutouToneDNA.trainingScenarios.count].title
+        let scenarioTitle = currentScenarioTitle.isEmpty ? "自由对练" : currentScenarioTitle
 
         chatDraft = ""
         chatHistory.append((true, reply))
@@ -529,12 +563,83 @@ struct ToneDNATrainerView: View {
         saveAndSync()
         AppHaptics.light()
 
-        // 若有可用模型则让 AI 顺着聊下去，实现无限自由采样；否则无缝切下一条场景题
+        // 始终优先大模型顺着聊下去，实现真正无限随机对练；仅未配置模型时走随机离线兜底
         if let cfg = GoutouConfig.load(), cfg.isReady {
             Task { await fetchNextAIPartnerTurn(config: cfg, userSaid: reply) }
         } else {
-            scenarioIndex = (scenarioIndex + 1) % GoutouToneDNA.trainingScenarios.count
-            chatHistory.append((false, GoutouToneDNA.trainingScenarios[scenarioIndex].incoming))
+            applyOfflineRandomScenario(resetChat: false)
+        }
+    }
+
+    @MainActor
+    private func generateRandomScenario(resetChat: Bool) async {
+        guard !isGeneratingScenario else { return }
+        guard let cfg = GoutouConfig.load(), cfg.isReady else {
+            applyOfflineRandomScenario(resetChat: resetChat)
+            return
+        }
+        isGeneratingScenario = true
+        defer { isGeneratingScenario = false }
+
+        let relations = ["刚认识不久的暧昧对象", "聊得挺来的心动对象", "熟络多年的损友", "平时关系不错的同事", "刚约完第一次饭的对象", "异地热恋对象", "性格慢热有点傲娇的对象", "刚加微信的同城同好", "平时爱斗嘴的闺蜜/哥们", "有点小委屈的恋人"]
+        let moods = ["深夜emo微醺", "刚下班累瘫吐槽", "周末突然心血来潮", "分享一件离谱趣事", "带点小试探和拉扯", "突发尴尬求救", "下雨天发呆", "刚看完电影/探完店兴奋", "轻微吃醋阴阳一下", "突然发消息约饭/散步"]
+        let rel = relations.randomElement() ?? "暧昧对象"
+        let mood = moods.randomElement() ?? "下班吐槽"
+        let seed = Int.random(in: 10000...99999)
+        let avoid = recentScenarioTopics.suffix(8).joined(separator: "、")
+
+        let system = """
+        你是一个极具生活气息的微信真实对练出题官。请彻底随机原创一个生活化、毫无套路感的中国年轻人微信聊天开场场景（禁止重复以下近期主题：\(avoid.isEmpty ? "无" : avoid)）。
+        严格只输出 JSON（不要 Markdown 代码块）：
+        {
+          "title": "6~12字生动场景标题",
+          "incoming": "对方发来的第一句真实微信原话（10~28字，自然口语，绝不书面腔）",
+          "hint": "8~16字轻松输入提示"
+        }
+        """
+        let user = "随机种子#\(seed)：关系=「\(rel)」，气氛/情境=「\(mood)」。请立刻生成一个鲜活、出人意料又极其真实的微信开场场景。"
+
+        do {
+            let raw = try await vault.rawQuickChat(config: cfg, system: system, user: user)
+            if let a = raw.firstIndex(of: "{"), let b = raw.lastIndex(of: "}"),
+               let data = String(raw[a...b]).data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+               let incoming = (dict["incoming"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !incoming.isEmpty {
+                currentScenarioTitle = title
+                currentScenarioHint = (dict["hint"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "按你平时发微信的口吻直接回…"
+                scenarioIsFromLLM = true
+                recentScenarioTopics.append(title)
+                if recentScenarioTopics.count > 20 { recentScenarioTopics.removeFirst() }
+                if resetChat {
+                    chatHistory = [(false, incoming)]
+                } else {
+                    chatHistory.append((false, incoming))
+                }
+                AppHaptics.light()
+                return
+            }
+        } catch {}
+
+        applyOfflineRandomScenario(resetChat: resetChat)
+    }
+
+    private func applyOfflineRandomScenario(resetChat: Bool) {
+        let scenarios = GoutouToneDNA.trainingScenarios
+        guard !scenarios.isEmpty else { return }
+        var nextIdx = Int.random(in: 0..<scenarios.count)
+        if scenarios.count > 1 && nextIdx == scenarioIndex {
+            nextIdx = (nextIdx + 1 + Int.random(in: 0..<(scenarios.count - 1))) % scenarios.count
+        }
+        scenarioIndex = nextIdx
+        let picked = scenarios[nextIdx]
+        currentScenarioTitle = picked.title
+        currentScenarioHint = picked.hint
+        scenarioIsFromLLM = false
+        if resetChat {
+            chatHistory = [(false, picked.incoming)]
+        } else {
+            chatHistory.append((false, picked.incoming))
         }
     }
 
@@ -542,18 +647,17 @@ struct ToneDNATrainerView: View {
     private func fetchNextAIPartnerTurn(config: GoutouConfig, userSaid: String) async {
         isAIReplying = true
         defer { isAIReplying = false }
-        let historyText = chatHistory.suffix(6).map { ($0.isMe ? "用户：" : "我：") + $0.text }.joined(separator: "\n")
-        let system = "你正在微信里和用户轻松聊天以采集用户的真实口癖。顺着对方的话自然接一句极短、接地气的微信消息（≤20字，不要用AI腔，直接输出消息文本本身）。"
+        let historyText = chatHistory.suffix(8).map { ($0.isMe ? "对方(用户)：" : "我：") + $0.text }.joined(separator: "\n")
+        let system = "你正在「\(currentScenarioTitle)」的微信场景里和用户真人聊天（随机度高、绝不套话、不重复问同类问题）。请顺着用户刚才那句自然接一句极真实的中文微信短消息（8~28字，带生活细节或小抛梗让对话顺畅推进，直接输出消息正文不要引号）。"
         do {
             let reply = try await vault.rawQuickChat(config: config, system: system, user: historyText)
             let clean = reply.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\"", with: "")
             if !clean.isEmpty {
-                chatHistory.append((false, String(clean.prefix(45))))
+                chatHistory.append((false, String(clean.prefix(60))))
                 return
             }
         } catch {}
-        scenarioIndex = (scenarioIndex + 1) % GoutouToneDNA.trainingScenarios.count
-        chatHistory.append((false, GoutouToneDNA.trainingScenarios[scenarioIndex].incoming))
+        applyOfflineRandomScenario(resetChat: false)
     }
 
     @MainActor

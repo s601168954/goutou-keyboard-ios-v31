@@ -139,7 +139,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v4.0.6 · 地表最强版")
+                    Text("v4.0.7 · 地表最强版")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)

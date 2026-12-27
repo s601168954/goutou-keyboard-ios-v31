@@ -19,7 +19,7 @@ final class FullPinyinInputEngine {
     var isEmpty: Bool { letters.isEmpty }
 
     func appendLetter(_ ch: Character) {
-        guard letters.count < 32 else { return }
+        guard letters.count < 64 else { return }
         let lower = Character(String(ch).lowercased())
         guard lower >= "a" && lower <= "z" else { return }
         letters.append(lower)
@@ -28,7 +28,7 @@ final class FullPinyinInputEngine {
 
     /// 微信输入法 26 键「分词」键：在拼音末尾插入分隔符 `'`（如 `xi'an`），连点不重复。
     func appendBoundary() {
-        guard !letters.isEmpty, letters.last != "'", letters.count < 32 else { return }
+        guard !letters.isEmpty, letters.last != "'", letters.count < 64 else { return }
         letters.append("'")
         refresh()
     }

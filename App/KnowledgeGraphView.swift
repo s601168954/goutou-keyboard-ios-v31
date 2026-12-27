@@ -7,6 +7,9 @@ struct KnowledgeGraphView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
     @State private var selectedPersonID: UUID?
     @State private var selectedNode: GoutouGraphNode?
+    @State private var isGeneratingStrategy = false
+    @State private var llmOpeners: [String] = []
+    @State private var llmSummary = ""
     @State private var toast: String?
 
     private var person: VaultPerson? {
@@ -76,6 +79,61 @@ struct KnowledgeGraphView: View {
                     selectedNodeCard(node)
                 }
 
+                // 大模型优先星图策略与专属切入句
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("🧠 大模型星图策略推演")
+                            .font(.subheadline.weight(.bold))
+                        Spacer()
+                        Button {
+                            Task { await generateGraphStrategyWithLLM() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isGeneratingStrategy { ProgressView().scaleEffect(0.75) }
+                                Text(isGeneratingStrategy ? "推演中…" : "一键生成破冰与推进策略")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(hex: 0x6366F1))
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                        }
+                        .disabled(isGeneratingStrategy)
+                    }
+                    if !llmSummary.isEmpty {
+                        Text(llmSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(llmOpeners, id: \.self) { line in
+                        Button {
+                            UIPasteboard.general.string = line
+                            AppHaptics.success()
+                            withAnimation { toast = "已复制大模型定制切入句" }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { withAnimation { toast = nil } }
+                        } label: {
+                            HStack {
+                                Text("✨ \(line)")
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "doc.on.doc")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(9)
+                            .background(Color.goutouGroupedBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
                 if !graph.blindSpots.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("🔭 关系图谱盲区侦测（下次聊天可自然探知）")
@@ -119,6 +177,8 @@ struct KnowledgeGraphView: View {
                         AppHaptics.light()
                         selectedPersonID = p.id
                         selectedNode = nil
+                        llmOpeners = []
+                        llmSummary = ""
                     } label: {
                         Text("\(p.name) (\(p.activeMemories.count))")
                             .font(.caption.weight(.semibold))
@@ -130,6 +190,39 @@ struct KnowledgeGraphView: View {
                     }
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func generateGraphStrategyWithLLM() async {
+        guard let cfg = GoutouConfig.load(), cfg.isReady else {
+            withAnimation { toast = "请先在「设置 -> AI 模型接口」配置模型" }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { withAnimation { toast = nil } }
+            return
+        }
+        isGeneratingStrategy = true
+        defer { isGeneratingStrategy = false }
+        let memText = person?.activeMemories.prefix(16).map { "[\($0.category.rawValue)] \($0.content)" }.joined(separator: "\n") ?? "暂无记忆"
+        let spots = graph.blindSpots.joined(separator: "；")
+        let dnaBlock = vault.toneDNA.promptInjectionBlock(forContext: memText, multiBubbleEnabled: false)
+        let system = """
+        你是人物关系图谱军师。请综合该联系人的全部记忆节点与未探知盲区，输出严格 JSON：
+        \(dnaBlock)
+        {"summary":"<=60字的当前关系破局与推进建议","openers":["结合记忆的自然开聊句1","自然探知盲区的话题句2","轻松升温邀约句3"]}
+        """
+        let user = "联系人：\(graph.personName)（\(person?.relationship.rawValue ?? "朋友")）\n已有记忆节点：\n\(memText)\n当前盲区：\(spots.isEmpty ? "无" : spots)"
+        do {
+            let raw = try await vault.rawQuickChat(config: cfg, system: system, user: user)
+            if let a = raw.firstIndex(of: "{"), let b = raw.lastIndex(of: "}"),
+               let data = String(raw[a...b]).data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                llmSummary = (dict["summary"] as? String) ?? ""
+                llmOpeners = (dict["openers"] as? [String]) ?? []
+                AppHaptics.success()
+            }
+        } catch {
+            withAnimation { toast = "推演失败：\(error.localizedDescription)" }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { withAnimation { toast = nil } }
         }
     }
 

@@ -92,7 +92,7 @@ final class NineKeyInputEngine {
 
     /// 只在九键的 2…9 上调用；1 和 0 是独立动作，不进入数字序列。
     func appendDigit(_ key: Character) {
-        guard !NineKeyMapper.group(for: key).isEmpty else { return }
+        guard digits.count < 48, !NineKeyMapper.group(for: key).isEmpty else { return }
         digits.append(key)
     }
 

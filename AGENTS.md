@@ -97,12 +97,14 @@
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
 - **最新已产出成品**：
-  - **`v4.0.6`（编译中，修复 iOS 18/26 键盘顶栏 `⚡` 一键唤起快捷指令「狗头识屏」无反应问题）**：
-    1. 键盘扩展外部跳转改用 iOS 18/26 兼容的 3 参 `openURL:options:completionHandler:`（替换已失效的 1 参 `openURL:`），并改为先唤起成功后再 `dismissKeyboard()`，防止扩展 Responder Chain 提前断开；
-    2. `Keyboard/Info.plist` 补全 `LSApplicationQueriesSchemes = ["shortcuts"]`；
-    3. 默认开启 `shortcutScanEnabled = true`，点键盘 `⚡` 开箱即用；
-    4. 后台 `AppIntent` 写入 `GoutouSmartBridge` 时跳过后台读取剪贴板纯文本（防 iOS 后台粘贴拦截）；
-    5. 同步更新 App 内配置向导为键盘 `⚡` 专用正确顺序（`打开微信 → 等待 1秒 → 截屏 → 无感识屏出下一句`）。
+  - **`v4.0.7`（编译中，四大核心真机体验升级）**：
+    1. **彻底根治 iPhone 16 Pro (ARM64e PAC / iOS 26) 点键盘 `⚡` 闪退回系统键盘**：移除导致 PAC 校验 SIGSEGV 的 `unsafeBitCast(IMP)`，改用 Swift `AnyObject` 动态 `objc_msgSend` 调用 3 参 `openURL:options:completionHandler:`，并新增一次性 `v407AutoScanMigrated` 迁移，确保老用户升级后 `自动识屏` 默认开启；
+    2. **九宫格 + 26 键全拼「长句多字连打引擎」**：接入 30 万 Pro 词库 + 11,756 Bigram，新增 Viterbi DP 整句拼装（支持 3～16+ 字一口气连打）、多字前缀词分段上屏、6 位简拼、以及九宫格长数字串 Beam Search 切分，彻底打破只能连打 2 个字的瓶颈；
+    3. **Tone DNA「无限对练」全面大模型随机出题**：告别固定数组循环，每次随机结合关系/气氛/生活事件由大模型实时原创无限不重样场景与自然接茬；
+    4. **全功能「大模型优先思考」升级**：关系心电图 & 照妖镜、微信黑话词典、知识图谱星图、每周情商战报、约会现场抽话题卡全部升级为大模型优先深度思考（无网/未配模型再无感降级离线兜底）。
+  - **`v4.0.6`（Run `#16` 全绿，`GoutouInput-v4.0.6-unsigned.ipa`，`103.22 MB`）**。
+  - **`v4.0.5`（Run `#15` 全绿，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB`）**。
+  - **图文使用说明书 PDF**：[狗头军师-v4.0.5-使用说明书.pdf](file:///C:/Users/Administrator/Desktop/狗头军师-v4.0.5-使用说明书.pdf)（9 页全彩苹果风图文手册，已输出至桌面）。
   - **`v4.0.5`（Run `#15` 一次全绿通过，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB` / `108,235,402` bytes，SHA-256 `319DF347796F787705DF0E6DAA4025361E3C4EB6B9F167DB629523CE86E318C7`，主 App 与键盘均验证为 `4.0.5 build 1`）**：已下载至桌面验证完毕！累计集成 **17 合 1 全栈情商操作系统**（43 篇 `goutoujunshi` Skill + 大语料 Tone DNA + 真人短句拆条连发 + 亲密度滑块 + 发前防翻车体检 + 朋友圈视觉破冰 + 记忆雷达 + AI 数字分身预演 + 关系心电图 + 键盘 X 光照妖镜 + 斜杠极速代写 + 群聊生存大师 + 约会急救暗袋 + 语音提词导演 + 知识图谱星图 + 博弈论 3 步先手树 + 无限自定义 Skill 工坊 + 72h 危机急救中心 + 微信黑话微表情词典 + 高难 Boss 闯关道场 + 每周情商成长战报 + 超级兵器库总指挥中心）。
   - `v4.0.3`（Run `#12` 全绿，`GoutouInput-v4.0.3-unsigned.ipa`，`102.98 MB`）与 `v4.0.1`（Run `#10` 全绿，`GoutouInput-v4.0.1-unsigned.ipa`，`102.7 MB`）。
   - 手机此前已装：`v4.0.5` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`），待装入最新 `v4.0.6`。

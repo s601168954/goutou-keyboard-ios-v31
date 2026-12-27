@@ -117,10 +117,20 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         activeTargetMBTI = (try? c.decode(String.self, forKey: .activeTargetMBTI)) ?? "未知"
     }
 
+    private static let v407AutoScanMigratedKey = "goutou.keyboard.prefs.v407.autoscan.migrated"
+
     static func load(from defaults: UserDefaults = .standard) -> GoutouKeyboardPrefs {
         guard let data = defaults.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode(GoutouKeyboardPrefs.self, from: data)
+              var decoded = try? JSONDecoder().decode(GoutouKeyboardPrefs.self, from: data)
         else { return GoutouKeyboardPrefs() }
+        // 从 v4.0.5/4.0.6 升级上来时，一次性把旧默认 false 迁移为 true，确保点 ⚡ 开箱即用
+        if !defaults.bool(forKey: v407AutoScanMigratedKey) {
+            defaults.set(true, forKey: v407AutoScanMigratedKey)
+            if !decoded.shortcutScanEnabled {
+                decoded.shortcutScanEnabled = true
+                decoded.save(to: defaults)
+            }
+        }
         return decoded
     }
 

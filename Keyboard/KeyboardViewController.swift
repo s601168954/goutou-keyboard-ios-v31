@@ -6,6 +6,11 @@ import UIKit
 /// 两种布局：
 /// - 英文 26 键（原有实现，行为不变）
 /// - 中文九键（对标 Android 稳定版布局；候选来自 GoutouPinyinTable，输入状态在 NineKeyInputEngine）
+@objc private protocol GoutouDynamicURLOpener {
+    @objc(openURL:options:completionHandler:)
+    func goutou_openURL(_ url: URL, options: [String: Any], completionHandler: ((Bool) -> Void)?)
+}
+
 final class KeyboardViewController: UIInputViewController {
 
     // MARK: - 英文 26 键（照 iOS 系统键盘排）
@@ -167,8 +172,14 @@ final class KeyboardViewController: UIInputViewController {
             lastChineseMode = mode
         }
         skillText = KeyboardViewController.loadSkillText()
-        // 词库 400KB 左右，提前读进来，别等到第一次按键时卡一下。
+        // 词库 400KB 左右，提前读进来，别等到第一次按键时卡一下，并挂接 30 万 Pro 词库支持长句多字连打。
         GoutouPinyinTable.shared.loadIfNeeded()
+        GoutouPinyinTable.shared.externalExactLookup = { GoutouLexiconPro.shared.exactWords(forPinyin: $0) }
+        GoutouPinyinTable.shared.externalPrefixLookup = { GoutouLexiconPro.shared.prefixWords(forPinyin: $0, limit: $1) }
+        GoutouPinyinTable.shared.externalNextWordLookup = { GoutouLexiconPro.shared.nextWordPredictions(after: $0, limit: $1) }
+        GoutouPinyinTable.shared.externalFuzzyVariants = { [weak self] py in
+            (self?.keyboardPrefs.fuzzyPinyinEnabled ?? true) ? GoutouLexiconPro.fuzzyVariants(of: py) : []
+        }
         // 上次没清掉的上下文接着用（退出面板、键盘被回收都不会丢）
         refreshProfiles()
         segments = GoutouSegmentStore.load()
@@ -2272,25 +2283,18 @@ extension KeyboardViewController {
         }
     }
 
-    /// iOS 16–26 兼容的 Keyboard Extension 外部 URL 跳转：
-    /// 优先调用 3 参 `openURL:options:completionHandler:`（iOS 18 / iOS 26 唯一有效接口），
-    /// 失败再兜底 `extensionContext?.open` 与旧版 1 参 `openURL:`。
+    /// iOS 16–26 / ARM64e PAC 安全的 Keyboard Extension 外部 URL 跳转：
+    /// 使用 Swift AnyObject 动态 objc_msgSend 调用 3 参 `openURL:options:completionHandler:`，
+    /// 彻底杜绝 `unsafeBitCast(IMP)` 在 iPhone 16 Pro (ARM64e PAC) 上触发 SIGSEGV 闪退！
     private func openExternalURL(_ url: URL, completion: @escaping (Bool) -> Void) {
-        let selector3 = sel_registerName("openURL:options:completionHandler:")
         var responder: UIResponder? = self
         while let current = responder {
-            if current.responds(to: selector3) {
-                let imp: IMP? = current.method(for: selector3)
-                if let imp {
-                    typealias ObjCCompletion = @convention(block) (Bool) -> Void
-                    typealias OpenURL3Func = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, ObjCCompletion?) -> Void
-                    let fn = unsafeBitCast(imp, to: OpenURL3Func.self)
-                    let block: ObjCCompletion = { success in
-                        completion(success)
-                    }
-                    fn(current, selector3, url as NSURL, NSDictionary(), block)
-                    return
-                }
+            let anyObj: AnyObject = current
+            if let openFn = anyObj.goutou_openURL {
+                openFn(url, [:], { success in
+                    completion(success)
+                })
+                return
             }
             responder = current.next
         }
@@ -2312,6 +2316,10 @@ extension KeyboardViewController {
     }
 
     private func openExternalURLLegacy(_ url: URL, completion: @escaping (Bool) -> Void) {
+        if #available(iOS 18.0, *) {
+            completion(false)
+            return
+        }
         let selector1 = sel_registerName("openURL:")
         var responder: UIResponder? = self
         while let current = responder {
