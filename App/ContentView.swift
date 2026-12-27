@@ -238,57 +238,59 @@ private struct HomeDashboardView: View {
     // MARK: - 双格快捷功能
 
     private var quickActionsGrid: some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                ChatOCRView()
-            } label: {
-                quickTile(
-                    icon: "photo.on.rectangle.angled",
-                    colors: [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
-                    title: "识图存记忆",
-                    subtitle: "选截图自动分析并记住 TA"
-                )
-            }
-            .buttonStyle(PressScaleButtonStyle())
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                NavigationLink {
+                    ChatOCRView()
+                } label: {
+                    quickTile(
+                        icon: "photo.on.rectangle.angled",
+                        colors: [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
+                        title: "识图存记忆",
+                        subtitle: "选截图自动分析并记住 TA"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
 
-            NavigationLink {
-                LexiconCenterView()
-            } label: {
-                quickTile(
-                    icon: "character.book.closed.fill",
-                    colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
-                    title: "30 万 Pro 词库",
-                    subtitle: "联想 / 模糊音 / 机械音效"
-                )
+                NavigationLink {
+                    LexiconCenterView()
+                } label: {
+                    quickTile(
+                        icon: "character.book.closed.fill",
+                        colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
+                        title: "30 万 Pro 词库",
+                        subtitle: "联想 / 模糊音 / 机械音效"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
             }
-            .buttonStyle(PressScaleButtonStyle())
-        }
-        HStack(spacing: 12) {
-            Button {
-                AppHaptics.light()
-                selectedTab = .dojo
-            } label: {
-                quickTile(
-                    icon: "waveform.path.ecg",
-                    colors: [Color(hex: 0xF59E0B), Color(hex: 0xEF4444)],
-                    title: "8 维局势雷达",
-                    subtitle: "离线情绪诊断 & 实战演练"
-                )
-            }
-            .buttonStyle(PressScaleButtonStyle())
+            HStack(spacing: 12) {
+                Button {
+                    AppHaptics.light()
+                    selectedTab = .dojo
+                } label: {
+                    quickTile(
+                        icon: "waveform.path.ecg",
+                        colors: [Color(hex: 0xF59E0B), Color(hex: 0xEF4444)],
+                        title: "8 维局势雷达",
+                        subtitle: "离线情绪诊断 & 实战演练"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
 
-            Button {
-                AppHaptics.light()
-                selectedTab = .inspiration
-            } label: {
-                quickTile(
-                    icon: "wand.and.stars",
-                    colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
-                    title: "话术 & 狗头斗图",
-                    subtitle: "语义搜话术 / 16 张高清贴纸"
-                )
+                Button {
+                    AppHaptics.light()
+                    selectedTab = .inspiration
+                } label: {
+                    quickTile(
+                        icon: "wand.and.stars",
+                        colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
+                        title: "话术 & 狗头斗图",
+                        subtitle: "语义搜话术 / 16 张高清贴纸"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
             }
-            .buttonStyle(PressScaleButtonStyle())
         }
     }
 
