@@ -97,13 +97,19 @@
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
 - **最新已产出成品**：
-  - **`v4.0.5`（最新旗舰版，Run `#15` 一次全绿通过，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB` / `108,235,402` bytes，SHA-256 `319DF347796F787705DF0E6DAA4025361E3C4EB6B9F167DB629523CE86E318C7`，主 App 与键盘均验证为 `4.0.5 build 1`）**：已下载至桌面验证完毕！累计集成 **17 合 1 全栈情商操作系统**（43 篇 `goutoujunshi` Skill + 大语料 Tone DNA + 真人短句拆条连发 + 亲密度滑块 + 发前防翻车体检 + 朋友圈视觉破冰 + 记忆雷达 + AI 数字分身预演 + 关系心电图 + 键盘 X 光照妖镜 + 斜杠极速代写 + 群聊生存大师 + 约会急救暗袋 + 语音提词导演 + 知识图谱星图 + 博弈论 3 步先手树 + 无限自定义 Skill 工坊 + 72h 危机急救中心 + 微信黑话微表情词典 + 高难 Boss 闯关道场 + 每周情商成长战报 + 超级兵器库总指挥中心）。
+  - **`v4.0.6`（编译中，修复 iOS 18/26 键盘顶栏 `⚡` 一键唤起快捷指令「狗头识屏」无反应问题）**：
+    1. 键盘扩展外部跳转改用 iOS 18/26 兼容的 3 参 `openURL:options:completionHandler:`（替换已失效的 1 参 `openURL:`），并改为先唤起成功后再 `dismissKeyboard()`，防止扩展 Responder Chain 提前断开；
+    2. `Keyboard/Info.plist` 补全 `LSApplicationQueriesSchemes = ["shortcuts"]`；
+    3. 默认开启 `shortcutScanEnabled = true`，点键盘 `⚡` 开箱即用；
+    4. 后台 `AppIntent` 写入 `GoutouSmartBridge` 时跳过后台读取剪贴板纯文本（防 iOS 后台粘贴拦截）；
+    5. 同步更新 App 内配置向导为键盘 `⚡` 专用正确顺序（`打开微信 → 等待 1秒 → 截屏 → 无感识屏出下一句`）。
+  - **`v4.0.5`（Run `#15` 一次全绿通过，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB` / `108,235,402` bytes，SHA-256 `319DF347796F787705DF0E6DAA4025361E3C4EB6B9F167DB629523CE86E318C7`，主 App 与键盘均验证为 `4.0.5 build 1`）**：已下载至桌面验证完毕！累计集成 **17 合 1 全栈情商操作系统**（43 篇 `goutoujunshi` Skill + 大语料 Tone DNA + 真人短句拆条连发 + 亲密度滑块 + 发前防翻车体检 + 朋友圈视觉破冰 + 记忆雷达 + AI 数字分身预演 + 关系心电图 + 键盘 X 光照妖镜 + 斜杠极速代写 + 群聊生存大师 + 约会急救暗袋 + 语音提词导演 + 知识图谱星图 + 博弈论 3 步先手树 + 无限自定义 Skill 工坊 + 72h 危机急救中心 + 微信黑话微表情词典 + 高难 Boss 闯关道场 + 每周情商成长战报 + 超级兵器库总指挥中心）。
   - `v4.0.3`（Run `#12` 全绿，`GoutouInput-v4.0.3-unsigned.ipa`，`102.98 MB`）与 `v4.0.1`（Run `#10` 全绿，`GoutouInput-v4.0.1-unsigned.ipa`，`102.7 MB`）。
-  - 手机此前已装：`v4.0.0 Pro` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`），待装入最新 `v4.0.5`。
+  - 手机此前已装：`v4.0.5` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`），待装入最新 `v4.0.6`。
 - **协议与隐私保护（2026-12-28 完成）**：
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 若用户希望编译完后锁回闭源，可随时在 GitHub Settings 将 `s601168954/goutou-keyboard-ios-v31`（及之前误公开的 `-v3`）切回 `Private`；
-  2. 将桌面 `GoutouInput-v4.0.5-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**，支持手机端 7 天续签）或 Sideloadly 安装到 iPhone 验收；
-  3. 后续版本严格遵守 `+0.0.1` 规则（下一版本为 `v4.0.6`）。
+  1. 等待 `v4.0.6` 云端编译出包并自动拉取 `GoutouInput-v4.0.6-unsigned.ipa` 到桌面；
+  2. 将桌面 `GoutouInput-v4.0.6-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**）覆盖安装到 iPhone 验收键盘 `⚡` 一键识屏；
+  3. 后续版本严格遵守 `+0.0.1` 规则（下一版本为 `v4.0.7`）。

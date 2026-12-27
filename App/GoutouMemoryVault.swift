@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 // MARK: - 关系标签 & 语气偏好
 
@@ -541,7 +542,8 @@ final class GoutouMemoryVault: ObservableObject {
             investmentBadge: ecg?.stageBadge,
             customSkills: customSkills
         )
-        GoutouSmartBridge.publish(payload)
+        let isForeground = UIApplication.shared.applicationState == .active
+        GoutouSmartBridge.publish(payload, preservePlainText: isForeground)
     }
 
     // MARK: - JSON 备份导出 / 恢复

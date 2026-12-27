@@ -55,7 +55,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var bigramPredictionEnabled: Bool = true
     var soundPackID: String = "off"
     var customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults
-    var shortcutScanEnabled: Bool = false
+    var shortcutScanEnabled: Bool = true
     var shortcutScanName: String = "狗头识屏"
     var multiBubbleEnabled: Bool = true
     var intimacyLevel: Int = 55
@@ -74,7 +74,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         bigramPredictionEnabled: Bool = true,
         soundPackID: String = "off",
         customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults,
-        shortcutScanEnabled: Bool = false,
+        shortcutScanEnabled: Bool = true,
         shortcutScanName: String = "狗头识屏",
         multiBubbleEnabled: Bool = true,
         intimacyLevel: Int = 55,
@@ -109,7 +109,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         bigramPredictionEnabled = (try? c.decode(Bool.self, forKey: .bigramPredictionEnabled)) ?? true
         soundPackID = (try? c.decode(String.self, forKey: .soundPackID)) ?? "off"
         customPhrases = (try? c.decode([GoutouCustomPhrase].self, forKey: .customPhrases)) ?? GoutouCustomPhrase.defaults
-        shortcutScanEnabled = (try? c.decode(Bool.self, forKey: .shortcutScanEnabled)) ?? false
+        shortcutScanEnabled = (try? c.decode(Bool.self, forKey: .shortcutScanEnabled)) ?? true
         shortcutScanName = (try? c.decode(String.self, forKey: .shortcutScanName)) ?? "狗头识屏"
         multiBubbleEnabled = (try? c.decode(Bool.self, forKey: .multiBubbleEnabled)) ?? true
         intimacyLevel = (try? c.decode(Int.self, forKey: .intimacyLevel)) ?? 55
@@ -199,8 +199,8 @@ enum GoutouSmartBridge {
             .appendingPathComponent(bridgeFilename)
     }
 
-    /// 宿主 App / AppIntent 调用：写入最新桥接数据（自动保留剪贴板中原有的纯文本）。
-    static func publish(_ payload: GoutouBridgePayload) {
+    /// 宿主 App / AppIntent 调用：写入最新桥接数据（前台时自动保留剪贴板中原有的纯文本，后台 AppIntent 跳过读取以防权限拦截）。
+    static func publish(_ payload: GoutouBridgePayload, preservePlainText: Bool = true) {
         guard let data = try? encoder.encode(payload) else { return }
 
         // 通道 1：App Group（有权限就写）
@@ -210,11 +210,11 @@ enum GoutouSmartBridge {
             try? data.write(to: url, options: .atomic)
         }
 
-        // 通道 2：自定义 UTI 剪贴板通道（免费 Apple ID 必通，且保留用户原本复制的纯文本）
+        // 通道 2：自定义 UTI 剪贴板通道（免费 Apple ID 必通）
         #if canImport(UIKit)
         let pasteboard = UIPasteboard.general
         var item: [String: Any] = [customPasteboardType: data]
-        if let existingString = pasteboard.string, !existingString.isEmpty {
+        if preservePlainText, let existingString = pasteboard.string, !existingString.isEmpty {
             item["public.utf8-plain-text"] = existingString
         }
         pasteboard.setItems([item], options: [

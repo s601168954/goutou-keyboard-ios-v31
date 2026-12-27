@@ -2239,7 +2239,10 @@ extension KeyboardViewController {
         refreshTopBarAndComposing()
     }
 
-    /// 自动收起键盘 → 唤起用户快捷指令「狗头识屏」截取键盘以外区域 → 识别完毕切回微信自动显示下一句！
+    /// 唤起快捷指令「狗头识屏」截取全屏聊天 → 识别完毕后键盘顶栏自动浮出下一句！
+    /// 注意（iOS 18 / iOS 26 适配）：
+    /// 1. 必须先在键盘存活时调用 3 参 `openURL:options:completionHandler:`（1 参 `openURL:` 在 iOS 18+ 已失效）；
+    /// 2. 绝不能在唤起 URL 前先 `dismissKeyboard()`，否则扩展 Responder Chain 提前断开导致无反应！
     private func triggerAutoCollapseShortcutScan() {
         guard hasFullAccess else {
             updateKeyboardHeight(for: weTypeSmartHeight)
@@ -2248,29 +2251,78 @@ extension KeyboardViewController {
         }
         let name = keyboardPrefs.shortcutScanName.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetName = name.isEmpty ? "狗头识屏" : name
-        guard let encoded = targetName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#?/")
+        guard let encoded = targetName.addingPercentEncoding(withAllowedCharacters: allowed),
               let url = URL(string: "shortcuts://run-shortcut?name=\(encoded)") else {
             runQuickNextSentence()
             return
         }
-        weTypeTopBar?.render(.loading("正在收起键盘并识屏…"))
-        dismissKeyboard()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-            self?.openExternalURL(url)
+        updateKeyboardHeight(for: weTypeSmartHeight)
+        weTypeTopBar?.render(.loading("正在启动「\(targetName)」识屏…"))
+        openExternalURL(url) { [weak self] opened in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if opened {
+                    self.dismissKeyboard()
+                } else {
+                    self.weTypeTopBar?.render(.notice("未能拉起快捷指令，请确认已装「快捷指令」App并开启完全访问"))
+                }
+            }
         }
     }
 
-    /// Keyboard Extension 合法通过 Responder Chain 打开 shortcuts:// 链接。
-    private func openExternalURL(_ url: URL) {
+    /// iOS 16–26 兼容的 Keyboard Extension 外部 URL 跳转：
+    /// 优先调用 3 参 `openURL:options:completionHandler:`（iOS 18 / iOS 26 唯一有效接口），
+    /// 失败再兜底 `extensionContext?.open` 与旧版 1 参 `openURL:`。
+    private func openExternalURL(_ url: URL, completion: @escaping (Bool) -> Void) {
+        let selector3 = sel_registerName("openURL:options:completionHandler:")
         var responder: UIResponder? = self
-        let selector = sel_registerName("openURL:")
         while let current = responder {
-            if current.responds(to: selector) {
-                current.perform(selector, with: url)
+            if current.responds(to: selector3) {
+                let imp: IMP? = current.method(for: selector3)
+                if let imp {
+                    typealias ObjCCompletion = @convention(block) (Bool) -> Void
+                    typealias OpenURL3Func = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, ObjCCompletion?) -> Void
+                    let fn = unsafeBitCast(imp, to: OpenURL3Func.self)
+                    let block: ObjCCompletion = { success in
+                        completion(success)
+                    }
+                    fn(current, selector3, url as NSURL, NSDictionary(), block)
+                    return
+                }
+            }
+            responder = current.next
+        }
+
+        if let extCtx = extensionContext {
+            extCtx.open(url) { [weak self] success in
+                if success {
+                    completion(true)
+                } else if let self {
+                    self.openExternalURLLegacy(url, completion: completion)
+                } else {
+                    completion(false)
+                }
+            }
+            return
+        }
+
+        openExternalURLLegacy(url, completion: completion)
+    }
+
+    private func openExternalURLLegacy(_ url: URL, completion: @escaping (Bool) -> Void) {
+        let selector1 = sel_registerName("openURL:")
+        var responder: UIResponder? = self
+        while let current = responder {
+            if current.responds(to: selector1) {
+                _ = current.perform(selector1, with: url)
+                completion(true)
                 return
             }
             responder = current.next
         }
+        completion(false)
     }
 
     private func latestAvailableContextText(overrideText: String? = nil) -> String {
