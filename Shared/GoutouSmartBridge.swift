@@ -210,7 +210,7 @@ final class GoutouSmartBridgeWatcher {
             let current = UIPasteboard.general.changeCount
             if current != self.lastChangeCount {
                 self.lastChangeCount = current
-                if UIPasteboard.general.pasteboardTypes.contains(GoutouSmartBridge.customPasteboardType) {
+                if UIPasteboard.general.types.contains(GoutouSmartBridge.customPasteboardType) {
                     onSmartBridgeChange()
                 } else {
                     onPlainClipboardChange()
