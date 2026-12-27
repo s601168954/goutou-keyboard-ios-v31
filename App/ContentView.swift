@@ -66,6 +66,9 @@ private struct HomeDashboardView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     heroAuroraCard
+                    if let firstReminder = vault.todayReminders.first {
+                        memoryReminderBanner(firstReminder)
+                    }
                     backTapShortcutBanner
                     quickActionsGrid
                     if let active = vault.activePerson {
@@ -135,7 +138,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v4.0.1 · 43篇Skill")
+                    Text("v4.0.2 · 口癖克隆")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -181,6 +184,53 @@ private struct HomeDashboardView: View {
         .padding(.vertical, 5)
         .background(Color.white.opacity(0.16))
         .clipShape(Capsule())
+    }
+
+    // MARK: - 今日记忆锚点主动提醒
+
+    private func memoryReminderBanner(_ reminder: GoutouMemoryReminder) -> some View {
+        Button {
+            UIPasteboard.general.string = reminder.suggestedOpener
+            AppHaptics.success()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(hex: 0x07C160).opacity(0.16))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: reminder.icon)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color(hex: 0x07C160))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(reminder.badge)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(hex: 0x07C160).opacity(0.16))
+                            .foregroundStyle(Color(hex: 0x07C160))
+                            .clipShape(Capsule())
+                        Text(reminder.title)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Text("点此复制开场：\(reminder.suggestedOpener)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "doc.on.doc")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(12)
+            .background(Color.goutouCard)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
     }
 
     // MARK: - 方案 A 背面轻点核心入口
@@ -241,6 +291,31 @@ private struct HomeDashboardView: View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
                 NavigationLink {
+                    ToneDNATrainerView()
+                } label: {
+                    quickTile(
+                        icon: "waveform.and.person.filled",
+                        colors: [Color(hex: 0x07C160), Color(hex: 0x10B981)],
+                        title: "Tone DNA 口癖",
+                        subtitle: vault.toneDNA.sampleCount > 0 ? "已采集 \(vault.toneDNA.sampleCount) 句 · 去 AI 味" : "批量导入 & 对练克隆本人"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+
+                NavigationLink {
+                    MomentIcebreakerView()
+                } label: {
+                    quickTile(
+                        icon: "camera.viewfinder",
+                        colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
+                        title: "朋友圈/照片破冰",
+                        subtitle: "本机识图神评 & 借图私聊"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
+            HStack(spacing: 12) {
+                NavigationLink {
                     SkillLibraryView()
                 } label: {
                     quickTile(
@@ -260,32 +335,6 @@ private struct HomeDashboardView: View {
                         colors: [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
                         title: "识图存记忆",
                         subtitle: "自动裁剪键盘区 · 记住 TA"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            HStack(spacing: 12) {
-                NavigationLink {
-                    LexiconCenterView()
-                } label: {
-                    quickTile(
-                        icon: "character.book.closed.fill",
-                        colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
-                        title: "30 万 Pro 词库",
-                        subtitle: "联想 / 模糊音 / 机械音效"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-
-                Button {
-                    AppHaptics.light()
-                    selectedTab = .dojo
-                } label: {
-                    quickTile(
-                        icon: "waveform.path.ecg",
-                        colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
-                        title: "8 维局势雷达",
-                        subtitle: "离线情绪诊断 & 实战演练"
                     )
                 }
                 .buttonStyle(PressScaleButtonStyle())

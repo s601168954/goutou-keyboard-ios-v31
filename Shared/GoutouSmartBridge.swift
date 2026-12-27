@@ -57,6 +57,10 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults
     var shortcutScanEnabled: Bool = false
     var shortcutScanName: String = "狗头识屏"
+    var multiBubbleEnabled: Bool = true
+    var intimacyLevel: Int = 55
+    var activeMicroPersona: String = "松弛高情商"
+    var activeTargetMBTI: String = "未知"
 
     static let storageKey = "goutou.keyboard.prefs.v3"
 
@@ -71,7 +75,11 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         soundPackID: String = "off",
         customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults,
         shortcutScanEnabled: Bool = false,
-        shortcutScanName: String = "狗头识屏"
+        shortcutScanName: String = "狗头识屏",
+        multiBubbleEnabled: Bool = true,
+        intimacyLevel: Int = 55,
+        activeMicroPersona: String = "松弛高情商",
+        activeTargetMBTI: String = "未知"
     ) {
         self.skin = skin
         self.hapticsEnabled = hapticsEnabled
@@ -84,6 +92,10 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.customPhrases = customPhrases
         self.shortcutScanEnabled = shortcutScanEnabled
         self.shortcutScanName = shortcutScanName
+        self.multiBubbleEnabled = multiBubbleEnabled
+        self.intimacyLevel = intimacyLevel
+        self.activeMicroPersona = activeMicroPersona
+        self.activeTargetMBTI = activeTargetMBTI
     }
 
     init(from decoder: Decoder) throws {
@@ -99,6 +111,10 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         customPhrases = (try? c.decode([GoutouCustomPhrase].self, forKey: .customPhrases)) ?? GoutouCustomPhrase.defaults
         shortcutScanEnabled = (try? c.decode(Bool.self, forKey: .shortcutScanEnabled)) ?? false
         shortcutScanName = (try? c.decode(String.self, forKey: .shortcutScanName)) ?? "狗头识屏"
+        multiBubbleEnabled = (try? c.decode(Bool.self, forKey: .multiBubbleEnabled)) ?? true
+        intimacyLevel = (try? c.decode(Int.self, forKey: .intimacyLevel)) ?? 55
+        activeMicroPersona = (try? c.decode(String.self, forKey: .activeMicroPersona)) ?? "松弛高情商"
+        activeTargetMBTI = (try? c.decode(String.self, forKey: .activeTargetMBTI)) ?? "未知"
     }
 
     static func load(from defaults: UserDefaults = .standard) -> GoutouKeyboardPrefs {
@@ -143,6 +159,8 @@ struct GoutouBridgePayload: Codable, Equatable {
     var config: GoutouBridgeConfigSnapshot?
     var activePersonName: String?
     var activePersonMemories: [String]?
+    var toneDNA: GoutouToneDNA? = nil
+    var reminders: [GoutouMemoryReminder]? = nil
 }
 
 /// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。

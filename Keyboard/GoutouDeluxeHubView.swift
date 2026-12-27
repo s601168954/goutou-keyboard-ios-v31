@@ -1,23 +1,32 @@
 import UIKit
 
-/// 键盘内「✨ 狗头军师 · 豪华工作台」（v5.0.0）：
-/// 不离开微信，即可一站式使用：
-/// 1. ⚡ 策略下一句（完整 43 篇 goutoujunshi 知识库按需路由 + 潜台词透视 + 6 维风格回复 + 3 种后续分支预演）
-/// 2. ✨ 润色大师（6 种人设风格原地升级草稿）
-/// 3. 📖 43 篇离线锦囊（零网络零延迟，8 大高频社交场景秒发神回复）
-/// 4. 👤 档案速切 & 速记（一键切换聊天对象、切换语气、记住剪贴板关键事实）
+/// 键盘内「✨ 狗头军师 · 终极豪华工作台」（v4.0.2）：
+/// 1. ⚡ 策略下一句：亲密度 0°–100° 滑块 + 43 篇 Skill 挂载 + Tone DNA 口癖状态 + 黄金发送时机 + 真人短句连发开关 + 6 维风格回复 + 3 种后续预演 + 记忆锚点提醒
+/// 2. ✨ 防翻车体检 & 润色大师：实时本地扫描「舔狗度 / 情绪上头 / AI书面味 / 踩中 TA 记忆雷区」+ 16 组精细微人设一键排雷改写
+/// 3. 📖 离线锦囊 & 破冰话题：8 大 43 篇离线锦囊 + 基于当前联系人本地记忆生成的「冷场救命专属话题」
+/// 4. 👤 档案 & MBTI & 口癖：对象速切 + 16 型 MBTI 攻防 + 剪贴板一键记人 + Tone DNA 语料成熟度实时查看
 struct GoutouDeluxeSnapshot {
     var personName: String
     var profiles: [GoutouPersonProfile]
     var activeProfileID: UUID
     var defaultTone: String
+    var activeMicroPersona: String
+    var activeTargetMBTI: String
+    var intimacyLevel: Int
+    var multiBubbleEnabled: Bool
+    var toneDNAMaturity: String
+    var toneDNAEnabled: Bool
+    var timingAdvice: String
     var analysisHeadline: String
     var subtext: String
     var matchedGuides: [String]
     var replies: [String]
     var followUps: [String]
     var rewriteDraft: String
+    var preSendReport: GoutouPreSendReport?
     var rewriteReplies: [String]
+    var reminders: [GoutouMemoryReminder]
+    var personalizedTopics: [String]
     var isLoading: Bool
     var statusBanner: String?
     var shortcutScanEnabled: Bool
@@ -29,10 +38,15 @@ enum GoutouDeluxeAction {
     case triggerOfflineFallback
     case openClassicMentor
     case insertText(String, replaceDraft: Bool)
-    case rewriteWithTone(String)
+    case insertSmartReply(String)
+    case rewriteWithPersona(String)
+    case setIntimacy(Int)
+    case toggleMultiBubble
+    case toggleToneDNA
     case selectProfile(UUID)
     case saveClipboardToMemory
     case setDefaultTone(String)
+    case setTargetMBTI(String)
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -46,7 +60,7 @@ final class GoutouDeluxeHubView: UIView {
         var title: String {
             switch self {
             case .strategy: return "⚡ 下句"
-            case .rewrite: return "✨ 润色"
+            case .rewrite: return "🛡️ 体检"
             case .tactics: return "📖 锦囊"
             case .profile: return "👤 档案"
             }
@@ -65,8 +79,8 @@ final class GoutouDeluxeHubView: UIView {
     private let closeButton = NineKeyButton(type: .system)
     private let scrollView = UIScrollView()
     private let contentStack = UIStackView()
+    private weak var intimacyLabelRef: UILabel?
 
-    private let tonePresets = ["自然高情商", "幽默风趣", "温柔共情", "暧昧升温", "体面拒绝", "职场得体"]
     private let styleBadges = ["稳健接住", "轻松幽默", "温柔共情", "自然推进", "反客为主", "清晰边界"]
 
     override init(frame: CGRect) {
@@ -179,6 +193,7 @@ final class GoutouDeluxeHubView: UIView {
             contentStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
+        intimacyLabelRef = nil
     }
 
     private func rebuildBody(_ snap: GoutouDeluxeSnapshot) {
@@ -193,18 +208,19 @@ final class GoutouDeluxeHubView: UIView {
         case .strategy:
             buildStrategyTab(snap)
         case .rewrite:
-            buildRewriteTab(snap)
+            buildRewriteGuardTab(snap)
         case .tactics:
-            buildTacticsTab()
+            buildTacticsTab(snap)
         case .profile:
             buildProfileTab(snap)
         }
         scrollView.setContentOffset(.zero, animated: false)
     }
 
-    // MARK: - Tab 1: 策略下一句 + 43 篇知识库命中 + 后续分支预演
+    // MARK: - Tab 1: 策略下一句 + 亲密度滑块 + 短句连发开关 + 发送时机 + 记忆提醒
 
     private func buildStrategyTab(_ snap: GoutouDeluxeSnapshot) {
+        // 顶部主操作行
         let actionRow = UIStackView()
         actionRow.axis = .horizontal
         actionRow.spacing = 6
@@ -217,25 +233,94 @@ final class GoutouDeluxeHubView: UIView {
         )
         scanBtn.isEnabled = !snap.isLoading
 
+        let burstBtn = makeActionChip(
+            title: snap.multiBubbleEnabled ? "💬 连发:开" : "💬 连发:关",
+            primary: false,
+            action: #selector(didTapToggleMultiBubble)
+        )
+        if snap.multiBubbleEnabled {
+            burstBtn.applyStyle(background: GoutouTheme.candidatePrimary, cornerRadius: 10, foreground: GoutouTheme.candidatePrimaryText)
+        }
+
         let offlineBtn = makeActionChip(
             title: "🎲 离线急救",
             primary: false,
             action: #selector(didTapOfflineFallback)
         )
 
-        let classicBtn = makeActionChip(
-            title: "🧠 深度面板",
-            primary: false,
-            action: #selector(didTapClassicMentor)
-        )
-
         actionRow.addArrangedSubview(scanBtn)
+        actionRow.addArrangedSubview(burstBtn)
         actionRow.addArrangedSubview(offlineBtn)
-        actionRow.addArrangedSubview(classicBtn)
         contentStack.addArrangedSubview(actionRow)
 
-        // 命中秘籍 + 局势洞察卡
-        if !snap.analysisHeadline.isEmpty || !snap.subtext.isEmpty || !snap.matchedGuides.isEmpty {
+        // 亲密度单指滑块 + Tone DNA 徽章
+        let sliderCard = UIView()
+        sliderCard.backgroundColor = GoutouTheme.card
+        sliderCard.layer.cornerRadius = 10
+        sliderCard.layer.cornerCurve = .continuous
+
+        let topRow = UIStackView()
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let intLabel = UILabel()
+        intLabel.text = "🔥 \(GoutouIntimacyScale.label(for: snap.intimacyLevel))"
+        intLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        intLabel.textColor = GoutouTheme.text
+        intimacyLabelRef = intLabel
+
+        let dnaChip = NineKeyButton(type: .system)
+        dnaChip.setTitle(snap.toneDNAEnabled ? "🧬 口癖:开" : "🧬 口癖:关", for: .normal)
+        dnaChip.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        dnaChip.contentEdgeInsets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
+        dnaChip.applyStyle(
+            background: snap.toneDNAEnabled ? GoutouTheme.candidatePrimary : GoutouTheme.panelControl,
+            cornerRadius: 8,
+            foreground: snap.toneDNAEnabled ? GoutouTheme.candidatePrimaryText : GoutouTheme.secondary
+        )
+        dnaChip.addTarget(self, action: #selector(didTapToggleToneDNA), for: .touchUpInside)
+
+        topRow.addArrangedSubview(intLabel)
+        topRow.addArrangedSubview(UIView())
+        topRow.addArrangedSubview(dnaChip)
+
+        let slider = UISlider()
+        slider.minimumValue = 0
+        slider.maximumValue = 100
+        slider.value = Float(snap.intimacyLevel)
+        slider.minimumTrackTintColor = GoutouTheme.brand
+        slider.addTarget(self, action: #selector(didSlideIntimacy(_:)), for: .valueChanged)
+        slider.addTarget(self, action: #selector(didFinishSlideIntimacy(_:)), for: [.touchUpInside, .touchUpOutside])
+        slider.translatesAutoresizingMaskIntoConstraints = false
+
+        sliderCard.addSubview(topRow)
+        sliderCard.addSubview(slider)
+        NSLayoutConstraint.activate([
+            topRow.topAnchor.constraint(equalTo: sliderCard.topAnchor, constant: 6),
+            topRow.leadingAnchor.constraint(equalTo: sliderCard.leadingAnchor, constant: 10),
+            topRow.trailingAnchor.constraint(equalTo: sliderCard.trailingAnchor, constant: -10),
+            slider.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 2),
+            slider.leadingAnchor.constraint(equalTo: sliderCard.leadingAnchor, constant: 10),
+            slider.trailingAnchor.constraint(equalTo: sliderCard.trailingAnchor, constant: -10),
+            slider.bottomAnchor.constraint(equalTo: sliderCard.bottomAnchor, constant: -4),
+            slider.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        contentStack.addArrangedSubview(sliderCard)
+
+        // 今日记忆锚点提醒（如有）
+        if let reminder = snap.reminders.first {
+            let remBtn = makeReplyCard(
+                badge: "💡 \(reminder.badge) · \(reminder.title)（点发自然关心）",
+                text: reminder.suggestedOpener,
+                replaceDraft: false,
+                isSmartBurst: false
+            )
+            contentStack.addArrangedSubview(remBtn)
+        }
+
+        // 命中秘籍 + 黄金发送时机 + 局势洞察
+        if !snap.analysisHeadline.isEmpty || !snap.subtext.isEmpty || !snap.matchedGuides.isEmpty || !snap.timingAdvice.isEmpty {
             let card = UIView()
             card.backgroundColor = GoutouTheme.card
             card.layer.cornerRadius = 11
@@ -249,11 +334,18 @@ final class GoutouDeluxeHubView: UIView {
 
             if !snap.matchedGuides.isEmpty {
                 let tag = UILabel()
-                tag.text = "📖 已挂载 Skill：\(snap.matchedGuides.joined(separator: " · "))"
+                tag.text = "📖 Skill：\(snap.matchedGuides.joined(separator: " · "))"
                 tag.font = .systemFont(ofSize: 11, weight: .semibold)
                 tag.textColor = GoutouTheme.brand
-                tag.numberOfLines = 1
                 inner.addArrangedSubview(tag)
+            }
+            if !snap.timingAdvice.isEmpty {
+                let timing = UILabel()
+                timing.text = snap.timingAdvice
+                timing.font = .systemFont(ofSize: 11.5, weight: .semibold)
+                timing.textColor = GoutouTheme.warning
+                timing.numberOfLines = 2
+                inner.addArrangedSubview(timing)
             }
             if !snap.analysisHeadline.isEmpty {
                 let headline = UILabel()
@@ -271,7 +363,6 @@ final class GoutouDeluxeHubView: UIView {
                 sub.numberOfLines = 2
                 inner.addArrangedSubview(sub)
             }
-
             NSLayoutConstraint.activate([
                 inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
                 inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
@@ -283,16 +374,19 @@ final class GoutouDeluxeHubView: UIView {
 
         if snap.replies.isEmpty {
             let empty = UILabel()
-            empty.text = "复制对方一句话，或轻点手机背面识屏，再点「⚡ 秒算下一句」即可按 43 篇军师秘籍生成 6 条风格分明的微信回复。"
-            empty.font = .systemFont(ofSize: 12.5)
+            empty.text = "复制对方一句话或轻点背面识屏，再点「⚡ 秒算下一句」即可按你的 Tone DNA + 亲密度 + 43 篇秘籍生成真人感回复。"
+            empty.font = .systemFont(ofSize: 12)
             empty.textColor = GoutouTheme.secondary
             empty.numberOfLines = 0
             empty.textAlignment = .center
             contentStack.addArrangedSubview(empty)
         } else {
             for (idx, reply) in snap.replies.enumerated() {
-                let badge = idx < styleBadges.count ? styleBadges[idx] : "推荐"
-                contentStack.addArrangedSubview(makeReplyCard(badge: badge, text: reply, replaceDraft: false))
+                let baseBadge = idx < styleBadges.count ? styleBadges[idx] : "推荐"
+                let bubbles = GoutouToneDNA.splitIntoBubbles(reply, enabled: snap.multiBubbleEnabled)
+                let badge = bubbles.count >= 2 ? "\(baseBadge) · \(bubbles.count)泡连发" : baseBadge
+                let display = bubbles.joined(separator: "  /  ")
+                contentStack.addArrangedSubview(makeReplyCard(badge: badge, text: display, rawPayload: reply, replaceDraft: false, isSmartBurst: true))
             }
         }
 
@@ -332,65 +426,129 @@ final class GoutouDeluxeHubView: UIView {
         }
     }
 
-    // MARK: - Tab 2: 润色大师
+    // MARK: - Tab 2: 发前防翻车体检 + 16 组精细微人设润色大师
 
-    private func buildRewriteTab(_ snap: GoutouDeluxeSnapshot) {
-        let previewCard = UIView()
-        previewCard.backgroundColor = GoutouTheme.card
-        previewCard.layer.cornerRadius = 10
-        previewCard.layer.cornerCurve = .continuous
+    private func buildRewriteGuardTab(_ snap: GoutouDeluxeSnapshot) {
+        // 发前防翻车体检报告卡（纯离线 <2ms）
+        if let report = snap.preSendReport, !snap.rewriteDraft.isEmpty {
+            let guardCard = UIView()
+            let accentColor: UIColor = !report.memoryMineHits.isEmpty || report.safetyScore < 65
+                ? .systemRed
+                : (report.safetyScore < 85 ? GoutouTheme.warning : UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 1))
+            guardCard.backgroundColor = accentColor.withAlphaComponent(0.13)
+            guardCard.layer.cornerRadius = 11
+            guardCard.layer.cornerCurve = .continuous
 
-        let previewLabel = UILabel()
-        previewLabel.text = snap.rewriteDraft.isEmpty
-            ? "先在微信输入框打一句大白话（或复制一段草稿），再点下方风格一键润色升级。"
-            : "当前草稿：\(snap.rewriteDraft)"
-        previewLabel.font = .systemFont(ofSize: 12.5)
-        previewLabel.textColor = snap.rewriteDraft.isEmpty ? GoutouTheme.secondary : GoutouTheme.text
-        previewLabel.numberOfLines = 2
-        previewLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(previewLabel)
-        NSLayoutConstraint.activate([
-            previewLabel.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 8),
-            previewLabel.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -8),
-            previewLabel.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 10),
-            previewLabel.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -10),
-        ])
-        contentStack.addArrangedSubview(previewCard)
+            let v = UIStackView()
+            v.axis = .vertical
+            v.spacing = 4
+            v.translatesAutoresizingMaskIntoConstraints = false
+            guardCard.addSubview(v)
 
-        // 2×3 风格按钮
-        let row1 = UIStackView()
-        let row2 = UIStackView()
-        for r in [row1, row2] {
-            r.axis = .horizontal
-            r.spacing = 6
-            r.distribution = .fillEqually
+            let h = UILabel()
+            h.text = report.headline
+            h.font = .systemFont(ofSize: 12.5, weight: .bold)
+            h.textColor = GoutouTheme.text
+            h.numberOfLines = 2
+            v.addArrangedSubview(h)
+
+            let metrics = UILabel()
+            metrics.text = "讨好度 \(report.simpingIndex)  ·  上头度 \(report.aggressionIndex)  ·  AI味 \(report.aiFlavorIndex)"
+            metrics.font = .systemFont(ofSize: 11, weight: .semibold)
+            metrics.textColor = GoutouTheme.secondary
+            v.addArrangedSubview(metrics)
+
+            for flag in report.flags.prefix(3) {
+                let fl = UILabel()
+                fl.text = "• [\(flag.badge)] \(flag.reason)"
+                fl.font = .systemFont(ofSize: 11.5)
+                fl.textColor = GoutouTheme.text
+                fl.numberOfLines = 2
+                v.addArrangedSubview(fl)
+            }
+
+            let t = UILabel()
+            t.text = report.timingAdvice
+            t.font = .systemFont(ofSize: 11, weight: .medium)
+            t.textColor = GoutouTheme.brand
+            t.numberOfLines = 2
+            v.addArrangedSubview(t)
+
+            NSLayoutConstraint.activate([
+                v.topAnchor.constraint(equalTo: guardCard.topAnchor, constant: 8),
+                v.bottomAnchor.constraint(equalTo: guardCard.bottomAnchor, constant: -8),
+                v.leadingAnchor.constraint(equalTo: guardCard.leadingAnchor, constant: 10),
+                v.trailingAnchor.constraint(equalTo: guardCard.trailingAnchor, constant: -10),
+            ])
+            contentStack.addArrangedSubview(guardCard)
+        } else {
+            contentStack.addArrangedSubview(makeBannerCard(
+                "在微信输入框打一句准备发的话，这里 1 毫秒自动做「发前防翻车体检（讨好度/情绪上头/撞上 TA 记忆雷区）」并可一键微人设改写。",
+                accent: GoutouTheme.brand
+            ))
         }
-        for (idx, tone) in tonePresets.enumerated() {
+
+        // 横向 16 组微人设一键改写胶囊
+        let pTitle = UILabel()
+        pTitle.text = "选择微人设一键排雷/润色（当前：\(snap.activeMicroPersona)）"
+        pTitle.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        pTitle.textColor = GoutouTheme.secondary
+        contentStack.addArrangedSubview(pTitle)
+
+        let pScroll = UIScrollView()
+        pScroll.showsHorizontalScrollIndicator = false
+        pScroll.heightAnchor.constraint(equalToConstant: 30).isActive = true
+
+        let pStack = UIStackView()
+        pStack.axis = .horizontal
+        pStack.spacing = 6
+        pStack.translatesAutoresizingMaskIntoConstraints = false
+        pScroll.addSubview(pStack)
+
+        for persona in GoutouMicroPersonaCatalog.all {
             let btn = NineKeyButton(type: .system)
-            btn.setTitle(tone, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-            btn.payload = tone
-            let isDefault = (tone == snap.defaultTone)
+            btn.setTitle(persona.name, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+            btn.payload = persona.name
+            let active = (persona.name == snap.activeMicroPersona)
             btn.applyStyle(
-                background: isDefault ? GoutouTheme.candidatePrimary : GoutouTheme.card,
-                cornerRadius: 9,
-                foreground: isDefault ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+                background: active ? GoutouTheme.brand : GoutouTheme.card,
+                cornerRadius: 12,
+                foreground: active ? .white : GoutouTheme.text
             )
-            btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-            btn.addTarget(self, action: #selector(didTapRewriteTone(_:)), for: .touchUpInside)
-            if idx < 3 { row1.addArrangedSubview(btn) } else { row2.addArrangedSubview(btn) }
+            btn.addTarget(self, action: #selector(didTapPersonaRewrite(_:)), for: .touchUpInside)
+            pStack.addArrangedSubview(btn)
         }
-        contentStack.addArrangedSubview(row1)
-        contentStack.addArrangedSubview(row2)
+        NSLayoutConstraint.activate([
+            pStack.leadingAnchor.constraint(equalTo: pScroll.contentLayoutGuide.leadingAnchor),
+            pStack.trailingAnchor.constraint(equalTo: pScroll.contentLayoutGuide.trailingAnchor),
+            pStack.topAnchor.constraint(equalTo: pScroll.contentLayoutGuide.topAnchor),
+            pStack.bottomAnchor.constraint(equalTo: pScroll.contentLayoutGuide.bottomAnchor),
+            pStack.heightAnchor.constraint(equalTo: pScroll.frameLayoutGuide.heightAnchor),
+        ])
+        contentStack.addArrangedSubview(pScroll)
 
         for (idx, item) in snap.rewriteReplies.enumerated() {
-            contentStack.addArrangedSubview(makeReplyCard(badge: "替换版 \(idx + 1)", text: item, replaceDraft: true))
+            contentStack.addArrangedSubview(makeReplyCard(badge: "✨ 替换版 \(idx + 1)", text: item, replaceDraft: true, isSmartBurst: false))
         }
     }
 
-    // MARK: - Tab 3: 43 篇实战精华离线锦囊
+    // MARK: - Tab 3: 43 篇离线锦囊 + 基于 TA 记忆的冷场救命专属话题
 
-    private func buildTacticsTab() {
+    private func buildTacticsTab(_ snap: GoutouDeluxeSnapshot) {
+        if !snap.personalizedTopics.isEmpty {
+            let topicTitle = UILabel()
+            topicTitle.text = "🎯 冷场救命 · 基于「\(snap.personName)」记忆的专属新话题"
+            topicTitle.font = .systemFont(ofSize: 11.5, weight: .bold)
+            topicTitle.textColor = GoutouTheme.brand
+            contentStack.addArrangedSubview(topicTitle)
+
+            for t in snap.personalizedTopics.prefix(2) {
+                contentStack.addArrangedSubview(makeReplyCard(badge: "破冰开聊", text: t, replaceDraft: false, isSmartBurst: false))
+            }
+        }
+
         let decks = GoutouSkillRouter.offlineDecks
         let catScroll = UIScrollView()
         catScroll.showsHorizontalScrollIndicator = false
@@ -427,58 +585,75 @@ final class GoutouDeluxeHubView: UIView {
         contentStack.addArrangedSubview(catScroll)
 
         let deck = decks[min(selectedDeckIndex, decks.count - 1)]
-        let tipCard = makeBannerCard("心法（\(deck.subtitle)）：\(deck.principle)", accent: GoutouTheme.brand)
-        contentStack.addArrangedSubview(tipCard)
+        contentStack.addArrangedSubview(makeBannerCard("心法（\(deck.subtitle)）：\(deck.principle)", accent: GoutouTheme.brand))
 
         for line in deck.lines {
-            contentStack.addArrangedSubview(makeReplyCard(badge: "点发", text: line, replaceDraft: false))
+            contentStack.addArrangedSubview(makeReplyCard(badge: "离线点发", text: line, replaceDraft: false, isSmartBurst: false))
         }
     }
 
-    // MARK: - Tab 4: 人物档案速切与记忆速记
+    // MARK: - Tab 4: 档案速切 + 对方 MBTI + Tone DNA 状态
 
     private func buildProfileTab(_ snap: GoutouDeluxeSnapshot) {
-        let saveMemBtn = makeActionChip(
-            title: "💾 把剪贴板记入「\(snap.personName)」的长期记忆",
-            primary: true,
-            action: #selector(didTapSaveMemory)
-        )
-        contentStack.addArrangedSubview(saveMemBtn)
+        let dnaInfo = makeBannerCard("🧬 Tone DNA 口癖状态：\(snap.toneDNAMaturity)（在主 App 可批量导入几百句训练）", accent: GoutouTheme.brand)
+        contentStack.addArrangedSubview(dnaInfo)
 
-        let toneHeader = UILabel()
-        toneHeader.text = "默认回复风格（当前：\(snap.defaultTone)）"
-        toneHeader.font = .systemFont(ofSize: 12, weight: .semibold)
-        toneHeader.textColor = GoutouTheme.secondary
-        contentStack.addArrangedSubview(toneHeader)
+        let topRow = UIStackView()
+        topRow.axis = .horizontal
+        topRow.spacing = 6
+        topRow.distribution = .fillEqually
+        topRow.addArrangedSubview(makeActionChip(title: "💾 记剪贴板入档案", primary: true, action: #selector(didTapSaveMemory)))
+        topRow.addArrangedSubview(makeActionChip(title: "🧠 完整记忆管理", primary: false, action: #selector(didTapClassicMentor)))
+        contentStack.addArrangedSubview(topRow)
 
-        let toneRow1 = UIStackView()
-        let toneRow2 = UIStackView()
-        for r in [toneRow1, toneRow2] {
-            r.axis = .horizontal
-            r.spacing = 6
-            r.distribution = .fillEqually
-        }
-        for (idx, tone) in tonePresets.enumerated() {
+        // 对方 MBTI 专属攻防选择
+        let mbtiHeader = UILabel()
+        mbtiHeader.text = "对方 MBTI 专属攻防（当前：\(snap.activeTargetMBTI)）"
+        mbtiHeader.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        mbtiHeader.textColor = GoutouTheme.secondary
+        contentStack.addArrangedSubview(mbtiHeader)
+
+        let mbtiScroll = UIScrollView()
+        mbtiScroll.showsHorizontalScrollIndicator = false
+        mbtiScroll.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let mbtiStack = UIStackView()
+        mbtiStack.axis = .horizontal
+        mbtiStack.spacing = 5
+        mbtiStack.translatesAutoresizingMaskIntoConstraints = false
+        mbtiScroll.addSubview(mbtiStack)
+
+        for t in GoutouMBTIGuide.allTypes {
             let btn = NineKeyButton(type: .system)
-            btn.setTitle(tone, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .medium)
-            btn.payload = tone
-            let selected = (tone == snap.defaultTone)
+            btn.setTitle(t, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+            btn.payload = t
+            let active = (t == snap.activeTargetMBTI)
             btn.applyStyle(
-                background: selected ? GoutouTheme.brand : GoutouTheme.card,
-                cornerRadius: 8,
-                foreground: selected ? .white : GoutouTheme.text
+                background: active ? GoutouTheme.brand : GoutouTheme.card,
+                cornerRadius: 9,
+                foreground: active ? .white : GoutouTheme.text
             )
-            btn.heightAnchor.constraint(equalToConstant: 28).isActive = true
-            btn.addTarget(self, action: #selector(didTapSetDefaultTone(_:)), for: .touchUpInside)
-            if idx < 3 { toneRow1.addArrangedSubview(btn) } else { toneRow2.addArrangedSubview(btn) }
+            btn.addTarget(self, action: #selector(didTapMBTI(_:)), for: .touchUpInside)
+            mbtiStack.addArrangedSubview(btn)
         }
-        contentStack.addArrangedSubview(toneRow1)
-        contentStack.addArrangedSubview(toneRow2)
+        NSLayoutConstraint.activate([
+            mbtiStack.leadingAnchor.constraint(equalTo: mbtiScroll.contentLayoutGuide.leadingAnchor),
+            mbtiStack.trailingAnchor.constraint(equalTo: mbtiScroll.contentLayoutGuide.trailingAnchor),
+            mbtiStack.topAnchor.constraint(equalTo: mbtiScroll.contentLayoutGuide.topAnchor),
+            mbtiStack.bottomAnchor.constraint(equalTo: mbtiScroll.contentLayoutGuide.bottomAnchor),
+            mbtiStack.heightAnchor.constraint(equalTo: mbtiScroll.frameLayoutGuide.heightAnchor),
+        ])
+        contentStack.addArrangedSubview(mbtiScroll)
+
+        let mbtiTip = GoutouMBTIGuide.strategy(for: snap.activeTargetMBTI)
+        if !mbtiTip.isEmpty {
+            contentStack.addArrangedSubview(makeBannerCard(mbtiTip, accent: GoutouTheme.warning))
+        }
 
         let personHeader = UILabel()
         personHeader.text = "切换当前聊天对象（\(snap.profiles.count) 位档案）"
-        personHeader.font = .systemFont(ofSize: 12, weight: .semibold)
+        personHeader.font = .systemFont(ofSize: 11.5, weight: .semibold)
         personHeader.textColor = GoutouTheme.secondary
         contentStack.addArrangedSubview(personHeader)
 
@@ -511,7 +686,7 @@ final class GoutouDeluxeHubView: UIView {
             cornerRadius: 10,
             foreground: primary ? .white : GoutouTheme.text
         )
-        btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
@@ -526,7 +701,7 @@ final class GoutouDeluxeHubView: UIView {
         label.text = text
         label.font = .systemFont(ofSize: 11.5, weight: .medium)
         label.textColor = GoutouTheme.text
-        label.numberOfLines = 2
+        label.numberOfLines = 3
         label.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(label)
         NSLayoutConstraint.activate([
@@ -538,10 +713,16 @@ final class GoutouDeluxeHubView: UIView {
         return card
     }
 
-    private func makeReplyCard(badge: String, text: String, replaceDraft: Bool) -> UIView {
+    private func makeReplyCard(
+        badge: String,
+        text: String,
+        rawPayload: String? = nil,
+        replaceDraft: Bool,
+        isSmartBurst: Bool
+    ) -> UIView {
         let btn = NineKeyButton(type: .system)
-        btn.payload = text
-        btn.tag = replaceDraft ? 1 : 0
+        btn.payload = rawPayload ?? text
+        btn.tag = isSmartBurst ? 2 : (replaceDraft ? 1 : 0)
         btn.applyStyle(background: GoutouTheme.card, cornerRadius: 10)
         btn.addTarget(self, action: #selector(didTapReplyCard(_:)), for: .touchUpInside)
 
@@ -605,16 +786,40 @@ final class GoutouDeluxeHubView: UIView {
         onAction?(.openClassicMentor)
     }
 
+    @objc private func didTapToggleMultiBubble() {
+        GoutouHaptics.light()
+        onAction?(.toggleMultiBubble)
+    }
+
+    @objc private func didTapToggleToneDNA() {
+        GoutouHaptics.light()
+        onAction?(.toggleToneDNA)
+    }
+
+    @objc private func didSlideIntimacy(_ sender: UISlider) {
+        let val = Int(sender.value.rounded())
+        intimacyLabelRef?.text = "🔥 \(GoutouIntimacyScale.label(for: val))"
+    }
+
+    @objc private func didFinishSlideIntimacy(_ sender: UISlider) {
+        GoutouHaptics.selection()
+        onAction?(.setIntimacy(Int(sender.value.rounded())))
+    }
+
     @objc private func didTapReplyCard(_ sender: NineKeyButton) {
         GoutouHaptics.medium()
         guard let text = sender.payload else { return }
-        onAction?(.insertText(text, replaceDraft: sender.tag == 1))
+        if sender.tag == 2 {
+            onAction?(.insertSmartReply(text))
+        } else {
+            onAction?(.insertText(text, replaceDraft: sender.tag == 1))
+        }
     }
 
-    @objc private func didTapRewriteTone(_ sender: NineKeyButton) {
+    @objc private func didTapPersonaRewrite(_ sender: NineKeyButton) {
         GoutouHaptics.light()
-        guard let tone = sender.payload else { return }
-        onAction?(.rewriteWithTone(tone))
+        guard let persona = sender.payload else { return }
+        onAction?(.rewriteWithPersona(persona))
     }
 
     @objc private func didTapDeck(_ sender: NineKeyButton) {
@@ -630,10 +835,10 @@ final class GoutouDeluxeHubView: UIView {
         onAction?(.saveClipboardToMemory)
     }
 
-    @objc private func didTapSetDefaultTone(_ sender: NineKeyButton) {
+    @objc private func didTapMBTI(_ sender: NineKeyButton) {
         GoutouHaptics.light()
-        guard let tone = sender.payload else { return }
-        onAction?(.setDefaultTone(tone))
+        guard let mbti = sender.payload else { return }
+        onAction?(.setTargetMBTI(mbti))
     }
 
     @objc private func didTapProfile(_ sender: NineKeyButton) {

@@ -258,6 +258,7 @@ final class GoutouMemoryVault: ObservableObject {
     @Published var activePersonID: UUID?
     @Published private(set) var totalAssistCount: Int = 0
     @Published var keyboardPrefs: GoutouKeyboardPrefs = .load()
+    @Published var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
 
     private static let palette: [UInt32] = [
         0xF58220, 0x007AFF, 0xAF52DE, 0xFF2D55, 0x34C759, 0x0EA5E9, 0x5856D6, 0xFF9500
@@ -283,6 +284,20 @@ final class GoutouMemoryVault: ObservableObject {
 
     var totalMemoryCount: Int {
         people.reduce(0) { $0 + $1.activeMemories.count }
+    }
+
+    /// 扫描全部联系人记忆库中的日期/事件锚点与冷场提醒，让记忆库主动得分！
+    var todayReminders: [GoutouMemoryReminder] {
+        var all: [GoutouMemoryReminder] = []
+        for p in people {
+            let mems = p.activeMemories.map(\.content)
+            all.append(contentsOf: GoutouMemoryRadar.scanReminders(
+                personName: p.name,
+                memories: mems,
+                lastUpdated: p.updatedAt
+            ))
+        }
+        return Array(all.prefix(6))
     }
 
     // MARK: - 持久化
@@ -512,7 +527,9 @@ final class GoutouMemoryVault: ObservableObject {
             prefs: keyboardPrefs,
             config: cfgSnapshot,
             activePersonName: target?.name,
-            activePersonMemories: memStrings
+            activePersonMemories: memStrings,
+            toneDNA: toneDNA,
+            reminders: todayReminders
         )
         GoutouSmartBridge.publish(payload)
     }
@@ -595,10 +612,27 @@ final class GoutouMemoryVault: ObservableObject {
             .map { "- [\($0.category.rawValue)] \($0.content)" }
             .joined(separator: "\n")
         let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: transcript, maxDocs: 2)
+        // 顺手把本次聊天中「我」亲口发过的原话自动吸收进 Tone DNA 语料库，越用越像你！
+        let myNewSamples = messages.filter { $0.role == .me }.map {
+            GoutouToneDNASample(scenario: "识屏聊天", incoming: "", userReply: $0.text, source: .ocrMine)
+        }
+        if !myNewSamples.isEmpty && toneDNA.autoLearnFromKeyboard {
+            _ = toneDNA.ingest(myNewSamples)
+            toneDNA.save()
+        }
+        let dnaBlock = toneDNA.promptInjectionBlock(
+            forContext: transcript,
+            multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled
+        )
+        let intimacyBlock = GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel)
+        let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
+        let mbtiBlock = GoutouMBTIGuide.strategy(for: keyboardPrefs.activeTargetMBTI)
 
         let systemPrompt = """
-        你是「狗头军师」（完整融合 goutoujunshi 43 篇心理学与高情商实战知识库）。
+        你是「狗头军师」（完整融合 goutoujunshi 43 篇心理学与高情商实战知识库 + 用户真实口癖克隆）。
         核心原则：先接住情绪，再分清事实，最后给能执行的选择；保持松弛、真诚、有边界、不油腻不操控。
+        【当前亲密度与人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
+        \(dnaBlock)
         \(routed.promptBlock)
 
         你的目标：根据当前聊天上下文、按需参考知识库和已有的人物长期记忆，一次性给出：
@@ -740,6 +774,15 @@ final class GoutouMemoryVault: ObservableObject {
         totalAssistCount += 1
         save()
         return Array(replies.prefix(3))
+    }
+
+    // MARK: - 通用快捷对话（给 Tone DNA 对练与朋友圈破冰共用）
+
+    func rawQuickChat(config: GoutouConfig, system: String, user: String) async throws -> String {
+        guard let url = config.chatCompletionsURL else {
+            throw NSError(domain: "GoutouVault", code: 10, userInfo: [NSLocalizedDescriptionKey: "Base URL 格式无效"])
+        }
+        return try await sendChatCompletion(config: config, url: url, system: system, user: user)
     }
 
     // MARK: - 网络与 JSON 解析

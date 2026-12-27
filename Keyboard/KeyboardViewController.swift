@@ -96,6 +96,11 @@ final class KeyboardViewController: UIInputViewController {
     private var activeSmartFollowUps: [String] = []
     private var activeRewriteDraft: String = ""
     private var activeRewriteReplies: [String] = []
+    private var activeTimingAdvice: String = ""
+    private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
+    private var activeReminders: [GoutouMemoryReminder] = []
+    /// 真人短句拆条连发队列（发完第 1 泡后，第 2/3 泡自动挂在顶栏，一点即上屏）
+    private var pendingBurstQueue: [String] = []
     private var deluxeLoading: Bool = false
     private var deluxeBanner: String?
     private var smartStripTask: URLSessionTask?
@@ -1357,6 +1362,7 @@ final class KeyboardViewController: UIInputViewController {
 
         case .returnKey:
             flushComposing()
+            captureOutgoingSentenceIfEligible()
             textDocumentProxy.insertText("\n")
 
         case .nextKeyboard:
@@ -1758,7 +1764,14 @@ extension KeyboardViewController {
             setOverlay(.none)
         }
 
-        if !activeSmartReplies.isEmpty {
+        if !pendingBurstQueue.isEmpty {
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.smartReplies(
+                personName: "连发剩余\(pendingBurstQueue.count)泡",
+                items: pendingBurstQueue,
+                isRewrite: false
+            ))
+        } else if !activeSmartReplies.isEmpty {
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
                 personName: activeSmartPersonName,
@@ -1850,23 +1863,87 @@ extension KeyboardViewController {
         let currentName = activeSmartPersonName
             ?? profiles.first(where: { $0.id == activeProfileID })?.name
             ?? "默认对象"
+        let memTexts = memory.map(\.content)
+        let currentDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !currentDraft.isEmpty {
+            activeRewriteDraft = currentDraft
+        }
+        let guardReport: GoutouPreSendReport? = activeRewriteDraft.isEmpty
+            ? nil
+            : GoutouPreSendGuard.inspect(
+                draft: activeRewriteDraft,
+                memories: memTexts,
+                intimacy: keyboardPrefs.intimacyLevel
+            )
+        let localReminders = activeReminders.isEmpty
+            ? GoutouMemoryRadar.scanReminders(personName: currentName, memories: memTexts, lastUpdated: Date())
+            : activeReminders
+        let topics = GoutouMemoryRadar.personalizedTopics(personName: currentName, memories: memTexts)
+
         let snap = GoutouDeluxeSnapshot(
             personName: currentName,
             profiles: profiles,
             activeProfileID: activeProfileID,
             defaultTone: keyboardPrefs.defaultTone,
+            activeMicroPersona: keyboardPrefs.activeMicroPersona,
+            activeTargetMBTI: keyboardPrefs.activeTargetMBTI,
+            intimacyLevel: keyboardPrefs.intimacyLevel,
+            multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled,
+            toneDNAMaturity: toneDNA.maturityLevel.level,
+            toneDNAEnabled: toneDNA.isEnabled,
+            timingAdvice: activeTimingAdvice,
             analysisHeadline: activeSmartHeadline,
             subtext: activeSmartSubtext,
             matchedGuides: activeSmartGuides,
             replies: activeSmartReplies,
             followUps: activeSmartFollowUps,
             rewriteDraft: activeRewriteDraft,
+            preSendReport: guardReport,
             rewriteReplies: activeRewriteReplies,
+            reminders: localReminders,
+            personalizedTopics: topics,
             isLoading: deluxeLoading,
             statusBanner: deluxeBanner,
             shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled
         )
         hub.render(snap)
+    }
+
+    /// 键盘静默本地口癖自学习（仅在非密码框且用户开启 autoLearnFromKeyboard 时，纯端侧记录真实中文发送句）。
+    private func captureOutgoingSentenceIfEligible() {
+        guard toneDNA.autoLearnFromKeyboard else { return }
+        if textDocumentProxy.isSecureTextEntry == true { return }
+        guard let raw = textDocumentProxy.documentContextBeforeInput?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.count >= 4, raw.count <= 60 else { return }
+        // 排除纯数字/验证码/网址
+        if raw.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
+        if raw.lowercased().contains("http") || raw.contains("@") { return }
+        let added = toneDNA.ingest([GoutouToneDNASample(
+            scenario: "微信实发",
+            incoming: "",
+            userReply: raw,
+            source: .keyboardAuto
+        )])
+        if added > 0 {
+            toneDNA.save()
+        }
+    }
+
+    /// 插入带短句拆条连发能力的智能回复：发第 1 泡，余下泡自动挂顶栏一键连发！
+    private func insertSmartBurstReply(_ rawReply: String) {
+        let bubbles = GoutouToneDNA.splitIntoBubbles(rawReply, enabled: keyboardPrefs.multiBubbleEnabled)
+        guard let first = bubbles.first else { return }
+        textDocumentProxy.insertText(first)
+        segments.append(GoutouSegment(speaker: .me, text: rawReply.replacingOccurrences(of: "||", with: " ")))
+        GoutouSegmentStore.save(segments)
+        if bubbles.count >= 2 {
+            pendingBurstQueue = Array(bubbles.dropFirst())
+        } else {
+            pendingBurstQueue = []
+        }
+        activeSmartReplies = []
+        setOverlay(.none)
+        refreshTopBarAndComposing()
     }
 
     private func handleDeluxeHubAction(_ action: GoutouDeluxeAction) {
@@ -1884,6 +1961,7 @@ extension KeyboardViewController {
             activeSmartHeadline = offline.headline
             activeSmartSubtext = "已使用 43 篇离线军师知识库应急生成（零网络延迟）"
             activeSmartGuides = [offline.guideTitle]
+            activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: source)
             activeSmartReplies = offline.replies
             activeSmartFollowUps = [
                 "对方积极：顺势聊细节或给具体时间邀约",
@@ -1910,7 +1988,13 @@ extension KeyboardViewController {
             GoutouSegmentStore.save(segments)
             setOverlay(.none)
 
-        case .rewriteWithTone(let tone):
+        case .insertSmartReply(let rawReply):
+            insertSmartBurstReply(rawReply)
+
+        case .rewriteWithPersona(let persona):
+            var next = keyboardPrefs
+            next.activeMicroPersona = persona
+            applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
             let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !draft.isEmpty {
                 activeRewriteDraft = draft
@@ -1918,11 +2002,31 @@ extension KeyboardViewController {
                 activeRewriteDraft = String(clip.prefix(120))
             }
             guard !activeRewriteDraft.isEmpty else {
-                deluxeBanner = "请先在微信输入框打一句草稿，或复制一句待润色文字"
+                deluxeBanner = "已切换微人设「\(persona)」；打一句草稿即可一键体检并润色"
                 refreshDeluxeHub()
                 return
             }
-            runInlineDraftRewrite(overrideDraft: activeRewriteDraft, overrideTone: tone)
+            runInlineDraftRewrite(overrideDraft: activeRewriteDraft, overrideTone: persona)
+
+        case .setIntimacy(let value):
+            var next = keyboardPrefs
+            next.intimacyLevel = min(100, max(0, value))
+            applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
+            deluxeBanner = "亲密度已调至 \(GoutouIntimacyScale.label(for: next.intimacyLevel))"
+            refreshDeluxeHub()
+
+        case .toggleMultiBubble:
+            var next = keyboardPrefs
+            next.multiBubbleEnabled.toggle()
+            applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
+            deluxeBanner = next.multiBubbleEnabled ? "已开启真人短句连发：每条回复拆成 2~3 泡逐条发" : "已关闭短句连发：单条完整发送"
+            refreshDeluxeHub()
+
+        case .toggleToneDNA:
+            toneDNA.isEnabled.toggle()
+            toneDNA.save()
+            deluxeBanner = toneDNA.isEnabled ? "已开启个人口癖克隆（\(toneDNA.maturityLevel.level)）" : "已暂停个人口癖克隆"
+            refreshDeluxeHub()
 
         case .selectProfile(let id):
             selectProfile(id: id)
@@ -1949,6 +2053,13 @@ extension KeyboardViewController {
             next.defaultTone = tone
             applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
             deluxeBanner = "默认语气已设为「\(tone)」"
+            refreshDeluxeHub()
+
+        case .setTargetMBTI(let mbti):
+            var next = keyboardPrefs
+            next.activeTargetMBTI = mbti
+            applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
+            deluxeBanner = "已设定对方 MBTI 为「\(mbti)」，回复策略已自动适配"
             refreshDeluxeHub()
         }
     }
@@ -2059,12 +2170,25 @@ extension KeyboardViewController {
         if let personName = payload.activePersonName, !personName.isEmpty {
             activeSmartPersonName = personName
         }
+        if let syncedDNA = payload.toneDNA {
+            // 合并主 App 训练的语料与键盘自己日常采集的语料，绝不互相覆盖！
+            var merged = syncedDNA
+            _ = merged.ingest(toneDNA.corpus)
+            toneDNA = merged
+            toneDNA.save()
+        }
+        if let syncedReminders = payload.reminders {
+            activeReminders = syncedReminders
+        }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             activeSmartPersonName = packet.personName
             activeSmartHeadline = packet.analysis
             activeSmartSubtext = packet.subtext ?? packet.tone
             activeSmartGuides = packet.matchedGuides ?? []
             activeSmartFollowUps = packet.followUps ?? []
+            activeTimingAdvice = GoutouPreSendGuard.timingAdvice(
+                forIncoming: packet.messages.last?.text ?? ""
+            )
             activeSmartReplies = packet.replies
             draftLengthBeforeRewrite = 0
             hasUnreadSmartReply = false
@@ -2196,9 +2320,19 @@ extension KeyboardViewController {
 
         let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: contextText, maxDocs: 2)
         activeSmartGuides = routed.titles
+        activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: contextText)
+        let dnaBlock = toneDNA.promptInjectionBlock(
+            forContext: contextText,
+            multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled
+        )
+        let intimacyBlock = GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel)
+        let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
+        let mbtiBlock = GoutouMBTIGuide.strategy(for: keyboardPrefs.activeTargetMBTI)
         let memoryHints = memory.prefix(8).map { "- \($0.content)" }.joined(separator: "\n")
         let systemPrompt = """
-        你是狗头军师（融合完整版 goutoujunshi 43 篇心理学与实战知识库）。
+        你是狗头军师（融合完整版 goutoujunshi 43 篇心理学与实战知识库 + 用户个人口癖克隆）。
+        【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
+        \(dnaBlock)
         \(routed.promptBlock)
         请根据聊天上下文，输出严格合法 JSON（不要 Markdown 围栏）：
         {
@@ -2207,7 +2341,7 @@ extension KeyboardViewController {
           "replies": ["稳健接住版", "轻松幽默版", "温柔共情版", "自然推进版", "反客为主版", "清晰边界版"],
           "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."]
         }
-        要求：replies 必须给 4~6 条可直接发微信的口语化中文成品，不带序号，贴合风格：\(keyboardPrefs.defaultTone)。
+        要求：replies 必须给 4~6 条可直接发微信的口语化中文成品，不带序号，高度贴合用户本人真实口癖。
         """
         let userPrompt = memoryHints.isEmpty
             ? contextText
@@ -2260,10 +2394,25 @@ extension KeyboardViewController {
         let tone = overrideTone ?? keyboardPrefs.defaultTone
 
         let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: targetDraft, maxDocs: 1)
+        let dnaBlock = toneDNA.promptInjectionBlock(forContext: targetDraft, multiBubbleEnabled: false)
+        let personaInst = GoutouMicroPersonaCatalog.instruction(for: tone)
+        let guardInfo = GoutouPreSendGuard.inspect(
+            draft: targetDraft,
+            memories: memory.map(\.content),
+            intimacy: keyboardPrefs.intimacyLevel
+        )
+        let guardHint = guardInfo.flags.isEmpty
+            ? ""
+            : "【发前体检发现的雷点，改写时务必规避】：\(guardInfo.flags.map { "\($0.badge)(\($0.reason))" }.joined(separator: "；"))"
+
         let systemPrompt = """
-        你是狗头军师高情商中文表达润色专家（\(tone)风格）。
+        你是狗头军师高情商排雷润色大师。
+        【目标微人设】\(personaInst)
+        【当前亲密度】\(GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel))
+        \(guardHint)
+        \(dnaBlock)
         \(routed.promptBlock)
-        把用户准备发送的大白话改写成 3 条更高情商、自然不油腻、像真人发微信的版本，原意不变但表达更出彩。
+        把用户准备发送的草稿改写成 3 条更高情商、零AI味、完全像用户本人平时说话的版本，原意不变但更松弛体面。
         只返回严格 JSON：{"replies": ["版本1", "版本2", "版本3"]}
         """
         requestInlineReplies(
@@ -2467,8 +2616,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
         let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !draft.isEmpty {
-            setOverlay(.none)
-            runInlineDraftRewrite()
+            // 有草稿时直接打开「🛡️ 体检 & 润色」标签：1 毫秒展示防翻车体检报告，并可一键微人设改写！
+            openDeluxeHub(tab: .rewrite)
         } else {
             openDeluxeHub(tab: .strategy)
         }
@@ -2528,22 +2677,36 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool) {
+        if !pendingBurstQueue.isEmpty {
+            // 正在连发队列中：发出被选中的那一泡，并从剩余队列移除！
+            textDocumentProxy.insertText(text)
+            if let idx = pendingBurstQueue.firstIndex(of: text) {
+                pendingBurstQueue.remove(at: idx)
+            } else {
+                pendingBurstQueue.removeFirst()
+            }
+            refreshTopBarAndComposing()
+            return
+        }
         if isRewrite && draftLengthBeforeRewrite > 0 {
             for _ in 0..<draftLengthBeforeRewrite {
                 textDocumentProxy.deleteBackward()
             }
             draftLengthBeforeRewrite = 0
+            textDocumentProxy.insertText(text)
+            segments.append(GoutouSegment(speaker: .me, text: text))
+            GoutouSegmentStore.save(segments)
+            activeSmartReplies = []
+            refreshTopBarAndComposing()
+            return
         }
-        textDocumentProxy.insertText(text)
-        segments.append(GoutouSegment(speaker: .me, text: text))
-        GoutouSegmentStore.save(segments)
-        activeSmartReplies = []
-        refreshTopBarAndComposing()
+        insertSmartBurstReply(text)
     }
 
     func weTypeTopBarDidDismissSmartReplies(_ bar: WeTypeTopBarView) {
         smartStripTask?.cancel()
         smartStripTask = nil
+        pendingBurstQueue = []
         activeSmartReplies = []
         draftLengthBeforeRewrite = 0
         refreshTopBarAndComposing()
@@ -2598,6 +2761,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
         case .returnKey:
             flushFullPinyin()
+            captureOutgoingSentenceIfEligible()
             textDocumentProxy.insertText("\n")
 
         case .toggleMode:

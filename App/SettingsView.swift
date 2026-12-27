@@ -37,6 +37,22 @@ struct SettingsView: View {
                     }
 
                     NavigationLink {
+                        ToneDNATrainerView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("waveform.and.person.filled", color: Color(hex: 0x07C160))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Tone DNA 个人口癖克隆")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("\(vault.toneDNA.maturityLevel.level) · 支持批量导入/截图/打字自学习")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
                         SkillLibraryView()
                     } label: {
                         HStack(spacing: 12) {
@@ -92,6 +108,14 @@ struct SettingsView: View {
                     }
                     Toggle(isOn: $vault.keyboardPrefs.keyPopupEnabled) {
                         Label("26 键按键放大预览气泡", systemImage: "text.bubble")
+                    }
+                    Toggle(isOn: $vault.keyboardPrefs.multiBubbleEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("真人短句拆条连发模式")
+                            Text("AI 自动拆成 2～3 个短气泡，键盘顶栏逐条一键连发")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
                         Label("顶栏自动弹出背面识屏下一句", systemImage: "sparkles.rectangle.stack")
@@ -201,7 +225,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("4.0.1（Pro 旗舰版）")
+                        Text("4.0.2（Pro 旗舰版）")
                             .foregroundStyle(.secondary)
                     }
                     HStack {
