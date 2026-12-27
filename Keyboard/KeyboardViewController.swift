@@ -89,6 +89,8 @@ final class KeyboardViewController: UIInputViewController {
     private var smartStripTask: URLSessionTask?
     private var draftLengthBeforeRewrite: Int = 0
     private var hasUnreadSmartReply = false
+    /// 微信输入法同款「选词后即时上下文联想」（上屏一个词后顶栏自动浮出后续高概率词，点一下连打成句）
+    private var activeAssociations: [String] = []
 
     // MARK: - 军师面板状态（新增）
 
@@ -1256,18 +1258,22 @@ final class KeyboardViewController: UIInputViewController {
     private func handleNineKeyAction(_ action: NineKeyAction) {
         switch action {
         case .digit(let key):
+            activeAssociations = []
             nineKeyEngine.appendDigit(key)
             refreshNineKeyView()
 
         case .boundary:
+            activeAssociations = []
             nineKeyEngine.toggleBoundaryAtEnd()
             refreshNineKeyView()
 
         case .selectSyllable(let syllable):
+            activeAssociations = []
             nineKeyEngine.toggleLockedSyllable(syllable)
             refreshNineKeyView()
 
         case .zero, .space:
+            activeAssociations = []
             if nineKeyEngine.digits.isEmpty {
                 textDocumentProxy.insertText(" ")
             } else {
@@ -1275,6 +1281,7 @@ final class KeyboardViewController: UIInputViewController {
             }
 
         case .literal(let text):
+            activeAssociations = []
             flushComposing()
             textDocumentProxy.insertText(text)
 
@@ -1282,12 +1289,14 @@ final class KeyboardViewController: UIInputViewController {
             commitExpandedCandidate(word)
 
         case .delete:
+            activeAssociations = []
             if !nineKeyEngine.deleteBackward() {
                 textDocumentProxy.deleteBackward()
             }
             refreshNineKeyView()
 
         case .clear:
+            activeAssociations = []
             nineKeyEngine.clear()
             refreshNineKeyView()
 
@@ -1624,15 +1633,66 @@ extension KeyboardViewController {
         }
     }
 
+    private func enrichWithProLexicon(pinyin: String, baseCandidates: [String]) -> [String] {
+        let clean = pinyin.lowercased().filter { $0 >= "a" && $0 <= "z" }
+        guard !clean.isEmpty else { return baseCandidates }
+
+        var merged: [String] = []
+        var seen = Set<String>()
+        func add(_ list: [String]) {
+            for w in list where !w.isEmpty && !seen.contains(w) && merged.count < 32 {
+                seen.insert(w)
+                merged.append(w)
+            }
+        }
+
+        // 1. 自定义快捷短语（如打 dz → 家庭地址、gt → 狗头军师已上线）
+        let customHits = keyboardPrefs.customPhrases
+            .filter { $0.shortcut == clean }
+            .map(\.text)
+        add(customHits)
+
+        // 2. 30 万 Pro 离线大词库精确命中（4~6 字成语、网络热词、高情商社交词）
+        if clean.count >= 4 {
+            let proExact = GoutouLexiconPro.shared.exactWords(forPinyin: clean).map(\.word)
+            add(proExact)
+        }
+
+        // 3. 原生引擎高频词与首字
+        add(baseCandidates)
+
+        // 4. Pro 词库补充精确与前缀联想
+        if merged.count < 24 && clean.count >= 2 {
+            let proExact = GoutouLexiconPro.shared.exactWords(forPinyin: clean).map(\.word)
+            add(proExact)
+        }
+        if merged.count < 24 && clean.count >= 3 {
+            let proPref = GoutouLexiconPro.shared.prefixWords(forPinyin: clean, limit: 10).map(\.word)
+            add(proPref)
+        }
+
+        // 5. 模糊音容错（z/zh, c/ch, s/sh, n/l, an/ang, en/eng, in/ing）
+        if keyboardPrefs.fuzzyPinyinEnabled && merged.count < 16 && clean.count >= 3 {
+            for variant in GoutouLexiconPro.fuzzyVariants(of: clean, maxVariants: 4) {
+                let hits = GoutouLexiconPro.shared.exactWords(forPinyin: variant).map(\.word)
+                add(hits)
+                if merged.count >= 20 { break }
+            }
+        }
+        return merged
+    }
+
     private func currentComposingInfo() -> (pinyin: String, candidates: [String])? {
         switch mode {
         case .chineseNineKey:
             guard !nineKeyEngine.digits.isEmpty else { return nil }
-            let state = nineKeyEngine.weTypeState(limit: 28)
-            return (state.pinyinDisplay, state.candidates)
+            let state = nineKeyEngine.weTypeState(limit: 24)
+            let enriched = enrichWithProLexicon(pinyin: state.pinyinDisplay, baseCandidates: state.candidates)
+            return (state.pinyinDisplay, enriched)
         case .chineseFullPinyin:
             guard !fullPinyinEngine.isEmpty else { return nil }
-            return (fullPinyinEngine.composingDisplay, fullPinyinEngine.candidates)
+            let enriched = enrichWithProLexicon(pinyin: fullPinyinEngine.letters, baseCandidates: fullPinyinEngine.candidates)
+            return (fullPinyinEngine.composingDisplay, enriched)
         case .englishQWERTY:
             return nil
         }
@@ -1669,6 +1729,13 @@ extension KeyboardViewController {
                 personName: activeSmartPersonName,
                 items: activeSmartReplies,
                 isRewrite: draftLengthBeforeRewrite > 0
+            ))
+        } else if !activeAssociations.isEmpty && keyboardPrefs.bigramPredictionEnabled {
+            updateKeyboardHeight(for: weTypeComposingHeight)
+            weTypeTopBar?.render(.composing(
+                pinyin: "联想",
+                candidates: activeAssociations,
+                expanded: false
             ))
         } else {
             updateKeyboardHeight(for: weTypeIdleHeight)
@@ -1723,20 +1790,38 @@ extension KeyboardViewController {
 
     private func commitExpandedCandidate(_ word: String) {
         textDocumentProxy.insertText(word)
+        let wasComposing: Bool
         switch mode {
         case .chineseNineKey:
-            nineKeyEngine.commitCandidate(word)
+            wasComposing = !nineKeyEngine.digits.isEmpty
+            if wasComposing {
+                nineKeyEngine.commitCandidate(word)
+            }
             if nineKeyEngine.digits.isEmpty {
                 setOverlay(.none)
+                activeAssociations = keyboardPrefs.bigramPredictionEnabled
+                    ? GoutouLexiconPro.shared.nextWordPredictions(after: word, limit: 10)
+                    : []
+            } else {
+                activeAssociations = []
             }
             refreshNineKeyView()
         case .chineseFullPinyin:
-            fullPinyinEngine.commitCandidate(word)
+            wasComposing = !fullPinyinEngine.isEmpty
+            if wasComposing {
+                fullPinyinEngine.commitCandidate(word)
+            }
             if fullPinyinEngine.isEmpty {
                 setOverlay(.none)
+                activeAssociations = keyboardPrefs.bigramPredictionEnabled
+                    ? GoutouLexiconPro.shared.nextWordPredictions(after: word, limit: 10)
+                    : []
+            } else {
+                activeAssociations = []
             }
             refreshTopBarAndComposing()
         case .englishQWERTY:
+            activeAssociations = []
             setOverlay(.none)
             refreshTopBarAndComposing()
         }
@@ -2040,6 +2125,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBarDidTapExpandCandidates(_ bar: WeTypeTopBarView) {
+        if currentComposingInfo() == nil && !activeAssociations.isEmpty {
+            activeAssociations = []
+            refreshTopBarAndComposing()
+            return
+        }
         setOverlay(activeOverlay == .candidates ? .none : .candidates)
     }
 
@@ -2072,6 +2162,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
     func fullKeyboard(_ view: FullPinyinKeyboardView, didTrigger action: FullKeyboardAction) {
         switch action {
         case .letter(let ch):
+            activeAssociations = []
             if mode == .chineseFullPinyin {
                 fullPinyinEngine.appendLetter(ch)
                 refreshTopBarAndComposing()
@@ -2084,6 +2175,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             }
 
         case .literal(let text):
+            activeAssociations = []
             flushFullPinyin()
             textDocumentProxy.insertText(text)
 
@@ -2091,6 +2183,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             commitExpandedCandidate(word)
 
         case .space:
+            activeAssociations = []
             if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
                 flushFullPinyin()
             } else {
@@ -2098,6 +2191,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             }
 
         case .delete:
+            activeAssociations = []
             if mode == .chineseFullPinyin && fullPinyinEngine.deleteBackward() {
                 refreshTopBarAndComposing()
             } else {

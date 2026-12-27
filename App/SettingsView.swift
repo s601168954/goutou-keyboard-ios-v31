@@ -14,7 +14,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                // 1. 模型接口
+                // 1. 模型接口 & Pro 词库引擎
                 Section {
                     NavigationLink {
                         APIConfigView(config: $config)
@@ -35,8 +35,24 @@ struct SettingsView: View {
                                 .frame(width: 8, height: 8)
                         }
                     }
+
+                    NavigationLink {
+                        LexiconCenterView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("character.book.closed.fill", color: Color(hex: 0x07C160))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Pro 词库、模糊音与机械音效")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("30 万 Pro 词库 · 10.4 万离线语义 · 6 套按键音效")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
                 } header: {
-                    Text("智能引擎")
+                    Text("智能引擎与词库")
                 }
 
                 // 2. 键盘外观皮肤与原生手感
@@ -161,13 +177,13 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("3.2.0（微信精准版）")
+                        Text("4.0.0（Pro 旗舰全量版）")
                             .foregroundStyle(.secondary)
                     }
                     HStack {
-                        Text("本地拼音词库")
+                        Text("离线 Pro 引擎")
                         Spacer()
-                        Text("九键 + 26 键全拼 · 约 2 万词 + 2 万字")
+                        Text("30 万拼音词库 + 10.4 万语义向量")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

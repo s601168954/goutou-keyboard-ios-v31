@@ -51,8 +51,47 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var keyPopupEnabled: Bool = true
     var smartBarAutoDetect: Bool = true
     var defaultTone: String = "自然高情商"
+    var fuzzyPinyinEnabled: Bool = true
+    var bigramPredictionEnabled: Bool = true
+    var soundPackID: String = "off"
+    var customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults
 
     static let storageKey = "goutou.keyboard.prefs.v3"
+
+    init(
+        skin: GoutouKeyboardSkin = .apple,
+        hapticsEnabled: Bool = true,
+        keyPopupEnabled: Bool = true,
+        smartBarAutoDetect: Bool = true,
+        defaultTone: String = "自然高情商",
+        fuzzyPinyinEnabled: Bool = true,
+        bigramPredictionEnabled: Bool = true,
+        soundPackID: String = "off",
+        customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults
+    ) {
+        self.skin = skin
+        self.hapticsEnabled = hapticsEnabled
+        self.keyPopupEnabled = keyPopupEnabled
+        self.smartBarAutoDetect = smartBarAutoDetect
+        self.defaultTone = defaultTone
+        self.fuzzyPinyinEnabled = fuzzyPinyinEnabled
+        self.bigramPredictionEnabled = bigramPredictionEnabled
+        self.soundPackID = soundPackID
+        self.customPhrases = customPhrases
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        skin = (try? c.decode(GoutouKeyboardSkin.self, forKey: .skin)) ?? .apple
+        hapticsEnabled = (try? c.decode(Bool.self, forKey: .hapticsEnabled)) ?? true
+        keyPopupEnabled = (try? c.decode(Bool.self, forKey: .keyPopupEnabled)) ?? true
+        smartBarAutoDetect = (try? c.decode(Bool.self, forKey: .smartBarAutoDetect)) ?? true
+        defaultTone = (try? c.decode(String.self, forKey: .defaultTone)) ?? "自然高情商"
+        fuzzyPinyinEnabled = (try? c.decode(Bool.self, forKey: .fuzzyPinyinEnabled)) ?? true
+        bigramPredictionEnabled = (try? c.decode(Bool.self, forKey: .bigramPredictionEnabled)) ?? true
+        soundPackID = (try? c.decode(String.self, forKey: .soundPackID)) ?? "off"
+        customPhrases = (try? c.decode([GoutouCustomPhrase].self, forKey: .customPhrases)) ?? GoutouCustomPhrase.defaults
+    }
 
     static func load(from defaults: UserDefaults = .standard) -> GoutouKeyboardPrefs {
         guard let data = defaults.data(forKey: storageKey),

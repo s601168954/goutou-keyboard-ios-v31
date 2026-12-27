@@ -22,8 +22,10 @@ struct InspirationHubView: View {
     @AppStorage("goutou.favorite.phrases") private var favoriteIDsRaw: String = ""
 
     enum HubMode: String, CaseIterable {
-        case rewriter = "AI 语气工坊"
-        case library = "高情商话术库"
+        case rewriter = "AI 工坊"
+        case library = "语义话术"
+        case stickers = "狗头斗图"
+        case moments = "朋友圈"
     }
 
     private var favoriteSet: Set<String> {
@@ -48,10 +50,15 @@ struct InspirationHubView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
 
-                if mode == .rewriter {
+                switch mode {
+                case .rewriter:
                     rewriterView
-                } else {
+                case .library:
                     phraseLibraryView
+                case .stickers:
+                    StickerVaultView(onToast: showToast)
+                case .moments:
+                    MomentsStudioView(onToast: showToast)
                 }
             }
             .background(Color.goutouGroupedBg.ignoresSafeArea())
@@ -270,8 +277,17 @@ struct InspirationHubView: View {
     // MARK: - 高情商实战话术库
 
     private var phraseLibraryView: some View {
-        let list = GoutouPhraseLibrary.phrases(for: selectedCategoryID, query: phraseQuery)
-            .filter { !showFavoritesOnly || favoriteSet.contains($0.id) }
+        let baseList: [HighEQPhrase]
+        let q = phraseQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty && GoutouSemanticEngine.shared.isAvailable {
+            let pool = selectedCategoryID == nil
+                ? GoutouPhraseLibrary.allPhrases
+                : GoutouPhraseLibrary.allPhrases.filter { $0.categoryID == selectedCategoryID }
+            baseList = GoutouSemanticEngine.shared.rankPhrases(pool, forIncoming: q, limit: 24)
+        } else {
+            baseList = GoutouPhraseLibrary.phrases(for: selectedCategoryID, query: phraseQuery)
+        }
+        let list = baseList.filter { !showFavoritesOnly || favoriteSet.contains($0.id) }
 
         return ScrollView {
             VStack(spacing: 14) {

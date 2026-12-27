@@ -572,12 +572,6 @@ final class GoutouMemoryVault: ObservableObject {
         }
 
         let toneStyle = toneOverride ?? person.toneStyle
-        let topMemories = person.activeMemories
-            .sorted { ($0.isPinned ? 1 : 0, $0.importance) > ($1.isPinned ? 1 : 0, $1.importance) }
-            .prefix(15)
-            .map { "- [\($0.category.rawValue)] \($0.content)" }
-            .joined(separator: "\n")
-
         let transcript = messages.suffix(24).map { msg -> String in
             let speaker: String
             switch msg.role {
@@ -586,6 +580,20 @@ final class GoutouMemoryVault: ObservableObject {
             }
             return "\(speaker): \(msg.text)"
         }.joined(separator: "\n")
+
+        let chosenMemories: [VaultMemoryItem]
+        if GoutouSemanticEngine.shared.isAvailable {
+            chosenMemories = GoutouSemanticEngine.shared.rankMemories(person.activeMemories, forQuery: transcript, limit: 15)
+        } else {
+            chosenMemories = Array(
+                person.activeMemories
+                    .sorted { ($0.isPinned ? 1 : 0, $0.importance) > ($1.isPinned ? 1 : 0, $1.importance) }
+                    .prefix(15)
+            )
+        }
+        let topMemories = chosenMemories
+            .map { "- [\($0.category.rawValue)] \($0.content)" }
+            .joined(separator: "\n")
 
         let systemPrompt = """
         你是「狗头军师」，一位极其敏锐、懂人情世故的中文微信高情商沟通军师。

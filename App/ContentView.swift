@@ -1,13 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// 狗头军师 v3.0 旗舰四标签主界面（军师 / 人物 / 灵感 / 设置）。
+/// 狗头军师 v4.0 Pro 五标签旗舰主界面（军师 / 实战 / 人物 / 灵感 / 设置）。
 struct ContentView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
     @State private var selectedTab: Tab = .home
 
     enum Tab: Hashable {
         case home
+        case dojo
         case people
         case inspiration
         case settings
@@ -20,6 +21,12 @@ struct ContentView: View {
                     Label("军师", systemImage: "sparkles")
                 }
                 .tag(Tab.home)
+
+            MentorDojoView()
+                .tabItem {
+                    Label("实战", systemImage: "waveform.path.ecg")
+                }
+                .tag(Tab.dojo)
 
             PeopleVaultView()
                 .tabItem {
@@ -128,7 +135,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v3.2 微信精准版")
+                    Text("v4.0 Pro 旗舰版")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -244,6 +251,32 @@ private struct HomeDashboardView: View {
             }
             .buttonStyle(PressScaleButtonStyle())
 
+            NavigationLink {
+                LexiconCenterView()
+            } label: {
+                quickTile(
+                    icon: "character.book.closed.fill",
+                    colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
+                    title: "30 万 Pro 词库",
+                    subtitle: "联想 / 模糊音 / 机械音效"
+                )
+            }
+            .buttonStyle(PressScaleButtonStyle())
+        }
+        HStack(spacing: 12) {
+            Button {
+                AppHaptics.light()
+                selectedTab = .dojo
+            } label: {
+                quickTile(
+                    icon: "waveform.path.ecg",
+                    colors: [Color(hex: 0xF59E0B), Color(hex: 0xEF4444)],
+                    title: "8 维局势雷达",
+                    subtitle: "离线情绪诊断 & 实战演练"
+                )
+            }
+            .buttonStyle(PressScaleButtonStyle())
+
             Button {
                 AppHaptics.light()
                 selectedTab = .inspiration
@@ -251,8 +284,8 @@ private struct HomeDashboardView: View {
                 quickTile(
                     icon: "wand.and.stars",
                     colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
-                    title: "高情商润色",
-                    subtitle: "6 种语气瞬间改写回复"
+                    title: "话术 & 狗头斗图",
+                    subtitle: "语义搜话术 / 16 张高清贴纸"
                 )
             }
             .buttonStyle(PressScaleButtonStyle())

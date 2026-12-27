@@ -89,6 +89,14 @@ enum GoutouPhraseLibrary {
         HighEQPhrase(id: "mm2", categoryID: "moments", scene: "对方发旅行/风景照", reply: "你这镜头自带电影滤镜，感觉下一秒就要出片尾字幕了", tip: "夸审美比夸风景更容易被记住", tone: .naturalEQ),
         HighEQPhrase(id: "mm3", categoryID: "moments", scene: "对方发宠物照", reply: "这位小朋友的颜值已经严重超标，请问接受云吸吗", tip: "爱宠人士对夸自家毛孩子毫无抵抗力", tone: .humorous),
         HighEQPhrase(id: "mm4", categoryID: "moments", scene: "对方发加班/运动打卡", reply: "自律到让人有危机感，看来我今天也不能躺平了", tip: "正向认可带轻松互动，极易获回复", tone: .naturalEQ),
+        HighEQPhrase(id: "mm5", categoryID: "moments", scene: "对方发深夜感叹/emo", reply: "深夜情绪容易放大，先抱抱，明天太阳出来又是新的一局", tip: "不追问隐私，只给温暖托底", tone: .gentle),
+        HighEQPhrase(id: "mm6", categoryID: "moments", scene: "对方晒咖啡/下午茶", reply: "看起来像是能把打工续命值直接拉满的配置", tip: "轻松幽默引发互动", tone: .humorous),
+        HighEQPhrase(id: "ib7", categoryID: "icebreak", scene: "下雨天自然找对方聊天", reply: "外面这雨下得很有氛围，你今天带伞了吗，别被淋成落汤鸡", tip: "天气切入零压力，带一丝小关切", tone: .gentle),
+        HighEQPhrase(id: "rs7", categoryID: "rescue", scene: "对方只发一个表情包怎么接", reply: "这表情包攻击性不大但信息量挺强，翻译一下是不是说明你现在挺悠闲？", tip: "把斗图顺滑转回文字聊天", tone: .humorous),
+        HighEQPhrase(id: "iv7", categoryID: "invite", scene: "约看电影前的自然铺垫", reply: "最近新上那部片口碑炸了，周末我准备去刷，缺一个散场后一起吐槽剧情的搭子", tip: "把「约会」包装成「搭子」极易答应", tone: .advance),
+        HighEQPhrase(id: "fl7", categoryID: "flirt", scene: "对方问「你在干嘛呢」", reply: "本来在发呆，结果手机一亮就把你等来了", tip: "轻甜不腻，瞬间拉升情绪温度", tone: .gentle),
+        HighEQPhrase(id: "cf6", categoryID: "comfort", scene: "对方生病/不舒服", reply: "难受就先别硬撑着回消息啦，药和温水放手边，需要跑腿或点外卖随时喊我", tip: "减压 + 实际行动比「多喝热水」强一百倍", tone: .gentle),
+        HighEQPhrase(id: "wp5", categoryID: "workplace", scene: "会议上优雅提出不同意见", reply: "前面大方向我非常认同，不过在落地执行上我想到一个潜在风险点，咱们可以顺手补个预案", tip: "先肯定再补充，保护同事面子又显格局", tone: .workplace),
     ]
 
     static func phrases(for categoryID: String?, query: String) -> [HighEQPhrase] {
