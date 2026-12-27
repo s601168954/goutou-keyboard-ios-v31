@@ -37,6 +37,22 @@ struct SettingsView: View {
                     }
 
                     NavigationLink {
+                        SkillLibraryView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("books.vertical.fill", color: Color.goutouAmber)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("狗头军师典籍 (43 篇 Skill)")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("完整内置 shengjidaguai-china/goutoujunshi 心理与实战库")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
                         LexiconCenterView()
                     } label: {
                         HStack(spacing: 12) {
@@ -79,6 +95,14 @@ struct SettingsView: View {
                     }
                     Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
                         Label("顶栏自动弹出背面识屏下一句", systemImage: "sparkles.rectangle.stack")
+                    }
+                    Toggle(isOn: $vault.keyboardPrefs.shortcutScanEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("点键盘 ⚡ 自动收起并唤起识屏")
+                            Text("收起键盘截取全屏聊天气泡，需配好快捷指令「\(vault.keyboardPrefs.shortcutScanName)」")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Button {
@@ -177,13 +201,13 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("4.0.0（Pro 旗舰全量版）")
+                        Text("5.0.0（Ultimate 旗舰版）")
                             .foregroundStyle(.secondary)
                     }
                     HStack {
                         Text("离线 Pro 引擎")
                         Spacer()
-                        Text("30 万拼音词库 + 10.4 万语义向量")
+                        Text("43 篇 Skill + 30 万词库 + 10.4 万语义")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

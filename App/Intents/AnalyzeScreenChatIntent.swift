@@ -31,7 +31,10 @@ struct AnalyzeScreenChatIntent: AppIntent {
 
         do {
             let ocrResult = try await ChatOCRService.recognize(image: image)
-            let parsed = ChatLayoutParser.analyze(lines: ocrResult.lines)
+            // 自动裁剪键盘及底部输入栏区域：哪怕键盘弹出状态直接识屏，也绝不把键盘按键误识别成聊天内容
+            let cropped = ChatScreenCropper.filterOutsideKeyboard(lines: ocrResult.lines)
+            let effectiveLines = cropped.lines.isEmpty ? ocrResult.lines : cropped.lines
+            let parsed = ChatLayoutParser.analyze(lines: effectiveLines)
             let chatMessages = parsed.messages
                 .filter { $0.kind.isChat && $0.isKept }
                 .map { msg -> GoutouChatClipboardMessage in
@@ -44,10 +47,10 @@ struct AnalyzeScreenChatIntent: AppIntent {
                 }
 
             guard !chatMessages.isEmpty else {
-                return .result(dialog: IntentDialog("当前屏幕未检测到聊天气泡，请在聊天界面再轻点背面。"))
+                return .result(dialog: IntentDialog("当前屏幕键盘以外区域未检测到聊天气泡，请在聊天界面再试。"))
             }
 
-            let detectedHeader = Self.inferHeaderName(from: ocrResult.lines)
+            let detectedHeader = Self.inferHeaderName(from: effectiveLines)
             let targetName = (personHint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? personHint
                 : detectedHeader

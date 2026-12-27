@@ -698,9 +698,9 @@ enum WeTypeQuickMenuAction {
     case modeNineKey
     case modeFullPinyin
     case modeEnglish
+    case openDeluxeHub
     case openMentor
-    case quickNext
-    case rewriteDraft
+    case toggleShortcutScan
     case openClipboard
     case cycleSkin
     case close
@@ -768,7 +768,7 @@ final class WeTypeQuickMenuView: UIView {
         ])
     }
 
-    func render(activeModeTag: Int, skinName: String) {
+    func render(activeModeTag: Int, skinName: String, shortcutScanEnabled: Bool = false) {
         backgroundColor = GoutouTheme.panelBackground
         for v in grid.arrangedSubviews {
             grid.removeArrangedSubview(v)
@@ -779,11 +779,11 @@ final class WeTypeQuickMenuView: UIView {
             ("square.grid.3x3.fill", "九宫格", .modeNineKey, activeModeTag == 0),
             ("keyboard", "26键全拼", .modeFullPinyin, activeModeTag == 1),
             ("textformat.abc", "英文键盘", .modeEnglish, activeModeTag == 2),
-            ("sparkles", "军师面板", .openMentor, false),
+            ("sparkles", "军师工作台", .openDeluxeHub, false),
         ]
         let row2: [(String, String, WeTypeQuickMenuAction, Bool)] = [
-            ("bolt.circle.fill", "识屏/下句", .quickNext, false),
-            ("wand.and.stars", "润色草稿", .rewriteDraft, false),
+            ("bolt.circle.fill", shortcutScanEnabled ? "自动识屏:开" : "自动识屏:关", .toggleShortcutScan, shortcutScanEnabled),
+            ("brain.head.profile", "全屏记忆", .openMentor, false),
             ("doc.on.clipboard", "剪贴板", .openClipboard, false),
             ("paintpalette.fill", skinName, .cycleSkin, false),
         ]

@@ -135,7 +135,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v4.0 Pro 旗舰版")
+                    Text("v5.0 Ultimate · 43篇Skill")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -241,17 +241,30 @@ private struct HomeDashboardView: View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
                 NavigationLink {
+                    SkillLibraryView()
+                } label: {
+                    quickTile(
+                        icon: "books.vertical.fill",
+                        colors: [Color(hex: 0xF59E0B), Color(hex: 0xD97706)],
+                        title: "军师典籍 (43篇)",
+                        subtitle: "完整 goutoujunshi 实战秘籍"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+
+                NavigationLink {
                     ChatOCRView()
                 } label: {
                     quickTile(
                         icon: "photo.on.rectangle.angled",
                         colors: [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
                         title: "识图存记忆",
-                        subtitle: "选截图自动分析并记住 TA"
+                        subtitle: "自动裁剪键盘区 · 记住 TA"
                     )
                 }
                 .buttonStyle(PressScaleButtonStyle())
-
+            }
+            HStack(spacing: 12) {
                 NavigationLink {
                     LexiconCenterView()
                 } label: {
@@ -263,30 +276,16 @@ private struct HomeDashboardView: View {
                     )
                 }
                 .buttonStyle(PressScaleButtonStyle())
-            }
-            HStack(spacing: 12) {
+
                 Button {
                     AppHaptics.light()
                     selectedTab = .dojo
                 } label: {
                     quickTile(
                         icon: "waveform.path.ecg",
-                        colors: [Color(hex: 0xF59E0B), Color(hex: 0xEF4444)],
+                        colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
                         title: "8 维局势雷达",
                         subtitle: "离线情绪诊断 & 实战演练"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-
-                Button {
-                    AppHaptics.light()
-                    selectedTab = .inspiration
-                } label: {
-                    quickTile(
-                        icon: "wand.and.stars",
-                        colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
-                        title: "话术 & 狗头斗图",
-                        subtitle: "语义搜话术 / 16 张高清贴纸"
                     )
                 }
                 .buttonStyle(PressScaleButtonStyle())

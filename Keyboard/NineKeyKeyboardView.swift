@@ -256,6 +256,7 @@ enum NineKeyAction {
     case showSymbols
     case openMentor
     case toggleMode
+    case newline
     case returnKey
     case nextKeyboard
     case moveCursor(Int)
@@ -284,8 +285,8 @@ final class NineKeyKeyboardView: UIView {
     weak var delegate: NineKeyKeyboardViewDelegate?
 
     private let showsGlobeKey: Bool
-    private let keySpacing: CGFloat = 5
-    private let outerPadding: CGFloat = 4
+    private let keySpacing: CGFloat = 4.5
+    private let outerPadding: CGFloat = 5
 
     private let punctuationScroll = UIScrollView()
     private let syllableScroll = UIScrollView()
@@ -352,11 +353,13 @@ final class NineKeyKeyboardView: UIView {
     private func updateContextRightButton() {
         if isComposingState {
             contextRightButton.setTitle("重输", for: .normal)
-            contextRightButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+            contextRightButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
+            contextRightButton.accessibilityLabel = "重输拼音"
             contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6)
         } else {
-            contextRightButton.setTitle("🐶", for: .normal)
-            contextRightButton.titleLabel?.font = .systemFont(ofSize: 18)
+            contextRightButton.setTitle("换行", for: .normal)
+            contextRightButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
+            contextRightButton.accessibilityLabel = "换行"
             contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6)
         }
     }
@@ -373,11 +376,11 @@ final class NineKeyKeyboardView: UIView {
         mainHStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(mainHStack)
 
-        // 1. 最左列（48pt）：上 3 行高「标点/拼音自适应列」 + 底行「符」键
+        // 1. 最左列（46pt）：上 3 行高「标点/拼音自适应列」 + 底行「符」键
         let leftCol = UIStackView()
         leftCol.axis = .vertical
         leftCol.spacing = keySpacing
-        leftCol.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        leftCol.widthAnchor.constraint(equalToConstant: 46).isActive = true
 
         let leftCard = makeLeftDynamicCard()
         let symbolKey = makeFunctionKey(title: "符", fontSize: 14, action: #selector(didTapShowSymbols))
@@ -403,11 +406,11 @@ final class NineKeyKeyboardView: UIView {
         }
         centerCol.addArrangedSubview(makeCenterBottomRow())
 
-        // 3. 最右列（56pt）：⌫（1 行）+ 重输/🐶（1 行）+ 发送/换行（2 行高主按钮）
+        // 3. 最右列（54pt）：⌫（1 行）+ 重输/换行（1 行）+ 发送/换行（2 行高主按钮）
         let rightCol = UIStackView()
         rightCol.axis = .vertical
         rightCol.spacing = keySpacing
-        rightCol.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        rightCol.widthAnchor.constraint(equalToConstant: 54).isActive = true
 
         let deleteKey = makeDeleteKey()
         contextRightButton.addTarget(self, action: #selector(didTapContextRight), for: .touchUpInside)
@@ -432,8 +435,8 @@ final class NineKeyKeyboardView: UIView {
         NSLayoutConstraint.activate([
             mainHStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: outerPadding),
             mainHStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -outerPadding),
-            mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            mainHStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            mainHStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
         ])
     }
 
@@ -462,7 +465,7 @@ final class NineKeyKeyboardView: UIView {
             btn.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
             btn.payload = symbol
             btn.applyStyle(background: .clear, cornerRadius: 0)
-            btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
             btn.addTarget(self, action: #selector(didTapLiteral(_:)), for: .touchUpInside)
             puncStack.addArrangedSubview(btn)
 
@@ -532,7 +535,7 @@ final class NineKeyKeyboardView: UIView {
                 cornerRadius: 0,
                 foreground: isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
             )
-            btn.heightAnchor.constraint(equalToConstant: 34).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
             btn.addTarget(self, action: #selector(didTapSyllable(_:)), for: .touchUpInside)
             syllableStack.addArrangedSubview(btn)
 
@@ -549,43 +552,26 @@ final class NineKeyKeyboardView: UIView {
     private func makeT9Key(digit: String, letters: String) -> NineKeyButton {
         let btn = NineKeyButton(type: .system)
         btn.payload = digit
-        btn.swipeUpPayload = (digit != "1") ? digit : nil
         btn.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 6)
-        btn.accessibilityLabel = digit == "1" ? "分词" : "\(digit) \(letters)"
+        btn.accessibilityLabel = digit == "1" ? "分词" : letters
 
+        // 纯净居中大字，彻底去除九宫格角落数字
         let mainLabel = UILabel()
         mainLabel.text = letters
-        mainLabel.font = .systemFont(ofSize: digit == "1" ? 14 : 16, weight: .medium)
+        mainLabel.font = .systemFont(ofSize: digit == "1" ? 14 : 16.5, weight: .medium)
         mainLabel.textColor = GoutouTheme.text
         mainLabel.textAlignment = .center
         mainLabel.isUserInteractionEnabled = false
         mainLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let hintLabel = UILabel()
-        hintLabel.text = digit == "1" ? "@/" : digit
-        hintLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
-        hintLabel.textColor = GoutouTheme.secondary.withAlphaComponent(0.5)
-        hintLabel.isUserInteractionEnabled = false
-        hintLabel.translatesAutoresizingMaskIntoConstraints = false
-
         btn.addSubview(mainLabel)
-        btn.addSubview(hintLabel)
 
         NSLayoutConstraint.activate([
             mainLabel.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            mainLabel.centerYAnchor.constraint(equalTo: btn.centerYAnchor, constant: 2.5),
-
-            hintLabel.topAnchor.constraint(equalTo: btn.topAnchor, constant: 3),
-            hintLabel.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -5),
+            mainLabel.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
         ])
 
         btn.addTarget(self, action: #selector(didTapDigit(_:)), for: .touchUpInside)
-
-        if digit != "1" {
-            let swipeUp = UISwipeGestureRecognizer(target: self, action: #selector(didSwipeUpDigit(_:)))
-            swipeUp.direction = .up
-            btn.addGestureRecognizer(swipeUp)
-        }
         return btn
     }
 
@@ -707,11 +693,11 @@ final class NineKeyKeyboardView: UIView {
     }
 
     @objc private func didTapContextRight() {
-        GoutouHaptics.medium()
+        GoutouHaptics.light()
         if isComposingState {
             delegate?.nineKeyKeyboardView(self, didTrigger: .clear)
         } else {
-            delegate?.nineKeyKeyboardView(self, didTrigger: .openMentor)
+            delegate?.nineKeyKeyboardView(self, didTrigger: .newline)
         }
     }
 

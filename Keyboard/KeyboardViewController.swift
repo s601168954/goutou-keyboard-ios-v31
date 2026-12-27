@@ -52,15 +52,18 @@ final class KeyboardViewController: UIInputViewController {
         case clipboard
         case emoji
         case quickMenu
+        case deluxeHub
     }
 
     private static let modeStorageKey = "goutou.keyboard.mode"
     private static let lastChineseModeKey = "goutou.keyboard.lastChineseMode"
-    /// 严格对齐微信输入法 iOS 真实高度（40pt 顶栏 + 214pt 键区 = 254pt，拼字 46+214 = 260pt）；
-    /// 全屏军师面板保持 302pt 以保证分析卡片舒展并兼容 GoutouPanelTests。
-    private let weTypeIdleHeight: CGFloat = 254
-    private let weTypeComposingHeight: CGFloat = 260
-    private let weTypeSmartHeight: CGFloat = 256
+    /// 紧凑低高度设计（适配 iOS 26 圆角键盘容器，比前代降低 30pt）：
+    /// 34pt 顶栏 + 190pt 键区 = 224pt，拼字 40+190 = 230pt；
+    /// 豪华军师工作台 296pt，经典全屏军师面板保持 302pt 兼容 GoutouPanelTests。
+    private let weTypeIdleHeight: CGFloat = 224
+    private let weTypeComposingHeight: CGFloat = 230
+    private let weTypeSmartHeight: CGFloat = 226
+    private let deluxeHubHeight: CGFloat = 296
     private let mentorPanelHeight: CGFloat = 302
     private var nineKeyHeight: CGFloat { weTypeIdleHeight }
 
@@ -81,11 +84,20 @@ final class KeyboardViewController: UIInputViewController {
     private weak var clipboardPanelView: WeTypeClipboardPanelView?
     private weak var emojiPickerView: EmojiPickerView?
     private weak var quickMenuView: WeTypeQuickMenuView?
+    private weak var deluxeHubView: GoutouDeluxeHubView?
     private var activeOverlay: WeTypeOverlay = .none
     private var isEmojiVisible = false
     private var keyboardPrefs: GoutouKeyboardPrefs = .load()
     private var activeSmartReplies: [String] = []
     private var activeSmartPersonName: String?
+    private var activeSmartHeadline: String = ""
+    private var activeSmartSubtext: String = ""
+    private var activeSmartGuides: [String] = []
+    private var activeSmartFollowUps: [String] = []
+    private var activeRewriteDraft: String = ""
+    private var activeRewriteReplies: [String] = []
+    private var deluxeLoading: Bool = false
+    private var deluxeBanner: String?
     private var smartStripTask: URLSessionTask?
     private var draftLengthBeforeRewrite: Int = 0
     private var hasUnreadSmartReply = false
@@ -182,6 +194,7 @@ final class KeyboardViewController: UIInputViewController {
         clipboardPanelView = nil
         emojiPickerView = nil
         quickMenuView = nil
+        deluxeHubView = nil
         mentorPanel = nil
         heightConstraint = nil
         nineKeyEngine.clear()
@@ -191,6 +204,7 @@ final class KeyboardViewController: UIInputViewController {
         isEmojiVisible = false
 
         view.backgroundColor = GoutouTheme.background
+        view.clipsToBounds = true
         buildWeTypeShell()
 
         if isPanelVisible {
@@ -642,6 +656,15 @@ final class KeyboardViewController: UIInputViewController {
         contentArea.addSubview(quickMenu)
         pinEdges(quickMenu, to: contentArea)
 
+        let deluxeHub = GoutouDeluxeHubView()
+        deluxeHub.isHidden = true
+        deluxeHub.onAction = { [weak self] action in
+            self?.handleDeluxeHubAction(action)
+        }
+        deluxeHub.translatesAutoresizingMaskIntoConstraints = false
+        contentArea.addSubview(deluxeHub)
+        pinEdges(deluxeHub, to: contentArea)
+
         // 全屏军师分析 / 人物记忆面板（保持原 302pt 完整兼容）
         let panel = GoutouPanelView()
         panel.delegate = self
@@ -678,6 +701,7 @@ final class KeyboardViewController: UIInputViewController {
         clipboardPanelView = clipPanel
         emojiPickerView = emoji
         quickMenuView = quickMenu
+        deluxeHubView = deluxeHub
         mentorPanel = panel
     }
 
@@ -1054,9 +1078,12 @@ final class KeyboardViewController: UIInputViewController {
         }
 
 
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: userMessage, maxDocs: 2)
+        let enrichedSkill = routed.promptBlock.isEmpty ? skillText : "\(skillText)\n\n\(routed.promptBlock)"
+
         recognizedChatTask = GoutouAIClient.analyzeChat(
             config: config,
-            systemPrompt: RecognizedChatPrompt.systemPrompt(skill: skillText),
+            systemPrompt: RecognizedChatPrompt.systemPrompt(skill: enrichedSkill),
             userMessage: userMessage
         ) { [weak self] result in
             DispatchQueue.main.async {
@@ -1104,7 +1131,10 @@ final class KeyboardViewController: UIInputViewController {
         panelState = .loading
         refreshPanel()
 
-        let systemPrompt = GoutouPrompt.systemPrompt(skill: skillText)
+        let rawJoined = segments.map(\.text).joined(separator: "\n")
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: rawJoined, maxDocs: 2)
+        let enrichedSkill = routed.promptBlock.isEmpty ? skillText : "\(skillText)\n\n\(routed.promptBlock)"
+        let systemPrompt = GoutouPrompt.systemPrompt(skill: enrichedSkill)
         // 只把「和这次聊天最相关」的 Top-K 发给模型；筛选出任何问题就退回少量高重要度记忆
         let selection = MemorySelector.select(
             personID: activeProfileID,
@@ -1319,6 +1349,11 @@ final class KeyboardViewController: UIInputViewController {
             lastChineseMode = .chineseNineKey
             UserDefaults.standard.set(lastChineseMode.rawValue, forKey: KeyboardViewController.lastChineseModeKey)
             switchToMode(.englishQWERTY)
+
+        case .newline:
+            activeAssociations = []
+            flushComposing()
+            textDocumentProxy.insertText("\n")
 
         case .returnKey:
             flushComposing()
@@ -1758,6 +1793,14 @@ extension KeyboardViewController {
         clipboardPanelView?.isHidden = (overlay != .clipboard)
         emojiPickerView?.isHidden = (overlay != .emoji)
         quickMenuView?.isHidden = (overlay != .quickMenu)
+        deluxeHubView?.isHidden = (overlay != .deluxeHub)
+
+        if overlay == .deluxeHub {
+            updateKeyboardHeight(for: deluxeHubHeight)
+            refreshDeluxeHub()
+        } else if !isPanelVisible && currentComposingInfo() == nil {
+            updateKeyboardHeight(for: activeSmartReplies.isEmpty ? weTypeIdleHeight : weTypeSmartHeight)
+        }
 
         switch overlay {
         case .candidates:
@@ -1774,7 +1817,13 @@ extension KeyboardViewController {
             case .chineseFullPinyin: tag = 1
             case .englishQWERTY: tag = 2
             }
-            quickMenuView?.render(activeModeTag: tag, skinName: keyboardPrefs.skin.title)
+            quickMenuView?.render(
+                activeModeTag: tag,
+                skinName: keyboardPrefs.skin.title,
+                shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled
+            )
+        case .deluxeHub:
+            refreshDeluxeHub()
         default:
             break
         }
@@ -1785,6 +1834,122 @@ extension KeyboardViewController {
                 candidates: comp.candidates,
                 expanded: overlay == .candidates
             ))
+        }
+    }
+
+    private func openDeluxeHub(tab: GoutouDeluxeHubView.Tab) {
+        flushComposing()
+        flushFullPinyin()
+        activeRewriteDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        deluxeHubView?.selectTab(tab)
+        setOverlay(.deluxeHub)
+    }
+
+    private func refreshDeluxeHub() {
+        guard let hub = deluxeHubView else { return }
+        let currentName = activeSmartPersonName
+            ?? profiles.first(where: { $0.id == activeProfileID })?.name
+            ?? "默认对象"
+        let snap = GoutouDeluxeSnapshot(
+            personName: currentName,
+            profiles: profiles,
+            activeProfileID: activeProfileID,
+            defaultTone: keyboardPrefs.defaultTone,
+            analysisHeadline: activeSmartHeadline,
+            subtext: activeSmartSubtext,
+            matchedGuides: activeSmartGuides,
+            replies: activeSmartReplies,
+            followUps: activeSmartFollowUps,
+            rewriteDraft: activeRewriteDraft,
+            rewriteReplies: activeRewriteReplies,
+            isLoading: deluxeLoading,
+            statusBanner: deluxeBanner,
+            shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled
+        )
+        hub.render(snap)
+    }
+
+    private func handleDeluxeHubAction(_ action: GoutouDeluxeAction) {
+        switch action {
+        case .close:
+            setOverlay(.none)
+
+        case .triggerScanOrAnalyze:
+            deluxeBanner = nil
+            runQuickNextSentence()
+
+        case .triggerOfflineFallback:
+            let source = latestAvailableContextText()
+            let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: source)
+            activeSmartHeadline = offline.headline
+            activeSmartSubtext = "已使用 43 篇离线军师知识库应急生成（零网络延迟）"
+            activeSmartGuides = [offline.guideTitle]
+            activeSmartReplies = offline.replies
+            activeSmartFollowUps = [
+                "对方积极：顺势聊细节或给具体时间邀约",
+                "对方含糊：轻松带过不追问，留半天观察窗口",
+                "对方冷淡：主动收线保边界，把精力留给自己"
+            ]
+            deluxeBanner = nil
+            refreshDeluxeHub()
+            refreshTopBarAndComposing()
+
+        case .openClassicMentor:
+            showMentorPanel()
+
+        case .insertText(let text, let replaceDraft):
+            if replaceDraft && !activeRewriteDraft.isEmpty {
+                let count = min(activeRewriteDraft.count, 120)
+                for _ in 0..<count {
+                    textDocumentProxy.deleteBackward()
+                }
+                activeRewriteDraft = ""
+            }
+            textDocumentProxy.insertText(text)
+            segments.append(GoutouSegment(speaker: .me, text: text))
+            GoutouSegmentStore.save(segments)
+            setOverlay(.none)
+
+        case .rewriteWithTone(let tone):
+            let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !draft.isEmpty {
+                activeRewriteDraft = draft
+            } else if activeRewriteDraft.isEmpty, hasFullAccess, let clip = clipboardText() {
+                activeRewriteDraft = String(clip.prefix(120))
+            }
+            guard !activeRewriteDraft.isEmpty else {
+                deluxeBanner = "请先在微信输入框打一句草稿，或复制一句待润色文字"
+                refreshDeluxeHub()
+                return
+            }
+            runInlineDraftRewrite(overrideDraft: activeRewriteDraft, overrideTone: tone)
+
+        case .selectProfile(let id):
+            selectProfile(id: id)
+            activeSmartPersonName = profiles.first(where: { $0.id == id })?.name
+            deluxeBanner = "已切换聊天对象为「\(activeSmartPersonName ?? "默认")」"
+            refreshDeluxeHub()
+
+        case .saveClipboardToMemory:
+            guard hasFullAccess, let text = clipboardText() else {
+                deluxeBanner = "剪贴板为空或未开启「允许完全访问」"
+                refreshDeluxeHub()
+                return
+            }
+            if (try? GoutouMemoryRepository.addMemory(content: text, personID: activeProfileID, sourceType: .manual)) != nil {
+                memory = GoutouMemoryRepository.getMemories(personID: activeProfileID)
+                deluxeBanner = "已记住「\(String(text.prefix(18)))…」（当前共 \(memory.count) 条记忆）"
+            } else {
+                deluxeBanner = "保存记忆失败，请重试"
+            }
+            refreshDeluxeHub()
+
+        case .setDefaultTone(let tone):
+            var next = keyboardPrefs
+            next.defaultTone = tone
+            applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
+            deluxeBanner = "默认语气已设为「\(tone)」"
+            refreshDeluxeHub()
         }
     }
 
@@ -1838,14 +2003,29 @@ extension KeyboardViewController {
         case .modeEnglish:
             setOverlay(.none)
             switchToMode(.englishQWERTY)
+        case .openDeluxeHub:
+            openDeluxeHub(tab: .strategy)
         case .openMentor:
             showMentorPanel()
-        case .quickNext:
-            setOverlay(.none)
-            runQuickNextSentence()
-        case .rewriteDraft:
-            setOverlay(.none)
-            runInlineDraftRewrite()
+        case .toggleShortcutScan:
+            var next = keyboardPrefs
+            next.shortcutScanEnabled.toggle()
+            applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
+            let tag: Int
+            switch mode {
+            case .chineseNineKey: tag = 0
+            case .chineseFullPinyin: tag = 1
+            case .englishQWERTY: tag = 2
+            }
+            quickMenuView?.render(
+                activeModeTag: tag,
+                skinName: keyboardPrefs.skin.title,
+                shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled
+            )
+            let tip = next.shortcutScanEnabled
+                ? "已开启：点 ⚡ 将自动收起键盘并唤起快捷指令「\(next.shortcutScanName)」识屏"
+                : "已切换为剪贴板/上下文秒算模式（仍可用敲背面无感识屏）"
+            weTypeTopBar?.render(.notice(tip))
         case .openClipboard:
             setOverlay(.clipboard)
         case .cycleSkin:
@@ -1881,6 +2061,10 @@ extension KeyboardViewController {
         }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             activeSmartPersonName = packet.personName
+            activeSmartHeadline = packet.analysis
+            activeSmartSubtext = packet.subtext ?? packet.tone
+            activeSmartGuides = packet.matchedGuides ?? []
+            activeSmartFollowUps = packet.followUps ?? []
             activeSmartReplies = packet.replies
             draftLengthBeforeRewrite = 0
             hasUnreadSmartReply = false
@@ -1888,6 +2072,9 @@ extension KeyboardViewController {
             recognizedChat.adoptActive(snapshot)
             knownSharedChatFingerprint = packet.fingerprint
             refreshTopBarAndComposing()
+            if activeOverlay == .deluxeHub {
+                refreshDeluxeHub()
+            }
         }
     }
 
@@ -1898,7 +2085,72 @@ extension KeyboardViewController {
         refreshTopBarAndComposing()
     }
 
-    /// 顶栏「⚡ 下一句」：先查背面轻点无感识屏结果；若无新结果则用剪贴板或现有上下文直接算 3 句！
+    /// 自动收起键盘 → 唤起用户快捷指令「狗头识屏」截取键盘以外区域 → 识别完毕切回微信自动显示下一句！
+    private func triggerAutoCollapseShortcutScan() {
+        guard hasFullAccess else {
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.notice("请先在设置→键盘→狗头军师打开「允许完全访问」"))
+            return
+        }
+        let name = keyboardPrefs.shortcutScanName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetName = name.isEmpty ? "狗头识屏" : name
+        guard let encoded = targetName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "shortcuts://run-shortcut?name=\(encoded)") else {
+            runQuickNextSentence()
+            return
+        }
+        weTypeTopBar?.render(.loading("正在收起键盘并识屏…"))
+        dismissKeyboard()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+            self?.openExternalURL(url)
+        }
+    }
+
+    /// Keyboard Extension 合法通过 Responder Chain 打开 shortcuts:// 链接。
+    private func openExternalURL(_ url: URL) {
+        var responder: UIResponder? = self
+        let selector = sel_registerName("openURL:")
+        while let current = responder {
+            if current.responds(to: selector) {
+                current.perform(selector, with: url)
+                return
+            }
+            responder = current.next
+        }
+    }
+
+    private func latestAvailableContextText(overrideText: String? = nil) -> String {
+        if let overrideText, !overrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "对方刚发来：\(overrideText.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+        if hasFullAccess,
+           let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !clip.isEmpty,
+           !clip.hasPrefix(GoutouConfig.marker) {
+            WeTypeClipboardHistory.record(clip)
+            if let parsedChat = try? GoutouChatClipboardCodec.decode(clip) {
+                return parsedChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+            } else if clip.count <= 800 {
+                return "对方刚发来：\(clip)"
+            }
+        }
+        if let activeChat = recognizedChat.active, !activeChat.messages.isEmpty {
+            return activeChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+        }
+        if !segments.isEmpty {
+            return segments.suffix(6).map(\.text).joined(separator: "\n")
+        }
+        if let before = textDocumentProxy.documentContextBeforeInput?.trimmingCharacters(in: .whitespacesAndNewlines), !before.isEmpty {
+            return "我正在输入：\(before)"
+        }
+        return ""
+    }
+
+    /// 顶栏「⚡ 下一句」：
+    /// 1. 先检查刚识屏返回的最新桥接结果；
+    /// 2. 校验完全访问权限与接口配置（彻底告别微信内莫名「网络失败」）；
+    /// 3. 按需挂载 43 篇 `goutoujunshi` 知识库 + 本地人物记忆 + 独立 ephemeral URLSession；
+    /// 4. 若断网则自动兜底离线 43 篇锦囊回复。
     private func runQuickNextSentence(overrideText: String? = nil) {
         if overrideText == nil,
            let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
@@ -1909,81 +2161,119 @@ extension KeyboardViewController {
             return
         }
 
+        // 先尝试同步一次宿主 App 可能刚保存的新配置
+        if config == nil || !(config?.isReady ?? false) {
+            syncFromSmartBridge(allowPasteboard: hasFullAccess)
+        }
+
+        guard hasFullAccess else {
+            let msg = "未开「允许完全访问」，微信内无法联网：设置→键盘→狗头军师开启"
+            deluxeBanner = msg
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.notice(msg))
+            return
+        }
+
         guard let cfg = config, cfg.isReady else {
+            let msg = "请先在狗头军师 App 配好模型接口并点同步"
+            deluxeBanner = msg
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice("请先在狗头军师 App 配好模型接口"))
+            weTypeTopBar?.render(.notice(msg))
             return
         }
 
-        var contextText = ""
-        if let overrideText, !overrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            contextText = "对方刚发来：\(overrideText.trimmingCharacters(in: .whitespacesAndNewlines))"
-        }
-        if contextText.isEmpty,
-           hasFullAccess,
-           let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !clip.isEmpty,
-           !clip.hasPrefix(GoutouConfig.marker) {
-            WeTypeClipboardHistory.record(clip)
-            if let parsedChat = try? GoutouChatClipboardCodec.decode(clip) {
-                contextText = parsedChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
-            } else if clip.count <= 800 {
-                contextText = "对方刚发来：\(clip)"
-            }
-        }
-        if contextText.isEmpty, let activeChat = recognizedChat.active, !activeChat.messages.isEmpty {
-            contextText = activeChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
-        }
-        if contextText.isEmpty && !segments.isEmpty {
-            contextText = segments.suffix(6).map(\.text).joined(separator: "\n")
-        }
-        if contextText.isEmpty, let before = textDocumentProxy.documentContextBeforeInput?.trimmingCharacters(in: .whitespacesAndNewlines), !before.isEmpty {
-            contextText = "我正在输入：\(before)"
-        }
+        let contextText = latestAvailableContextText(overrideText: overrideText)
         guard !contextText.isEmpty else {
+            let msg = "敲背面无感识屏、开狗头菜单「自动识屏」、或复制对方一句再点 ⚡"
+            deluxeBanner = msg
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice("敲背面/点小白点无感识屏，或复制一句再点 ⚡"))
+            weTypeTopBar?.render(.notice(msg))
             return
         }
 
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: contextText, maxDocs: 2)
+        activeSmartGuides = routed.titles
         let memoryHints = memory.prefix(8).map { "- \($0.content)" }.joined(separator: "\n")
         let systemPrompt = """
-        你是狗头军师。根据下面聊天上下文，给出 3 条可以直接发给对方的中文微信「下一句回复」。
-        要求：自然高情商、像真人说话、简短不油腻、不带序号，风格：\(keyboardPrefs.defaultTone)。
-        只返回严格 JSON：{"replies": ["回复1", "回复2", "回复3"]}
+        你是狗头军师（融合完整版 goutoujunshi 43 篇心理学与实战知识库）。
+        \(routed.promptBlock)
+        请根据聊天上下文，输出严格合法 JSON（不要 Markdown 围栏）：
+        {
+          "headline": "20字以内局势判断",
+          "subtext": "35字以内对方潜台词透视",
+          "replies": ["稳健接住版", "轻松幽默版", "温柔共情版", "自然推进版", "反客为主版", "清晰边界版"],
+          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."]
+        }
+        要求：replies 必须给 4~6 条可直接发微信的口语化中文成品，不带序号，贴合风格：\(keyboardPrefs.defaultTone)。
         """
         let userPrompt = memoryHints.isEmpty
             ? contextText
-            : "关于对方的记忆：\n\(memoryHints)\n\n聊天内容：\n\(contextText)"
+            : "关于对方的长期记忆：\n\(memoryHints)\n\n聊天内容：\n\(contextText)"
 
         draftLengthBeforeRewrite = 0
-        requestInlineReplies(config: cfg, system: systemPrompt, user: userPrompt, loadingText: "军师正在想下一句…", isRewrite: false)
+        requestInlineReplies(
+            config: cfg,
+            system: systemPrompt,
+            user: userPrompt,
+            loadingText: "军师正结合 43 篇秘籍思考…",
+            isRewrite: false,
+            fallbackSourceText: contextText
+        )
     }
 
-    /// 顶栏「✨ 润色」：读取当前输入框里刚打的大白话，原地给出 3 条高情商替换版！
-    private func runInlineDraftRewrite() {
+    /// 顶栏「✨ 润色」：读取当前输入框里刚打的大白话，原地给出高情商替换版！
+    private func runInlineDraftRewrite(overrideDraft: String? = nil, overrideTone: String? = nil) {
         flushComposing()
         flushFullPinyin()
 
-        guard let cfg = config, cfg.isReady else {
+        guard hasFullAccess else {
+            let msg = "未开「允许完全访问」：设置→键盘→狗头军师开启"
+            deluxeBanner = msg
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice("请先在狗头军师 App 配好模型接口"))
+            weTypeTopBar?.render(.notice(msg))
             return
         }
-        let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawDraft.isEmpty else {
+        if config == nil || !(config?.isReady ?? false) {
+            syncFromSmartBridge(allowPasteboard: hasFullAccess)
+        }
+        guard let cfg = config, cfg.isReady else {
+            let msg = "请先在狗头军师 App 配好模型接口"
+            deluxeBanner = msg
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice("先在输入框打一句大白话，再点 ✨ 润色"))
+            weTypeTopBar?.render(.notice(msg))
+            return
+        }
+        let rawDraft = (overrideDraft ?? textDocumentProxy.documentContextBeforeInput ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawDraft.isEmpty else {
+            openDeluxeHub(tab: .strategy)
             return
         }
         let targetDraft = rawDraft.count > 120 ? String(rawDraft.suffix(120)) : rawDraft
-        draftLengthBeforeRewrite = targetDraft.count
+        draftLengthBeforeRewrite = (overrideDraft == nil) ? targetDraft.count : 0
+        activeRewriteDraft = targetDraft
+        let tone = overrideTone ?? keyboardPrefs.defaultTone
 
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: targetDraft, maxDocs: 1)
         let systemPrompt = """
-        你是狗头军师中文表达润色助手。把用户准备发送的大白话改写成 3 条更高情商、更自然、更好听的版本（风格：\(keyboardPrefs.defaultTone)），意思不变但表达更高级。
+        你是狗头军师高情商中文表达润色专家（\(tone)风格）。
+        \(routed.promptBlock)
+        把用户准备发送的大白话改写成 3 条更高情商、自然不油腻、像真人发微信的版本，原意不变但表达更出彩。
         只返回严格 JSON：{"replies": ["版本1", "版本2", "版本3"]}
         """
-        requestInlineReplies(config: cfg, system: systemPrompt, user: targetDraft, loadingText: "正在润色你的草稿…", isRewrite: true)
+        requestInlineReplies(
+            config: cfg,
+            system: systemPrompt,
+            user: targetDraft,
+            loadingText: "正在按「\(tone)」润色草稿…",
+            isRewrite: true,
+            fallbackSourceText: targetDraft
+        )
     }
 
     private func requestInlineReplies(
@@ -1991,65 +2281,148 @@ extension KeyboardViewController {
         system: String,
         user: String,
         loadingText: String,
-        isRewrite: Bool
+        isRewrite: Bool,
+        fallbackSourceText: String
     ) {
         smartStripTask?.cancel()
-        updateKeyboardHeight(for: weTypeSmartHeight)
-        weTypeTopBar?.render(.loading(loadingText))
+        deluxeLoading = true
+        deluxeBanner = loadingText
+        if activeOverlay == .deluxeHub {
+            refreshDeluxeHub()
+        } else {
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.loading(loadingText))
+        }
 
         guard let request = try? GoutouAIClient.buildURLRequest(config: config, systemPrompt: system, userMessage: user) else {
-            weTypeTopBar?.render(.notice("模型地址格式无效"))
+            deluxeLoading = false
+            let msg = "模型地址格式无效，请检查 Base URL"
+            deluxeBanner = msg
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            weTypeTopBar?.render(.notice(msg))
             return
         }
 
-        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        // 使用独立 ephemeral 会话（绝不复用切 App 后失活的 URLSession.shared 死连接）
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = 30
+        sessionCfg.timeoutIntervalForResource = 35
+        sessionCfg.waitsForConnectivity = false
+        sessionCfg.allowsCellularAccess = true
+        sessionCfg.allowsExpensiveNetworkAccess = true
+        sessionCfg.allowsConstrainedNetworkAccess = true
+        let session = URLSession(configuration: sessionCfg)
+
+        let task = session.dataTask(with: request) { [weak self] data, response, error in
+            defer { session.finishTasksAndInvalidate() }
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.deluxeLoading = false
+
                 if let err = error as NSError?, err.code == NSURLErrorCancelled { return }
-                if let err = error {
-                    self.weTypeTopBar?.render(.notice("网络失败：\(err.localizedDescription)"))
+                if let err = error as NSError? {
+                    let hint: String
+                    if err.code == NSURLErrorNotConnectedToInternet || err.code == NSURLErrorCannotFindHost {
+                        hint = "网络未通（若开着 LocalDevVPN 或代理请先检查），已切离线锦囊"
+                    } else if err.code == NSURLErrorTimedOut {
+                        hint = "模型响应超时，已切离线锦囊"
+                    } else {
+                        hint = "连接失败(\(err.code))：\(err.localizedDescription)"
+                    }
+                    // 断网自动兜底离线 43 篇锦囊，绝不让用户卡死
+                    let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: fallbackSourceText)
+                    self.activeSmartHeadline = offline.headline
+                    self.activeSmartSubtext = hint
+                    self.activeSmartGuides = [offline.guideTitle]
+                    if isRewrite {
+                        self.activeRewriteReplies = offline.replies
+                    } else {
+                        self.activeSmartReplies = offline.replies
+                    }
+                    self.deluxeBanner = hint
+                    if self.activeOverlay == .deluxeHub {
+                        self.refreshDeluxeHub()
+                    } else {
+                        self.weTypeTopBar?.render(.smartReplies(
+                            personName: "离线兜底",
+                            items: offline.replies,
+                            isRewrite: isRewrite
+                        ))
+                    }
                     return
                 }
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    self.weTypeTopBar?.render(.notice("接口 HTTP \(http.statusCode)"))
+                    let msg = http.statusCode == 401
+                        ? "API Key 无效 (HTTP 401)，请回 App 重新同步"
+                        : "模型接口异常 (HTTP \(http.statusCode))"
+                    self.deluxeBanner = msg
+                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
+                    self.weTypeTopBar?.render(.notice(msg))
                     return
                 }
                 guard let data,
                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let choices = root["choices"] as? [[String: Any]],
-                      let msg = choices.first?["message"] as? [String: Any],
-                      var content = msg["content"] as? String
+                      let msg = choices.first?["message"] as? [String: Any]
                 else {
+                    self.deluxeBanner = "模型返回为空，请重试"
+                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
                     self.weTypeTopBar?.render(.notice("模型返回为空，请重试"))
                     return
                 }
-                if let s = content.range(of: "<think>"), let e = content.range(of: "</think>") {
-                    content.removeSubrange(s.lowerBound..<e.upperBound)
+
+                let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                let dict = GoutouAIClient.decodePayload(rawText) ?? GoutouAIClient.lenientFields(in: rawText)
+                var replies: [String] = []
+                if let d = dict {
+                    if let arr = d["replies"] as? [String] {
+                        replies = arr.map { $0.trimmed }.filter { !$0.isEmpty }
+                    } else if let result = GoutouAIClient.buildResult(fromText: rawText) {
+                        replies = result.replies
+                    }
+                    if !isRewrite {
+                        if let h = (d["headline"] as? String)?.trimmed, !h.isEmpty {
+                            self.activeSmartHeadline = h
+                        }
+                        if let s = (d["subtext"] as? String)?.trimmed, !s.isEmpty {
+                            self.activeSmartSubtext = s
+                        }
+                        if let f = d["follow_ups"] as? [String] {
+                            self.activeSmartFollowUps = f.map { $0.trimmed }.filter { !$0.isEmpty }
+                        }
+                    }
                 }
-                let jsonStr: String
-                if let a = content.firstIndex(of: "{"), let b = content.lastIndex(of: "}") {
-                    jsonStr = String(content[a...b])
-                } else {
-                    jsonStr = content
-                }
-                guard let jData = jsonStr.data(using: .utf8),
-                      let dict = try? JSONSerialization.jsonObject(with: jData) as? [String: Any],
-                      let arr = dict["replies"] as? [String]
-                else {
+                guard !replies.isEmpty else {
+                    self.deluxeBanner = "解析失败，点 ↻ 重试"
+                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
                     self.weTypeTopBar?.render(.notice("解析失败，点 ↻ 重试"))
                     return
                 }
-                let replies = arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                guard !replies.isEmpty else {
-                    self.weTypeTopBar?.render(.notice("未生成候选回复"))
-                    return
+
+                self.deluxeBanner = nil
+                if isRewrite {
+                    self.activeRewriteReplies = Array(replies.prefix(3))
+                    if self.activeOverlay == .deluxeHub {
+                        self.refreshDeluxeHub()
+                    } else {
+                        self.activeSmartReplies = self.activeRewriteReplies
+                        self.weTypeTopBar?.render(.smartReplies(
+                            personName: "润色",
+                            items: self.activeRewriteReplies,
+                            isRewrite: true
+                        ))
+                    }
+                } else {
+                    self.activeSmartReplies = Array(replies.prefix(6))
+                    if self.activeOverlay == .deluxeHub {
+                        self.refreshDeluxeHub()
+                    }
+                    self.weTypeTopBar?.render(.smartReplies(
+                        personName: self.activeSmartPersonName,
+                        items: self.activeSmartReplies,
+                        isRewrite: false
+                    ))
                 }
-                self.activeSmartReplies = Array(replies.prefix(3))
-                self.weTypeTopBar?.render(.smartReplies(
-                    personName: self.activeSmartPersonName,
-                    items: self.activeSmartReplies,
-                    isRewrite: isRewrite
-                ))
             }
         }
         smartStripTask = task
@@ -2069,23 +2442,46 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapQuickNext(_ bar: WeTypeTopBarView) {
         hasUnreadSmartReply = false
         setOverlay(.none)
-        runQuickNextSentence()
+        // 若刚通过背面轻点/快捷指令传回了最新识屏结果，立刻上屏展示
+        if let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
+           GoutouSmartBridge.isNewer(payload),
+           let packet = payload.smartReply,
+           !packet.replies.isEmpty {
+            syncFromSmartBridge(allowPasteboard: hasFullAccess)
+            return
+        }
+        // 若开启了「自动收起键盘识屏」，自动收起键盘并唤起快捷指令识屏
+        if keyboardPrefs.shortcutScanEnabled {
+            triggerAutoCollapseShortcutScan()
+        } else {
+            runQuickNextSentence()
+        }
     }
 
     func weTypeTopBarDidLongPressQuickNext(_ bar: WeTypeTopBarView) {
-        updateKeyboardHeight(for: weTypeSmartHeight)
-        weTypeTopBar?.render(.notice("iOS 禁止键盘直接截屏：绑小白点/背面轻点即可无感秒推此处"))
+        hasUnreadSmartReply = false
+        setOverlay(.none)
+        runQuickNextSentence()
     }
 
     func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
-        setOverlay(.none)
-        runInlineDraftRewrite()
+        let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !draft.isEmpty {
+            setOverlay(.none)
+            runInlineDraftRewrite()
+        } else {
+            openDeluxeHub(tab: .strategy)
+        }
     }
 
     func weTypeTopBarDidTapClipboard(_ bar: WeTypeTopBarView) {
         flushComposing()
         flushFullPinyin()
-        setOverlay(activeOverlay == .clipboard ? .none : .clipboard)
+        if activeOverlay == .deluxeHub {
+            setOverlay(.none)
+        } else {
+            openDeluxeHub(tab: .tactics)
+        }
     }
 
     func weTypeTopBarDidTapEmoji(_ bar: WeTypeTopBarView) {
@@ -2115,9 +2511,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBarDidTapOpenMentor(_ bar: WeTypeTopBarView) {
-        flushComposing()
-        flushFullPinyin()
-        showMentorPanel()
+        openDeluxeHub(tab: .strategy)
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String) {

@@ -91,7 +91,7 @@ final class FullPinyinKeyboardView: UIView {
         backgroundColor = GoutouTheme.background
 
         rowsStack.axis = .vertical
-        rowsStack.spacing = 7.5
+        rowsStack.spacing = 6
         rowsStack.distribution = .fillEqually
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rowsStack)
@@ -100,10 +100,10 @@ final class FullPinyinKeyboardView: UIView {
         addSubview(keyPopover)
 
         NSLayoutConstraint.activate([
-            rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3.5),
-            rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.5),
-            rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
         ])
 
         rebuildKeys()

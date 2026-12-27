@@ -1,0 +1,106 @@
+# AGENTS.md — 狗头军师 iOS 项目长期交接与开发规范
+
+> **重要**：每次新会话启动时请先完整读取本文件；每次完成重要改动、发版、编译或真机安装后，务必更新本文件底部的「当前进度与交接清单」。
+
+---
+
+## 1. 项目概览与工作目录
+
+- **项目名称**：狗头军师（`GoutouInput` / `goutou-keyboard-ios`），面向 iPhone 的高情商中文聊天军师 + 微信输入法风格九宫格/26键全拼键盘。
+- **代码仓库路径**：`C:\Users\Administrator\.t3\scratch\2026-12-26-https-github-com-wennnjieee-goutou-2cce249f\repo`
+- **桌面 IPA 输出目录**：`C:\Users\Administrator\Desktop\`
+- **真机环境**：
+  - 设备：`个人测试 iPhone`（iPhone 16 Pro，`iOS 26.7.3`，UDID `<redacted-udid>`）
+  - 签名方式：免费 Apple ID（`<redacted-apple-id>`）+ **SideStore**（`LiveContainer+SideStore`，配合 `LocalDevVPN` 手机本地续签）或电脑端 **Sideloadly**（`D:\Sideloadly\sideloadly.exe`）。
+  - **关键约束**：免费 Apple ID 有 **3 个激活 App 上限**与 **10 个 App ID / 周上限**，且不支持付费 App Group 权限。因此：
+    1. 严禁把 `GoutouCaptureWidget` 灵动岛扩展重新打包进宿主 App（保留 `GoutouInput.app` + `GoutouKeyboard.appex` 共 2 个 Target）；
+    2. 宿主 App ↔ 键盘扩展跨进程通信必须同时走 **App Group（可选）+ 自定义 UTI 剪贴板通道 `com.goutou.smart-bridge.v1`（免费 Apple ID 必通，且保留用户原纯文本）**，详见 [Shared/GoutouSmartBridge.swift](Shared/GoutouSmartBridge.swift)。
+
+---
+
+## 2. GitHub 私有仓库与云端 macOS CI 构建
+
+- **唯一有效私有构建库**：`https://github.com/s601168954/goutou-keyboard-ios-v31`（Git remote 名：`private-v31`，Private 私有库；`shen6011` 为协作者，本地 git 凭证可直接推送）。
+- **注意**：
+  - `shen6011` 自己名下私有库的免费 Actions 额度已耗尽，**不要**推去 `shen6011/goutou-keyboard-ios` 编包；一律推 `private-v31` 的 `main` 分支。
+  - Windows 环境下访问 GitHub API / 下载 Artifact 必须走代理且加证书参数：
+    ```powershell
+    curl.exe -s --ssl-no-revoke -x socks5h://127.0.0.1:10808 ...
+    ```
+  - CI 配置文件：[`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml)，使用 `macos-15-intel` + 预编译 `XcodeGen 2.49.1` 避开 GitHub ARM64 节点排队拥堵，全流程约 10～14 分钟。
+  - **Windows GUI 工具铁律**：启动 `sideloadly.exe` 等持久化 GUI 应用时，**不要**用 `run_command` 里的 `Start-Process`（PowerShell 退出会杀子进程），请使用 `cua-driver` 的 `launch_app`。
+
+---
+
+## 3. 代码架构与核心文件索引
+
+### 3.1 完整版 `goutoujunshi` Skill（43 篇知识库 + 按需路由）
+- 上游来源：`https://github.com/shengjidaguai-china/goutoujunshi`（23 篇实战指南 + 20 篇专业知识库）
+- 打包脚本：[tools/build-skill-kb.py](tools/build-skill-kb.py) → 生成：
+  - 主 App 完整全文：[App/Resources/SkillKB/goutou-skill-kb.json](App/Resources/SkillKB/goutou-skill-kb.json)（~391 KB）
+  - 键盘轻量索引：[Keyboard/Resources/SkillKB/goutou-skill-kb.json](Keyboard/Resources/SkillKB/goutou-skill-kb.json)（~93 KB，保键盘低内存）
+- 路由与 8 套离线速发锦囊：[Shared/GoutouSkillRouter.swift](Shared/GoutouSkillRouter.swift)
+- 键盘核心人格：[Keyboard/GoutouSkill.md](Keyboard/GoutouSkill.md)
+- 主 App 43 篇典籍离线阅读器：[App/SkillLibraryView.swift](App/SkillLibraryView.swift)
+
+### 3.2 键盘扩展（`Keyboard/`）
+- 顶栏（极简 34pt，防 iOS 26 圆角越界）：[Keyboard/WeTypeTopBarView.swift](Keyboard/WeTypeTopBarView.swift)
+  - 唯一一只狗头 `🐶` 位于最左（点开中控菜单切 9 键/26 键/英文/皮肤/自动识屏开关，长按进豪华军师工作台）
+  - 中间 4 个图标：`⚡` 识屏/下句、`✨` 润色/豪华工作台、`📖` 43 篇离线锦囊、`😊` 表情
+  - 最右仅保留纯净向下箭头 `⌄` 收起键盘（无多余键盘切换键）
+- 九宫格主键盘：[Keyboard/NineKeyKeyboardView.swift](Keyboard/NineKeyKeyboardView.swift)
+  - 已彻底去除九宫格键帽角落数字；右列发送键上方为空闲态「换行」/ 拼字态「重输」（无第二只狗头）
+- 26 键全拼与英文：[Keyboard/FullPinyinKeyboardView.swift](Keyboard/FullPinyinKeyboardView.swift)
+- 豪华军师工作台（键盘内 4 Tab：策略下句 / 润色大师 / 43 篇离线锦囊 / 档案速切）：[Keyboard/GoutouDeluxeHubView.swift](Keyboard/GoutouDeluxeHubView.swift)
+- 抽屉面板集合（候选网格 / 符号 / 数字 / 剪贴板 / 2×4 中控）：[Keyboard/WeTypeOverlaysView.swift](Keyboard/WeTypeOverlaysView.swift)
+- 主控制器：[Keyboard/KeyboardViewController.swift](Keyboard/KeyboardViewController.swift)
+  - 紧凑高度：空闲 `224pt` / 拼字 `230pt` / 智能条 `226pt` / 豪华工作台 `296pt` / 经典面板 `302pt`
+- AI 网络客户端（独立 ephemeral `URLSession` + 宽容 JSON 解析）：[Keyboard/GoutouAIClient.swift](Keyboard/GoutouAIClient.swift)
+- ATS 权限：[Keyboard/Info.plist](Keyboard/Info.plist) 与 [App/Info.plist](App/Info.plist) 均已开启 `NSAllowsArbitraryLoads = true`
+
+### 3.3 主 App 与无感识屏（`App/` & `Shared/`）
+- 五标签主界面（军师 / 实战 / 人物 / 灵感 / 设置）：[App/ContentView.swift](App/ContentView.swift)
+- 后台无感识屏 AppIntent：[App/Intents/AnalyzeScreenChatIntent.swift](App/Intents/AnalyzeScreenChatIntent.swift)
+- 键盘外区域智能裁剪器（自动剔除键盘与输入框避免污染 OCR）：[Shared/ChatScreenCropper.swift](Shared/ChatScreenCropper.swift)
+- 本地人物记忆库与 AI 分析编排：[App/GoutouMemoryVault.swift](App/GoutouMemoryVault.swift)
+- Pro 离线资源（约 100MB 旗舰体量）：
+  - 30 万 Pro 零拷贝 `mmap` 拼音词库 + 11,756 Bigram 联想：[Shared/GoutouLexiconPro.swift](Shared/GoutouLexiconPro.swift)
+  - 10.4 万 × 512 维离线中文语义向量引擎：[App/GoutouSemanticEngine.swift](App/GoutouSemanticEngine.swift)
+  - 16 张高清狗头斗图贴纸 + 6 套机械键盘音效
+
+---
+
+## 4. CI 回归测试红线（改代码必守）
+
+1. **`SharedChatUpdateCheck`**：`Keyboard/KeyboardViewController.swift` 中**严禁出现** `Timer.scheduledTimer`、`Timer(` 或 `while true`（轮询监听器必须在 `Shared/GoutouSmartBridge.swift` 用 `DispatchSourceTimer` 实现，延时动作使用 `DispatchQueue.main.asyncAfter`）。
+2. **`NineKeyCheck`**：不要改动 `NineKeyInputEngine.pinyinHint`、`candidates`、`flushText()` 以及 `GoutouPinyinTable.syllablesByDigits` 的原有语义；微信输入法增强逻辑走 `weTypeState()` / `GoutouLexiconPro`。
+3. **`GoutouPanelTests`**：经典全屏 `GoutouPanelView` 的高度 `302pt`、分页断言及按钮文案契约必须保持不变；新增 `Shared/` 文件如果被 `Keyboard/` 引用，必须同时加进 `project.yml` 的 `GoutouKeyboard` 和 `GoutouPanelTests` 两个 Target。
+4. **提交前本地必跑**：`python tools/check-swift-braces.py` 确保全部 Swift 文件花括号配平为 0 错误。
+
+---
+
+## 5. SideStore 续签与侧载注意事项
+
+- **电脑端 Sideloadly** 装的 App **不会**自动进入手机 SideStore 的 `My Apps`，且 SideStore 刷新时会吊销 Sideloadly 的证书。
+- 要想永久纯手机 7 天续签：
+  1. 用 `LiveContainer+SideStore.ipa`（官方 nightly，含内置 SideStore）重签修复 `LiveContainer` 后，先连 `LocalDevVPN` 进内置 SideStore 登录 Apple ID 并刷新一次 `LiveContainer` 本身；
+  2. 再把新版 `GoutouInput-*.ipa` 传到手机「文件」，在 SideStore 点 `+` 安装（务必选 **Keep App Extensions**）。
+- 安装后手机必开两项权限：
+  - `设置 → 通用 → 键盘 → 狗头军师 → 允许完全访问`（不开则微信内键盘无法联网！）
+  - `设置 → App → 狗头军师 → 从其他 App 粘贴 → 允许`
+
+---
+
+## 6. 当前进度与交接清单（每次会话结束前更新）
+
+- **最新已产出并安装到手机的版本**：`v4.0.0 Pro`（[GoutouInput-v4.0.0-Pro-100MB-unsigned.ipa](C:/Users/Administrator/Desktop/GoutouInput-v4.0.0-Pro-100MB-unsigned.ipa)，`102.46 MB`）+ `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`）已于 2026-12-27 通过 Sideloadly 安装至手机。
+- **正在构建的新版本**：`v5.0.0 Ultimate`（已完成全部代码开发与本地自检，准备推送 `private-v31` 云端编译）：
+  - 融合完整版 `shengjidaguai-china/goutoujunshi` 43 篇知识库 + 键盘/主 App 按需路由 + 主 App 43 篇典籍离线阅读页；
+  - 修复 iOS 26 键盘顶栏越界，整体键盘高度降低 30pt（`224pt`），去除九宫格角落数字，去除冗余双狗头（仅留左上角唯一 `🐶` 菜单，发送键上方改为「换行」，顶栏最右仅留纯净向下箭头 `⌄` 收起键盘）；
+  - 修复微信内识屏/下一句「网络失败」（补充 ATS 配置、显式校验完全访问、改用独立 ephemeral `URLSession` + 断网自动切 43 篇离线锦囊兜底）；
+  - 新增 `ChatScreenCropper` 自动裁剪键盘以外区域 + 支持点 `⚡` 自动收起键盘唤起快捷指令「狗头识屏」；
+  - 新增键盘内 4-Tab「✨ 狗头军师豪华工作台」（策略下句 + 潜台词 + 3 种后续预演 / 6 风格润色大师 / 8 大场景 43 篇离线锦囊 / 档案速切与记忆速记）。
+- **下一步待办**：
+  1. 推送 `v5.0.0` 到 `private-v31`（`s601168954/goutou-keyboard-ios-v31`），跟进 GitHub Actions 编译全绿；
+  2. 下载 `GoutouInput-v5.0.0-Ultimate-unsigned.ipa` 到桌面并校验；
+  3. 协助用户通过 SideStore（手机本地续签）或 Sideloadly 安装体验 `v5.0.0`。

@@ -55,6 +55,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var bigramPredictionEnabled: Bool = true
     var soundPackID: String = "off"
     var customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults
+    var shortcutScanEnabled: Bool = false
+    var shortcutScanName: String = "狗头识屏"
 
     static let storageKey = "goutou.keyboard.prefs.v3"
 
@@ -67,7 +69,9 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         fuzzyPinyinEnabled: Bool = true,
         bigramPredictionEnabled: Bool = true,
         soundPackID: String = "off",
-        customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults
+        customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults,
+        shortcutScanEnabled: Bool = false,
+        shortcutScanName: String = "狗头识屏"
     ) {
         self.skin = skin
         self.hapticsEnabled = hapticsEnabled
@@ -78,6 +82,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.bigramPredictionEnabled = bigramPredictionEnabled
         self.soundPackID = soundPackID
         self.customPhrases = customPhrases
+        self.shortcutScanEnabled = shortcutScanEnabled
+        self.shortcutScanName = shortcutScanName
     }
 
     init(from decoder: Decoder) throws {
@@ -91,6 +97,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         bigramPredictionEnabled = (try? c.decode(Bool.self, forKey: .bigramPredictionEnabled)) ?? true
         soundPackID = (try? c.decode(String.self, forKey: .soundPackID)) ?? "off"
         customPhrases = (try? c.decode([GoutouCustomPhrase].self, forKey: .customPhrases)) ?? GoutouCustomPhrase.defaults
+        shortcutScanEnabled = (try? c.decode(Bool.self, forKey: .shortcutScanEnabled)) ?? false
+        shortcutScanName = (try? c.decode(String.self, forKey: .shortcutScanName)) ?? "狗头识屏"
     }
 
     static func load(from defaults: UserDefaults = .standard) -> GoutouKeyboardPrefs {
@@ -117,6 +125,9 @@ struct GoutouSmartReplyPacket: Codable, Equatable {
     var messages: [GoutouChatClipboardMessage]
     var generatedAt: Date
     var fingerprint: String
+    var matchedGuides: [String]? = nil
+    var subtext: String? = nil
+    var followUps: [String]? = nil
 }
 
 struct GoutouBridgeConfigSnapshot: Codable, Equatable {
@@ -186,7 +197,7 @@ enum GoutouSmartBridge {
             item["public.utf8-plain-text"] = existingString
         }
         pasteboard.setItems([item], options: [
-            .expirationDate: Date().addingTimeInterval(60 * 30)
+            .expirationDate: Date().addingTimeInterval(60 * 60 * 24)
         ])
         #endif
     }

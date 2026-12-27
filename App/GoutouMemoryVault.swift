@@ -594,22 +594,30 @@ final class GoutouMemoryVault: ObservableObject {
         let topMemories = chosenMemories
             .map { "- [\($0.category.rawValue)] \($0.content)" }
             .joined(separator: "\n")
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: transcript, maxDocs: 2)
 
         let systemPrompt = """
-        你是「狗头军师」，一位极其敏锐、懂人情世故的中文微信高情商沟通军师。
-        你的目标：根据当前聊天上下文和已有的人物长期记忆，一次性给出：
+        你是「狗头军师」（完整融合 goutoujunshi 43 篇心理学与高情商实战知识库）。
+        核心原则：先接住情绪，再分清事实，最后给能执行的选择；保持松弛、真诚、有边界、不油腻不操控。
+        \(routed.promptBlock)
+
+        你的目标：根据当前聊天上下文、按需参考知识库和已有的人物长期记忆，一次性给出：
         1. 一句精炼的局势洞察（≤24字）
         2. 对方当前情绪与意图（≤14字）
-        3. 关系温度分（0-100 整数）
-        4. 恰好 3 条可以直接复制发送的「下一句回复」（每条像真人发微信，口语自然、不油腻不带序号，符合指定语气风格）
-        5. 从本段聊天中值得长期记住的「关于对方的新事实/偏好/关系进展/沟通习惯/重要事件/近况」（最多 3 条；没有值得记的就返回空数组 []，不要重复已有记忆）
+        3. 一句潜台词透视（≤42字）
+        4. 关系温度分（0-100 整数）
+        5. 恰好 6 条角度拉开的「下一句回复」（可直接发微信，口语自然、不带序号，依次涵盖：稳健接住、轻松幽默、温柔共情、自然推进、反客为主、清晰边界）
+        6. 3 条发送后对方可能反应的应对分支（例如「对方积极：…」「对方含糊：…」「对方冷淡：…」）
+        7. 从本段聊天中值得长期记住的「关于对方的新事实/偏好/关系进展/沟通习惯/重要事件/近况」（最多 3 条；没有值得记的就返回空数组 []，不要重复已有记忆）
 
         必须只返回严格合法 JSON，不要输出任何额外解释或代码块：
         {
           "analysis": "一句话局势判断",
           "tone": "对方情绪状态",
+          "subtext": "一句话潜台词透视",
           "warmth": 75,
-          "replies": ["回复1", "回复2", "回复3"],
+          "replies": ["回复1", "回复2", "回复3", "回复4", "回复5", "回复6"],
+          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],
           "new_memories": [
             {"content": "记住的一句具体事实", "category": "偏好", "importance": 4}
           ]
@@ -667,7 +675,10 @@ final class GoutouMemoryVault: ObservableObject {
             replies: parsed.replies,
             messages: messages,
             generatedAt: Date(),
-            fingerprint: SharedChatFingerprint.make(messages: messages)
+            fingerprint: SharedChatFingerprint.make(messages: messages),
+            matchedGuides: routed.titles.isEmpty ? nil : routed.titles,
+            subtext: parsed.subtext,
+            followUps: parsed.followUps.isEmpty ? nil : parsed.followUps
         )
         syncPrefsAndPersonToKeyboard(person: updatedPerson, smartReply: packet)
 
@@ -760,7 +771,15 @@ final class GoutouMemoryVault: ObservableObject {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = 45
+        sessionCfg.timeoutIntervalForResource = 55
+        sessionCfg.allowsCellularAccess = true
+        sessionCfg.allowsExpensiveNetworkAccess = true
+        sessionCfg.allowsConstrainedNetworkAccess = true
+        let session = URLSession(configuration: sessionCfg)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let bodyText = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
             throw NSError(domain: "GoutouVault", code: http.statusCode, userInfo: [
@@ -781,8 +800,10 @@ final class GoutouMemoryVault: ObservableObject {
     private struct ParsedSmartPayload {
         let analysis: String
         let tone: String
+        let subtext: String?
         let warmth: Int
         let replies: [String]
+        let followUps: [String]
         let memories: [(content: String, category: VaultMemoryCategory, importance: Int)]
     }
 
@@ -795,8 +816,12 @@ final class GoutouMemoryVault: ObservableObject {
         }
         let analysis = (dict["analysis"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "已分析当前上下文"
         let tone = (dict["tone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "平稳自然"
+        let subtext = (dict["subtext"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let warmth = min(100, max(0, (dict["warmth"] as? Int) ?? 72))
         let replies = ((dict["replies"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let followUps = ((dict["follow_ups"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !replies.isEmpty else {
@@ -816,8 +841,10 @@ final class GoutouMemoryVault: ObservableObject {
         return ParsedSmartPayload(
             analysis: analysis,
             tone: tone,
+            subtext: (subtext?.isEmpty == false) ? subtext : nil,
             warmth: warmth,
-            replies: Array(replies.prefix(3)),
+            replies: Array(replies.prefix(6)),
+            followUps: Array(followUps.prefix(3)),
             memories: mems
         )
     }

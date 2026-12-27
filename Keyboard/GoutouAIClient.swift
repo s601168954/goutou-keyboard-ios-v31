@@ -597,6 +597,9 @@ enum GoutouAIClient {
         sessionConfig.timeoutIntervalForRequest = timeout
         sessionConfig.timeoutIntervalForResource = timeout
         sessionConfig.waitsForConnectivity = false
+        sessionConfig.allowsCellularAccess = true
+        sessionConfig.allowsExpensiveNetworkAccess = true
+        sessionConfig.allowsConstrainedNetworkAccess = true
         let session = URLSession(configuration: sessionConfig)
 
         let task = session.dataTask(with: request) { data, response, error in
