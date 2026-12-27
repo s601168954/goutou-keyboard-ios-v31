@@ -183,3 +183,53 @@ enum GoutouSmartBridge {
         defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: lastConsumedKey)
     }
 }
+
+#if canImport(UIKit)
+/// 轻量事件/低功耗桥接监听器：仅观察 `UIPasteboard.general.changeCount` 整数变化（绝不触发 iOS 粘贴提示），
+/// 在微信里通过轻点背面 / 操作按钮 / 悬浮小白点触发无感识屏后，1 秒内自动回调键盘把 3 条下一句推上顶栏。
+final class GoutouSmartBridgeWatcher {
+    private var source: DispatchSourceTimer?
+    private var lastChangeCount: Int = -1
+
+    func start(
+        intervalSeconds: Double = 1.2,
+        onSmartBridgeChange: @escaping () -> Void,
+        onPlainClipboardChange: @escaping () -> Void,
+        onPeriodicGroupCheck: @escaping () -> Void
+    ) {
+        stop()
+        lastChangeCount = UIPasteboard.general.changeCount
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(
+            deadline: .now() + intervalSeconds,
+            repeating: intervalSeconds,
+            leeway: .milliseconds(300)
+        )
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let current = UIPasteboard.general.changeCount
+            if current != self.lastChangeCount {
+                self.lastChangeCount = current
+                if UIPasteboard.general.pasteboardTypes.contains(GoutouSmartBridge.customPasteboardType) {
+                    onSmartBridgeChange()
+                } else {
+                    onPlainClipboardChange()
+                }
+            } else {
+                onPeriodicGroupCheck()
+            }
+        }
+        source = timer
+        timer.resume()
+    }
+
+    func stop() {
+        source?.cancel()
+        source = nil
+    }
+
+    deinit {
+        stop()
+    }
+}
+#endif

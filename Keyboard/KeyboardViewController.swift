@@ -64,8 +64,7 @@ final class KeyboardViewController: UIInputViewController {
     private let mentorPanelHeight: CGFloat = 302
     private var nineKeyHeight: CGFloat { weTypeIdleHeight }
 
-    private var bridgeWatchTimer: Timer?
-    private var lastObservedPasteboardChangeCount: Int = -1
+    private let bridgeWatcher = GoutouSmartBridgeWatcher()
 
     private var mode: Mode = .chineseNineKey
     private var lastChineseMode: Mode = .chineseNineKey
@@ -707,7 +706,6 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         updateReturnKeyTitle()
-        lastObservedPasteboardChangeCount = UIPasteboard.general.changeCount
         if hasFullAccess, let clip = UIPasteboard.general.string {
             WeTypeClipboardHistory.record(clip)
         }
@@ -722,40 +720,30 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        stopBridgeWatcher()
+        bridgeWatcher.stop()
     }
 
     deinit {
-        bridgeWatchTimer?.invalidate()
+        bridgeWatcher.stop()
     }
 
-    /// 轻量后台桥接监听（每 1.2 秒仅读整数 changeCount，绝不触发 iOS 粘贴弹窗）：
-    /// 当你在微信里敲两下背面 / 按操作按钮 / 点悬浮小白点完成无感识屏后，1 秒内自动把 3 条下一句推上键盘顶栏！
     private func startBridgeWatcher() {
-        bridgeWatchTimer?.invalidate()
-        bridgeWatchTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
-            guard let self, self.keyboardPrefs.smartBarAutoDetect else { return }
-            let currentCount = UIPasteboard.general.changeCount
-            if currentCount != self.lastObservedPasteboardChangeCount {
-                self.lastObservedPasteboardChangeCount = currentCount
-                if self.hasFullAccess {
-                    if UIPasteboard.general.pasteboardTypes.contains(GoutouSmartBridge.customPasteboardType) {
-                        self.syncFromSmartBridge(allowPasteboard: true)
-                    } else if !self.isPanelVisible {
-                        self.hasUnreadSmartReply = true
-                        self.refreshTopBarAndComposing()
-                    }
-                }
-            } else {
-                // App Group 通道（如有权限）静默探测
+        guard hasFullAccess else { return }
+        bridgeWatcher.start(
+            onSmartBridgeChange: { [weak self] in
+                guard let self, self.keyboardPrefs.smartBarAutoDetect else { return }
+                self.syncFromSmartBridge(allowPasteboard: true)
+            },
+            onPlainClipboardChange: { [weak self] in
+                guard let self, self.keyboardPrefs.smartBarAutoDetect, !self.isPanelVisible else { return }
+                self.hasUnreadSmartReply = true
+                self.refreshTopBarAndComposing()
+            },
+            onPeriodicGroupCheck: { [weak self] in
+                guard let self, self.keyboardPrefs.smartBarAutoDetect else { return }
                 self.syncFromSmartBridge(allowPasteboard: false)
             }
-        }
-    }
-
-    private func stopBridgeWatcher() {
-        bridgeWatchTimer?.invalidate()
-        bridgeWatchTimer = nil
+        )
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
