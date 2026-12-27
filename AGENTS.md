@@ -99,13 +99,11 @@
 - **最新已产出成品**：
   - `v4.0.1`（Run `#10` 一次全绿通过，[GoutouInput-v4.0.1-unsigned.ipa](C:/Users/Administrator/Desktop/GoutouInput-v4.0.1-unsigned.ipa)，约 `102.7 MB`）：含完整版 43 篇 `goutoujunshi` Skill 典籍、紧凑不越界 iOS 26 键盘（224pt、去数字、去双狗头、发送上方换行、右端纯向下箭头）、修复微信识屏网络失败与键盘外区域裁剪。
   - 手机已装：`v4.0.0 Pro` + `LiveContainer+SideStore`（`v3.8.18 + SS 0.7.0`）。
-- **正在构建的新版本**：`v4.0.2`（遵循每次只递增 `+0.0.1` 规范，用户明确指示一次整套开发吊打市面所有恋爱键盘的 9 大王牌功能）：
-  1. **Tone DNA 大语料个人口癖克隆引擎**（[Shared/GoutouToneDNA.swift](Shared/GoutouToneDNA.swift) + [App/ToneDNATrainerView.swift](App/ToneDNATrainerView.swift)）：支持 4 大持续训练通道（批量粘贴几百句历史聊天记录 / 批量选微信截图自动抽右侧「我」气泡 / 24+ 场景 AI 无限自由对练 / 键盘日常打字本地静默沉淀），自动统计学挖掘句长分布、省句号率、句尾助词分布、N-gram 高频口头禅，并按当前语境动态召回 Top-8 本人原话 Few-Shot；
-  2. **真人短句拆条连发引擎**：AI 按 `||` 拆成 2～3 泡短句，点发第 1 泡后顶栏自动队列高亮第 2、3 泡，逐条连发如真人手打；
-  3. **亲密度单指滑块（0°–100°）+ 16 组精细微人设 + 16 型 MBTI 专属攻防**；
-  4. **发前防翻车体检仪**（[Shared/GoutouPreSendGuard.swift](Shared/GoutouPreSendGuard.swift)）：<2ms 纯本地离线检测讨好度/情绪上头度/AI书面味 + 碰撞当前联系人本地记忆雷区实时标红预警 + 黄金发送时机建议；
-  5. **朋友圈 / 照片 / 资料页视觉破冰神器**（[App/MomentIcebreakerView.swift](App/MomentIcebreakerView.swift)）：本机 Vision 图像分类 + OCR 读图细节，产出 3 条不油腻神评 + 3 条借图私聊开场白 + 一键记入档案；
-  6. **记忆锚点主动提醒 & 冷场专属话题发生器**（[Shared/GoutouMemoryRadar.swift](Shared/GoutouMemoryRadar.swift)）：自动扫描生日/面试/考试/生病/冷场天数，在主 App 与键盘工作台主动推送自然关心开场。
+- **正在构建的新版本**：`v4.0.3`（遵循每次只递增 `+0.0.1` 规范，完整集齐「遥遥领先」4 大行业独创黑科技 + `v4.0.2` 全部 9 大王牌）：
+  1. **AI 数字分身预演沙盘**（[App/DigitalTwinChatView.swift](App/DigitalTwinChatView.swift)）：基于 TA 的本地记忆 + 历史聊天样本 + MBTI 1:1 克隆“数字分身 TA”，发关键消息前先试聊预演，实时跳动「💓 心动值 / 🛡️ 防御值」双仪表盘 + 军师场边复盘与更优通关句；
+  2. **双人关系心电图 · 量化投入天平 & K 线**（[Shared/GoutouRelationshipECG.swift](Shared/GoutouRelationshipECG.swift) + [App/RelationshipECGView.swift](App/RelationshipECGView.swift)）：量化字数投入比、提问密度比、温度 K 线与段位判决，投入严重失衡时自动向键盘注入「减字保框架校准指令」；
+  3. **反向读心 · 话术 X 光照妖镜**（[Shared/GoutouSubtextXRay.swift](Shared/GoutouSubtextXRay.swift)）：<1ms 纯离线识别画饼/养鱼/情感勒索/煤气灯/资金诈骗等 8 大红旗套路，键盘内与主 App 双端一键透视潜台词并出 3 句体面反制神句；
+  4. **键盘内「🎯 1 秒定战略意图」10 大胶囊**（试探邀约/极限拉扯/温柔哄好/反客为主/优雅拒绝/查探真心/借坡下驴/幽默自嘲/冷战破冰/体面收尾）+ `v4.0.2` 全部大语料 Tone DNA 克隆 / 真人短句连发 / 亲密度滑块 / 发前防翻车体检 / 朋友圈识图破冰 / 记忆锚点主动提醒。
 - **下一步待办**：
-  1. 跟进 `v4.0.2` 云端编译（`private-v31` Run `#11`）全绿并下载 `GoutouInput-v4.0.2-unsigned.ipa` 到桌面；
-  2. 协助用户用 SideStore（支持手机 7 天本地续签）安装 `v4.0.2` 体验整套吊打级功能。
+  1. 跟进 `v4.0.3` 云端编译（`private-v31` Run `#12`）全绿并下载 `GoutouInput-v4.0.3-unsigned.ipa` 到桌面；
+  2. 协助用户用 SideStore（手机本地续签）安装最终旗舰版 `v4.0.3`。

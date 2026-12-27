@@ -225,7 +225,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("4.0.2（Pro 旗舰版）")
+                        Text("4.0.3（遥遥领先旗舰版）")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

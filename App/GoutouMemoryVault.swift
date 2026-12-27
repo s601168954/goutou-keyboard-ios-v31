@@ -521,6 +521,12 @@ final class GoutouMemoryVault: ObservableObject {
             .prefix(24)
             .map { "[\($0.category.rawValue)] \($0.content)" }
 
+        let ecg = target.map { p in
+            GoutouRelationshipECG.analyze(
+                personName: p.name,
+                sessions: p.sessions.map { ($0.createdAt, $0.warmthScore, $0.messages) }
+            )
+        }
         let payload = GoutouBridgePayload(
             updatedAt: Date(),
             smartReply: smartReply,
@@ -529,7 +535,9 @@ final class GoutouMemoryVault: ObservableObject {
             activePersonName: target?.name,
             activePersonMemories: memStrings,
             toneDNA: toneDNA,
-            reminders: todayReminders
+            reminders: todayReminders,
+            investmentCalibration: ecg?.calibrationInstruction,
+            investmentBadge: ecg?.stageBadge
         )
         GoutouSmartBridge.publish(payload)
     }

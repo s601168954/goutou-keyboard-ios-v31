@@ -99,6 +99,10 @@ final class KeyboardViewController: UIInputViewController {
     private var activeTimingAdvice: String = ""
     private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     private var activeReminders: [GoutouMemoryReminder] = []
+    private var activeInvestmentBadge: String?
+    private var activeInvestmentCalibration: String = ""
+    private var activeStrategicIntentTitle: String?
+    private var activeStrategicIntentInstruction: String?
     /// 真人短句拆条连发队列（发完第 1 泡后，第 2/3 泡自动挂在顶栏，一点即上屏）
     private var pendingBurstQueue: [String] = []
     private var deluxeLoading: Bool = false
@@ -1879,6 +1883,8 @@ extension KeyboardViewController {
             ? GoutouMemoryRadar.scanReminders(personName: currentName, memories: memTexts, lastUpdated: Date())
             : activeReminders
         let topics = GoutouMemoryRadar.personalizedTopics(personName: currentName, memories: memTexts)
+        let incomingForXRay = (hasFullAccess ? clipboardText() : nil) ?? recognizedChat.active?.messages.last(where: { $0.role == .other })?.text ?? ""
+        let xrayReport: GoutouXRayReport? = incomingForXRay.isEmpty ? nil : GoutouSubtextXRay.inspect(incomingForXRay)
 
         let snap = GoutouDeluxeSnapshot(
             personName: currentName,
@@ -1899,6 +1905,9 @@ extension KeyboardViewController {
             followUps: activeSmartFollowUps,
             rewriteDraft: activeRewriteDraft,
             preSendReport: guardReport,
+            xrayReport: xrayReport,
+            investmentBadge: activeInvestmentBadge,
+            activeIntentTitle: activeStrategicIntentTitle,
             rewriteReplies: activeRewriteReplies,
             reminders: localReminders,
             personalizedTopics: topics,
@@ -1952,7 +1961,16 @@ extension KeyboardViewController {
             setOverlay(.none)
 
         case .triggerScanOrAnalyze:
+            activeStrategicIntentTitle = nil
+            activeStrategicIntentInstruction = nil
             deluxeBanner = nil
+            runQuickNextSentence()
+
+        case .triggerIntent(let title, let instruction):
+            activeStrategicIntentTitle = title
+            activeStrategicIntentInstruction = instruction
+            deluxeBanner = "正按战略意图「\(title)」定制杀手锏回复…"
+            refreshDeluxeHub()
             runQuickNextSentence()
 
         case .triggerOfflineFallback:
@@ -2180,6 +2198,12 @@ extension KeyboardViewController {
         if let syncedReminders = payload.reminders {
             activeReminders = syncedReminders
         }
+        if let invBadge = payload.investmentBadge, !invBadge.isEmpty {
+            activeInvestmentBadge = invBadge
+        }
+        if let invCal = payload.investmentCalibration {
+            activeInvestmentCalibration = invCal
+        }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             activeSmartPersonName = packet.personName
             activeSmartHeadline = packet.analysis
@@ -2328,10 +2352,13 @@ extension KeyboardViewController {
         let intimacyBlock = GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel)
         let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
         let mbtiBlock = GoutouMBTIGuide.strategy(for: keyboardPrefs.activeTargetMBTI)
+        let intentBlock = activeStrategicIntentInstruction ?? ""
         let memoryHints = memory.prefix(8).map { "- \($0.content)" }.joined(separator: "\n")
         let systemPrompt = """
         你是狗头军师（融合完整版 goutoujunshi 43 篇心理学与实战知识库 + 用户个人口癖克隆）。
         【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
+        \(intentBlock)
+        \(activeInvestmentCalibration)
         \(dnaBlock)
         \(routed.promptBlock)
         请根据聊天上下文，输出严格合法 JSON（不要 Markdown 围栏）：

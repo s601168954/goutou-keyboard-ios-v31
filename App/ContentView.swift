@@ -138,7 +138,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v4.0.2 · 口癖克隆")
+                    Text("v4.0.3 · 遥遥领先版")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -289,6 +289,31 @@ private struct HomeDashboardView: View {
 
     private var quickActionsGrid: some View {
         VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                NavigationLink {
+                    DigitalTwinChatView()
+                } label: {
+                    quickTile(
+                        icon: "person.2.wave.2.fill",
+                        colors: [Color(hex: 0x6366F1), Color(hex: 0x0EA5E9)],
+                        title: "AI 分身预演沙盘",
+                        subtitle: "1:1 克隆 TA 提前试发防翻车"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+
+                NavigationLink {
+                    RelationshipECGView()
+                } label: {
+                    quickTile(
+                        icon: "waveform.path.ecg.rectangle.fill",
+                        colors: [Color(hex: 0xEF4444), Color(hex: 0xF59E0B)],
+                        title: "关系心电图 & 照妖镜",
+                        subtitle: "投入天平 K 线 / 识破画饼 PUA"
+                    )
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
             HStack(spacing: 12) {
                 NavigationLink {
                     ToneDNATrainerView()

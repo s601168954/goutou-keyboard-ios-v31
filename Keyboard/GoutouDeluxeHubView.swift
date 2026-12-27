@@ -24,6 +24,9 @@ struct GoutouDeluxeSnapshot {
     var followUps: [String]
     var rewriteDraft: String
     var preSendReport: GoutouPreSendReport?
+    var xrayReport: GoutouXRayReport?
+    var investmentBadge: String?
+    var activeIntentTitle: String?
     var rewriteReplies: [String]
     var reminders: [GoutouMemoryReminder]
     var personalizedTopics: [String]
@@ -35,6 +38,7 @@ struct GoutouDeluxeSnapshot {
 enum GoutouDeluxeAction {
     case close
     case triggerScanOrAnalyze
+    case triggerIntent(title: String, instruction: String)
     case triggerOfflineFallback
     case openClassicMentor
     case insertText(String, replaceDraft: Bool)
@@ -252,6 +256,44 @@ final class GoutouDeluxeHubView: UIView {
         actionRow.addArrangedSubview(burstBtn)
         actionRow.addArrangedSubview(offlineBtn)
         contentStack.addArrangedSubview(actionRow)
+
+        // 🎯 1 秒定战略意图胶囊条（不让 AI 瞎猜你想推进还是想拒绝！）
+        let intentScroll = UIScrollView()
+        intentScroll.showsHorizontalScrollIndicator = false
+        intentScroll.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let intentStack = UIStackView()
+        intentStack.axis = .horizontal
+        intentStack.spacing = 6
+        intentStack.translatesAutoresizingMaskIntoConstraints = false
+        intentScroll.addSubview(intentStack)
+        for item in GoutouSubtextXRay.quickIntents {
+            let btn = NineKeyButton(type: .system)
+            btn.setTitle(item.title, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
+            btn.payload = "\(item.title)|||\(item.instruction)"
+            let selected = (snap.activeIntentTitle == item.title)
+            btn.applyStyle(
+                background: selected ? GoutouTheme.brand : GoutouTheme.card,
+                cornerRadius: 11,
+                foreground: selected ? .white : GoutouTheme.text
+            )
+            btn.addTarget(self, action: #selector(didTapQuickIntent(_:)), for: .touchUpInside)
+            intentStack.addArrangedSubview(btn)
+        }
+        NSLayoutConstraint.activate([
+            intentStack.leadingAnchor.constraint(equalTo: intentScroll.contentLayoutGuide.leadingAnchor),
+            intentStack.trailingAnchor.constraint(equalTo: intentScroll.contentLayoutGuide.trailingAnchor),
+            intentStack.topAnchor.constraint(equalTo: intentScroll.contentLayoutGuide.topAnchor),
+            intentStack.bottomAnchor.constraint(equalTo: intentScroll.contentLayoutGuide.bottomAnchor),
+            intentStack.heightAnchor.constraint(equalTo: intentScroll.frameLayoutGuide.heightAnchor),
+        ])
+        contentStack.addArrangedSubview(intentScroll)
+
+        // ⚖️ 投入天平校准提示（如检测到单向内耗自动提醒减字保框架）
+        if let badge = snap.investmentBadge, !badge.isEmpty, badge != "待采集数据" {
+            contentStack.addArrangedSubview(makeBannerCard("⚖️ 关系心电段位：\(badge)（已自动校准字数与框架）", accent: GoutouTheme.warning))
+        }
 
         // 亲密度单指滑块 + Tone DNA 徽章
         let sliderCard = UIView()
@@ -532,6 +574,47 @@ final class GoutouDeluxeHubView: UIView {
         for (idx, item) in snap.rewriteReplies.enumerated() {
             contentStack.addArrangedSubview(makeReplyCard(badge: "✨ 替换版 \(idx + 1)", text: item, replaceDraft: true, isSmartBurst: false))
         }
+
+        // 🔍 反向读心 · 对方话术 X 光照妖镜（自动扫描剪贴板里对方刚发的话，1ms 纯离线识破画饼/养鱼/PUA）
+        if let xr = snap.xrayReport, !xr.originalText.isEmpty {
+            let xCard = UIView()
+            let xColor: UIColor = xr.riskLevel >= 3 ? .systemRed : (xr.riskLevel == 2 ? GoutouTheme.warning : GoutouTheme.brand)
+            xCard.backgroundColor = xColor.withAlphaComponent(0.12)
+            xCard.layer.cornerRadius = 11
+            xCard.layer.cornerCurve = .continuous
+
+            let xv = UIStackView()
+            xv.axis = .vertical
+            xv.spacing = 4
+            xv.translatesAutoresizingMaskIntoConstraints = false
+            xCard.addSubview(xv)
+
+            let xTitle = UILabel()
+            xTitle.text = "🔍 照妖镜：\(xr.verdictBadge) · \(xr.tacticName)"
+            xTitle.font = .systemFont(ofSize: 12, weight: .bold)
+            xTitle.textColor = GoutouTheme.text
+            xTitle.numberOfLines = 2
+            xv.addArrangedSubview(xTitle)
+
+            let xSub = UILabel()
+            xSub.text = "潜台词：\(xr.realSubtext)"
+            xSub.font = .systemFont(ofSize: 11.5)
+            xSub.textColor = GoutouTheme.secondary
+            xSub.numberOfLines = 3
+            xv.addArrangedSubview(xSub)
+
+            NSLayoutConstraint.activate([
+                xv.topAnchor.constraint(equalTo: xCard.topAnchor, constant: 8),
+                xv.bottomAnchor.constraint(equalTo: xCard.bottomAnchor, constant: -8),
+                xv.leadingAnchor.constraint(equalTo: xCard.leadingAnchor, constant: 10),
+                xv.trailingAnchor.constraint(equalTo: xCard.trailingAnchor, constant: -10),
+            ])
+            contentStack.addArrangedSubview(xCard)
+
+            for reply in xr.counterReplies.prefix(3) {
+                contentStack.addArrangedSubview(makeReplyCard(badge: "🛡️ 反制神句（点发）", text: reply, replaceDraft: false, isSmartBurst: false))
+            }
+        }
     }
 
     // MARK: - Tab 3: 43 篇离线锦囊 + 基于 TA 记忆的冷场救命专属话题
@@ -774,6 +857,14 @@ final class GoutouDeluxeHubView: UIView {
     @objc private func didTapScanOrAnalyze() {
         GoutouHaptics.medium()
         onAction?(.triggerScanOrAnalyze)
+    }
+
+    @objc private func didTapQuickIntent(_ sender: NineKeyButton) {
+        GoutouHaptics.medium()
+        guard let payload = sender.payload else { return }
+        let parts = payload.components(separatedBy: "|||")
+        guard parts.count == 2 else { return }
+        onAction?(.triggerIntent(title: parts[0], instruction: parts[1]))
     }
 
     @objc private func didTapOfflineFallback() {

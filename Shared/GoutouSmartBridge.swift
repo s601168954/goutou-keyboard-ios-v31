@@ -161,6 +161,8 @@ struct GoutouBridgePayload: Codable, Equatable {
     var activePersonMemories: [String]?
     var toneDNA: GoutouToneDNA? = nil
     var reminders: [GoutouMemoryReminder]? = nil
+    var investmentCalibration: String? = nil
+    var investmentBadge: String? = nil
 }
 
 /// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。
