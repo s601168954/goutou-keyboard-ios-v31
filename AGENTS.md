@@ -96,11 +96,12 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
-- **v4.0.11 开发与验证**（2026-12-28）
+- **最新已产出成品 v4.0.11**（2026-12-28，[Run #21](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52237695696)，构建提交 `ac877ff`）
+  - 桌面 `GoutouInput-v4.0.11-unsigned.ipa`（108,454,035 bytes，103.43 MiB）。已核对 GitHub Artifact 摘要、IPA CRC、主 App 和唯一的键盘扩展均为 `4.0.11 (1)`。IPA SHA-256 为 `063C979A08F6029C820B49FE39386F069FFCC5F21CDD4CBCA5410856A1496C4C`。
   - 工作台默认显示两条可点选回复，其他回复、分析和设置按需展开。关系页优先显示风险提示和下一步建议。工作台打开时隐藏重复的键盘顶栏。
   - 亲密度按联系人从 0° 起算，移除全局分数及手动滑块。识屏和键盘生成回复时用同次模型结果更新，纯草稿不更新分数。快捷指令无法识别联系人时使用临时对话，避免写入上次联系人档案。
-  - 九宫格左右两列随宽度调整，390pt 宽时为 56pt 和 64pt，保持总高度及 26 键布局。新增 UIKit 工作台、按人估分及列宽测试。已通过本地 Swift 配平，待 macOS CI 及真机验收。
-- **最新已产出成品**：
+  - 九宫格左右两列随宽度调整，390pt 宽时为 56pt 和 64pt，保持总高度及 26 键布局。Swift 配平、CI 逻辑检查、Vision OCR、Xcode 编译、模拟器 11 项测试（含新增 4 项）和 Release 打包均通过。尚未签名或真机验收。
+- **历史版本**：
   - **`v4.0.10`（Run `#20` 一次全绿通过，`GoutouInput-v4.0.10-unsigned.ipa`，`103.42 MB` / `108,442,704` bytes，SHA-256 `53C83C95CE16D733833DBAEC636A5DE1A64F6C94B085A92ADE996878E8843E9B`，主 App 与键盘均验证为 `4.0.10 build 1`，已下载至桌面验证完毕）**：打通 iOS 26 后台无感识屏「最后一公里」回传键盘！
     1. **彻底穿透 iOS 18/26 后台禁止 App 写剪贴板 (`PBErrorDomain Code=10`) 限制**：`AnalyzeScreenChatIntent` 升级为 `ReturnsValue<String>` 直接输出精简 `GTB1:<base64>` 桥接载荷；配合快捷指令末尾第 5 步系统内置 **`拷贝至剪贴板`**（系统级权限 100% 写入成功），键盘 `GoutouSmartBridgeWatcher` 0.1 秒自动解码，瞬间在顶栏弹出该联系人的 6 条回复 + 实时亲密度徽章 + 恋爱战略面板，且自动屏蔽 `GTB1:` 不污染剪贴板历史；
     2. **点键盘 `⚡` 跳转后平滑收起键盘**：在原生 SwiftUI `Link` 上挂载 `.simultaneousGesture` 延时 0.35s 调用 `dismissKeyboard()`，兼顾 100% 跳转成功与自动收起露出全屏聊天气泡；
@@ -124,6 +125,6 @@
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 将桌面 `GoutouInput-v4.0.10-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**）覆盖安装到 iPhone；
-  2. 打开「快捷指令 → 狗头识屏」，把第 5 步 `将 内容 拷贝至剪贴板` 的 `内容` 连上第 4 步 `无感识屏出下一句` 的返回值，在微信里点键盘 `⚡` 验收全自动识屏 + 自动收起键盘 + 顶栏出回复词与实时亲密度；
-  3. 后续版本继续遵守 `+0.0.1` 规则。
+  1. 桌面 `GoutouInput-v4.0.11-unsigned.ipa` 可用 SideStore 选 **Keep App Extensions** 覆盖安装。沿用「狗头识屏」五步配置，第 5 步拷贝第 4 步的结果。
+  2. 真机检查工作台回复展开与点选、识屏自动收起和回传、新联系人 0°、切换两位联系人后估分独立、九宫格左右列和空格手感。未识屏或提供聊天内容时，键盘无法感知微信新收到的消息。
+  3. 后续版本继续遵守 `+0.0.1` 规则，下一版本为 `v4.0.12`。
