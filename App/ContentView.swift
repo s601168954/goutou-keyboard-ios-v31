@@ -143,7 +143,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v4.0.11")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.14")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -155,10 +155,10 @@ private struct HomeDashboardView: View {
                 Spacer(minLength: 36)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("懂你的中文聊天军师")
+                    Text("狗头军师 · 恋爱操盘智能体")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("敲两下背面无感识屏 · 自动记住 TA · 键盘顶栏点选下一句")
+                    Text("无感识屏自学复盘 · 潜台词与节奏控场 · 键盘自动弹出多行原声回复")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.86))
                 }

@@ -120,10 +120,26 @@ struct SettingsView: View {
                     Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
                         Label("顶栏自动弹出背面识屏下一句", systemImage: "sparkles.rectangle.stack")
                     }
+                    Toggle(isOn: $vault.keyboardPrefs.autoOpenRepliesAfterScan) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("识屏完成后自动弹出多行回复页")
+                            Text("每行一条完整回复带策略定位，告别顶栏横滑候选词")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $vault.keyboardPrefs.keepKeyboardOpenOnScan) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("识屏时保持键盘焦点（识屏完自动弹出）")
+                            Text("自动裁剪键盘区只扫聊天气泡，快捷指令切回微信后键盘自动弹起")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle(isOn: $vault.keyboardPrefs.shortcutScanEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("点键盘 ⚡ 自动收起并唤起识屏")
-                            Text("收起键盘截取全屏聊天气泡，需配好快捷指令「\(vault.keyboardPrefs.shortcutScanName)」")
+                            Text("点键盘 ⚡ 一键唤起快捷指令识屏")
+                            Text("自动调用快捷指令「\(vault.keyboardPrefs.shortcutScanName)」完成识屏与智能体推演")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -225,7 +241,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("4.0.11")
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.14")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

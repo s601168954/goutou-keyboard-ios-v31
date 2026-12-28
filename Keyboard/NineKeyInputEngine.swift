@@ -22,11 +22,17 @@ final class NineKeyInputEngine {
     /// 由「分词」键写入，用于强制音节边界（`64|426` 不许重新组合成别的切法）。
     private(set) var boundaries: Set<Int> = []
 
-    /// 微信输入法九宫格左侧拼音栏手动点选锁定的首音节（例如 64426 里点选 `mi` 锁定首音节为 `mi`）。
-    private(set) var lockedSyllable: String?
+    /// 微信输入法九宫格左侧拼音栏多段连续锁定（例如 54268426 先点 `liao`，左栏立刻切出 `8426` 的 `tian/tiao` 继续选后面的拼音和字！）
+    private(set) var lockedSyllables: [String] = []
+    /// 当前未锁定位置的可选声母/前缀过滤（如先点 `sh` 或 `zh`）
+    private(set) var lockedPrefix: String?
+    /// 向后兼容单音节锁定属性
+    var lockedSyllable: String? { lockedPrefix ?? lockedSyllables.last }
+    /// 左侧栏撤回最后一段锁定的特殊指令标记
+    static let undoLockToken = "__undo_lock__"
 
     /// 实时解码结果缓存：避免同一按键下 `refreshNineKeyView` / `currentComposingInfo` / `commitCandidate` 重复解码 2~4 次造成卡顿！
-    private var cachedStateKey: (digits: String, locked: String?, boundaries: Set<Int>, limit: Int)?
+    private var cachedStateKey: (digits: String, locked: [String], prefix: String?, boundaries: Set<Int>, limit: Int)?
     private var cachedStateResult: GoutouPinyinTable.WeTypeNineKeyResult?
 
     private func invalidateCache() {
@@ -69,12 +75,13 @@ final class NineKeyInputEngine {
         return ""
     }
 
-    /// 微信输入法九宫格完整实时状态：永远输出纯字母拼音（绝不暴露数字）、左栏可选拼音音节、纯汉字候选词。
+    /// 微信输入法九宫格完整实时状态：永远输出纯字母拼音（绝不暴露数字）、左栏递进可选拼音音节、纯汉字候选词。
     func weTypeState(limit: Int = 28) -> GoutouPinyinTable.WeTypeNineKeyResult {
         if let key = cachedStateKey,
            let cached = cachedStateResult,
            key.digits == digits,
-           key.locked == lockedSyllable,
+           key.locked == lockedSyllables,
+           key.prefix == lockedPrefix,
            key.boundaries == boundaries,
            key.limit >= limit {
             if cached.candidates.count <= limit {
@@ -89,22 +96,65 @@ final class NineKeyInputEngine {
         }
         let result = table.weTypeNineKeyState(
             digits: digits,
-            lockedFirstSyllable: lockedSyllable,
+            lockedSyllables: lockedSyllables,
+            lockedPrefix: lockedPrefix,
             boundaries: boundaries,
             limit: limit
         )
-        cachedStateKey = (digits, lockedSyllable, boundaries, limit)
+        cachedStateKey = (digits, lockedSyllables, lockedPrefix, boundaries, limit)
         cachedStateResult = result
         return result
     }
 
-    /// 微信输入法左侧拼音栏点选某个音节：再次点击同一音节可解除锁定。
+    /// 微信输入法左侧拼音栏多段连续锁音：
+    /// - 点完整音节（如 `liao`）：追加锁定并立刻让左栏展示后续剩余数字的拼音选项，方便直接连选后面的拼音和字！
+    /// - 点声母前缀（如 `zh`/`sh`）：过滤当前位音节前缀；
+    /// - 点顶部「‹ 已锁音节」回退芯片或再点末位已锁音节：撤销最后一段锁定。
     func toggleLockedSyllable(_ syllable: String) {
         guard !digits.isEmpty else { return }
-        if lockedSyllable == syllable {
-            lockedSyllable = nil
-        } else {
-            lockedSyllable = syllable
+        if syllable == Self.undoLockToken {
+            if lockedPrefix != nil {
+                lockedPrefix = nil
+            } else if !lockedSyllables.isEmpty {
+                lockedSyllables.removeLast()
+            }
+            invalidateCache()
+            return
+        }
+
+        let lockedDigitCount = lockedSyllables.reduce(0) { $0 + $1.count }
+        let remDigits = String(digits.dropFirst(lockedDigitCount))
+
+        // 全部数字已锁定且再次点击末尾备选音节：切换最后一个已锁音节（再次点相同则撤销）
+        if remDigits.isEmpty, let last = lockedSyllables.last {
+            if last == syllable {
+                lockedSyllables.removeLast()
+            } else if table.syllableSet.contains(syllable),
+                      let lastDigits = GoutouPinyinTable.digits(of: last),
+                      GoutouPinyinTable.digits(of: syllable) == lastDigits {
+                lockedSyllables[lockedSyllables.count - 1] = syllable
+            }
+            lockedPrefix = nil
+            invalidateCache()
+            return
+        }
+
+        // 命中当前未锁定数字串前缀的完整合法音节 → 追加锁定，立即递进到下一音节！
+        if table.syllableSet.contains(syllable),
+           syllable.count <= remDigits.count,
+           GoutouPinyinTable.digits(of: syllable) == String(remDigits.prefix(syllable.count)) {
+            lockedSyllables.append(syllable)
+            lockedPrefix = nil
+            invalidateCache()
+            return
+        }
+
+        // 声母/前缀过滤
+        if lockedPrefix == syllable {
+            lockedPrefix = nil
+        } else if syllable.count <= remDigits.count,
+                  GoutouPinyinTable.digits(of: syllable) == String(remDigits.prefix(syllable.count)) {
+            lockedPrefix = syllable
         }
         invalidateCache()
     }
@@ -134,21 +184,30 @@ final class NineKeyInputEngine {
         digits.removeLast()
         // 越界的边界跟着撤销（删过头就把那条人工分词也去掉）
         boundaries = boundaries.filter { $0 < digits.count }
-        if let locked = lockedSyllable, digits.count < locked.count {
-            lockedSyllable = nil
-        }
+        trimLocksToFitDigits()
         invalidateCache()
         return true
+    }
+
+    private func trimLocksToFitDigits() {
+        var total = lockedSyllables.reduce(0) { $0 + $1.count }
+        while total > digits.count, let popped = lockedSyllables.popLast() {
+            total -= popped.count
+        }
+        if let p = lockedPrefix, total + p.count > digits.count {
+            lockedPrefix = nil
+        }
     }
 
     func clear() {
         digits = ""
         boundaries = []
-        lockedSyllable = nil
+        lockedSyllables = []
+        lockedPrefix = nil
         invalidateCache()
     }
 
-    /// 微信输入法逐词/逐字上屏：若输入多音节（如 64426 ni'hao）而用户点了单字「你」，只消耗首音节 64，保留 426 继续选「好」！
+    /// 微信输入法逐词/逐字上屏：若输入多音节（如 54268426 liao'tian）而用户点了单字「聊」，只消耗首音节 5426，保留 8426 与后续已锁音节继续选「天」！
     func commitCandidate(_ word: String) {
         guard !digits.isEmpty else { return }
         let state = weTypeState(limit: 28)
@@ -161,7 +220,7 @@ final class NineKeyInputEngine {
             return
         }
 
-        // 部分上屏：消耗前 wordCharCount 个音节对应的数字位数
+        // 部分上屏：消耗前 wordCharCount 个音节对应的数字位数，并同步弹出对应数量的已锁音节，保留后续锁定！
         let consumedDigits = segs.prefix(wordCharCount).reduce(0) { $0 + $1.count }
         if consumedDigits > 0 && consumedDigits < digits.count {
             digits = String(digits.dropFirst(consumedDigits))
@@ -169,7 +228,13 @@ final class NineKeyInputEngine {
                 let shifted = idx - consumedDigits
                 return shifted > 0 && shifted < digits.count ? shifted : nil
             })
-            lockedSyllable = nil
+            if wordCharCount >= lockedSyllables.count {
+                lockedSyllables = []
+                lockedPrefix = nil
+            } else {
+                lockedSyllables.removeFirst(wordCharCount)
+            }
+            trimLocksToFitDigits()
             invalidateCache()
         } else {
             clear()

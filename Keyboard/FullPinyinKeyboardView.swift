@@ -37,6 +37,7 @@ final class FullPinyinKeyboardView: UIView {
     private let rowsStack = UIStackView()
     private let returnButton = NineKeyButton(type: .system)
     private let keyPopover = WeTypeKeyPopover()
+    private weak var activeTrackingKey: WeTypeSwipeKey?
     private var deleteTimer: Timer?
     private var spaceTrackAccumX: CGFloat = 0
 
@@ -130,13 +131,25 @@ final class FullPinyinKeyboardView: UIView {
         for (main, alt) in specs {
             let displayMain = (!isChineseMode && shiftOn) ? main.uppercased() : main
             let key = WeTypeSwipeKey(mainText: displayMain, subText: alt)
+            key.onTouchDown = { [weak self, weak key] in
+                guard let self, let key else { return }
+                // 双拇指高速连打 rollover：后指按下新键时若前键尚未抬手，立刻先结算前键主字符，杜绝快打丢字或倒序！
+                if let prev = self.activeTrackingKey, prev !== key {
+                    prev.commitEarlyForRollover()
+                }
+                self.activeTrackingKey = key
+            }
             key.onPreview = { [weak self] text, keyView in
                 guard let self, self.keyPopupEnabled else { return }
                 let rect = keyView.convert(keyView.bounds, to: self)
                 self.keyPopover.show(text: text, above: rect, in: self.bounds)
             }
-            key.onEndPreview = { [weak self] in
-                self?.keyPopover.hide()
+            key.onEndPreview = { [weak self, weak key] in
+                guard let self else { return }
+                if self.activeTrackingKey === key {
+                    self.activeTrackingKey = nil
+                }
+                self.keyPopover.hide()
             }
             key.onCommitMain = { [weak self] text in
                 guard let self, let ch = text.first else { return }
@@ -366,6 +379,7 @@ private final class WeTypeSwipeKey: UIControl {
     let mainText: String
     let subText: String
 
+    var onTouchDown: (() -> Void)?
     var onPreview: ((String, UIView) -> Void)?
     var onEndPreview: (() -> Void)?
     var onCommitMain: ((String) -> Void)?
@@ -373,6 +387,7 @@ private final class WeTypeSwipeKey: UIControl {
 
     private var touchStartY: CGFloat = 0
     private var isSwipedUp = false
+    private var committedEarly = false
 
     private let mainLabel = UILabel()
     private let subLabel = UILabel()
@@ -382,6 +397,7 @@ private final class WeTypeSwipeKey: UIControl {
         self.subText = subText
         super.init(frame: .zero)
 
+        isExclusiveTouch = false
         backgroundColor = GoutouTheme.key
         layer.cornerRadius = 6.5
         layer.cornerCurve = .continuous
@@ -419,9 +435,23 @@ private final class WeTypeSwipeKey: UIControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func commitEarlyForRollover() {
+        guard !committedEarly else { return }
+        committedEarly = true
+        backgroundColor = GoutouTheme.key
+        onEndPreview?()
+        if isSwipedUp {
+            onCommitSub?(subText)
+        } else {
+            onCommitMain?(mainText)
+        }
+    }
+
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         touchStartY = touch.location(in: self).y
         isSwipedUp = false
+        committedEarly = false
+        onTouchDown?()
         backgroundColor = GoutouTheme.pressed
         GoutouHaptics.light()
         onPreview?(mainText, self)
@@ -429,8 +459,9 @@ private final class WeTypeSwipeKey: UIControl {
     }
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        guard !committedEarly else { return false }
         let dy = touchStartY - touch.location(in: self).y
-        let nowUp = dy >= 18
+        let nowUp = dy >= 20
         if nowUp != isSwipedUp {
             isSwipedUp = nowUp
             if nowUp { GoutouHaptics.selection() }
@@ -442,6 +473,11 @@ private final class WeTypeSwipeKey: UIControl {
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
         backgroundColor = GoutouTheme.key
         onEndPreview?()
+        guard !committedEarly else {
+            committedEarly = false
+            return
+        }
+        committedEarly = true
         if isSwipedUp {
             onCommitSub?(subText)
         } else {
@@ -451,6 +487,7 @@ private final class WeTypeSwipeKey: UIControl {
 
     override func cancelTracking(with event: UIEvent?) {
         backgroundColor = GoutouTheme.key
+        committedEarly = false
         onEndPreview?()
     }
 }

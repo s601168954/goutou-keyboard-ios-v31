@@ -332,12 +332,33 @@ struct GoutouToneDNA: Codable, Equatable {
         return result
     }
 
-    /// 注入给大模型的「去 AI 味 + 统计口癖特征 + 动态 Few-Shot 原话克隆」指令块！
+    /// 从当前微信截图的右侧「我发过的绿色气泡」实时镜像本人真实口吻（哪怕用户从未做过任何训练，也能当场复刻说话节奏与直率度！）
+    static func liveVoiceMirrorBlock(fromMyRecentMessages myLines: [String]) -> String {
+        let cleaned = myLines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 2 && $0.count <= 60 }
+        guard !cleaned.isEmpty else { return "" }
+        let avg = max(3, cleaned.map(\.count).reduce(0, +) / cleaned.count)
+        let usesEmoji = cleaned.contains { s in s.unicodeScalars.contains { $0.properties.isEmojiPresentation } }
+        let usesTilde = cleaned.contains { $0.contains("～") || $0.contains("~") }
+        let usesExclaim = cleaned.contains { $0.contains("！") || $0.contains("!") }
+        let samples = cleaned.suffix(5).map { "「\($0)」" }.joined(separator: " / ")
+        return """
+        【本屏对话中「我」亲口发过的真实原话镜像（最高优先级！生成的回复必须像同一个人下一秒打出来的）】
+        - 本人刚发过：\(samples)
+        - 实时风格锁定：单句约 \(avg) 字左右；\(usesEmoji ? "可极轻点缀表情" : "本段本人几乎不用表情，回复禁止加 Emoji")；\(usesTilde ? "允许少量波浪号" : "严禁加「～」波浪号")；\(usesExclaim ? "克制感叹号" : "严禁滥用「！」")；语气直率松弛程度必须与上面本人原话无缝一致！
+        """
+    }
+
+    /// 注入给大模型的「强力去 AI 味真人法典 + 统计口癖特征 + 动态 Few-Shot 原话克隆」指令块！
     func promptInjectionBlock(forContext context: String = "", multiBubbleEnabled: Bool) -> String {
-        guard isEnabled else { return "" }
         var lines: [String] = []
-        lines.append("【去 AI 味 · 用户本人真实口癖 DNA（严禁书面腔/客服腔/套路味）】")
-        if isTrained && !corpus.isEmpty {
+        lines.append("【绝对铁律 · 零 AI 味真人微信口语规范（无论是否训练口癖都必须严格遵守！）】")
+        lines.append("- 严禁 AI 客服腔/心理咨询师腔/网文男主腔/情感博主腔：禁止出现「确实不容易」「辛苦啦早点休息呀」「听起来好治愈」「感同身受」「你值得」「要不要考虑一下」「其实我觉得」「不过没关系」「这波直接拉满」等塑料套话！")
+        lines.append("- 严禁机械对称排比、总结升华、说教讲道理、动辄「哈哈哈哈」开头、满屏「！」「～」「呢/呀/哦」讨好后缀！")
+        lines.append("- 真人微信打字铁律：单泡控制在 4~16 字的短口语，像真人单手随手打的微信；句末不加句号「。」；自然省略主语，松弛带一点情绪张力与态度。")
+        if isEnabled && isTrained && !corpus.isEmpty {
+            lines.append("【用户本人 Tone DNA 统计口癖指纹】")
             lines.append("- 统计画像：\(personaSummary)")
             lines.append("- 句长约束：中位约 \(avgLength) 字，单泡绝不超过 \(p90Length) 字")
             lines.append("- 标点习惯：\(prefersNoPeriod ? "句末不要加句号「。」" : "自然标点")；\(prefersSpaceSplit ? "句内偏好用空格替代逗号" : "自然口语断句")")
@@ -351,23 +372,23 @@ struct GoutouToneDNA: Codable, Equatable {
             if !aiStyleNotes.isEmpty {
                 lines.append("- 深度风格要点：\(aiStyleNotes)")
             }
-        } else {
-            lines.append("- 像真实微信好友聊天一样自然松弛，短句为主，句末少用句号。")
         }
         if !forbiddenWords.isEmpty {
-            lines.append("- 严禁出现以下 AI 味/油腻词：\(forbiddenWords.joined(separator: "、"))")
+            lines.append("- 严禁出现以下禁用词：\(forbiddenWords.joined(separator: "、"))")
         }
         if multiBubbleEnabled {
-            lines.append("- 【短句连发模式已开】：每条回复请按真人微信连发习惯，用 ` || ` 拆成 2～3 句极短气泡（例如：`哈哈真的假的 || 我上次也碰到过 || 你现在缓过来没`）。")
+            lines.append("- 【短句连发模式已开】：需要多句表达时，按真人微信习惯用 ` || ` 拆成 2 句极短气泡（单泡 ≤12 字，例：`刚到家啊 || 回来打算玩几天`），也可以单条极简短句不硬拆。")
         }
-        let chosenSamples = retrieveRelevantSamples(for: context, limit: 8)
-        if !chosenSamples.isEmpty {
-            lines.append("- 【从用户 \(corpus.count) 条真实语料中动态召回的最贴近语境原话（深度复刻说话节奏与用词）】：")
-            for s in chosenSamples {
-                if s.incoming.isEmpty {
-                    lines.append("  • 本人原话：「\(s.userReply)」")
-                } else {
-                    lines.append("  • 对方：「\(s.incoming)」→ 本人：「\(s.userReply)」")
+        if isEnabled {
+            let chosenSamples = retrieveRelevantSamples(for: context, limit: 8)
+            if !chosenSamples.isEmpty {
+                lines.append("- 【从用户 \(corpus.count) 条真实语料中动态召回的最贴近语境原话（深度复刻说话节奏与用词）】：")
+                for s in chosenSamples {
+                    if s.incoming.isEmpty {
+                        lines.append("  • 本人原话：「\(s.userReply)」")
+                    } else {
+                        lines.append("  • 对方：「\(s.incoming)」→ 本人：「\(s.userReply)」")
+                    }
                 }
             }
         }

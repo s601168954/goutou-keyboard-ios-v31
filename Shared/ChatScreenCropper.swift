@@ -5,11 +5,13 @@ import CoreGraphics
 /// 确保「即使弹出键盘时直接识屏，也只识别键盘以外的微信/QQ聊天区域」。
 enum ChatScreenCropper {
 
-    /// 常见九宫格 / 26 键 / 系统键盘特征词（一旦在中下部出现，立即精准定位键盘顶边界）。
+    /// 常见九宫格 / 26 键 / 系统键盘 + 狗头军师工作台特征词（一旦在中下部出现，立即精准定位键盘/工作台顶边界，绝不把旧回复扫进聊天气泡！）。
     private static let keyboardTokens: Set<String> = [
         "分词", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz",
         "空格", "space", "换行", "发送", "重输", "中/英", "英/中", "123", "符",
         "return", "search", "done", "next", "go", "send", "qwerty", "asdf", "zxcv",
+        "识屏回复", "换一批", "重新分析关系", "回复设置", "点选即填入输入框", "更多回复",
+        "节奏控场", "操盘", "回复", "润色", "关系", "话题", "档案",
     ]
 
     /// 基于 OCR 行坐标自动检测「键盘 + 输入框」的上沿位置，只保留严格位于键盘以外的聊天区。
@@ -21,13 +23,13 @@ enum ChatScreenCropper {
     static func filterOutsideKeyboard(lines: [ChatOCRLine]) -> (lines: [ChatOCRLine], keyboardTopY: Double?) {
         guard !lines.isEmpty else { return ([], nil) }
 
-        // 1. 寻找位于屏幕下半区（y >= 0.48）的键盘特征文本行
+        // 1. 寻找位于屏幕下半区（y >= 0.45）的键盘或军师工作台特征文本行
         var keyboardHitsY: [Double] = []
         for line in lines {
             let cy = line.box.centerY
-            guard cy >= 0.48 else { continue }
+            guard cy >= 0.45 else { continue }
             let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if keyboardTokens.contains(raw) {
+            if keyboardTokens.contains(raw) || raw.contains("识屏回复") || raw.contains("点选即填入") || raw.contains("重新分析关系") {
                 keyboardHitsY.append(line.box.minY)
                 continue
             }

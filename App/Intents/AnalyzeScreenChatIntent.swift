@@ -68,12 +68,18 @@ struct AnalyzeScreenChatIntent: AppIntent {
             )
 
             let transferText = outcome.bridgeTransferString ?? ""
+            let timingNote: String = {
+                if let t = outcome.person.lovePlaybook?.agentPlan?.timing, !t.waitWindow.isEmpty {
+                    return "（\(t.action)：\(t.waitWindow)）"
+                }
+                return ""
+            }()
             let memNote = outcome.addedMemories.isEmpty
                 ? ""
-                : "，并自动记住了 \(outcome.addedMemories.count) 条新记忆"
+                : "，已自学沉淀 \(outcome.addedMemories.count) 条新记忆"
             return .result(
                 value: transferText,
-                dialog: IntentDialog("已为「\(outcome.person.name)」生成 \(outcome.replies.count) 条下一句回复到键盘顶栏\(memNote)。")
+                dialog: IntentDialog("狗头智能体已为「\(outcome.person.name)」操盘完毕\(timingNote)，已弹出 \(outcome.replies.count) 行回复\(memNote)。")
             )
         } catch {
             return .result(

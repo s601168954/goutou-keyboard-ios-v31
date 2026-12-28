@@ -17,6 +17,7 @@ struct GoutouDeluxeSnapshot {
     var subtext: String
     var matchedGuides: [String]
     var replies: [String]
+    var replyOptions: [GoutouAgentReplyOption] = []
     var followUps: [String]
     var rewriteDraft: String
     var preSendReport: GoutouPreSendReport?
@@ -62,7 +63,7 @@ final class GoutouDeluxeHubView: UIView {
             switch self {
             case .strategy: return "回复"
             case .rewrite: return "润色"
-            case .playbook: return "关系"
+            case .playbook: return "操盘"
             case .tactics: return "话题"
             case .profile: return "档案"
             }
@@ -70,7 +71,7 @@ final class GoutouDeluxeHubView: UIView {
     }
 
     private enum Section: Int {
-        case moreReplies, analysis, settings, relationship, questions, review, incoming, decks, commands, personality
+        case moreReplies, analysis, settings, relationship, questions, review, incoming, decks, commands, personality, momentsBait, datePlan, selfLearn
     }
 
     private var expandedSection: Section?
@@ -391,45 +392,102 @@ final class GoutouDeluxeHubView: UIView {
         if snap.replies.isEmpty && !snap.isLoading && snap.statusBanner == nil {
             contentStack.addArrangedSubview(makeEmptyCard(
                 symbol: "bubble.left.and.sparkles",
-                title: scan == nil ? "复制对方消息后即可出句" : "一键识屏，秒出高情商回复",
+                title: scan == nil ? "复制对方消息后即可出句" : "狗头军师智能体 · 一键识屏多行选句",
                 subtitle: scan == nil
                     ? "复制对方刚发的微信，再点上方「生成回复」。"
-                    : "点「识屏回复」自动识别当前微信对话，或点右侧复用已有内容。"
+                    : "点「识屏回复」自动锚定对方最新消息，弹出 6 行零 AI 味原声回复与操盘节奏建议。"
             ))
         }
 
+        // 识屏完成后直出「节奏控场 + 实时潜台词」智能体顶条，一秒看清该不该现在回！
         if !snap.replies.isEmpty {
-            let score = snap.lovePlaybook?.intimacyScore ?? 0
-            let stageName = snap.lovePlaybook?.stage.shortName ?? "破冰"
+            let plan = snap.lovePlaybook
+            let score = plan?.intimacyScore ?? 0
+            let stageName = plan?.stage.shortName ?? "破冰"
+            let frameText = plan?.agentPlan?.selfLearning.frameStatus ?? ""
+            let metaLeft = frameText.isEmpty
+                ? "\(snap.personName) · \(stageName) \(score)°"
+                : "\(snap.personName) · \(stageName) \(score)° · \(frameText)"
             contentStack.addArrangedSubview(makeCompactMetaStrip(
-                left: "\(snap.personName) · \(stageName) \(score)°",
-                right: "点选即填入输入框"
+                left: metaLeft,
+                right: "共 \(snap.replies.count) 行 · 点选填入"
             ))
+
+            if let timing = plan?.agentPlan?.timing, !timing.waitWindow.isEmpty {
+                let timingAccent: UIColor
+                if !timing.shouldReplyNow || timing.action.contains("不回") {
+                    timingAccent = .systemRed
+                } else if timing.action.contains("延迟") || timing.action.contains("晾") {
+                    timingAccent = .systemOrange
+                } else {
+                    timingAccent = GoutouTheme.brand
+                }
+                let hidden = plan?.agentPlan?.subtextRead.hiddenThought ?? ""
+                let subLine = !hidden.isEmpty ? hidden : snap.subtext
+                let bannerText = subLine.isEmpty
+                    ? "⏱️ \(timing.action)（\(timing.waitWindow)）· \(timing.reason)"
+                    : "⏱️ \(timing.action)（\(timing.waitWindow)）\n🧠 潜台词：\(subLine)"
+                let timingCard = makeTappableCalloutCard(
+                    symbol: timing.shouldReplyNow ? "clock.badge.checkmark" : "pause.circle.fill",
+                    text: bannerText,
+                    accent: timingAccent,
+                    action: #selector(didTapJumpToPlaybook)
+                )
+                contentStack.addArrangedSubview(timingCard)
+            } else if !snap.subtext.isEmpty || !snap.timingAdvice.isEmpty {
+                let summary = !snap.subtext.isEmpty ? "🧠 潜台词：\(snap.subtext)" : "⏱️ \(snap.timingAdvice)"
+                contentStack.addArrangedSubview(makeTappableCalloutCard(
+                    symbol: "brain.head.profile",
+                    text: summary,
+                    accent: GoutouTheme.brand,
+                    action: #selector(didTapJumpToPlaybook)
+                ))
+            }
         }
 
-        for (index, reply) in snap.replies.prefix(2).enumerated() {
-            addReply(reply, index: index, snapshot: snap)
+        // 彻底取消横向滑候选词与折叠隐藏：每次识屏直接竖排展示全部 5~6 行完整回复卡片，每行一条带定位与预期反应！
+        let optionsToShow: [GoutouAgentReplyOption]
+        if !snap.replyOptions.isEmpty {
+            optionsToShow = snap.replyOptions
+        } else {
+            optionsToShow = snap.replies.enumerated().map { idx, text in
+                let tag = idx < styleBadges.count ? styleBadges[idx] : "推荐"
+                return GoutouAgentReplyOption(tag: tag, text: text, expectedReaction: "")
+            }
+        }
+        for (index, opt) in optionsToShow.enumerated() {
+            addStructuredReply(opt, index: index, snapshot: snap)
         }
 
         var sections: [(Section, String)] = []
-        if snap.replies.count > 2 { sections.append((.moreReplies, "更多回复")) }
         if !snap.analysisHeadline.isEmpty || !snap.subtext.isEmpty || !snap.matchedGuides.isEmpty ||
             !snap.timingAdvice.isEmpty || !snap.reminders.isEmpty || !snap.followUps.isEmpty {
-            sections.append((.analysis, "聊天分析"))
+            sections.append((.analysis, "详细分析与分支"))
         }
-        sections.append((.settings, "回复设置"))
+        sections.append((.settings, "切目的 / 回复设置"))
         addSections(sections)
 
         switch expandedSection {
-        case .moreReplies:
-            for (index, reply) in snap.replies.enumerated().dropFirst(2) {
-                addReply(reply, index: index, snapshot: snap)
-            }
         case .analysis:
             var rows: [(String, String)] = []
             if !snap.analysisHeadline.isEmpty { rows.append(("局势判断", snap.analysisHeadline)) }
-            if !snap.subtext.isEmpty { rows.append(("潜台词", snap.subtext)) }
-            if !snap.timingAdvice.isEmpty { rows.append(("节奏建议", snap.timingAdvice)) }
+            if let hidden = snap.lovePlaybook?.agentPlan?.subtextRead.hiddenThought, !hidden.isEmpty {
+                rows.append(("内心潜台词 X 光", hidden))
+            } else if !snap.subtext.isEmpty {
+                rows.append(("潜台词", snap.subtext))
+            }
+            if let timing = snap.lovePlaybook?.agentPlan?.timing, !timing.reason.isEmpty {
+                rows.append(("节奏控场依据", "\(timing.action) · \(timing.waitWindow)\n\(timing.reason)"))
+            } else if !snap.timingAdvice.isEmpty {
+                rows.append(("节奏建议", snap.timingAdvice))
+            }
+            if let fc = snap.lovePlaybook?.agentPlan?.forecast, !fc.ifFollowPlan.isEmpty {
+                var fcLines = ["✅ 预期效果：\(fc.ifFollowPlan)"]
+                if !fc.likelyReactionA.isEmpty { fcLines.append("• 反应A：\(fc.likelyReactionA)") }
+                if !fc.likelyReactionB.isEmpty { fcLines.append("• 反应B：\(fc.likelyReactionB)") }
+                if !fc.ifCommonMistake.isEmpty { fcLines.append("⚠️ 误区警示：\(fc.ifCommonMistake)") }
+                rows.append(("预期推演沙盘", fcLines.joined(separator: "\n")))
+            }
             if !snap.followUps.isEmpty { rows.append(("后续应对", snap.followUps.joined(separator: "\n"))) }
             if !snap.matchedGuides.isEmpty { rows.append(("参考知识", snap.matchedGuides.joined(separator: " · "))) }
             if !rows.isEmpty {
@@ -451,15 +509,15 @@ final class GoutouDeluxeHubView: UIView {
         }
     }
 
-    private func addReply(_ text: String, index: Int, snapshot: GoutouDeluxeSnapshot) {
-        let bubbles = GoutouToneDNA.splitIntoBubbles(text, enabled: snapshot.multiBubbleEnabled)
-        let style = index < styleBadges.count ? styleBadges[index] : "推荐"
+    private func addStructuredReply(_ option: GoutouAgentReplyOption, index: Int, snapshot: GoutouDeluxeSnapshot) {
+        let bubbles = GoutouToneDNA.splitIntoBubbles(option.text, enabled: snapshot.multiBubbleEnabled)
         let accent = styleAccents[index % styleAccents.count]
-        let badge = bubbles.count > 1 ? "\(style) · 连发 \(bubbles.count) 条" : style
+        let badge = bubbles.count > 1 ? "\(option.tag) · 连发 \(bubbles.count) 条" : option.tag
         contentStack.addArrangedSubview(makeReplyCard(
             badge: badge,
             text: bubbles.joined(separator: "  /  "),
-            rawPayload: text,
+            rawPayload: option.text,
+            footnote: option.expectedReaction.isEmpty ? nil : "🔮 预期：\(option.expectedReaction)",
             accent: accent,
             replaceDraft: false,
             isSmartBurst: true
@@ -519,7 +577,7 @@ final class GoutouDeluxeHubView: UIView {
         contentStack.addArrangedSubview(offline)
     }
 
-    // MARK: - 关系（整体重塑：高质感状态主卡 + 6 阶段进度条 + 双操作 + 策略速览，零空白区）
+    // MARK: - 操盘（狗头军师自主智能体总控台：节奏控场 + 潜台词 X 光 + 必做/禁做 + 预期沙盘 + 三步牵引 + 朋友圈狙击 + 自学档案）
 
     private func buildPlaybookTab(_ snap: GoutouDeluxeSnapshot) {
         let plan = snap.lovePlaybook ?? GoutouLovePlaybookEngine.localBaseline(
@@ -528,25 +586,157 @@ final class GoutouDeluxeHubView: UIView {
         let risk = plan.stopLoss
         let accent: UIColor = risk.level >= 3 ? .systemRed : (risk.level >= 1 ? .systemOrange : GoutouTheme.brand)
 
-        // 1. 关系状态主卡（头像 + 昵称 + 阶段 + 亲密度 + 6阶段进度轨 + 下一步/止损核心提示）
+        // 1. 关系状态主卡（头像 + 昵称 + 阶段 + 亲密度 + 6阶段进度轨 + 止损/核心动作）
         contentStack.addArrangedSubview(makeRelationshipHeroCard(snap: snap, plan: plan, accent: accent))
 
-        // 2. 操作按钮行：识屏回复 + 重新分析关系
+        // 2. 操作按钮行：识屏回复 + AI 深度操盘推演
         let refresh = makeActionChip(
-            title: "重新分析关系",
+            title: "AI 深度操盘",
             primary: false,
-            symbol: "arrow.triangle.2.circlepath",
+            symbol: "brain.head.profile",
             action: #selector(didTapPlaybookAI)
         )
         refresh.isEnabled = !snap.isLoading
         addActions([scanButton(snap), refresh].compactMap { $0 })
 
-        // 3. 折叠区切换：关系详情 / 可以聊什么
-        var sections: [(Section, String)] = [(.relationship, "关系详情")]
-        if !plan.missingIntel.isEmpty { sections.append((.questions, "可以聊什么")) }
+        // 3. 大模型智能体直出核心操盘区（节奏 + 潜台词 + 必做/禁做 + 预期推演 + 三步牵引）
+        if let agent = plan.agentPlan {
+            var coreRows: [(String, String)] = []
+            if !agent.timing.waitWindow.isEmpty || !agent.timing.reason.isEmpty {
+                let tLine = "【\(agent.timing.action)】\(agent.timing.waitWindow)\(agent.timing.reason.isEmpty ? "" : "\n\(agent.timing.reason)")"
+                coreRows.append(("⏱️ 节奏控场（什么时候回 / 要不要回）", tLine))
+            }
+            if !agent.subtextRead.hiddenThought.isEmpty {
+                let sig = agent.subtextRead.signalType.isEmpty ? "" : "[\(agent.subtextRead.signalType)] "
+                coreRows.append(("🧠 实时内心潜台词 X 光", "\(sig)\(agent.subtextRead.hiddenThought)"))
+            }
+            if !plan.mustDo.isEmpty || !plan.mustAvoid.isEmpty {
+                var actLines: [String] = []
+                for d in plan.mustDo.prefix(2) { actLines.append("✅ 必做：\(d)") }
+                for a in plan.mustAvoid.prefix(2) { actLines.append("🚫 禁做：\(a)") }
+                coreRows.append(("⚡ 下一步必做 vs 禁做", actLines.joined(separator: "\n")))
+            }
+            if !agent.forecast.ifFollowPlan.isEmpty {
+                var fc: [String] = ["📈 按方案做预期：\(agent.forecast.ifFollowPlan)"]
+                if !agent.forecast.likelyReactionA.isEmpty { fc.append("• 预期反应A：\(agent.forecast.likelyReactionA)") }
+                if !agent.forecast.likelyReactionB.isEmpty { fc.append("• 预期反应B：\(agent.forecast.likelyReactionB)") }
+                if !agent.forecast.ifCommonMistake.isEmpty { fc.append("❌ 踩坑后果：\(agent.forecast.ifCommonMistake)") }
+                coreRows.append(("🔮 预期推演沙盘", fc.joined(separator: "\n")))
+            }
+            if !agent.threeMoves.move1Now.isEmpty || !agent.threeMoves.move2Next.isEmpty {
+                var moves: [String] = []
+                if !agent.threeMoves.move1Now.isEmpty { moves.append("① 此刻：\(agent.threeMoves.move1Now)") }
+                if !agent.threeMoves.move2Next.isEmpty { moves.append("② 今明：\(agent.threeMoves.move2Next)") }
+                if !agent.threeMoves.move3Target.isEmpty { moves.append("③ 本周：\(agent.threeMoves.move3Target)") }
+                coreRows.append(("♟️ 三步牵引路线图（牵着鼻子走）", moves.joined(separator: "\n")))
+            }
+            if !coreRows.isEmpty {
+                contentStack.addArrangedSubview(makeInfoGroupCard(rows: coreRows))
+            }
+        } else {
+            var glanceRows: [(String, String)] = [
+                ("🎯 本阶段目标", plan.stageGoal),
+            ]
+            if let avoid = plan.mustAvoid.first, !avoid.isEmpty {
+                glanceRows.append(("🚫 当前避坑", avoid))
+            }
+            contentStack.addArrangedSubview(makeInfoGroupCard(rows: glanceRows))
+        }
+
+        // 4. 场外与进阶武器分段：朋友圈狙击 / 邀约剧本 / 自学复盘与套话
+        var sections: [(Section, String)] = [
+            (.momentsBait, "朋友圈狙击"),
+            (.datePlan, "邀约剧本"),
+            (.selfLearn, "自学复盘"),
+        ]
+        if plan.agentPlan == nil && !plan.missingIntel.isEmpty {
+            sections = [(.relationship, "关系详情"), (.questions, "顺嘴探情报")]
+        }
         addSections(sections)
 
-        if expandedSection == .relationship {
+        switch expandedSection {
+        case .momentsBait:
+            if let bait = plan.agentPlan?.momentsBait, !bait.visualIdea.isEmpty || !bait.caption.isEmpty {
+                var rows: [(String, String)] = []
+                if !bait.visualIdea.isEmpty { rows.append(("📸 拍什么发朋友圈", bait.visualIdea)) }
+                if !bait.bestTime.isEmpty { rows.append(("⏰ 最佳时段", bait.bestTime)) }
+                if !bait.expectedEffect.isEmpty { rows.append(("🧲 反向吸引效应", bait.expectedEffect)) }
+                if !rows.isEmpty {
+                    contentStack.addArrangedSubview(makeInfoGroupCard(rows: rows))
+                }
+                if !bait.caption.isEmpty {
+                    contentStack.addArrangedSubview(makeReplyCard(
+                        badge: "朋友圈文案（点一下直接填入/复制）",
+                        text: bait.caption,
+                        accent: UIColor(goutouHex: 0xEC4899),
+                        replaceDraft: false,
+                        isSmartBurst: false
+                    ))
+                }
+            } else {
+                addNote("点上方「AI 深度操盘」或识屏一次，智能体将根据她的近期状态定制专属朋友圈诱饵。")
+            }
+
+        case .datePlan:
+            if let date = plan.agentPlan?.dateBlueprint, !date.inviteLine.isEmpty || !date.readiness.isEmpty {
+                var rows: [(String, String)] = []
+                if !date.readiness.isEmpty { rows.append(("🚦 邀约窗口判定", date.readiness)) }
+                if !date.planBIfDeclined.isEmpty { rows.append(("🛡️ 她推辞时的反杀 Plan B", date.planBIfDeclined)) }
+                rows.append(("💍 确认关系窗口", plan.confessionReadiness))
+                contentStack.addArrangedSubview(makeInfoGroupCard(rows: rows))
+                if !date.inviteLine.isEmpty {
+                    contentStack.addArrangedSubview(makeReplyCard(
+                        badge: "零压力邀约 / 铺垫原话（点击填入）",
+                        text: date.inviteLine,
+                        accent: UIColor(goutouHex: 0x07C160),
+                        replaceDraft: false,
+                        isSmartBurst: false
+                    ))
+                }
+            } else {
+                contentStack.addArrangedSubview(makeInfoGroupCard(rows: [
+                    ("💍 确认关系窗口", plan.confessionReadiness),
+                    ("🪜 晋级里程碑", plan.nextMilestone),
+                ]))
+            }
+
+        case .selfLearn:
+            var rows: [(String, String)] = []
+            if let sl = plan.agentPlan?.selfLearning {
+                if !sl.frameStatus.isEmpty { rows.append(("⚖️ 框架主导权", sl.frameStatus)) }
+                if !sl.operatingThesis.isEmpty { rows.append(("🧭 持续运营总方针", sl.operatingThesis)) }
+                if !sl.lastTurnReview.isEmpty { rows.append(("🔁 上轮自动因果复盘", sl.lastTurnReview)) }
+                if !sl.effectiveTactics.isEmpty { rows.append(("✅ 已验证她吃哪一套", sl.effectiveTactics.map { "• \($0)" }.joined(separator: "\n"))) }
+                if !sl.failedTactics.isEmpty { rows.append(("🚫 已拉黑雷区打法", sl.failedTactics.map { "• \($0)" }.joined(separator: "\n"))) }
+                if !sl.emotionalHooks.isEmpty { rows.append(("🔥 她的情绪钩子", sl.emotionalHooks.joined(separator: " · "))) }
+            }
+            if !plan.strategyBrief.isEmpty {
+                rows.append(("♟️ 本轮操盘思路", plan.strategyBrief))
+            }
+            if !rows.isEmpty {
+                contentStack.addArrangedSubview(makeInfoGroupCard(rows: rows))
+            }
+            for gap in plan.missingIntel.prefix(2) {
+                contentStack.addArrangedSubview(makeReplyCard(
+                    badge: "🕵️ 顺嘴补情报 · \(gap.dimension)",
+                    text: gap.naturalProbe,
+                    footnote: gap.whyNeeded.isEmpty ? nil : "目的：\(gap.whyNeeded)",
+                    accent: UIColor(goutouHex: 0x0EA5E9),
+                    replaceDraft: false,
+                    isSmartBurst: false
+                ))
+            }
+            if risk.level > 0 && !risk.gracefulExitLine.isEmpty {
+                contentStack.addArrangedSubview(makeReplyCard(
+                    badge: "体面收尾 / 亮底线原话",
+                    text: risk.gracefulExitLine,
+                    accent: accent,
+                    replaceDraft: false,
+                    isSmartBurst: false
+                ))
+            }
+
+        case .relationship:
             var rows: [(String, String)] = []
             if risk.level > 0 {
                 if !risk.reason.isEmpty { rows.append(("风险判断", risk.reason)) }
@@ -555,30 +745,12 @@ final class GoutouDeluxeHubView: UIView {
             if let badge = snap.investmentBadge, !badge.isEmpty, badge != "待采集数据" {
                 rows.append(("投入天平", badge))
             }
-            if plan.isFromLLM && !plan.strategyBrief.isEmpty {
-                rows.append(("高手思路", plan.strategyBrief))
-            }
             rows.append(("本阶段目标", plan.stageGoal))
             rows.append(("晋级信号", plan.nextMilestone))
             rows.append(("确认关系", plan.confessionReadiness))
-            let extraDo = plan.mustDo.dropFirst(risk.level > 0 ? 0 : 1)
-            if !extraDo.isEmpty {
-                rows.append(("建议动作", extraDo.map { "• \($0)" }.joined(separator: "\n")))
-            }
-            if !plan.mustAvoid.isEmpty {
-                rows.append(("避坑红线", plan.mustAvoid.map { "• \($0)" }.joined(separator: "\n")))
-            }
             contentStack.addArrangedSubview(makeInfoGroupCard(rows: rows))
-            if risk.level > 0 && !risk.gracefulExitLine.isEmpty {
-                contentStack.addArrangedSubview(makeReplyCard(
-                    badge: "体面收尾话术",
-                    text: risk.gracefulExitLine,
-                    accent: accent,
-                    replaceDraft: false,
-                    isSmartBurst: false
-                ))
-            }
-        } else if expandedSection == .questions {
+
+        case .questions:
             for gap in plan.missingIntel.prefix(3) {
                 contentStack.addArrangedSubview(makeReplyCard(
                     badge: "\(gap.dimension) · \(gap.whyNeeded)",
@@ -588,8 +760,8 @@ final class GoutouDeluxeHubView: UIView {
                     isSmartBurst: false
                 ))
             }
-        } else {
-            // 默认收起态也提供有价值的精简卡片，彻底消灭旧版下半屏大面积留白！
+
+        default:
             if risk.level > 0 && !risk.gracefulExitLine.isEmpty {
                 contentStack.addArrangedSubview(makeReplyCard(
                     badge: "建议这样体面收尾",
@@ -598,14 +770,6 @@ final class GoutouDeluxeHubView: UIView {
                     replaceDraft: false,
                     isSmartBurst: false
                 ))
-            } else {
-                var glanceRows: [(String, String)] = [
-                    ("本阶段目标", plan.stageGoal),
-                ]
-                if let avoid = plan.mustAvoid.first, !avoid.isEmpty {
-                    glanceRows.append(("当前避坑", avoid))
-                }
-                contentStack.addArrangedSubview(makeInfoGroupCard(rows: glanceRows))
             }
         }
     }
@@ -1256,10 +1420,74 @@ final class GoutouDeluxeHubView: UIView {
         return card
     }
 
+    private func makeTappableCalloutCard(symbol: String, text: String, accent: UIColor, action: Selector) -> UIView {
+        let btn = NineKeyButton(type: .system)
+        btn.applyStyle(background: accent.withAlphaComponent(0.11), cornerRadius: 10)
+        btn.addTarget(self, action: action, for: .touchUpInside)
+
+        let stripe = UIView()
+        stripe.backgroundColor = accent
+        stripe.layer.cornerRadius = 1.5
+        stripe.isUserInteractionEnabled = false
+        stripe.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = UIImageView(image: UIImage(
+            systemName: symbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+        ))
+        icon.tintColor = accent
+        icon.contentMode = .scaleAspectFit
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = UILabel()
+        label.text = text
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = GoutouTheme.text
+        label.numberOfLines = 0
+        label.isUserInteractionEnabled = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let chevron = UIImageView(image: UIImage(
+            systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+        ))
+        chevron.tintColor = accent.withAlphaComponent(0.75)
+        chevron.isUserInteractionEnabled = false
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+
+        btn.addSubview(stripe)
+        btn.addSubview(icon)
+        btn.addSubview(label)
+        btn.addSubview(chevron)
+        NSLayoutConstraint.activate([
+            stripe.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 6),
+            stripe.topAnchor.constraint(equalTo: btn.topAnchor, constant: 7),
+            stripe.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -7),
+            stripe.widthAnchor.constraint(equalToConstant: 3),
+
+            icon.leadingAnchor.constraint(equalTo: stripe.trailingAnchor, constant: 7),
+            icon.topAnchor.constraint(equalTo: btn.topAnchor, constant: 8),
+            icon.widthAnchor.constraint(equalToConstant: 15),
+            icon.heightAnchor.constraint(equalToConstant: 15),
+
+            chevron.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -8),
+            chevron.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            chevron.widthAnchor.constraint(equalToConstant: 10),
+
+            label.topAnchor.constraint(equalTo: btn.topAnchor, constant: 7),
+            label.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -7),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -6),
+        ])
+        return btn
+    }
+
     private func makeReplyCard(
         badge: String,
         text: String,
         rawPayload: String? = nil,
+        footnote: String? = nil,
         accent: UIColor = GoutouTheme.brand,
         replaceDraft: Bool,
         isSmartBurst: Bool
@@ -1313,7 +1541,7 @@ final class GoutouDeluxeHubView: UIView {
         btn.addSubview(sendIcon)
         btn.addSubview(bodyLabel)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             stripe.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 7),
             stripe.topAnchor.constraint(equalTo: btn.topAnchor, constant: 8),
             stripe.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -8),
@@ -1331,8 +1559,28 @@ final class GoutouDeluxeHubView: UIView {
             bodyLabel.topAnchor.constraint(equalTo: badgeLabel.bottomAnchor, constant: 3),
             bodyLabel.leadingAnchor.constraint(equalTo: stripe.trailingAnchor, constant: 8),
             bodyLabel.trailingAnchor.constraint(equalTo: sendIcon.leadingAnchor, constant: -8),
-            bodyLabel.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -8),
-        ])
+        ]
+
+        if let footnote, !footnote.isEmpty {
+            let footLabel = UILabel()
+            footLabel.text = footnote
+            footLabel.font = .systemFont(ofSize: 11, weight: .regular)
+            footLabel.textColor = GoutouTheme.secondary
+            footLabel.numberOfLines = 2
+            footLabel.isUserInteractionEnabled = false
+            footLabel.translatesAutoresizingMaskIntoConstraints = false
+            btn.addSubview(footLabel)
+            constraints.append(contentsOf: [
+                footLabel.topAnchor.constraint(equalTo: bodyLabel.bottomAnchor, constant: 3),
+                footLabel.leadingAnchor.constraint(equalTo: stripe.trailingAnchor, constant: 8),
+                footLabel.trailingAnchor.constraint(equalTo: sendIcon.leadingAnchor, constant: -8),
+                footLabel.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -8),
+            ])
+        } else {
+            constraints.append(bodyLabel.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -8))
+        }
+
+        NSLayoutConstraint.activate(constraints)
         return btn
     }
 
@@ -1343,6 +1591,11 @@ final class GoutouDeluxeHubView: UIView {
         if let tab = Tab(rawValue: sender.tag) {
             selectTab(tab)
         }
+    }
+
+    @objc private func didTapJumpToPlaybook() {
+        GoutouHaptics.light()
+        selectTab(.playbook)
     }
 
     @objc private func didTapClose() {

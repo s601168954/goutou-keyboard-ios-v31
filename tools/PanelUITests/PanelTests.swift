@@ -96,7 +96,7 @@ final class PanelTests: XCTestCase {
 
     @MainActor
     func testHubPrioritizesRepliesAndPreservesBurstPayload() throws {
-        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))
+        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 332))
         let snapshot = hubSnapshot()
         var inserted: [String] = []
         hub.onAction = { if case .insertSmartReply(let raw) = $0 { inserted.append(raw) } }
@@ -109,16 +109,15 @@ final class PanelTests: XCTestCase {
                 snapshot.replies.contains($0.payload ?? "")
             }
         }
-        XCTAssertEqual(replyButtons().compactMap(\.payload), Array(snapshot.replies.prefix(2)))
+        // v4.0.14：识屏完成直接竖排展示全部多行回复卡片，无需折叠或横向滑候选词
+        XCTAssertEqual(replyButtons().compactMap(\.payload), snapshot.replies)
         let first = try XCTUnwrap(replyButtons().first)
         assertFullyVisible(first, in: hub)
         XCTAssertFalse(descendants(hub).contains { $0 is UISlider })
-        try tap("更多回复", in: hub)
-        XCTAssertEqual(replyButtons().compactMap(\.payload), snapshot.replies)
         XCTAssertTrue(inserted.isEmpty)
-        try XCTUnwrap(replyButtons().first).sendActions(for: .touchUpInside)
+        first.sendActions(for: .touchUpInside)
         XCTAssertEqual(inserted, [snapshot.replies[0]])
-        try tap("回复设置", in: hub)
+        try tap("切目的 / 回复设置", in: hub)
         XCTAssertFalse(descendants(hub).contains { $0 is UISlider })
         XCTAssertTrue(descendants(hub).compactMap { ($0 as? UIButton)?.currentTitle }.contains { $0.hasPrefix("短句连发") })
         hub.selectTab(.playbook)
@@ -444,6 +443,161 @@ final class PanelTests: XCTestCase {
         topBar.layoutIfNeeded()
         let updatedFirst = try XCTUnwrap(descendants(topBar).compactMap { $0 as? NineKeyButton }.first { !$0.isHidden && $0.payload == "我想去吃饭" })
         XCTAssertTrue(firstBtn === updatedFirst, "连续打字应复用同一候选按钮实例而非销毁重建")
+    }
+
+    /// v4.0.14：验证九宫格多段音节锁定（选完前面拼音左栏立刻出后面拼音并直接选后续字）、
+    /// 全音节代表字保底（74 不丢起/气）、30万 Pro 词库接入网格连打，以及狗头智能体全维度操盘与自学合并。
+    @MainActor
+    func testMultiSegmentSyllableLockingProLatticeAndAutonomousAgent() throws {
+        let synthetic = GoutouPinyinTable()
+        let charsTSV = [
+            "#rank\t的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严喝玩笑找聊睡吧吗呀哇啦哈恩谁掉嗯底捞瑞幸",
+            "wo\t我握窝卧", "xiang\t相想向像象", "qu\t区去取曲趣",
+            "liao\t料疗辽聊", "jian\t建间见件简", "jiao\t教交叫较", "lian\t连联练脸",
+            "tian\t天田添填甜", "tiao\t条跳挑调",
+            "yi\t一以已意", "qi\t起气期其器", "shi\t是时事十", "ri\t日", "pi\t皮批",
+            "hai\t海还害孩", "di\t底地第低", "lao\t捞老劳", "sheng\t生声省",
+            "mao\t猫毛帽", "ka\t咖卡",
+        ].joined(separator: "\n")
+        let wordsTSV = [
+            "liaotian\t聊天6",
+            "jintian\t今天6",
+            "yiqi\t一起6",
+        ].joined(separator: "\n")
+        synthetic.load(charsText: charsTSV, wordsText: wordsTSV)
+
+        // 1. 多段锁音：打 54268426（liao'tian）→ 先锁 liao → 左栏立刻给出后续 8426 的 tian/tiao → 再锁 tian → 选单字「聊」保留 tian 锁直出「天」！
+        let engine = NineKeyInputEngine(table: synthetic)
+        for d in "54268426" { engine.appendDigit(d) }
+        engine.toggleLockedSyllable("liao")
+        XCTAssertEqual(engine.lockedSyllables, ["liao"])
+        let afterFirstLock = engine.weTypeState(limit: 16)
+        XCTAssertTrue(afterFirstLock.syllableOptions.contains("tian"), "锁完首音节 liao 后左栏必须立刻出现后续音节 tian，实际 \(afterFirstLock.syllableOptions)")
+        XCTAssertEqual(afterFirstLock.candidates.first, "聊天")
+        engine.toggleLockedSyllable("tian")
+        XCTAssertEqual(engine.lockedSyllables, ["liao", "tian"])
+        engine.commitCandidate("聊")
+        XCTAssertEqual(engine.digits, "8426")
+        XCTAssertEqual(engine.lockedSyllables, ["tian"])
+        XCTAssertEqual(engine.weTypeState(limit: 10).candidates.first, "天")
+
+        // 撤回锁定测试
+        engine.toggleLockedSyllable(NineKeyInputEngine.undoLockToken)
+        XCTAssertTrue(engine.lockedSyllables.isEmpty)
+
+        // 2. 30万 Pro 词库接入九宫格与全拼网格中间转移：连打不在内置表中的「我想去猫咖」在 9 键与 26 键均一步直出！
+        synthetic.externalExactLookup = { py in
+            if py == "maoka" { return [(5, "猫咖")] }
+            if py == "haidilao" { return [(6, "海底捞")] }
+            return []
+        }
+        let pro26 = synthetic.weTypeFullPinyinState(rawPinyin: "woxiangqumaoka", limit: 10)
+        XCTAssertEqual(pro26.candidates.first, "我想去猫咖")
+        let pro9 = synthetic.weTypeNineKeyState(digits: "96942647862652", limit: 10)
+        XCTAssertEqual(pro9.candidates.first, "我想去猫咖")
+        let mid26 = synthetic.weTypeFullPinyinState(rawPinyin: "woxiangq", limit: 10)
+        XCTAssertTrue(mid26.candidates.prefix(4).contains("我想去"), "输入未完前缀 woxiangq 也应连贯出「我想去」，实际 \(mid26.candidates.prefix(5))")
+
+        // 3. 狗头智能体全维度 JSON 解析 + 跨回合自主学习合并 + 口吻镜像 + 工作台渲染
+        let prior = GoutouAgentSelfLearning(
+            frameStatus: "势均力敌拉扯",
+            operatingThesis: "先轻松接梗不查户口",
+            lastTurnReview: "上轮问上班略显生硬",
+            effectiveTactics: ["轻度调侃"],
+            failedTactics: ["连环查户口"],
+            emotionalHooks: ["美食"]
+        )
+        let llmDict: [String: Any] = [
+            "reply_options": [
+                ["tag": "推拉接梗", "text": "难怪看你今天这么精神 || 回来打算逛几天", "expected_reaction": "笑回并主动告诉你行程"],
+                ["tag": "反客为主", "text": "正好我也想找个地儿放风", "expected_reaction": "顺势问你去哪"],
+            ],
+            "playbook": [
+                "intimacy_score": 38,
+                "stage_goal": "建立轻松日常互动惯性",
+                "must_do": ["顺着回来玩自然埋钩子"],
+                "must_avoid": ["禁止再追问上班细节"],
+                "timing": [
+                    "action": "延迟回",
+                    "wait_window": "晾 15-25 分钟再回",
+                    "should_reply_now": true,
+                    "reason": "避免秒回暴露需求感，保持松弛框架"
+                ],
+                "subtext_xray": [
+                    "surface_mood": "轻松放松",
+                    "hidden_thought": "我告诉你回来玩是给你递话茬，别继续查户口就行",
+                    "signal_type": "抛球试探"
+                ],
+                "outcome_forecast": [
+                    "if_follow_plan": "她会打开话匣子主动分享行程",
+                    "likely_reaction_a": "主动说回来呆几天并问你近况",
+                    "likely_reaction_b": "简短回几天 → 轻松收尾留白",
+                    "if_common_mistake": "追问请假/工资会直接把天聊死"
+                ],
+                "three_move_plan": [
+                    "move_1_now": "轻松接住回来玩并抛轻好奇钩子",
+                    "move_2_next": "明天发一张质感探店朋友圈吸引互动",
+                    "move_3_target": "借她空闲窗口自然约一次咖啡/晚餐"
+                ],
+                "moments_bait": [
+                    "visual_idea": "傍晚咖啡或夜市氛围图，不露正脸",
+                    "caption": "偷得半日闲",
+                    "best_time": "明晚 21:30",
+                    "expected_effect": "触发她点赞评论问你在哪"
+                ],
+                "date_blueprint": [
+                    "readiness": "可抛模糊试探",
+                    "invite_line": "趁你回来玩，有空碰个面喝杯东西",
+                    "plan_b_if_declined": "行那你先陪家人，改天有空再约"
+                ],
+                "self_learning": [
+                    "frame_status": "我方主导牵引",
+                    "operating_thesis": "用松弛玩梗建立情绪价值，绝不盘问细节",
+                    "last_turn_review": "本轮停止查户口后对方重新抛球回来玩",
+                    "effective_tactics": ["松弛接梗", "轻度调侃"],
+                    "failed_tactics": ["盘问上班"],
+                    "emotional_hooks": ["回家放松"]
+                ],
+                "stop_loss": ["level": 0, "badge": "🟢 推进健康", "reason": "正常推进", "evidence": "主动抛球", "action": "稳步推进", "graceful_exit_line": ""]
+            ]
+        ]
+        let opts = GoutouLovePlaybookEngine.parseReplyOptions(from: llmDict)
+        XCTAssertEqual(opts.count, 2)
+        XCTAssertEqual(opts[0].tag, "推拉接梗")
+        XCTAssertEqual(opts[0].expectedReaction, "笑回并主动告诉你行程")
+
+        let pb = GoutouLovePlaybookEngine.parsePlaybook(
+            from: llmDict, personName: "测试", memories: [], fallbackScore: 30, priorSelfLearning: prior
+        )
+        let agent = try XCTUnwrap(pb.agentPlan)
+        XCTAssertEqual(agent.timing.action, "延迟回")
+        XCTAssertEqual(agent.subtextRead.signalType, "抛球试探")
+        XCTAssertEqual(agent.momentsBait.caption, "偷得半日闲")
+        XCTAssertTrue(agent.selfLearning.effectiveTactics.contains("松弛接梗"))
+        XCTAssertTrue(agent.selfLearning.effectiveTactics.contains("轻度调侃"))
+        XCTAssertTrue(agent.selfLearning.failedTactics.contains("连环查户口"))
+        XCTAssertTrue(agent.selfLearning.failedTactics.contains("盘问上班"))
+
+        // 实时绿色气泡口吻镜像测试
+        let voiceMirror = GoutouToneDNA.liveVoiceMirrorBlock(fromMyRecentMessages: ["你不上班？", "你来干嘛？"])
+        XCTAssertTrue(voiceMirror.contains("你不上班？"))
+        XCTAssertTrue(voiceMirror.contains("严禁加「～」"))
+
+        // 渲染智能体工作台「操盘」页，验证节奏/潜台词/三步路线图与场外武器均正常渲染
+        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 390, height: 332))
+        var snap = hubSnapshot()
+        snap.replyOptions = opts
+        snap.replies = opts.map(\.text)
+        snap.lovePlaybook = pb
+        hub.selectTab(.playbook)
+        hub.render(snap)
+        hub.layoutIfNeeded()
+        let renderedLabels = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(renderedLabels.contains { $0.contains("晾 15-25 分钟再回") })
+        XCTAssertTrue(renderedLabels.contains { $0.contains("给你递话茬") })
+        try tap("朋友圈狙击", in: hub)
+        let baitLabels = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(baitLabels.contains { $0.contains("偷得半日闲") })
     }
 
     @MainActor

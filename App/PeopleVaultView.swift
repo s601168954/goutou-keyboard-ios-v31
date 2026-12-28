@@ -366,7 +366,7 @@ struct PersonDetailView: View {
         )
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("💘 顶级恋爱全周期推进战略")
+                Text("🐶 智能体全维度操盘与自学档案")
                     .font(.subheadline.weight(.bold))
                 Spacer()
                 Button {
@@ -376,7 +376,7 @@ struct PersonDetailView: View {
                         do {
                             let fresh = try await vault.recalculateLovePlaybook(for: person.id)
                             AppHaptics.success()
-                            showToast("AI 已更新亲密度 \(fresh.intimacyScore)°（\(fresh.stage.rawValue)）并同步键盘")
+                            showToast("智能体已更新 \(fresh.intimacyScore)°（\(fresh.stage.rawValue)）并同步键盘")
                         } catch {
                             showToast(error.localizedDescription)
                         }
@@ -384,7 +384,7 @@ struct PersonDetailView: View {
                 } label: {
                     HStack(spacing: 4) {
                         if isRecalculatingPlaybook { ProgressView().scaleEffect(0.7) }
-                        Text(isRecalculatingPlaybook ? "推演中…" : "🧠 AI 重算同步键盘")
+                        Text(isRecalculatingPlaybook ? "智能体推演中…" : "🧠 AI 重算同步键盘")
                             .font(.caption2.weight(.bold))
                     }
                     .padding(.horizontal, 10)
@@ -443,6 +443,91 @@ struct PersonDetailView: View {
                 Text("💍 确认窗口：\(pb.confessionReadiness)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if let agent = pb.agentPlan {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    if !agent.timing.waitWindow.isEmpty {
+                        Text("⏱️ 节奏控场：\(agent.timing.action) · \(agent.timing.waitWindow)")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(agent.timing.shouldReplyNow ? Color(hex: 0x07C160) : Color.orange)
+                        if !agent.timing.reason.isEmpty {
+                            Text(agent.timing.reason)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !agent.subtextRead.hiddenThought.isEmpty {
+                        Text("🧠 潜台词 X 光：\(agent.subtextRead.hiddenThought)")
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                    }
+                    if !agent.forecast.ifFollowPlan.isEmpty {
+                        Text("🔮 预期推演：\(agent.forecast.ifFollowPlan)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !agent.threeMoves.move1Now.isEmpty {
+                        Text("♟️ 三步牵引：① \(agent.threeMoves.move1Now) → ② \(agent.threeMoves.move2Next) → ③ \(agent.threeMoves.move3Target)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !agent.selfLearning.operatingThesis.isEmpty || !agent.selfLearning.effectiveTactics.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("🧬 智能体自学运营档案 · \(agent.selfLearning.frameStatus)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.goutouAmber)
+                            if !agent.selfLearning.operatingThesis.isEmpty {
+                                Text("总方针：\(agent.selfLearning.operatingThesis)")
+                                    .font(.caption)
+                            }
+                            if !agent.selfLearning.lastTurnReview.isEmpty {
+                                Text("上轮复盘：\(agent.selfLearning.lastTurnReview)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !agent.selfLearning.effectiveTactics.isEmpty {
+                                Text("✅ 有效招数：\(agent.selfLearning.effectiveTactics.joined(separator: "、"))")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color(hex: 0x07C160))
+                            }
+                            if !agent.selfLearning.failedTactics.isEmpty {
+                                Text("🚫 避坑黑名单：\(agent.selfLearning.failedTactics.joined(separator: "、"))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.goutouGroupedBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    if !agent.momentsBait.caption.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = agent.momentsBait.caption
+                            AppHaptics.success()
+                            showToast("已复制朋友圈狙击文案")
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("🎯 朋友圈狙击（\(agent.momentsBait.bestTime)）· 点击复制文案")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color(hex: 0xEC4899))
+                                Text("画面：\(agent.momentsBait.visualIdea)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text("文案：「\(agent.momentsBait.caption)」")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(9)
+                            .background(Color.goutouGroupedBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
             if !pb.missingIntel.isEmpty {

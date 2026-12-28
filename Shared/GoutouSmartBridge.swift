@@ -57,6 +57,10 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults
     var shortcutScanEnabled: Bool = true
     var shortcutScanName: String = "狗头识屏"
+    /// v4.0.14：识屏时不强制收起键盘（保留微信输入框焦点，识屏完成返回微信时键盘自动弹出并直出多行回复！）
+    var keepKeyboardOpenOnScan: Bool = true
+    /// v4.0.14：识屏完成后自动展开多行全宽回复列表（无需在顶栏横滑候选词！）
+    var autoOpenRepliesAfterScan: Bool = true
     var multiBubbleEnabled: Bool = true
     var activeMicroPersona: String = "松弛高情商"
     var activeTargetMBTI: String = "未知"
@@ -75,6 +79,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         customPhrases: [GoutouCustomPhrase] = GoutouCustomPhrase.defaults,
         shortcutScanEnabled: Bool = true,
         shortcutScanName: String = "狗头识屏",
+        keepKeyboardOpenOnScan: Bool = true,
+        autoOpenRepliesAfterScan: Bool = true,
         multiBubbleEnabled: Bool = true,
         activeMicroPersona: String = "松弛高情商",
         activeTargetMBTI: String = "未知"
@@ -90,6 +96,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.customPhrases = customPhrases
         self.shortcutScanEnabled = shortcutScanEnabled
         self.shortcutScanName = shortcutScanName
+        self.keepKeyboardOpenOnScan = keepKeyboardOpenOnScan
+        self.autoOpenRepliesAfterScan = autoOpenRepliesAfterScan
         self.multiBubbleEnabled = multiBubbleEnabled
         self.activeMicroPersona = activeMicroPersona
         self.activeTargetMBTI = activeTargetMBTI
@@ -108,6 +116,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         customPhrases = (try? c.decode([GoutouCustomPhrase].self, forKey: .customPhrases)) ?? GoutouCustomPhrase.defaults
         shortcutScanEnabled = (try? c.decode(Bool.self, forKey: .shortcutScanEnabled)) ?? true
         shortcutScanName = (try? c.decode(String.self, forKey: .shortcutScanName)) ?? "狗头识屏"
+        keepKeyboardOpenOnScan = (try? c.decode(Bool.self, forKey: .keepKeyboardOpenOnScan)) ?? true
+        autoOpenRepliesAfterScan = (try? c.decode(Bool.self, forKey: .autoOpenRepliesAfterScan)) ?? true
         multiBubbleEnabled = (try? c.decode(Bool.self, forKey: .multiBubbleEnabled)) ?? true
         activeMicroPersona = (try? c.decode(String.self, forKey: .activeMicroPersona)) ?? "松弛高情商"
         activeTargetMBTI = (try? c.decode(String.self, forKey: .activeTargetMBTI)) ?? "未知"
@@ -150,6 +160,8 @@ struct GoutouSmartReplyPacket: Codable, Equatable {
     var matchedGuides: [String]? = nil
     var subtext: String? = nil
     var followUps: [String]? = nil
+    /// v4.0.14：大模型生成的逐行结构化回复（策略标签 + 零AI味原话 + 发出后预期反应）
+    var replyOptions: [GoutouAgentReplyOption]? = nil
 }
 
 struct GoutouBridgeConfigSnapshot: Codable, Equatable {
@@ -295,7 +307,7 @@ final class GoutouSmartBridgeWatcher {
     private var lastChangeCount: Int = -1
 
     func start(
-        intervalSeconds: Double = 1.2,
+        intervalSeconds: Double = 0.5,
         onSmartBridgeChange: @escaping () -> Void,
         onPlainClipboardChange: @escaping () -> Void,
         onPeriodicGroupCheck: @escaping () -> Void

@@ -342,7 +342,8 @@ final class NineKeyKeyboardView: UIView {
         candidates: [String],
         page: NineKeyPage,
         syllableOptions: [String] = [],
-        lockedSyllable: String? = nil
+        lockedSyllable: String? = nil,
+        lockedSyllables: [String] = []
     ) {
         let composing = !digits.isEmpty
         if composing != isComposingState {
@@ -352,10 +353,11 @@ final class NineKeyKeyboardView: UIView {
             syllableScroll.isHidden = !composing
         }
         if composing {
-            let sig = (lockedSyllable ?? "") + "#" + syllableOptions.joined(separator: "|")
+            let lockedJoined = lockedSyllables.joined(separator: "'")
+            let sig = lockedJoined + "|" + (lockedSyllable ?? "") + "#" + syllableOptions.joined(separator: "|")
             if sig != lastSyllableSignature {
                 lastSyllableSignature = sig
-                rebuildSyllableColumn(options: syllableOptions, locked: lockedSyllable)
+                rebuildSyllableColumn(options: syllableOptions, locked: lockedSyllable, lockedChain: lockedSyllables)
             }
         }
     }
@@ -534,8 +536,18 @@ final class NineKeyKeyboardView: UIView {
         return card
     }
 
-    private func rebuildSyllableColumn(options: [String], locked: String?) {
-        let count = options.count
+    private func rebuildSyllableColumn(options: [String], locked: String?, lockedChain: [String] = []) {
+        // 若用户已锁定 1 段以上音节，在左栏顶部置顶「‹ 上一音节」可点回退芯片，紧接着展示后续音节列表，选完前面秒选后面！
+        var rows: [(title: String, payload: String, isUndoChip: Bool, isSelected: Bool)] = []
+        if let lastLocked = lockedChain.last {
+            rows.append(("‹ \(lastLocked)", NineKeyInputEngine.undoLockToken, true, true))
+        }
+        for syl in options {
+            let selected = (locked == syl && lockedChain.isEmpty)
+            rows.append((syl, syl, false, selected))
+        }
+
+        let count = rows.count
         while syllableButtonsPool.count < count {
             let idx = syllableButtonsPool.count
             if idx > 0 {
@@ -546,6 +558,7 @@ final class NineKeyKeyboardView: UIView {
                 syllableStack.addArrangedSubview(sep)
             }
             let btn = NineKeyButton(type: .system)
+            btn.isExclusiveTouch = false
             btn.titleLabel?.adjustsFontSizeToFitWidth = true
             btn.titleLabel?.minimumScaleFactor = 0.72
             btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
@@ -563,20 +576,19 @@ final class NineKeyKeyboardView: UIView {
             btn.isHidden = !visible
             guard visible else { continue }
 
-            let syl = options[idx]
-            let isSelected = (locked == syl)
-            if btn.payload != syl {
+            let row = rows[idx]
+            if btn.payload != row.payload || btn.title(for: .normal) != row.title {
                 UIView.performWithoutAnimation {
-                    btn.setTitle(syl, for: .normal)
+                    btn.setTitle(row.title, for: .normal)
                     btn.layoutIfNeeded()
                 }
-                btn.payload = syl
+                btn.payload = row.payload
             }
-            btn.titleLabel?.font = .systemFont(ofSize: syl.count >= 5 ? 12.5 : 14.5, weight: isSelected ? .bold : .medium)
+            btn.titleLabel?.font = .systemFont(ofSize: row.title.count >= 5 ? 12 : 14, weight: row.isSelected ? .bold : .medium)
             btn.applyStyle(
-                background: isSelected ? GoutouTheme.candidatePrimary : .clear,
+                background: row.isUndoChip ? GoutouTheme.brand.withAlphaComponent(0.16) : (row.isSelected ? GoutouTheme.candidatePrimary : .clear),
                 cornerRadius: 0,
-                foreground: isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+                foreground: row.isSelected ? GoutouTheme.brand : GoutouTheme.text
             )
         }
         if syllableScroll.contentOffset.y != 0 {
@@ -586,6 +598,7 @@ final class NineKeyKeyboardView: UIView {
 
     private func makeT9Key(digit: String, letters: String) -> NineKeyButton {
         let btn = NineKeyButton(type: .system)
+        btn.isExclusiveTouch = false
         btn.payload = digit
         btn.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7.5)
         btn.accessibilityLabel = digit == "1" ? "分词" : letters
@@ -617,7 +630,8 @@ final class NineKeyKeyboardView: UIView {
             mainLabel.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
         ])
 
-        btn.addTarget(self, action: #selector(didTapDigit(_:)), for: .touchUpInside)
+        // 微信输入法级 0ms 零延迟按下即入字 + 双拇指无缝 rollover（彻底消灭抬手延迟与快打丢键！）
+        btn.addTarget(self, action: #selector(didTapDigit(_:)), for: .touchDown)
         return btn
     }
 

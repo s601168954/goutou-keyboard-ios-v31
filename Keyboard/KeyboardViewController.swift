@@ -68,7 +68,7 @@ final class KeyboardViewController: UIInputViewController {
     private let weTypeIdleHeight: CGFloat = 228
     private let weTypeComposingHeight: CGFloat = 228
     private let weTypeSmartHeight: CGFloat = 228
-    private let deluxeHubHeight: CGFloat = 296
+    private let deluxeHubHeight: CGFloat = 332
     private let mentorPanelHeight: CGFloat = 302
     private var nineKeyHeight: CGFloat { weTypeIdleHeight }
 
@@ -94,6 +94,7 @@ final class KeyboardViewController: UIInputViewController {
     private var isEmojiVisible = false
     private var keyboardPrefs: GoutouKeyboardPrefs = .load()
     private var activeSmartReplies: [String] = []
+    private var activeReplyOptions: [GoutouAgentReplyOption] = []
     private var activeSmartPersonName: String?
     private var activeSmartHeadline: String = ""
     private var activeSmartSubtext: String = ""
@@ -149,6 +150,7 @@ final class KeyboardViewController: UIInputViewController {
         bridgePersonID = id
         bridgeMemories = []
         activeSmartReplies = []
+        activeReplyOptions = []
         activeSmartHeadline = ""
         activeSmartSubtext = ""
         activeSmartGuides = []
@@ -1370,7 +1372,8 @@ final class KeyboardViewController: UIInputViewController {
             candidates: state.candidates,
             page: page,
             syllableOptions: state.syllableOptions,
-            lockedSyllable: nineKeyEngine.lockedSyllable
+            lockedSyllable: nineKeyEngine.lockedSyllable,
+            lockedSyllables: nineKeyEngine.lockedSyllables
         )
         refreshTopBarAndComposing()
     }
@@ -1844,7 +1847,7 @@ extension KeyboardViewController {
                 items: pendingBurstQueue,
                 isRewrite: false
             ))
-        } else if !activeSmartReplies.isEmpty {
+        } else if !activeSmartReplies.isEmpty && !keyboardPrefs.autoOpenRepliesAfterScan {
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
                 personName: currentPersonName,
@@ -1985,6 +1988,7 @@ extension KeyboardViewController {
             subtext: activeSmartSubtext,
             matchedGuides: activeSmartGuides,
             replies: activeSmartReplies,
+            replyOptions: activeReplyOptions,
             followUps: activeSmartFollowUps,
             rewriteDraft: activeRewriteDraft,
             preSendReport: guardReport,
@@ -2339,11 +2343,26 @@ extension KeyboardViewController {
             )
             let cleanedReplies = sanitizeSmartReplies(packet.replies)
             activeSmartReplies = cleanedReplies.isEmpty ? packet.replies : cleanedReplies
+            if let opts = packet.replyOptions, !opts.isEmpty {
+                let cleanedOpts = opts.compactMap { opt -> GoutouAgentReplyOption? in
+                    let cleanArr = sanitizeSmartReplies([opt.text])
+                    guard let cleanText = cleanArr.first else { return nil }
+                    return GoutouAgentReplyOption(tag: opt.tag, text: cleanText, expectedReaction: opt.expectedReaction)
+                }
+                activeReplyOptions = cleanedOpts.isEmpty ? opts : cleanedOpts
+            } else {
+                activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: activeSmartReplies)
+            }
             draftLengthBeforeRewrite = 0
             hasUnreadSmartReply = false
             let snapshot = SharedChatSnapshot(messages: packet.messages, updatedAt: packet.generatedAt)
             recognizedChat.adoptActive(snapshot)
             knownSharedChatFingerprint = packet.fingerprint
+            // 识屏完成后自动弹出多行全宽回复页，彻底告别顶栏横滑候选词！
+            if keyboardPrefs.autoOpenRepliesAfterScan && !isPanelVisible && nineKeyEngine.digits.isEmpty && fullPinyinEngine.isEmpty {
+                openDeluxeHub(tab: .strategy)
+                return
+            }
         }
         if personName != nil || payload.lovePlaybook != nil {
             refreshTopBarAndComposing()
@@ -2389,7 +2408,11 @@ extension KeyboardViewController {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if opened {
-                    self.dismissKeyboard()
+                    if !self.keyboardPrefs.keepKeyboardOpenOnScan {
+                        self.dismissKeyboard()
+                    } else if self.activeOverlay == .deluxeHub {
+                        self.setOverlay(.none)
+                    }
                 } else {
                     self.weTypeTopBar?.render(.notice("未能拉起快捷指令，请确认已装「快捷指令」App并开启完全访问"))
                 }
@@ -2559,6 +2582,8 @@ extension KeyboardViewController {
         let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: contextText, maxDocs: 2)
         activeSmartGuides = routed.titles
         activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: contextText)
+        let myRecentTexts = (recognizedChat.active?.messages ?? []).filter { $0.role == .me }.map(\.text)
+        let liveVoiceBlock = GoutouToneDNA.liveVoiceMirrorBlock(fromMyRecentMessages: myRecentTexts)
         let dnaBlock = toneDNA.promptInjectionBlock(
             forContext: contextText,
             multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled
@@ -2574,29 +2599,63 @@ extension KeyboardViewController {
             .joined(separator: "\n")
         let pluginHeader = activePluginBlock.isEmpty ? "" : "【用户已启用的自定义军师插件】\n\(activePluginBlock)"
         let memoryHints = currentMemories.prefix(8).map { "- \($0)" }.joined(separator: "\n")
+        let priorOps = activeLovePlaybook?.agentPlan?.selfLearning
+        let grandmasterBlock = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
+            personName: currentPersonName,
+            relationship: "重点发展对象",
+            memories: currentMemories,
+            ecgSummary: activeInvestmentBadge ?? "结合聊天判断投入天平",
+            previousScore: currentScore,
+            priorSelfLearning: priorOps
+        )
+        let latestAnchorBlock: String = {
+            if let msgs = recognizedChat.active?.messages, !msgs.isEmpty {
+                var tailCount = 0
+                if let lastRole = msgs.last?.role {
+                    for m in msgs.reversed() {
+                        if m.role == lastRole { tailCount += 1 } else { break }
+                    }
+                }
+                let latest = msgs.suffix(max(1, tailCount)).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+                return "【绝对锚定最底端最新消息（严禁再去回前情旧句！）】\n\(latest)"
+            }
+            return ""
+        }()
         let systemPrompt = """
-        你是狗头军师（融合完整版 goutoujunshi 43 篇心理学与实战知识库 + 用户个人口癖克隆）。
+        你是「狗头军师智能体（Goutou Autonomous Dating Agent）」，全面由大模型智能思考与操盘。
         【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
         \(intentBlock)
         \(pluginHeader)
         \(activeInvestmentCalibration)
+        \(liveVoiceBlock)
         \(dnaBlock)
         \(routed.promptBlock)
-        \(GoutouLovePlaybookEngine.scoringRule)
-        请在同一次分析中给出 playbook，intimacy_score 为 0 到 100 的整数，结合本次对话给一句具体行动建议。如有明确拒绝或边界，stop_loss.level 为 1 到 3，正常为 0。
-        请根据聊天上下文，输出严格合法 JSON（不要 Markdown 围栏）：
+        \(grandmasterBlock)
+        请结合聊天内容（务必紧扣最底端对方最新发的消息，绝不回旧句），输出严格合法 JSON（不要 Markdown 围栏）：
         {
           "headline": "20字以内局势判断",
-          "subtext": "35字以内对方潜台词透视",
-          "replies": ["稳健接住版", "轻松幽默版", "温柔共情版", "自然推进版", "反客为主版", "清晰边界版"],
+          "subtext": "40字以内对方真实内心潜台词",
+          "reply_options": [
+            {"tag": "推拉接梗", "text": "零AI味真人微信短句", "expected_reaction": "预期她怎么回(<=18字)"},
+            {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
+            {"tag": "松弛共情", "text": "...", "expected_reaction": "..."},
+            {"tag": "埋钩引探", "text": "...", "expected_reaction": "..."},
+            {"tag": "轻撩升温", "text": "...", "expected_reaction": "..."},
+            {"tag": "冷静留白", "text": "...", "expected_reaction": "..."}
+          ],
+          "replies": ["回复1", "回复2", "回复3", "回复4", "回复5", "回复6"],
           "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],
-          "playbook": {"intimacy_score": "整数", "strategy_brief": "判断依据", "must_do": ["下一步建议"], "must_avoid": ["需要避免的事"], "stop_loss": {"level": "整数", "reason": "原因", "action": "行动建议"}}
+          "playbook": { ...完整智能体操盘结构... }
         }
-        要求：replies 必须给 4~6 条可直接发微信的口语化中文成品，不带序号，高度贴合用户本人真实口癖。
+        要求：reply_options 给 5~6 条可直接发微信的零 AI 味口语成品，不带序号，高度贴合本人原声。
         """
-        let userPrompt = memoryHints.isEmpty
-            ? contextText
-            : "关于对方的长期记忆：\n\(memoryHints)\n\n聊天内容：\n\(contextText)"
+        let userPrompt: String = {
+            var parts: [String] = []
+            if !memoryHints.isEmpty { parts.append("关于对方的长期记忆：\n\(memoryHints)") }
+            parts.append("聊天记录（从旧到新排列，最底端最新）：\n\(contextText)")
+            if !latestAnchorBlock.isEmpty { parts.append(latestAnchorBlock) }
+            return parts.joined(separator: "\n\n")
+        }()
 
         draftLengthBeforeRewrite = 0
         requestInlineReplies(
@@ -2817,11 +2876,22 @@ extension KeyboardViewController {
                 let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
                 let dict = GoutouAIClient.decodePayload(rawText) ?? GoutouAIClient.lenientFields(in: rawText)
                 var replies: [String] = []
+                var structuredOptions: [GoutouAgentReplyOption] = []
                 if let d = dict {
-                    if let arr = d["replies"] as? [String] {
-                        replies = self.sanitizeSmartReplies(arr)
-                    } else if let result = GoutouAIClient.buildResult(fromText: rawText) {
-                        replies = self.sanitizeSmartReplies(result.replies)
+                    let parsedOpts = GoutouLovePlaybookEngine.parseReplyOptions(from: d)
+                    if !parsedOpts.isEmpty {
+                        structuredOptions = parsedOpts.compactMap { opt -> GoutouAgentReplyOption? in
+                            guard let clean = self.sanitizeSmartReplies([opt.text]).first else { return nil }
+                            return GoutouAgentReplyOption(tag: opt.tag, text: clean, expectedReaction: opt.expectedReaction)
+                        }
+                        replies = structuredOptions.map(\.text)
+                    }
+                    if replies.isEmpty {
+                        if let arr = d["replies"] as? [String] {
+                            replies = self.sanitizeSmartReplies(arr)
+                        } else if let result = GoutouAIClient.buildResult(fromText: rawText) {
+                            replies = self.sanitizeSmartReplies(result.replies)
+                        }
                     }
                     if !isRewrite {
                         if let h = (d["headline"] as? String)?.trimmed, !h.isEmpty {
@@ -2873,13 +2943,20 @@ extension KeyboardViewController {
                             fallbackScore: self.currentScore,
                             previousFingerprint: prevFP,
                             currentFingerprint: curFP,
-                            hasPriorLLMScore: hasPrior
+                            hasPriorLLMScore: hasPrior,
+                            priorSelfLearning: self.activeLovePlaybook?.agentPlan?.selfLearning
                         )
                         self.applyPlaybook(plan)
                     }
                     self.activeSmartReplies = Array(replies.prefix(6))
+                    self.activeReplyOptions = structuredOptions.isEmpty
+                        ? GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: self.activeSmartReplies)
+                        : Array(structuredOptions.prefix(6))
                     if self.activeOverlay == .deluxeHub {
                         self.refreshDeluxeHub()
+                    } else if self.keyboardPrefs.autoOpenRepliesAfterScan && !self.isPanelVisible && self.nineKeyEngine.digits.isEmpty && self.fullPinyinEngine.isEmpty {
+                        self.openDeluxeHub(tab: .strategy)
+                        return
                     }
                     self.refreshTopBarAndComposing()
                 }
@@ -2994,9 +3071,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     private func collapseAfterShortcut() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            if self?.activeOverlay == .deluxeHub { self?.setOverlay(.none) }
-            self?.dismissKeyboard()
+        // 默认识屏时保留键盘在微信输入框的焦点（ChatScreenCropper 自动精准裁剪键盘/工作台区），
+        // 这样快捷指令完成切回微信时，键盘会自动弹在屏幕上并立即展开多行回复页！
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            if self.activeOverlay == .deluxeHub { self.setOverlay(.none) }
+            if !self.keyboardPrefs.keepKeyboardOpenOnScan {
+                self.dismissKeyboard()
+            }
         }
     }
 
@@ -3038,12 +3120,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         let prevScore = currentScore
         let ecgNote = activeInvestmentBadge ?? "结合聊天判断投入天平"
 
+        let priorOps = activeLovePlaybook?.agentPlan?.selfLearning
         let systemPrompt = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
             personName: name,
             relationship: "重点发展对象",
             memories: memTexts,
             ecgSummary: ecgNote,
-            previousScore: prevScore
+            previousScore: prevScore,
+            priorSelfLearning: priorOps
         ) + "\n请严格只输出包含 `playbook` 对象的 JSON，不要输出额外解释。"
 
         let curFP: String
@@ -3097,7 +3181,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                         fallbackScore: prevScore,
                         previousFingerprint: prevFP,
                         currentFingerprint: curFP,
-                        hasPriorLLMScore: hasPrior
+                        hasPriorLLMScore: hasPrior,
+                        priorSelfLearning: priorOps
                     )
                     self.applyPlaybook(parsed)
                     if hasPrior && prevFP == curFP && !curFP.isEmpty {

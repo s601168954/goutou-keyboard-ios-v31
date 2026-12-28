@@ -742,14 +742,36 @@ final class GoutouMemoryVault: ObservableObject {
         }
 
         let toneStyle = toneOverride ?? person.toneStyle
-        let transcript = messages.suffix(24).map { msg -> String in
-            let speaker: String
-            switch msg.role {
-            case .me: speaker = "我"
-            case .other: speaker = "对方(\(person.name))"
+        let recentSlice = Array(messages.suffix(24))
+        // 严格区分「前情背景」与「屏幕最底端对方最后连续发来的必回消息块」，彻底杜绝 AI 还在回前几句已经翻篇的旧消息！
+        var latestTailCount = 0
+        if let lastRole = recentSlice.last?.role {
+            for msg in recentSlice.reversed() {
+                if msg.role == lastRole {
+                    latestTailCount += 1
+                } else {
+                    break
+                }
             }
+        }
+        let splitIndex = max(0, recentSlice.count - latestTailCount)
+        let backgroundMsgs = Array(recentSlice[0..<splitIndex])
+        let latestTurnMsgs = Array(recentSlice[splitIndex..<recentSlice.count])
+
+        func formatLines(_ list: [GoutouChatClipboardMessage]) -> String {
+            list.enumerated().map { idx, msg in
+                let speaker = (msg.role == .me) ? "我" : "对方(\(person.name))"
+                return "[\(idx + 1)] \(speaker): \(msg.text)"
+            }.joined(separator: "\n")
+        }
+
+        let transcript = recentSlice.map { msg -> String in
+            let speaker = (msg.role == .me) ? "我" : "对方(\(person.name))"
             return "\(speaker): \(msg.text)"
         }.joined(separator: "\n")
+        let backgroundTranscript = formatLines(backgroundMsgs)
+        let latestTurnTranscript = formatLines(latestTurnMsgs)
+        let latestIsFromOther = latestTurnMsgs.last?.role == .other
 
         let chosenMemories: [VaultMemoryItem]
         if GoutouSemanticEngine.shared.isAvailable {
@@ -764,17 +786,19 @@ final class GoutouMemoryVault: ObservableObject {
         let topMemories = chosenMemories
             .map { "- [\($0.category.rawValue)] \($0.content)" }
             .joined(separator: "\n")
-        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: transcript, maxDocs: 2)
-        // 顺手把本次聊天中「我」亲口发过的原话自动吸收进 Tone DNA 语料库，越用越像你！
-        let myNewSamples = messages.filter { $0.role == .me }.map {
-            GoutouToneDNASample(scenario: "识屏聊天", incoming: "", userReply: $0.text, source: .ocrMine)
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: latestTurnTranscript + "\n" + transcript, maxDocs: 2)
+        // 顺手把本次聊天中「我」亲口发过的原话自动吸收进 Tone DNA 语料库，并即时构建本屏口吻镜像！
+        let myRecentTexts = recentSlice.filter { $0.role == .me }.map(\.text)
+        let myNewSamples = myRecentTexts.map {
+            GoutouToneDNASample(scenario: "识屏聊天", incoming: "", userReply: $0, source: .ocrMine)
         }
         if !myNewSamples.isEmpty && toneDNA.autoLearnFromKeyboard {
             _ = toneDNA.ingest(myNewSamples)
             toneDNA.save()
         }
+        let liveVoiceBlock = GoutouToneDNA.liveVoiceMirrorBlock(fromMyRecentMessages: myRecentTexts)
         let dnaBlock = toneDNA.promptInjectionBlock(
-            forContext: transcript,
+            forContext: latestTurnTranscript,
             multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled
         )
         let intimacyBlock = GoutouIntimacyScale.instruction(for: person.latestWarmthScore)
@@ -784,43 +808,57 @@ final class GoutouMemoryVault: ObservableObject {
             personName: person.name,
             sessions: person.sessions.map { ($0.createdAt, $0.warmthScore, $0.messages) }
         )
+        let priorSelfLearning = person.lovePlaybook?.agentPlan?.selfLearning
         let grandmasterSchema = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
             personName: person.name,
             relationship: person.relationship.rawValue,
             memories: chosenMemories.map(\.content),
             ecgSummary: "\(ecg.stageBadge)（我方字数占比 \(Int((ecg.myCharRatio * 100).rounded()))%）",
-            previousScore: person.latestWarmthScore
+            previousScore: person.latestWarmthScore,
+            priorSelfLearning: priorSelfLearning
         )
 
+        let anchorRule = latestIsFromOther
+            ? "【绝对锚定最新消息红线】聊天按时间从上到下排列，最底端的【此刻必须直接回应的最新消息】才是对方刚刚发的话！严禁再去回复【前情背景】里早已聊完翻篇的旧句子！每一条 reply_options 都必须直接承接最底端那句最新消息！"
+            : "【最新状态说明】最底端消息是「我」刚发出的，对方暂未回复：先在 timing 里判断此刻是否应该忍住别追发（避免暴露需求感），同时给出 5~6 条如果稍后要自然补句/换话题/轻松拉回时可以直接发的高质量备选。"
+
         let systemPrompt = """
-        你是「狗头军师」（完整融合 goutoujunshi 43 篇心理学与高情商实战知识库 + 用户真实口癖克隆 + 顶级恋爱高手全周期关系推进框架）。
-        核心原则：先接住情绪，再分清事实，最后给能执行的选择；保持松弛、真诚、有边界、不油腻不操控；若对方持续消耗/养鱼/画饼必须客观提示及时止损。
+        你是「狗头军师智能体（Goutou Autonomous Dating Agent）」——融合完整版 goutoujunshi 43 篇心理学与高情商实战知识库、实时本人原声镜像、以及顶级恋爱高手自主持续运营大脑。
+        \(anchorRule)
         【当前亲密度与人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
+        \(liveVoiceBlock)
         \(dnaBlock)
         \(routed.promptBlock)
         \(grandmasterSchema)
 
-        你的目标：根据当前聊天上下文、按需参考知识库和已有的人物长期记忆，一次性给出：
-        1. 一句精炼的局势洞察（≤24字）
-        2. 对方当前情绪与意图（≤14字）
-        3. 一句潜台词透视（≤42字）
-        4. 只根据实际聊天中的互动更新 playbook.intimacy_score（0 到 100 的整数），不因重复识别同一段聊天升分。
-        5. 恰好 6 条角度拉开的「下一句回复」（可直接发微信，口语自然、不带序号，依次涵盖：稳健接住、轻松幽默、温柔共情、自然推进、反客为主、清晰边界）
-        6. 3 条发送后对方可能反应的应对分支（例如「对方积极：…」「对方含糊：…」「对方冷淡：…」）
-        7. 从本段聊天中值得长期记住的「关于对方的新事实/偏好/关系进展/沟通习惯/重要事件/近况」（最多 3 条；没有值得记的就返回空数组 []，不要重复已有记忆）
-        8. 完整的 `playbook` 顶级恋爱推进战略、女生情报缺口与及时止损判决对象
+        你的目标：基于全盘局势与对方最新一句话，一次性输出：
+        1. `analysis`：一句直击要害的局势判断（≤24字）
+        2. `tone`：对方当下表面情绪（≤14字）
+        3. `subtext`：对方发最新这句话的真实潜台词（≤45字）
+        4. `reply_options`：恰好 6 条角度完全拉开、零 AI 味、高度贴合本人原声口吻的「可直接发微信回复」，每条含 `tag`（策略定位如 推拉接梗/反客为主/松弛共情/埋钩引探/轻撩升温/冷静留白）、`text`（微信原话，不带序号）、`expected_reaction`（发完这句预期对方怎么回，≤20字）！同时把这 6 条纯文本同步放进 `replies` 数组。
+        5. `follow_ups`：3 条发送后的分支应对预案（对方积极 / 对方含糊 / 对方冷淡）
+        6. `new_memories`：本段聊天中值得长期记住的新事实/偏好/关系/事件/近况（最多 3 条；没有就返回 []）
+        7. `playbook`：完整的狗头军师智能体全维度操盘对象（含 timing / subtext_xray / outcome_forecast / three_move_plan / moments_bait / date_blueprint / self_learning / missing_intel / stop_loss）
 
-        必须只返回严格合法 JSON，不要输出任何额外解释或代码块：
+        必须只返回严格合法 JSON，不要输出任何额外解释或 Markdown 代码块：
         {
           "analysis": "一句话局势判断",
-          "tone": "对方情绪状态",
-          "subtext": "一句话潜台词透视",
+          "tone": "对方表面情绪",
+          "subtext": "对方最新这句话背后的真实内心潜台词",
+          "reply_options": [
+            {"tag": "推拉接梗", "text": "可直接发的零AI味短句", "expected_reaction": "预期对方怎么回"},
+            {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
+            {"tag": "松弛共情", "text": "...", "expected_reaction": "..."},
+            {"tag": "埋钩引探", "text": "...", "expected_reaction": "..."},
+            {"tag": "轻撩升温", "text": "...", "expected_reaction": "..."},
+            {"tag": "冷静留白", "text": "...", "expected_reaction": "..."}
+          ],
           "replies": ["回复1", "回复2", "回复3", "回复4", "回复5", "回复6"],
           "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],
           "new_memories": [
             {"content": "记住的一句具体事实", "category": "偏好", "importance": 4}
           ],
-          "playbook": { ...如上结构... }
+          "playbook": { ...如上全维度智能体结构... }
         }
         category 只能取：事实 / 偏好 / 关系 / 沟通 / 事件 / 近况 / 其他。
         """
@@ -831,8 +869,11 @@ final class GoutouMemoryVault: ObservableObject {
         【已有本地记忆】
         \(topMemories.isEmpty ? "（暂无）" : topMemories)
 
-        【最新聊天记录】
-        \(transcript)
+        【前情背景（按时间从旧到新，已聊完仅作参考，禁止回这些旧句！）】
+        \(backgroundTranscript.isEmpty ? "（无前情，下方即为开场消息）" : backgroundTranscript)
+
+        【此刻必须直接回应的最新消息（时间最新，位于屏幕最底端！）】
+        \(latestTurnTranscript)
         """
 
         let currentChatFP = GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
@@ -853,7 +894,8 @@ final class GoutouMemoryVault: ObservableObject {
             fallbackScore: person.latestWarmthScore,
             previousFingerprint: prevScoreFP,
             currentFingerprint: currentChatFP,
-            hasPriorLLMScore: hasPriorScore
+            hasPriorLLMScore: hasPriorScore,
+            priorSelfLearning: priorSelfLearning
         )
         let hasIncoming = messages.suffix(24).contains { $0.role == .other }
         let score = hasIncoming ? parsed.playbook.intimacyScore : person.latestWarmthScore
@@ -907,7 +949,8 @@ final class GoutouMemoryVault: ObservableObject {
             fingerprint: SharedChatFingerprint.make(messages: messages),
             matchedGuides: routed.titles.isEmpty ? nil : routed.titles,
             subtext: parsed.subtext,
-            followUps: parsed.followUps.isEmpty ? nil : parsed.followUps
+            followUps: parsed.followUps.isEmpty ? nil : parsed.followUps,
+            replyOptions: parsed.replyOptions.isEmpty ? nil : parsed.replyOptions
         )
         let transfer = syncPrefsAndPersonToKeyboard(person: updatedPerson, smartReply: packet)
 
@@ -1004,12 +1047,14 @@ final class GoutouMemoryVault: ObservableObject {
             "\(msg.role == .me ? "我" : "对方"): \(msg.text)"
         }.joined(separator: "\n")
 
+        let priorOps = p.lovePlaybook?.agentPlan?.selfLearning
         let system = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
             personName: p.name,
             relationship: p.relationship.rawValue,
             memories: mems,
             ecgSummary: "\(ecg.stageBadge)（我方字数占比 \(Int((ecg.myCharRatio * 100).rounded()))%，我提问\(ecg.myQuestionCount)次 vs TA提问\(ecg.otherQuestionCount)次）",
-            previousScore: p.latestWarmthScore
+            previousScore: p.latestWarmthScore,
+            priorSelfLearning: priorOps
         ) + "\n只返回严格 JSON 对象（含 `playbook` 字段），不要输出额外说明。"
 
         let recentFP = GoutouLovePlaybookEngine.chatFingerprint(messages: Array(recentMessages.suffix(20)))
@@ -1017,7 +1062,7 @@ final class GoutouMemoryVault: ObservableObject {
             ?? p.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
         let hasPriorScore = (p.lovePlaybook?.isFromLLM == true) || (p.latestChatSession != nil && p.latestWarmthScore > 0)
 
-        let user = "当前备注：\(p.note.isEmpty ? "无" : p.note)\n近期聊天摘录：\n\(recentChat)"
+        let user = "当前备注：\(p.note.isEmpty ? "无" : p.note)\n近期聊天摘录（按时间从旧到新，最底端为最新）：\n\(recentChat)"
         let requestID = UUID()
         let selectedID = activePersonID
         latestAnalysisID = requestID
@@ -1038,7 +1083,8 @@ final class GoutouMemoryVault: ObservableObject {
             fallbackScore: p.latestWarmthScore,
             previousFingerprint: prevScoreFP,
             currentFingerprint: recentFP,
-            hasPriorLLMScore: hasPriorScore
+            hasPriorLLMScore: hasPriorScore,
+            priorSelfLearning: priorOps
         )
         people[idx].lovePlaybook = pb
         people[idx].updatedAt = Date()
@@ -1108,6 +1154,7 @@ final class GoutouMemoryVault: ObservableObject {
         let tone: String
         let subtext: String?
         let replies: [String]
+        let replyOptions: [GoutouAgentReplyOption]
         let followUps: [String]
         let memories: [(content: String, category: VaultMemoryCategory, importance: Int)]
         let playbook: GoutouLovePlaybook
@@ -1120,7 +1167,8 @@ final class GoutouMemoryVault: ObservableObject {
         fallbackScore: Int,
         previousFingerprint: String? = nil,
         currentFingerprint: String? = nil,
-        hasPriorLLMScore: Bool = false
+        hasPriorLLMScore: Bool = false,
+        priorSelfLearning: GoutouAgentSelfLearning? = nil
     ) throws -> ParsedSmartPayload {
         let jsonText = extractJSONObject(from: raw)
         guard let data = jsonText.data(using: .utf8),
@@ -1131,9 +1179,11 @@ final class GoutouMemoryVault: ObservableObject {
         let analysis = (dict["analysis"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "已分析当前上下文"
         let tone = (dict["tone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "平稳自然"
         let subtext = (dict["subtext"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let replies = ((dict["replies"] as? [String]) ?? [])
+        let rawReplies = ((dict["replies"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        let replyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: dict, fallbackReplies: rawReplies)
+        let replies = replyOptions.isEmpty ? rawReplies : replyOptions.map(\.text)
         let followUps = ((dict["follow_ups"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -1159,13 +1209,15 @@ final class GoutouMemoryVault: ObservableObject {
             fallbackScore: fallbackScore,
             previousFingerprint: previousFingerprint,
             currentFingerprint: currentFingerprint,
-            hasPriorLLMScore: hasPriorLLMScore
+            hasPriorLLMScore: hasPriorLLMScore,
+            priorSelfLearning: priorSelfLearning
         )
         return ParsedSmartPayload(
             analysis: analysis,
             tone: tone,
             subtext: (subtext?.isEmpty == false) ? subtext : nil,
             replies: Array(replies.prefix(6)),
+            replyOptions: Array(replyOptions.prefix(6)),
             followUps: Array(followUps.prefix(3)),
             memories: mems,
             playbook: playbook
