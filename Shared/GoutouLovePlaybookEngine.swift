@@ -742,7 +742,9 @@ enum GoutouLovePlaybookEngine {
         previousFingerprint: String? = nil,
         currentFingerprint: String? = nil,
         hasPriorLLMScore: Bool = false,
-        priorSelfLearning: GoutouAgentSelfLearning? = nil
+        priorSelfLearning: GoutouAgentSelfLearning? = nil,
+        priorAgentPlan: GoutouAgentOperationPlan? = nil,
+        priorPlaybook: GoutouLovePlaybook? = nil
     ) -> GoutouLovePlaybook {
         let pb = (dict["playbook"] as? [String: Any]) ?? dict
         let stopLossRawLevel = min(3, max(0, ((pb["stop_loss"] as? [String: Any])?["level"] as? Int) ?? 0))
@@ -772,12 +774,19 @@ enum GoutouLovePlaybookEngine {
 
         let stageGoal = cleanStr(pb["stage_goal"]).isEmpty ? stage.defaultGoal : cleanStr(pb["stage_goal"])
         let nextMilestone = cleanStr(pb["next_milestone"]).isEmpty ? stage.defaultMilestone : cleanStr(pb["next_milestone"])
-        let strategyBrief = cleanStr(pb["strategy_brief"]).isEmpty
-            ? "当前处于\(stage.rawValue)（\(score)°），保持情绪稳定与松弛感，顺着对方情绪切入并稳步推进至「\(nextMilestone)」。"
-            : cleanStr(pb["strategy_brief"])
+        let rawStrategyBrief = cleanStr(pb["strategy_brief"])
+        let strategyBrief: String = {
+            if !rawStrategyBrief.isEmpty { return rawStrategyBrief }
+            if let prior = priorPlaybook, prior.isFromLLM, !prior.strategyBrief.isEmpty { return prior.strategyBrief }
+            let topAnalysis = cleanStr(dict["analysis"])
+            if !topAnalysis.isEmpty { return topAnalysis }
+            return "当前处于\(stage.rawValue)（\(score)°），保持情绪稳定与松弛感，顺着对方情绪切入并稳步推进至「\(nextMilestone)」。"
+        }()
 
-        let mustDo = cleanArr(pb["must_do"])
-        let mustAvoid = cleanArr(pb["must_avoid"])
+        let rawMustDo = cleanArr(pb["must_do"])
+        let rawMustAvoid = cleanArr(pb["must_avoid"])
+        let mustDo = rawMustDo.isEmpty ? (priorPlaybook?.isFromLLM == true ? (priorPlaybook?.mustDo ?? []) : []) : rawMustDo
+        let mustAvoid = rawMustAvoid.isEmpty ? (priorPlaybook?.isFromLLM == true ? (priorPlaybook?.mustAvoid ?? []) : []) : rawMustAvoid
 
         var missingIntel: [GoutouIntelGap] = []
         if let rawIntel = pb["missing_intel"] as? [[String: Any]] {
@@ -810,11 +819,13 @@ enum GoutouLovePlaybookEngine {
                 action: cleanStr(sl["action"]),
                 gracefulExitLine: cleanStr(sl["graceful_exit_line"])
             )
+        } else if let priorSL = priorPlaybook?.stopLoss, priorPlaybook?.isFromLLM == true {
+            stopLoss = priorSL
         } else {
             stopLoss = .healthy
         }
 
-        // 解析狗头军师智能体全维度操盘对象（若任意子项由大模型给出则构建完整 GoutouAgentOperationPlan）
+        // 解析狗头军师智能体全维度操盘对象（极速 2 秒通道省略深层字段时自动继承同一联系人的已有深层操盘与自学记忆！）
         let tDict = (pb["timing"] as? [String: Any]) ?? (dict["timing"] as? [String: Any])
         let sDict = (pb["subtext_xray"] as? [String: Any]) ?? (dict["subtext_xray"] as? [String: Any])
         let fDict = (pb["outcome_forecast"] as? [String: Any]) ?? (dict["outcome_forecast"] as? [String: Any])
@@ -822,52 +833,94 @@ enum GoutouLovePlaybookEngine {
         let bDict = (pb["moments_bait"] as? [String: Any]) ?? (dict["moments_bait"] as? [String: Any])
         let dDict = (pb["date_blueprint"] as? [String: Any]) ?? (dict["date_blueprint"] as? [String: Any])
         let lDict = (pb["self_learning"] as? [String: Any]) ?? (dict["self_learning"] as? [String: Any])
+        let resolvedPriorLearning = priorSelfLearning ?? priorAgentPlan?.selfLearning
 
         let agentPlan: GoutouAgentOperationPlan?
         if tDict != nil || sDict != nil || fDict != nil || mDict != nil || bDict != nil || dDict != nil || lDict != nil {
-            let timing = GoutouAgentTimingVerdict(
-                action: cleanStr(tDict?["action"]).isEmpty ? "稳步回复" : cleanStr(tDict?["action"]),
-                waitWindow: cleanStr(tDict?["wait_window"]).isEmpty ? "3-12 分钟内自然回" : cleanStr(tDict?["wait_window"]),
-                shouldReplyNow: (tDict?["should_reply_now"] as? Bool) ?? !cleanStr(tDict?["action"]).contains("不回"),
-                reason: cleanStr(tDict?["reason"])
-            )
+            let timing: GoutouAgentTimingVerdict = {
+                guard let tDict else { return priorAgentPlan?.timing ?? GoutouAgentTimingVerdict() }
+                return GoutouAgentTimingVerdict(
+                    action: cleanStr(tDict["action"]).isEmpty ? "稳步回复" : cleanStr(tDict["action"]),
+                    waitWindow: cleanStr(tDict["wait_window"]).isEmpty ? "3-12 分钟内自然回" : cleanStr(tDict["wait_window"]),
+                    shouldReplyNow: (tDict["should_reply_now"] as? Bool) ?? !cleanStr(tDict["action"]).contains("不回"),
+                    reason: cleanStr(tDict["reason"])
+                )
+            }()
             let topLevelSubtext = cleanStr(dict["subtext"])
-            let subtextRead = GoutouAgentSubtextRead(
-                surfaceMood: cleanStr(sDict?["surface_mood"]).isEmpty ? cleanStr(dict["tone"]) : cleanStr(sDict?["surface_mood"]),
-                hiddenThought: cleanStr(sDict?["hidden_thought"]).isEmpty ? topLevelSubtext : cleanStr(sDict?["hidden_thought"]),
-                signalType: cleanStr(sDict?["signal_type"])
+            let subtextRead: GoutouAgentSubtextRead = {
+                if let sDict {
+                    return GoutouAgentSubtextRead(
+                        surfaceMood: cleanStr(sDict["surface_mood"]).isEmpty ? cleanStr(dict["tone"]) : cleanStr(sDict["surface_mood"]),
+                        hiddenThought: cleanStr(sDict["hidden_thought"]).isEmpty ? topLevelSubtext : cleanStr(sDict["hidden_thought"]),
+                        signalType: cleanStr(sDict["signal_type"])
+                    )
+                }
+                if !topLevelSubtext.isEmpty {
+                    return GoutouAgentSubtextRead(
+                        surfaceMood: cleanStr(dict["tone"]),
+                        hiddenThought: topLevelSubtext,
+                        signalType: priorAgentPlan?.subtextRead.signalType ?? ""
+                    )
+                }
+                return priorAgentPlan?.subtextRead ?? GoutouAgentSubtextRead()
+            }()
+            let forecast: GoutouAgentOutcomeForecast = {
+                guard let fDict else { return priorAgentPlan?.forecast ?? GoutouAgentOutcomeForecast() }
+                return GoutouAgentOutcomeForecast(
+                    ifFollowPlan: cleanStr(fDict["if_follow_plan"]),
+                    likelyReactionA: cleanStr(fDict["likely_reaction_a"]),
+                    likelyReactionB: cleanStr(fDict["likely_reaction_b"]),
+                    ifCommonMistake: cleanStr(fDict["if_common_mistake"])
+                )
+            }()
+            let threeMoves: GoutouAgentThreeMovePlan = {
+                guard let mDict else { return priorAgentPlan?.threeMoves ?? GoutouAgentThreeMovePlan() }
+                return GoutouAgentThreeMovePlan(
+                    move1Now: cleanStr(mDict["move_1_now"]),
+                    move2Next: cleanStr(mDict["move_2_next"]),
+                    move3Target: cleanStr(mDict["move_3_target"])
+                )
+            }()
+            let momentsBait: GoutouAgentMomentsBait = {
+                guard let bDict else { return priorAgentPlan?.momentsBait ?? GoutouAgentMomentsBait() }
+                return GoutouAgentMomentsBait(
+                    visualIdea: cleanStr(bDict["visual_idea"]),
+                    caption: cleanStr(bDict["caption"]),
+                    bestTime: cleanStr(bDict["best_time"]),
+                    expectedEffect: cleanStr(bDict["expected_effect"])
+                )
+            }()
+            let dateBlueprint: GoutouAgentDateBlueprint = {
+                guard let dDict else { return priorAgentPlan?.dateBlueprint ?? GoutouAgentDateBlueprint() }
+                return GoutouAgentDateBlueprint(
+                    readiness: cleanStr(dDict["readiness"]),
+                    inviteLine: cleanStr(dDict["invite_line"]),
+                    planBIfDeclined: cleanStr(dDict["plan_b_if_declined"])
+                )
+            }()
+            let parsedLearning: GoutouAgentSelfLearning = {
+                guard let lDict else { return GoutouAgentSelfLearning(frameStatus: "") }
+                return GoutouAgentSelfLearning(
+                    frameStatus: cleanStr(lDict["frame_status"]),
+                    operatingThesis: cleanStr(lDict["operating_thesis"]),
+                    lastTurnReview: cleanStr(lDict["last_turn_review"]),
+                    effectiveTactics: cleanArr(lDict["effective_tactics"]),
+                    failedTactics: cleanArr(lDict["failed_tactics"]),
+                    emotionalHooks: cleanArr(lDict["emotional_hooks"])
+                )
+            }()
+            let mergedLearning = resolvedPriorLearning?.merged(with: parsedLearning) ?? (
+                parsedLearning.frameStatus.isEmpty
+                    ? GoutouAgentSelfLearning(
+                        frameStatus: "势均力敌拉扯",
+                        operatingThesis: parsedLearning.operatingThesis,
+                        lastTurnReview: parsedLearning.lastTurnReview,
+                        effectiveTactics: parsedLearning.effectiveTactics,
+                        failedTactics: parsedLearning.failedTactics,
+                        emotionalHooks: parsedLearning.emotionalHooks
+                    )
+                    : parsedLearning
             )
-            let forecast = GoutouAgentOutcomeForecast(
-                ifFollowPlan: cleanStr(fDict?["if_follow_plan"]),
-                likelyReactionA: cleanStr(fDict?["likely_reaction_a"]),
-                likelyReactionB: cleanStr(fDict?["likely_reaction_b"]),
-                ifCommonMistake: cleanStr(fDict?["if_common_mistake"])
-            )
-            let threeMoves = GoutouAgentThreeMovePlan(
-                move1Now: cleanStr(mDict?["move_1_now"]),
-                move2Next: cleanStr(mDict?["move_2_next"]),
-                move3Target: cleanStr(mDict?["move_3_target"])
-            )
-            let momentsBait = GoutouAgentMomentsBait(
-                visualIdea: cleanStr(bDict?["visual_idea"]),
-                caption: cleanStr(bDict?["caption"]),
-                bestTime: cleanStr(bDict?["best_time"]),
-                expectedEffect: cleanStr(bDict?["expected_effect"])
-            )
-            let dateBlueprint = GoutouAgentDateBlueprint(
-                readiness: cleanStr(dDict?["readiness"]),
-                inviteLine: cleanStr(dDict?["invite_line"]),
-                planBIfDeclined: cleanStr(dDict?["plan_b_if_declined"])
-            )
-            let parsedLearning = GoutouAgentSelfLearning(
-                frameStatus: cleanStr(lDict?["frame_status"]).isEmpty ? "势均力敌拉扯" : cleanStr(lDict?["frame_status"]),
-                operatingThesis: cleanStr(lDict?["operating_thesis"]),
-                lastTurnReview: cleanStr(lDict?["last_turn_review"]),
-                effectiveTactics: cleanArr(lDict?["effective_tactics"]),
-                failedTactics: cleanArr(lDict?["failed_tactics"]),
-                emotionalHooks: cleanArr(lDict?["emotional_hooks"])
-            )
-            let mergedLearning = priorSelfLearning?.merged(with: parsedLearning) ?? parsedLearning
             agentPlan = GoutouAgentOperationPlan(
                 timing: timing,
                 subtextRead: subtextRead,
@@ -877,7 +930,9 @@ enum GoutouLovePlaybookEngine {
                 dateBlueprint: dateBlueprint,
                 selfLearning: mergedLearning
             )
-        } else if let prior = priorSelfLearning {
+        } else if let priorPlan = priorAgentPlan {
+            agentPlan = priorPlan
+        } else if let prior = resolvedPriorLearning {
             agentPlan = GoutouAgentOperationPlan(selfLearning: prior)
         } else {
             agentPlan = nil

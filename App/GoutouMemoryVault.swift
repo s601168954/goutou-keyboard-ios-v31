@@ -611,7 +611,14 @@ final class GoutouMemoryVault: ObservableObject {
         keyboardPrefs.save()
         let target = person ?? (smartReply == nil ? activePerson : nil)
         let cfg = GoutouConfig.load()
-        let cfgSnapshot = cfg.map { GoutouBridgeConfigSnapshot(baseURL: $0.baseURL, model: $0.model, apiKey: $0.apiKey) }
+        let cfgSnapshot = cfg.map {
+            GoutouBridgeConfigSnapshot(
+                baseURL: $0.baseURL,
+                model: $0.model,
+                apiKey: $0.apiKey,
+                reasoningEffort: $0.reasoningEffort.rawValue
+            )
+        }
         let memStrings = target?.activeMemories
             .sorted { ($0.isPinned ? 1 : 0, $0.importance) > ($1.isPinned ? 1 : 0, $1.importance) }
             .prefix(24)
@@ -900,7 +907,9 @@ final class GoutouMemoryVault: ObservableObject {
             previousFingerprint: prevScoreFP,
             currentFingerprint: currentChatFP,
             hasPriorLLMScore: hasPriorScore,
-            priorSelfLearning: priorSelfLearning
+            priorSelfLearning: priorSelfLearning,
+            priorAgentPlan: person.lovePlaybook?.agentPlan,
+            priorPlaybook: person.lovePlaybook
         )
         let hasIncoming = messages.suffix(24).contains { $0.role == .other }
         let score = hasIncoming ? parsed.playbook.intimacyScore : person.latestWarmthScore
@@ -941,6 +950,202 @@ final class GoutouMemoryVault: ObservableObject {
         save()
 
         // 3. 写入 SharedChatStore（如有 App Group）+ 发布 SmartReplyPacket 到键盘顶栏！
+        let payloadForStore = GoutouChatClipboardPayload(messages: messages)
+        _ = try? SharedChatStore().save(payloadForStore)
+
+        let packet = GoutouSmartReplyPacket(
+            personName: updatedPerson.name,
+            analysis: parsed.analysis,
+            tone: parsed.tone,
+            replies: parsed.replies,
+            messages: messages,
+            generatedAt: Date(),
+            fingerprint: SharedChatFingerprint.make(messages: messages),
+            matchedGuides: routed.titles.isEmpty ? nil : routed.titles,
+            subtext: parsed.subtext,
+            followUps: parsed.followUps.isEmpty ? nil : parsed.followUps,
+            replyOptions: parsed.replyOptions.isEmpty ? nil : parsed.replyOptions
+        )
+        let transfer = syncPrefsAndPersonToKeyboard(person: updatedPerson, smartReply: packet)
+
+        return SmartAnalysisOutcome(
+            person: updatedPerson,
+            analysis: parsed.analysis,
+            tone: parsed.tone,
+            warmthScore: score,
+            replies: parsed.replies,
+            addedMemories: added,
+            bridgeTransferString: transfer
+        )
+    }
+
+    // MARK: - v4.0.16 极速 2 秒识屏通道（Fast-Lane：压缩输入与输出 JSON ~75%，优先 2 秒内弹出 6 行原声回复 + 节奏控场 + 潜台词）
+
+    func analyzeChatFastLane(
+        messages: [GoutouChatClipboardMessage],
+        headerTitle: String? = nil,
+        temporaryIfUnnamed: Bool = false,
+        overridePersonID: UUID? = nil,
+        toneOverride: ReplyToneStyle? = nil
+    ) async throws -> SmartAnalysisOutcome {
+        let messages = messages.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !messages.isEmpty else {
+            throw NSError(domain: "GoutouVault", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有识别到聊天内容"])
+        }
+        guard let config = GoutouConfig.load(), config.isReady, let url = config.chatCompletionsURL else {
+            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> 模型接口」配置 API 与模型"])
+        }
+
+        let sanitizedHeader = headerTitle.map { GoutouContactNameSanitizer.clean($0) }
+        let titleLength = sanitizedHeader?.count ?? 0
+        let temporary = temporaryIfUnnamed && overridePersonID == nil && !(1...24).contains(titleLength)
+        let person: VaultPerson
+        if temporary {
+            person = VaultPerson(name: "临时对话")
+        } else if let oid = overridePersonID {
+            guard let matched = people.first(where: { $0.id == oid }) else {
+                throw NSError(domain: "GoutouVault", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到该联系人档案"])
+            }
+            person = matched
+            activePersonID = matched.id
+        } else {
+            person = findOrCreatePerson(named: sanitizedHeader)
+        }
+
+        let toneStyle = toneOverride ?? person.toneStyle
+        // 极速通道只送最近 14 条消息（兼顾上下文完整与极速首字延迟）
+        let recentSlice = Array(messages.suffix(14))
+        var latestTailCount = 0
+        if let lastRole = recentSlice.last?.role {
+            for msg in recentSlice.reversed() {
+                if msg.role == lastRole { latestTailCount += 1 } else { break }
+            }
+        }
+        let splitIndex = max(0, recentSlice.count - latestTailCount)
+        let backgroundMsgs = Array(recentSlice[0..<splitIndex])
+        let latestTurnMsgs = Array(recentSlice[splitIndex..<recentSlice.count])
+
+        func formatCompact(_ list: [GoutouChatClipboardMessage]) -> String {
+            list.map { msg in
+                "\(msg.role == .me ? "我" : "TA"): \(msg.text)"
+            }.joined(separator: "\n")
+        }
+        let backgroundTranscript = formatCompact(backgroundMsgs)
+        let latestTurnTranscript = formatCompact(latestTurnMsgs)
+        let latestIsFromOther = latestTurnMsgs.last?.role == .other
+
+        let chosenMemories: [VaultMemoryItem] = Array(
+            person.activeMemories
+                .sorted { ($0.isPinned ? 1 : 0, $0.importance) > ($1.isPinned ? 1 : 0, $1.importance) }
+                .prefix(6)
+        )
+        let topMemories = chosenMemories.map { "- \($0.content)" }.joined(separator: "\n")
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: latestTurnTranscript, maxDocs: 1)
+
+        let myRecentTexts = recentSlice.filter { $0.role == .me }.map(\.text)
+        let myNewSamples = myRecentTexts.map {
+            GoutouToneDNASample(scenario: "识屏聊天", incoming: "", userReply: $0, source: .ocrMine)
+        }
+        if !myNewSamples.isEmpty && toneDNA.autoLearnFromKeyboard {
+            _ = toneDNA.ingest(myNewSamples)
+            toneDNA.save()
+        }
+        let liveVoiceBlock = GoutouToneDNA.liveVoiceMirrorBlock(fromMyRecentMessages: myRecentTexts)
+        let dnaBlock = toneDNA.promptInjectionBlock(
+            forContext: latestTurnTranscript,
+            multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled
+        )
+        let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
+        let anchorRule = latestIsFromOther
+            ? "绝对锚定最底端【最新消息】：6 条回复必须直接承接最后一句，严禁回前情旧话！"
+            : "最底端是「我」刚发的：在 timing 判是否别追发，同时给 6 条自然补句/换话题备选。"
+
+        let systemPrompt = """
+        你是「狗头军师极速版」——真人微信零 AI 味高情商操盘手。
+        \(anchorRule)
+        硬性去AI味：像真人随手打微信（6~24字短句、不讲道理、不端着、不油腻、禁用“哈哈确实/理解你的感受/抱抱/加油哦”），角度拉开。
+        人设：\(personaBlock)。
+        \(liveVoiceBlock)
+        \(dnaBlock)
+        \(routed.promptBlock)
+        只返回极简合法 JSON（不要解释和 Markdown 代码块）：
+        {"analysis":"≤18字局势","tone":"≤10字情绪","subtext":"≤32字潜台词","intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟","should_reply_now":true,"reason":"≤18字"},"reply_options":[{"tag":"推拉接梗","text":"微信原话","expected_reaction":"≤14字"},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"松弛共情","text":"...","expected_reaction":"..."},{"tag":"埋钩引探","text":"...","expected_reaction":"..."},{"tag":"轻撩升温","text":"...","expected_reaction":"..."},{"tag":"冷静留白","text":"...","expected_reaction":"..."}],"new_memories":[{"content":"新关键事实(无则[])","category":"偏好","importance":4}]}
+        """
+
+        let userPrompt = """
+        对象：\(person.name)（\(person.relationship.rawValue)，当前\(person.latestWarmthScore)°，风格：\(toneStyle.rawValue)）
+        \(topMemories.isEmpty ? "" : "记忆：\n\(topMemories)")
+        \(backgroundTranscript.isEmpty ? "" : "前情（仅参考勿回）：\n\(backgroundTranscript)")
+        最新消息（必回）：
+        \(latestTurnTranscript)
+        """
+
+        let currentChatFP = GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
+        let prevScoreFP = person.lovePlaybook?.sourceFingerprint
+            ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
+        let hasPriorScore = (person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0)
+
+        let requestID = UUID()
+        latestAnalysisID = requestID
+        let raw = try await sendChatCompletion(
+            config: config,
+            url: url,
+            system: systemPrompt,
+            user: userPrompt,
+            temperature: 0.4,
+            maxTokens: 1600,
+            timeoutSeconds: 30
+        )
+        guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
+            throw CancellationError()
+        }
+        let parsed = try parseSmartJSON(
+            raw,
+            personName: person.name,
+            existingMemories: chosenMemories.map(\.content),
+            fallbackScore: person.latestWarmthScore,
+            previousFingerprint: prevScoreFP,
+            currentFingerprint: currentChatFP,
+            hasPriorLLMScore: hasPriorScore,
+            priorSelfLearning: person.lovePlaybook?.agentPlan?.selfLearning,
+            priorAgentPlan: person.lovePlaybook?.agentPlan,
+            priorPlaybook: person.lovePlaybook
+        )
+        let hasIncoming = messages.suffix(14).contains { $0.role == .other }
+        let score = hasIncoming ? parsed.playbook.intimacyScore : person.latestWarmthScore
+        let added = temporary || !hasIncoming ? [] : mergeAutoMemories(Array(parsed.memories.prefix(2)), for: person.id)
+
+        let session = SavedChatSession(
+            id: UUID(),
+            createdAt: Date(),
+            messages: messages,
+            analysis: parsed.analysis,
+            tone: parsed.tone,
+            replies: parsed.replies,
+            warmthScore: score,
+            addedMemoriesCount: added.count
+        )
+        var updatedPerson = person
+        if !temporary {
+            guard let current = people.first(where: { $0.id == person.id }) else { throw CancellationError() }
+            updatedPerson = current
+        }
+        if let first = updatedPerson.sessions.first,
+           !currentChatFP.isEmpty,
+           GoutouLovePlaybookEngine.chatFingerprint(messages: first.messages) == currentChatFP {
+            updatedPerson.sessions[0] = session
+        } else {
+            updatedPerson.sessions.insert(session, at: 0)
+            updatedPerson.sessions = Array(updatedPerson.sessions.prefix(20))
+        }
+        if hasIncoming { updatedPerson.lovePlaybook = parsed.playbook }
+        updatedPerson.updatedAt = Date()
+        if !temporary, let idx = people.firstIndex(where: { $0.id == person.id }) {
+            people[idx] = updatedPerson
+        }
+        totalAssistCount += 1
+        save()
+
         let payloadForStore = GoutouChatClipboardPayload(messages: messages)
         _ = try? SharedChatStore().save(payloadForStore)
 
@@ -1120,21 +1325,25 @@ final class GoutouMemoryVault: ObservableObject {
         url: URL,
         system: String,
         user: String,
-        temperature: Double = 0.65
+        temperature: Double = 0.65,
+        maxTokens: Int = 4096,
+        timeoutSeconds: TimeInterval = 45,
+        overrideReasoningEffort: GoutouReasoningEffort? = nil
     ) async throws -> String {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
             "messages": [
                 ["role": "system", "content": system],
                 ["role": "user", "content": user],
             ],
             "temperature": temperature,
-            "max_tokens": 4096,
+            "max_tokens": maxTokens,
             "stream": false,
         ]
+        let appliedReasoning = config.applyReasoningParameters(to: &body, overrideEffort: overrideReasoningEffort)
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 45
+        req.timeoutInterval = timeoutSeconds
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1144,8 +1353,8 @@ final class GoutouMemoryVault: ObservableObject {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let sessionCfg = URLSessionConfiguration.ephemeral
-        sessionCfg.timeoutIntervalForRequest = 45
-        sessionCfg.timeoutIntervalForResource = 55
+        sessionCfg.timeoutIntervalForRequest = timeoutSeconds
+        sessionCfg.timeoutIntervalForResource = timeoutSeconds + 10
         sessionCfg.allowsCellularAccess = true
         sessionCfg.allowsExpensiveNetworkAccess = true
         sessionCfg.allowsConstrainedNetworkAccess = true
@@ -1153,7 +1362,33 @@ final class GoutouMemoryVault: ObservableObject {
         defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let bodyText = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
+            let bodyText = String(data: data, encoding: .utf8)?.prefix(160) ?? ""
+            // v4.0.16：自定义思考强度被个别中转站/旧模型 400 拒绝时自动无感降级重试（绝不报错卡死！）
+            if http.statusCode == 400 && appliedReasoning {
+                let effectiveEffort = overrideReasoningEffort ?? config.reasoningEffort
+                if effectiveEffort == .none && bodyText.lowercased().contains("none") {
+                    return try await sendChatCompletion(
+                        config: config,
+                        url: url,
+                        system: system,
+                        user: user,
+                        temperature: temperature,
+                        maxTokens: maxTokens,
+                        timeoutSeconds: timeoutSeconds,
+                        overrideReasoningEffort: .low
+                    )
+                }
+                return try await sendChatCompletion(
+                    config: config,
+                    url: url,
+                    system: system,
+                    user: user,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    timeoutSeconds: timeoutSeconds,
+                    overrideReasoningEffort: .auto
+                )
+            }
             throw NSError(domain: "GoutouVault", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "接口返回 HTTP \(http.statusCode)\(bodyText.isEmpty ? "" : "：\(bodyText)")"
             ])
@@ -1188,7 +1423,9 @@ final class GoutouMemoryVault: ObservableObject {
         previousFingerprint: String? = nil,
         currentFingerprint: String? = nil,
         hasPriorLLMScore: Bool = false,
-        priorSelfLearning: GoutouAgentSelfLearning? = nil
+        priorSelfLearning: GoutouAgentSelfLearning? = nil,
+        priorAgentPlan: GoutouAgentOperationPlan? = nil,
+        priorPlaybook: GoutouLovePlaybook? = nil
     ) throws -> ParsedSmartPayload {
         let jsonText = extractJSONObject(from: raw)
         guard let data = jsonText.data(using: .utf8),
@@ -1230,7 +1467,9 @@ final class GoutouMemoryVault: ObservableObject {
             previousFingerprint: previousFingerprint,
             currentFingerprint: currentFingerprint,
             hasPriorLLMScore: hasPriorLLMScore,
-            priorSelfLearning: priorSelfLearning
+            priorSelfLearning: priorSelfLearning,
+            priorAgentPlan: priorAgentPlan,
+            priorPlaybook: priorPlaybook
         )
         return ParsedSmartPayload(
             analysis: analysis,

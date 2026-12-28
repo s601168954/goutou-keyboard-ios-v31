@@ -1,6 +1,50 @@
 import Foundation
 
-/// 军师接口配置：Base URL / Model / Key。
+/// v4.0.16：大模型思考强度（Reasoning Effort）跨厂商统一控制档位。
+/// - `auto`：不注入额外参数，完全跟随模型默认行为（兼容任意旧接口）；
+/// - `none`：关闭/最小化思考过程（识屏出句最快，1~2s）；
+/// - `low` / `medium` / `high`：按需调节推理深度。
+enum GoutouReasoningEffort: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case none
+    case low
+    case medium
+    case high
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .auto: return "默认"
+        case .none: return "关闭(极速)"
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .auto: return "默认（跟随模型自带）"
+        case .none: return "关闭思考（极速 1~2 秒）"
+        case .low: return "低思考（快且稳 · 推荐日常）"
+        case .medium: return "中思考（均衡推演）"
+        case .high: return "高思考（深度博弈 · 较慢）"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .auto: return "不附带思考控制参数，适合非推理模型（如 gpt-4o / deepseek-chat）或中转站默认配置。"
+        case .none: return "关闭思维链直出回复，配合「极速 2 秒识屏」最快！若接口不支持 none 将自动降级重试。"
+        case .low: return "轻度思考后直接出句，速度与情商兼顾，适合 Gemini / GPT-5 / Qwen3 / 豆包等推理模型。"
+        case .medium: return "中等深度推理，适合复杂暧昧拉扯、潜台词分析与发前对抗压测。"
+        case .high: return "全力深度推演，回复最毒辣但耗时较长（适合总参谋深度复盘与全盘巡检）。"
+        }
+    }
+}
+
+/// 军师接口配置：Base URL / Model / Key / 思考强度。
 ///
 /// - 存哪里：**键盘扩展自己的 UserDefaults**（不走 App Group，免费账号也能用）。
 /// - 在哪里填：宿主 App 的表单（那里能用系统键盘、能粘贴），点「复制配置」，
@@ -9,12 +53,33 @@ struct GoutouConfig: Codable, Equatable {
     var baseURL: String
     var model: String
     var apiKey: String
+    var reasoningEffort: GoutouReasoningEffort = .auto
 
     static let storageKey = "goutou.ai.config"
     /// 导出文本的第一行，导入时用它认领剪贴板里的内容，避免误吃别的文本。
     static let marker = "GOUTOU-AI/1"
 
-    static let empty = GoutouConfig(baseURL: "", model: "", apiKey: "")
+    static let empty = GoutouConfig(baseURL: "", model: "", apiKey: "", reasoningEffort: .auto)
+
+    init(
+        baseURL: String,
+        model: String,
+        apiKey: String,
+        reasoningEffort: GoutouReasoningEffort = .auto
+    ) {
+        self.baseURL = baseURL
+        self.model = model
+        self.apiKey = apiKey
+        self.reasoningEffort = reasoningEffort
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = (try? c.decode(String.self, forKey: .baseURL)) ?? ""
+        model = (try? c.decode(String.self, forKey: .model)) ?? ""
+        apiKey = (try? c.decode(String.self, forKey: .apiKey)) ?? ""
+        reasoningEffort = (try? c.decode(GoutouReasoningEffort.self, forKey: .reasoningEffort)) ?? .auto
+    }
 
     var isReady: Bool {
         !baseURL.trimmed.isEmpty && !model.trimmed.isEmpty
@@ -54,7 +119,52 @@ struct GoutouConfig: Codable, Equatable {
         return url
     }
 
-    /// 界面上显示用，key 只露最后 4 位。
+    /// 根据服务商/模型名称自动把 `reasoningEffort` 写入对应协议字段；返回 `true` 表示确实注入了参数。
+    @discardableResult
+    func applyReasoningParameters(
+        to body: inout [String: Any],
+        overrideEffort: GoutouReasoningEffort? = nil
+    ) -> Bool {
+        let effort = overrideEffort ?? reasoningEffort
+        guard effort != .auto else { return false }
+
+        let lowerURL = baseURL.trimmed.lowercased()
+        let lowerModel = model.trimmed.lowercased()
+
+        // 1. 阿里云百炼 / Qwen3（DashScope 原生 enable_thinking）
+        if lowerURL.contains("dashscope") || lowerURL.contains("aliyuncs") || lowerModel.contains("qwen") {
+            if effort == .none {
+                body["enable_thinking"] = false
+            } else {
+                body["enable_thinking"] = true
+                body["reasoning_effort"] = effort.rawValue
+            }
+            return true
+        }
+
+        // 2. 火山引擎方舟 / 豆包 Seed（Ark 原生 thinking.type）
+        if lowerURL.contains("volces") || lowerURL.contains("ark.cn") || lowerModel.contains("doubao") {
+            if effort == .none {
+                body["thinking"] = ["type": "disabled"]
+            } else {
+                body["thinking"] = ["type": "enabled"]
+                body["reasoning_effort"] = effort.rawValue
+            }
+            return true
+        }
+
+        // 3. 智谱 BigModel / GLM-4.5+
+        if lowerURL.contains("bigmodel") || lowerModel.contains("glm") {
+            body["thinking"] = ["type": effort == .none ? "disabled" : "enabled"]
+            return true
+        }
+
+        // 4. OpenAI / Gemini OpenAI-Compat / DeepSeek / Claude 中转 / OpenRouter / NewAPI 通用标准
+        body["reasoning_effort"] = effort.rawValue
+        return true
+    }
+
+    /// 界面上显示用，key 只露最后 4 位；若开启了自定义思考强度一并展示。
     var summary: String {
         let masked: String
         if apiKey.isEmpty {
@@ -64,18 +174,23 @@ struct GoutouConfig: Codable, Equatable {
         } else {
             masked = "****" + String(apiKey.suffix(4))
         }
-        return "\(model.trimmed.isEmpty ? "未填模型" : model.trimmed) · \(masked)"
+        let effortSuffix = reasoningEffort == .auto ? "" : " · 思考:\(reasoningEffort.shortTitle)"
+        return "\(model.trimmed.isEmpty ? "未填模型" : model.trimmed)\(effortSuffix) · \(masked)"
     }
 
     // MARK: - 导出 / 导入（宿主 App → 剪贴板 → 键盘）
 
     var exportText: String {
-        [
+        var lines = [
             Self.marker,
             "base=\(baseURL.trimmed)",
             "model=\(model.trimmed)",
             "key=\(apiKey.trimmed)",
-        ].joined(separator: "\n")
+        ]
+        if reasoningEffort != .auto {
+            lines.append("effort=\(reasoningEffort.rawValue)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// 解析不出来就返回 nil —— 剪贴板里是别的东西时不能瞎存。
@@ -93,6 +208,7 @@ struct GoutouConfig: Codable, Equatable {
             case "base": config.baseURL = value
             case "model": config.model = value
             case "key": config.apiKey = value
+            case "effort": config.reasoningEffort = GoutouReasoningEffort(rawValue: value) ?? .auto
             default: break
             }
         }

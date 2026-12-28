@@ -75,7 +75,7 @@ enum GoutouAIClient {
         let scheme = url.scheme?.lowercased()
         guard scheme == "https" || scheme == "http" else { throw GoutouAIError.badURL }
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": config.model.trimmed,
             "messages": [
                 ["role": "system", "content": systemPrompt],
@@ -85,6 +85,7 @@ enum GoutouAIClient {
             "max_tokens": maxTokens,
             "stream": false,
         ]
+        config.applyReasoningParameters(to: &body)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -622,6 +623,19 @@ enum GoutouAIClient {
             }
             let body = data ?? Data()
             guard (200...299).contains(http.statusCode) else {
+                // v4.0.16：如果自定义思考强度参数触发 HTTP 400（部分老中转站/模型不支持），自动回退不带思考参数重试一次！
+                if http.statusCode == 400 && config.reasoningEffort != .auto {
+                    var fallbackConfig = config
+                    fallbackConfig.reasoningEffort = .auto
+                    _ = send(
+                        config: fallbackConfig,
+                        systemPrompt: systemPrompt,
+                        userMessage: userMessage,
+                        parse: parse,
+                        completion: completion
+                    )
+                    return
+                }
                 let detail = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
                 let errorObject = detail?["error"] as? [String: Any]
                 let message = (errorObject?["message"] as? String) ?? ""
@@ -635,6 +649,58 @@ enum GoutouAIClient {
             } catch {
                 completion(.failure(.badJSON("")))
             }
+        }
+        task.resume()
+        return task
+    }
+
+    /// v4.0.16：给键盘直接消费原始 OpenAI JSON 的入口（快捷下一句 / 对抗模拟 / AI 深度操盘）复用：
+    /// 若自定义思考强度触发 HTTP 400，自动无感降级（先 `none → low`，再回退 `.auto`），绝不报错卡死！
+    @discardableResult
+    static func performRaw(
+        config: GoutouConfig,
+        systemPrompt: String,
+        userMessage: String,
+        temperature overrideTemperature: Double? = nil,
+        timeoutSeconds: TimeInterval = 35,
+        completion: @escaping (Data?, URLResponse?, Error?) -> Void
+    ) -> URLSessionTask? {
+        guard let request = try? buildURLRequest(
+            config: config,
+            systemPrompt: systemPrompt,
+            userMessage: userMessage,
+            temperature: overrideTemperature
+        ) else {
+            completion(nil, nil, GoutouAIError.badURL)
+            return nil
+        }
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = timeoutSeconds
+        sessionCfg.timeoutIntervalForResource = timeoutSeconds + 5
+        sessionCfg.waitsForConnectivity = false
+        sessionCfg.allowsCellularAccess = true
+        sessionCfg.allowsExpensiveNetworkAccess = true
+        sessionCfg.allowsConstrainedNetworkAccess = true
+        let session = URLSession(configuration: sessionCfg)
+        let task = session.dataTask(with: request) { data, response, error in
+            defer { session.finishTasksAndInvalidate() }
+            if let http = response as? HTTPURLResponse,
+               http.statusCode == 400,
+               config.reasoningEffort != .auto {
+                let errText = String(data: data ?? Data(), encoding: .utf8)?.lowercased() ?? ""
+                var fallback = config
+                fallback.reasoningEffort = (config.reasoningEffort == .none && errText.contains("none")) ? .low : .auto
+                _ = performRaw(
+                    config: fallback,
+                    systemPrompt: systemPrompt,
+                    userMessage: userMessage,
+                    temperature: overrideTemperature,
+                    timeoutSeconds: timeoutSeconds,
+                    completion: completion
+                )
+                return
+            }
+            completion(data, response, error)
         }
         task.resume()
         return task

@@ -32,8 +32,10 @@ struct AnalyzeScreenChatIntent: AppIntent {
             )
         }
 
+        let startedAt = Date()
         do {
-            let ocrResult = try await ChatOCRService.recognize(image: image)
+            // v4.0.16：单屏实时识屏走极速 1440px OCR 通道（~0.25s），异形/长图自动回退全精度
+            let ocrResult = try await ChatOCRService.recognizeFastSingleScreen(image: image)
             // 自动裁剪键盘及底部输入栏区域：哪怕键盘弹出状态直接识屏，也绝不把键盘按键误识别成聊天内容
             let cropped = ChatScreenCropper.filterOutsideKeyboard(lines: ocrResult.lines)
             let effectiveLines = cropped.lines.isEmpty ? ocrResult.lines : cropped.lines
@@ -61,12 +63,23 @@ struct AnalyzeScreenChatIntent: AppIntent {
                 ? personHint
                 : detectedHeader
 
-            let outcome = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(
-                messages: chatMessages,
-                headerTitle: targetName,
-                temporaryIfUnnamed: true
-            )
+            let useFastLane = GoutouMemoryVault.shared.keyboardPrefs.fastScanModeEnabled
+            let outcome: SmartAnalysisOutcome
+            if useFastLane {
+                outcome = try await GoutouMemoryVault.shared.analyzeChatFastLane(
+                    messages: chatMessages,
+                    headerTitle: targetName,
+                    temporaryIfUnnamed: true
+                )
+            } else {
+                outcome = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(
+                    messages: chatMessages,
+                    headerTitle: targetName,
+                    temporaryIfUnnamed: true
+                )
+            }
 
+            let elapsed = String(format: "%.1fs", Date().timeIntervalSince(startedAt))
             let transferText = outcome.bridgeTransferString ?? ""
             let timingNote: String = {
                 if let t = outcome.person.lovePlaybook?.agentPlan?.timing, !t.waitWindow.isEmpty {
@@ -76,10 +89,11 @@ struct AnalyzeScreenChatIntent: AppIntent {
             }()
             let memNote = outcome.addedMemories.isEmpty
                 ? ""
-                : "，已自学沉淀 \(outcome.addedMemories.count) 条新记忆"
+                : "，已沉淀 \(outcome.addedMemories.count) 条记忆"
+            let modePrefix = useFastLane ? "⚡ \(elapsed) 极速识屏" : "🧠 \(elapsed) 深度识屏"
             return .result(
                 value: transferText,
-                dialog: IntentDialog("狗头智能体已为「\(outcome.person.name)」操盘完毕\(timingNote)，已弹出 \(outcome.replies.count) 行回复\(memNote)。")
+                dialog: IntentDialog("\(modePrefix) · 已为「\(outcome.person.name)」弹出 \(outcome.replies.count) 行回复\(timingNote)\(memNote)。")
             )
         } catch {
             return .result(

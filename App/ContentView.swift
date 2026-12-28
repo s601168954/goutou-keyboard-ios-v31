@@ -144,7 +144,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.14")")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.16")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -453,10 +453,10 @@ private struct HomeDashboardView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("轻点背面 · 无感出下一句")
+                        Text("操作按钮双合一 · 2 秒零跳转识屏")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.primary)
-                        Text("推荐")
+                        Text("极速版")
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -464,7 +464,7 @@ private struct HomeDashboardView: View {
                             .foregroundStyle(Color.goutouAmber)
                             .clipShape(Capsule())
                     }
-                    Text("不切微信、不存相册，1 秒后台读屏并把 3 句候选推上键盘顶栏")
+                    Text("保留静音键 + 微信内按直接识屏 · 零切屏、2 秒原地弹出 6 行回复")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)

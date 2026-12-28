@@ -9,6 +9,7 @@ struct APIConfigView: View {
     @State private var baseURL = ""
     @State private var apiKey = ""
     @State private var model = ""
+    @State private var reasoningEffort: GoutouReasoningEffort = .auto
     @State private var revealKey = false
 
     @State private var fetchedModels: [String] = []
@@ -19,7 +20,7 @@ struct APIConfigView: View {
     @State private var copied = false
 
     private var currentConfig: GoutouConfig {
-        GoutouConfig(baseURL: baseURL, model: model, apiKey: apiKey)
+        GoutouConfig(baseURL: baseURL, model: model, apiKey: apiKey, reasoningEffort: reasoningEffort)
     }
 
     private var canFetchModels: Bool {
@@ -31,6 +32,7 @@ struct APIConfigView: View {
             presetSection
             endpointSection
             modelSection
+            reasoningSection
             syncSection
         }
         .listStyle(.insetGrouped)
@@ -40,6 +42,11 @@ struct APIConfigView: View {
         .onChange(of: baseURL) { _ in copied = false }
         .onChange(of: apiKey) { _ in copied = false }
         .onChange(of: model) { _ in copied = false }
+        .onChange(of: reasoningEffort) { _ in
+            copied = false
+            persistConfig()
+            GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
+        }
         .sheet(isPresented: $showsModelPicker) {
             ModelPickerSheet(
                 models: fetchedModels,
@@ -219,6 +226,33 @@ struct APIConfigView: View {
         }
     }
 
+    // MARK: - 思考强度（Reasoning Effort）
+
+    private var reasoningSection: some View {
+        Section {
+            Picker("思考强度", selection: $reasoningEffort) {
+                ForEach(GoutouReasoningEffort.allCases) { level in
+                    Text(level.shortTitle).tag(level)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(reasoningEffort.title)
+                    .font(.subheadline.weight(.semibold))
+                Text(reasoningEffort.hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("思考强度（提速 / 深度自由调节）")
+        } footer: {
+            Text("自动适配 OpenAI / Gemini / DeepSeek / 通义千问(enable_thinking) / 豆包方舟(thinking) / 智谱及常见中转站；若中转站不支持该参数会自动降级重试，绝不报错卡死。")
+        }
+    }
+
     // MARK: - 同步到键盘
 
     private var syncSection: some View {
@@ -256,6 +290,7 @@ struct APIConfigView: View {
             baseURL = config.baseURL
             model = config.model
             apiKey = config.apiKey
+            reasoningEffort = config.reasoningEffort
         }
     }
 

@@ -61,6 +61,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var keepKeyboardOpenOnScan: Bool = true
     /// v4.0.14：识屏完成后自动展开多行全宽回复列表（无需在顶栏横滑候选词！）
     var autoOpenRepliesAfterScan: Bool = true
+    /// v4.0.16：极速 2 秒识屏通道（先 ~2s 弹出 6 行原声回复 + 节奏控场 + 潜台词，深度三步路线/朋友圈可按需一键展开）
+    var fastScanModeEnabled: Bool = true
     var multiBubbleEnabled: Bool = true
     var activeMicroPersona: String = "松弛高情商"
     var activeTargetMBTI: String = "未知"
@@ -81,6 +83,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         shortcutScanName: String = "狗头识屏",
         keepKeyboardOpenOnScan: Bool = true,
         autoOpenRepliesAfterScan: Bool = true,
+        fastScanModeEnabled: Bool = true,
         multiBubbleEnabled: Bool = true,
         activeMicroPersona: String = "松弛高情商",
         activeTargetMBTI: String = "未知"
@@ -98,6 +101,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.shortcutScanName = shortcutScanName
         self.keepKeyboardOpenOnScan = keepKeyboardOpenOnScan
         self.autoOpenRepliesAfterScan = autoOpenRepliesAfterScan
+        self.fastScanModeEnabled = fastScanModeEnabled
         self.multiBubbleEnabled = multiBubbleEnabled
         self.activeMicroPersona = activeMicroPersona
         self.activeTargetMBTI = activeTargetMBTI
@@ -118,6 +122,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         shortcutScanName = (try? c.decode(String.self, forKey: .shortcutScanName)) ?? "狗头识屏"
         keepKeyboardOpenOnScan = (try? c.decode(Bool.self, forKey: .keepKeyboardOpenOnScan)) ?? true
         autoOpenRepliesAfterScan = (try? c.decode(Bool.self, forKey: .autoOpenRepliesAfterScan)) ?? true
+        fastScanModeEnabled = (try? c.decode(Bool.self, forKey: .fastScanModeEnabled)) ?? true
         multiBubbleEnabled = (try? c.decode(Bool.self, forKey: .multiBubbleEnabled)) ?? true
         activeMicroPersona = (try? c.decode(String.self, forKey: .activeMicroPersona)) ?? "松弛高情商"
         activeTargetMBTI = (try? c.decode(String.self, forKey: .activeTargetMBTI)) ?? "未知"
@@ -168,6 +173,7 @@ struct GoutouBridgeConfigSnapshot: Codable, Equatable {
     var baseURL: String
     var model: String
     var apiKey: String
+    var reasoningEffort: String? = nil
 }
 
 struct GoutouBridgePayload: Codable, Equatable {
@@ -305,11 +311,15 @@ enum GoutouSmartBridge {
 /// 轻量事件/低功耗桥接监听器：仅观察 `UIPasteboard.general.changeCount` 整数变化（绝不触发 iOS 粘贴提示），
 /// 在微信里通过轻点背面 / 操作按钮 / 悬浮小白点触发无感识屏后，1 秒内自动回调键盘把 3 条下一句推上顶栏。
 final class GoutouSmartBridgeWatcher {
+    /// v4.0.16：0.2s 极速监听 `UIPasteboard.general.changeCount` 整数变化（纯整数对比几乎零功耗，零弹窗），
+    /// 快捷指令写入 `GTB1:` 后 ~0.2 秒内键盘即刻原地弹出 6 行回复。
+    static let defaultIntervalSeconds: Double = 0.2
+
     private var source: DispatchSourceTimer?
     private var lastChangeCount: Int = -1
 
     func start(
-        intervalSeconds: Double = 0.5,
+        intervalSeconds: Double = GoutouSmartBridgeWatcher.defaultIntervalSeconds,
         onSmartBridgeChange: @escaping () -> Void,
         onPlainClipboardChange: @escaping () -> Void,
         onPeriodicGroupCheck: @escaping () -> Void
@@ -320,7 +330,7 @@ final class GoutouSmartBridgeWatcher {
         timer.schedule(
             deadline: .now() + intervalSeconds,
             repeating: intervalSeconds,
-            leeway: .milliseconds(300)
+            leeway: .milliseconds(80)
         )
         timer.setEventHandler { [weak self] in
             guard let self else { return }

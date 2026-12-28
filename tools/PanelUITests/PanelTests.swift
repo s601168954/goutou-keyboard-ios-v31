@@ -682,6 +682,102 @@ final class PanelTests: XCTestCase {
     }
 
     @MainActor
+    func testFastScanPrefsReasoningEffortAndFastLanePlaybookPreservation() throws {
+        // 1. GoutouKeyboardPrefs.fastScanModeEnabled 默认开启，且旧版 JSON 缺字段时安全回退为 true
+        let defaultPrefs = GoutouKeyboardPrefs()
+        XCTAssertTrue(defaultPrefs.fastScanModeEnabled)
+        let legacyJSON = #"{"skin":"apple","shortcutScanEnabled":true}"#.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(GoutouKeyboardPrefs.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.fastScanModeEnabled)
+        XCTAssertEqual(GoutouSmartBridgeWatcher.defaultIntervalSeconds, 0.2, accuracy: 0.001)
+
+        // 2. GoutouConfig 思考强度跨厂商协议适配 + 导入导出 + 旧 JSON 向后兼容
+        let legacyCfgJSON = #"{"baseURL":"https://api.openai.com/v1","model":"gpt-5","apiKey":"sk-1234"}"#.data(using: .utf8)!
+        let legacyCfg = try JSONDecoder().decode(GoutouConfig.self, from: legacyCfgJSON)
+        XCTAssertEqual(legacyCfg.reasoningEffort, .auto)
+        var autoBody: [String: Any] = ["model": "gpt-5"]
+        XCTAssertFalse(legacyCfg.applyReasoningParameters(to: &autoBody))
+        XCTAssertNil(autoBody["reasoning_effort"])
+
+        let openAICfg = GoutouConfig(baseURL: "https://api.openai.com/v1", model: "gpt-5-mini", apiKey: "sk-1", reasoningEffort: .none)
+        let roundTrip = try XCTUnwrap(GoutouConfig.parse(importText: openAICfg.exportText))
+        XCTAssertEqual(roundTrip.reasoningEffort, .none)
+        var openAIBody: [String: Any] = [:]
+        XCTAssertTrue(openAICfg.applyReasoningParameters(to: &openAIBody))
+        XCTAssertEqual(openAIBody["reasoning_effort"] as? String, "none")
+
+        let qwenCfg = GoutouConfig(baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3-max", apiKey: "sk-q", reasoningEffort: .none)
+        var qwenBody: [String: Any] = [:]
+        XCTAssertTrue(qwenCfg.applyReasoningParameters(to: &qwenBody))
+        XCTAssertEqual(qwenBody["enable_thinking"] as? Bool, false)
+
+        let doubaoCfg = GoutouConfig(baseURL: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-1.6", apiKey: "sk-d", reasoningEffort: .none)
+        var doubaoBody: [String: Any] = [:]
+        XCTAssertTrue(doubaoCfg.applyReasoningParameters(to: &doubaoBody))
+        XCTAssertEqual((doubaoBody["thinking"] as? [String: String])?["type"], "disabled")
+
+        // 3. 极速 2 秒通道 JSON 解析时，刷新 timing/subtext/score 的同时无损保留同一联系人的深层三步路线/朋友圈/自学档案
+        let existingPlan = GoutouAgentOperationPlan(
+            timing: GoutouAgentTimingVerdict(action: "缓回", waitWindow: "10分钟", shouldReplyNow: true, reason: "旧节奏"),
+            subtextRead: GoutouAgentSubtextRead(surfaceMood: "平静", hiddenThought: "旧潜台词", signalType: "日常"),
+            forecast: GoutouAgentOutcomeForecast(ifFollowPlan: "升温", likelyReactionA: "笑回", likelyReactionB: "接梗", ifCommonMistake: "冷场"),
+            threeMoves: GoutouAgentThreeMovePlan(move1Now: "先轻松接梗", move2Next: "顺势约探店", move3Target: "周末见面"),
+            momentsBait: GoutouAgentMomentsBait(visualIdea: "夕阳咖啡", caption: "偷得半日闲", bestTime: "周五20:30", expectedEffect: "引她点赞"),
+            dateBlueprint: GoutouAgentDateBlueprint(readiness: "可邀约", inviteLine: "周五带你探新店", planBIfDeclined: "改下周"),
+            selfLearning: GoutouAgentSelfLearning(frameStatus: "我方主导牵引", operatingThesis: "幽默推拉", lastTurnReview: "有效", effectiveTactics: ["反套路玩笑"], failedTactics: ["连环查户口"], emotionalHooks: ["猫"])
+        )
+        let priorPB = GoutouLovePlaybook(
+            personName: "小夏",
+            intimacyScore: 42,
+            stage: .s3Attraction,
+            stageGoal: "升温",
+            nextMilestone: "线下见面",
+            strategyBrief: "保持幽默松弛",
+            mustDo: ["接住吐槽并轻推拉"],
+            mustAvoid: ["不要说教"],
+            missingIntel: [],
+            knownIntelTags: [],
+            confessionReadiness: "暂不表白",
+            stopLoss: .healthy,
+            updatedAt: Date(),
+            isFromLLM: true,
+            sourceFingerprint: "old_fp",
+            agentPlan: existingPlan
+        )
+        let fastLaneDict: [String: Any] = [
+            "analysis": "她在主动抛近况，情绪不错",
+            "tone": "轻松分享",
+            "subtext": "想让你顺着接话并问她回来几天",
+            "intimacy_score": 46,
+            "timing": [
+                "action": "稳步回复",
+                "wait_window": "3-6分钟",
+                "should_reply_now": true,
+                "reason": "窗口热，别晾太久"
+            ]
+        ]
+        let mergedPB = GoutouLovePlaybookEngine.parsePlaybook(
+            from: fastLaneDict,
+            personName: "小夏",
+            memories: ["养猫"],
+            fallbackScore: 42,
+            previousFingerprint: "old_fp",
+            currentFingerprint: "new_fp",
+            hasPriorLLMScore: true,
+            priorSelfLearning: existingPlan.selfLearning,
+            priorAgentPlan: existingPlan,
+            priorPlaybook: priorPB
+        )
+        XCTAssertEqual(mergedPB.intimacyScore, 46)
+        XCTAssertEqual(mergedPB.agentPlan?.timing.waitWindow, "3-6分钟")
+        XCTAssertEqual(mergedPB.agentPlan?.subtextRead.hiddenThought, "想让你顺着接话并问她回来几天")
+        XCTAssertEqual(mergedPB.agentPlan?.threeMoves.move2Next, "顺势约探店")
+        XCTAssertEqual(mergedPB.agentPlan?.momentsBait.caption, "偷得半日闲")
+        XCTAssertEqual(mergedPB.agentPlan?.selfLearning.effectiveTactics, ["反套路玩笑"])
+        XCTAssertEqual(mergedPB.mustDo, ["接住吐槽并轻推拉"])
+    }
+
+    @MainActor
     func testHubKeepsStopLossActionVisibleWithoutExpanding() throws {
         let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))
         var snapshot = hubSnapshot()

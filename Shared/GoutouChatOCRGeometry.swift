@@ -67,6 +67,15 @@ struct ChatOCRTilingConfig: Equatable {
     var maxPixelCount: Double = 64_000_000
 
     static let `default` = ChatOCRTilingConfig()
+
+    /// v4.0.16：单屏无感识屏极速配置（最长边压到 1440px，像素面积减少约 64%，中英高精度下耗时 ~0.25s）。
+    static let fastLiveScan = ChatOCRTilingConfig(
+        maxPixelDimension: 1440,
+        minimumPixelDimension: 480,
+        tileSpan: 1440,
+        maxTileCount: 6,
+        maxPixelCount: 64_000_000
+    )
 }
 
 /// 一次识别要走的路线。`Equatable` 方便测试直接断言分支。

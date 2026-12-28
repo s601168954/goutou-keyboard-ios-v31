@@ -120,6 +120,14 @@ struct SettingsView: View {
                     Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
                         Label("顶栏自动弹出背面识屏下一句", systemImage: "sparkles.rectangle.stack")
                     }
+                    Toggle(isOn: $vault.keyboardPrefs.fastScanModeEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("⚡ 极速 2 秒识屏模式（推荐）")
+                            Text("先 2 秒极速弹出 6 行原声回复与节奏判决，深度三步路线/朋友圈按需在键盘点「AI 深度操盘」")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle(isOn: $vault.keyboardPrefs.autoOpenRepliesAfterScan) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("识屏完成后自动弹出多行回复页")
@@ -241,7 +249,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.14")
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.16")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

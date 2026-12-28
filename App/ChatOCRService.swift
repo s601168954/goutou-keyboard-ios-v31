@@ -133,6 +133,9 @@ enum ChatOCRService {
     /// 气泡扫描分析图的宽度。够定位边缘，又不会让内存跟着长图涨。
     static let analysisWidth = 384
 
+    /// v4.0.16：极速单屏识屏专用的紧凑气泡扫描宽度（~61% 更少像素遍历，保留 0.4% 水平精度）。
+    static let fastAnalysisWidth = 240
+
     // MARK: 入口
 
 #if canImport(UIKit)
@@ -175,6 +178,40 @@ enum ChatOCRService {
             }
         }
     }
+    /// v4.0.16：单屏快捷指令极速 OCR 通道（最长边 1440px + 240px 气泡扫描 + 跳过极微噪点字，~0.25–0.4s）。
+    /// 不改动常规 `recognize` / 长截图分片路径，确保相册长图与 CI `vision-regression` 零回归。
+    static func recognizeFastSingleScreen(
+        image: UIImage,
+        languageHints: [String] = ChatOCRService.defaultLanguageHints
+    ) async throws -> ChatOCRResult {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ChatOCRResult, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let result = try recognizeSync(
+                        pixelSize: orientedPixelSize(of: image),
+                        render: { target in redraw(image, to: target, fastMode: true) },
+                        tiling: ChatOCRTilingConfig.fastLiveScan,
+                        languageHints: languageHints,
+                        analysisWidth: ChatOCRService.fastAnalysisWidth,
+                        minimumTextHeight: 0.010
+                    )
+                    continuation.resume(returning: result)
+                } catch {
+                    // 遇到超窄/超长异形截图时自动回退标准高精度路径
+                    do {
+                        let fallback = try recognizeSync(
+                            image: image,
+                            tiling: ChatOCRService.defaultTiling,
+                            languageHints: languageHints
+                        )
+                        continuation.resume(returning: fallback)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        }
+    }
 #endif
 
     /// 已经摆正的位图入口。CI 上的真实 Vision 合成测试走这里，
@@ -197,7 +234,9 @@ enum ChatOCRService {
         pixelSize: CGSize,
         render: (CGSize) -> CGImage?,
         tiling: ChatOCRTilingConfig = ChatOCRService.defaultTiling,
-        languageHints: [String] = ChatOCRService.defaultLanguageHints
+        languageHints: [String] = ChatOCRService.defaultLanguageHints,
+        analysisWidth: Int = ChatOCRService.analysisWidth,
+        minimumTextHeight: Float = 0
     ) throws -> ChatOCRResult {
         let plan: ChatOCRTilingPlan
         do {
@@ -216,12 +255,13 @@ enum ChatOCRService {
         switch plan.strategy {
         case .singlePass:
             guard let prepared = render(workingSize) else { throw ChatOCRError.invalidImage }
-            let scan = ChatOCRScanContext.make(from: prepared)
+            let scan = ChatOCRScanContext.make(from: prepared, targetWidth: analysisWidth)
             let lines = try recognizeLines(
                 cgImage: prepared,
                 languageHints: languageHints,
                 tileOrigin: .zero,
-                workingSize: workingSize
+                workingSize: workingSize,
+                minimumTextHeight: minimumTextHeight
             )
             // 走 map（而不是另一套换算）：单次识别就是「原点在 0 的一片」，
             // 这样单次和分片只有一条换算路径，不会各自漂。
@@ -234,13 +274,14 @@ enum ChatOCRService {
 
         case .tiled:
             guard let workingImage = render(workingSize) else { throw ChatOCRError.invalidImage }
-            let scan = ChatOCRScanContext.make(from: workingImage)
+            let scan = ChatOCRScanContext.make(from: workingImage, targetWidth: analysisWidth)
             return try recognizeTiled(
                 workingImage: workingImage,
                 plan: plan,
                 mapper: mapper,
                 scan: scan,
-                languageHints: languageHints
+                languageHints: languageHints,
+                minimumTextHeight: minimumTextHeight
             )
         }
     }
@@ -252,7 +293,8 @@ enum ChatOCRService {
         plan: ChatOCRTilingPlan,
         mapper: ChatOCRCoordinateMapper,
         scan: ChatOCRScanContext?,
-        languageHints: [String]
+        languageHints: [String],
+        minimumTextHeight: Float = 0
     ) throws -> ChatOCRResult {
         let workingSize = CGSize(width: plan.workingWidth, height: plan.workingHeight)
         var collected: [ChatOCRLine] = []
@@ -267,7 +309,8 @@ enum ChatOCRService {
                 cgImage: tileImage,
                 languageHints: languageHints,
                 tileOrigin: tile,
-                workingSize: workingSize
+                workingSize: workingSize,
+                minimumTextHeight: minimumTextHeight
             )
             // 片内按上→下、左→右排一遍（Vision 的结果顺序没有承诺），
             // 片与片之间本来就是从上往下处理的，这样收集顺序就是阅读顺序。
@@ -336,12 +379,16 @@ enum ChatOCRService {
         cgImage: CGImage,
         languageHints: [String],
         tileOrigin: ChatPixelRect,
-        workingSize: CGSize
+        workingSize: CGSize,
+        minimumTextHeight: Float = 0
     ) throws -> [ChatOCRLine] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.recognitionLanguages = languageHints
+        if minimumTextHeight > 0 {
+            request.minimumTextHeight = minimumTextHeight
+        }
         // 我们本来就要中英混排，自动检测语言只会多花时间。
         if #available(iOS 16.0, macOS 13.0, *) {
             request.automaticallyDetectsLanguage = false
@@ -432,7 +479,7 @@ enum ChatOCRService {
     ///
     /// 缩放比例由 ChatOCRTilingPlanner 算好，这里只负责照做（不在这个文件里再定一套口径）。
     /// 直接画到目标尺寸、不经过全尺寸中间图，长截图的内存才守得住。
-    private static func redraw(_ image: UIImage, to target: CGSize) -> CGImage? {
+    private static func redraw(_ image: UIImage, to target: CGSize, fastMode: Bool = false) -> CGImage? {
         let pixelTarget = CGSize(
             width: max(1, target.width.rounded()),
             height: max(1, target.height.rounded())
@@ -444,6 +491,9 @@ enum ChatOCRService {
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: pixelTarget, format: format)
         let redrawn = renderer.image { context in
+            if fastMode {
+                context.cgContext.interpolationQuality = .medium
+            }
             UIColor.white.setFill()
             context.fill(CGRect(origin: .zero, size: pixelTarget))
             image.draw(in: CGRect(origin: .zero, size: pixelTarget))

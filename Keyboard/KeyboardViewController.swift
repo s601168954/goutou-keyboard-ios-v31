@@ -2305,7 +2305,13 @@ extension KeyboardViewController {
             applyKeyboardPrefs(prefs, rebuildIfSkinChanged: true)
         }
         if let cfgSnap = payload.config {
-            let newCfg = GoutouConfig(baseURL: cfgSnap.baseURL, model: cfgSnap.model, apiKey: cfgSnap.apiKey)
+            let effort = cfgSnap.reasoningEffort.flatMap(GoutouReasoningEffort.init(rawValue:)) ?? .auto
+            let newCfg = GoutouConfig(
+                baseURL: cfgSnap.baseURL,
+                model: cfgSnap.model,
+                apiKey: cfgSnap.apiKey,
+                reasoningEffort: effort
+            )
             if newCfg.isReady && newCfg != config {
                 newCfg.save()
                 config = newCfg
@@ -2747,7 +2753,7 @@ extension KeyboardViewController {
             dnaBlock: toneDNA.promptInjectionBlock(forContext: draft, multiBubbleEnabled: false),
             draft: draft
         )
-        guard let req = try? GoutouAIClient.buildURLRequest(config: cfg, systemPrompt: prompts.system, userMessage: prompts.user, temperature: 0.45) else {
+        guard cfg.chatCompletionsURL != nil else {
             deluxeBanner = "模型地址格式无效"
             refreshDeluxeHub()
             return
@@ -2760,9 +2766,13 @@ extension KeyboardViewController {
         deluxeBanner = "⚔️ 正在 1:1 克隆「\(currentPersonName)」模拟她看到这句的真实反应…"
         refreshDeluxeHub()
 
-        let session = URLSession(configuration: .ephemeral)
-        smartStripTask = session.dataTask(with: req) { [weak self] data, _, err in
-            defer { session.finishTasksAndInvalidate() }
+        smartStripTask = GoutouAIClient.performRaw(
+            config: cfg,
+            systemPrompt: prompts.system,
+            userMessage: prompts.user,
+            temperature: 0.45,
+            timeoutSeconds: 35
+        ) { [weak self] data, _, err in
             DispatchQueue.main.async {
                 guard let self, self.smartRequestID == requestID else { return }
                 self.deluxeLoading = false
@@ -2790,7 +2800,6 @@ extension KeyboardViewController {
                 self.refreshDeluxeHub()
             }
         }
-        smartStripTask?.resume()
     }
 
     /// 执行极速斜杠短令（`/约 /哄 /拒 /夸 /撩 /怼 /撤 /借`）：联网按 Tone DNA 定制，断网 0ms 离线模板兜底，点击直接原地替换！
@@ -2920,7 +2929,7 @@ extension KeyboardViewController {
             weTypeTopBar?.render(.loading(loadingText))
         }
 
-        guard let request = try? GoutouAIClient.buildURLRequest(config: config, systemPrompt: system, userMessage: user) else {
+        guard config.chatCompletionsURL != nil else {
             deluxeLoading = false
             let msg = "模型地址格式无效，请检查 Base URL"
             deluxeBanner = msg
@@ -2929,18 +2938,12 @@ extension KeyboardViewController {
             return
         }
 
-        // 使用独立 ephemeral 会话（绝不复用切 App 后失活的 URLSession.shared 死连接）
-        let sessionCfg = URLSessionConfiguration.ephemeral
-        sessionCfg.timeoutIntervalForRequest = 30
-        sessionCfg.timeoutIntervalForResource = 35
-        sessionCfg.waitsForConnectivity = false
-        sessionCfg.allowsCellularAccess = true
-        sessionCfg.allowsExpensiveNetworkAccess = true
-        sessionCfg.allowsConstrainedNetworkAccess = true
-        let session = URLSession(configuration: sessionCfg)
-
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
-            defer { session.finishTasksAndInvalidate() }
+        let task = GoutouAIClient.performRaw(
+            config: config,
+            systemPrompt: system,
+            userMessage: user,
+            timeoutSeconds: 30
+        ) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self, self.smartRequestID == requestID else { return }
                 self.deluxeLoading = false
@@ -3087,7 +3090,6 @@ extension KeyboardViewController {
             }
         }
         smartStripTask = task
-        task.resume()
     }
 }
 
@@ -3277,7 +3279,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
         let userPrompt = "最新聊天上下文：\n\(context.text)"
 
-        guard let req = try? GoutouAIClient.buildURLRequest(config: cfg, systemPrompt: systemPrompt, userMessage: userPrompt, temperature: 0.25) else {
+        guard cfg.chatCompletionsURL != nil else {
             deluxeBanner = "模型地址格式无效"
             refreshDeluxeHub()
             return
@@ -3288,9 +3290,13 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         smartStripTask?.cancel()
         deluxeLoading = true
         refreshDeluxeHub()
-        let session = URLSession(configuration: .ephemeral)
-        smartStripTask = session.dataTask(with: req) { [weak self] data, _, err in
-            defer { session.finishTasksAndInvalidate() }
+        smartStripTask = GoutouAIClient.performRaw(
+            config: cfg,
+            systemPrompt: systemPrompt,
+            userMessage: userPrompt,
+            temperature: 0.25,
+            timeoutSeconds: 40
+        ) { [weak self] data, _, err in
             DispatchQueue.main.async {
                 guard let self, self.smartRequestID == requestID else { return }
                 self.deluxeLoading = false
@@ -3333,7 +3339,6 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 }
             }
         }
-        smartStripTask?.resume()
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String) {

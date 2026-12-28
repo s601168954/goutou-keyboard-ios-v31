@@ -655,6 +655,9 @@ final class GoutouDeluxeHubView: UIView {
             if !coreRows.isEmpty {
                 contentStack.addArrangedSubview(makeInfoGroupCard(rows: coreRows))
             }
+            if agent.threeMoves.move1Now.isEmpty && agent.momentsBait.caption.isEmpty {
+                addNote("⚡ 当前为极速 2 秒识屏通道（已出 6 行回复、节奏与潜台词）；需要三步路线/朋友圈狙击时点上方「AI 深度操盘」。")
+            }
         } else {
             var glanceRows: [(String, String)] = [
                 ("🎯 本阶段目标", plan.stageGoal),
