@@ -216,14 +216,14 @@ final class FullPinyinKeyboardView: UIView {
         let space = NineKeyButton(type: .system)
         space.setTitle(isChineseMode ? "空格" : "space", for: .normal)
         space.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
-        space.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 5.5)
+        space.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 6.5)
         space.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacePan(_:)))
         space.addGestureRecognizer(pan)
         row.addArrangedSubview(space)
 
         let modeBtn = NineKeyButton(type: .system)
-        modeBtn.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 5.5)
+        modeBtn.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5)
         let attr = NSMutableAttributedString(
             string: isChineseMode ? "中" : "英",
             attributes: [.font: UIFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: GoutouTheme.text]
@@ -239,7 +239,7 @@ final class FullPinyinKeyboardView: UIView {
 
         returnButton.setTitle(isChineseMode ? "换行" : "return", for: .normal)
         returnButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 5.5, foreground: .white)
+        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 6.5, foreground: .white)
         returnButton.widthAnchor.constraint(equalToConstant: 62).isActive = true
         returnButton.removeTarget(nil, action: nil, for: .allEvents)
         returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)
@@ -252,7 +252,7 @@ final class FullPinyinKeyboardView: UIView {
         let btn = NineKeyButton(type: .system)
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
-        btn.applyKeycapStyle(background: background ?? GoutouTheme.function, cornerRadius: 5.5)
+        btn.applyKeycapStyle(background: background ?? GoutouTheme.function, cornerRadius: 6.5)
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
@@ -383,7 +383,7 @@ private final class WeTypeSwipeKey: UIControl {
         super.init(frame: .zero)
 
         backgroundColor = GoutouTheme.key
-        layer.cornerRadius = 5.5
+        layer.cornerRadius = 6.5
         layer.cornerCurve = .continuous
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.12
@@ -398,8 +398,8 @@ private final class WeTypeSwipeKey: UIControl {
         mainLabel.translatesAutoresizingMaskIntoConstraints = false
 
         subLabel.text = subText
-        subLabel.font = .systemFont(ofSize: 9, weight: .regular)
-        subLabel.textColor = GoutouTheme.secondary.withAlphaComponent(0.55)
+        subLabel.font = .systemFont(ofSize: 9, weight: .medium)
+        subLabel.textColor = GoutouTheme.secondary.withAlphaComponent(0.65)
         subLabel.textAlignment = .right
         subLabel.isUserInteractionEnabled = false
         subLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -490,10 +490,15 @@ private final class WeTypeKeyPopover: UIView {
         label.textColor = GoutouTheme.text
         label.text = text
 
-        let width: CGFloat = max(46, keyFrame.width + 14)
-        let height: CGFloat = 54
+        let width: CGFloat = max(44, keyFrame.width + 12)
+        let height: CGFloat = 46
         let rawX = keyFrame.midX - width / 2
         let x = min(max(4, rawX), max(4, containerBounds.width - width - 4))
+        // 首行按键空间紧凑时不再直接压在指尖下方
+        guard keyFrame.minY >= 20 else {
+            isHidden = true
+            return
+        }
         let y = max(2, keyFrame.minY - height - 4)
         frame = CGRect(x: x, y: y, width: width, height: height)
         isHidden = false

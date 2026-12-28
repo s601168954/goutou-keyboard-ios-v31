@@ -67,7 +67,8 @@ enum GoutouAIClient {
     static func buildURLRequest(
         config: GoutouConfig,
         systemPrompt: String,
-        userMessage: String
+        userMessage: String,
+        temperature overrideTemperature: Double? = nil
     ) throws -> URLRequest {
         guard config.isReady else { throw GoutouAIError.notConfigured }
         guard let url = config.chatCompletionsURL else { throw GoutouAIError.badURL }
@@ -80,7 +81,7 @@ enum GoutouAIClient {
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userMessage],
             ],
-            "temperature": temperature,
+            "temperature": overrideTemperature ?? temperature,
             "max_tokens": maxTokens,
             "stream": false,
         ]

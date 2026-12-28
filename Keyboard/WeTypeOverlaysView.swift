@@ -90,9 +90,12 @@ final class WeTypeCandidateGridView: UIView {
                 btn.backgroundColor = .clear
             } else {
                 btn.setTitle(word, for: .normal)
-                btn.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
+                btn.titleLabel?.font = .systemFont(ofSize: word.count >= 4 ? 14 : 16, weight: .regular)
+                btn.titleLabel?.adjustsFontSizeToFitWidth = true
+                btn.titleLabel?.minimumScaleFactor = 0.72
+                btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
                 btn.payload = word
-                btn.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7)
+                btn.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7.5)
                 btn.addTarget(self, action: #selector(didTapWord(_:)), for: .touchUpInside)
             }
             row.addArrangedSubview(btn)
@@ -726,16 +729,18 @@ final class WeTypeQuickMenuView: UIView {
         header.translatesAutoresizingMaskIntoConstraints = false
 
         let title = UILabel()
-        title.text = "🐶 狗头输入 · 快捷中控"
+        title.text = "🐶 快捷切换"
         title.font = .systemFont(ofSize: 13.5, weight: .semibold)
         title.textColor = GoutouTheme.text
         title.translatesAutoresizingMaskIntoConstraints = false
 
         let close = NineKeyButton(type: .system)
-        close.setTitle("完成", for: .normal)
-        close.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        close.applyStyle(background: GoutouTheme.panelControl, cornerRadius: 11)
-        close.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        close.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)),
+            for: .normal
+        )
+        close.accessibilityLabel = "完成"
+        close.applyStyle(background: GoutouTheme.panelControl.withAlphaComponent(0.85), cornerRadius: 14, foreground: GoutouTheme.secondary)
         close.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
         close.translatesAutoresizingMaskIntoConstraints = false
 
@@ -751,23 +756,26 @@ final class WeTypeQuickMenuView: UIView {
         addSubview(grid)
 
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            header.heightAnchor.constraint(equalToConstant: 26),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            header.heightAnchor.constraint(equalToConstant: 28),
 
             title.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             close.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             close.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            close.widthAnchor.constraint(equalToConstant: 28),
+            close.heightAnchor.constraint(equalToConstant: 28),
 
-            grid.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
-            grid.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            grid.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            grid.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            grid.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            grid.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            grid.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            grid.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
         ])
     }
 
+    /// 精简快捷中控：仅保留最实用、零冗余的 5 项（上排 3 种输入键盘，下排 剪贴板 + 外观皮肤）。
     func render(activeModeTag: Int, skinName: String, shortcutScanEnabled: Bool = false) {
         backgroundColor = GoutouTheme.panelBackground
         for v in grid.arrangedSubviews {
@@ -779,13 +787,10 @@ final class WeTypeQuickMenuView: UIView {
             ("square.grid.3x3.fill", "九宫格", .modeNineKey, activeModeTag == 0),
             ("keyboard", "26键全拼", .modeFullPinyin, activeModeTag == 1),
             ("textformat.abc", "英文键盘", .modeEnglish, activeModeTag == 2),
-            ("sparkles", "军师工作台", .openDeluxeHub, false),
         ]
         let row2: [(String, String, WeTypeQuickMenuAction, Bool)] = [
-            ("bolt.circle.fill", shortcutScanEnabled ? "自动识屏:开" : "自动识屏:关", .toggleShortcutScan, shortcutScanEnabled),
-            ("brain.head.profile", "全屏记忆", .openMentor, false),
-            ("doc.on.clipboard", "剪贴板", .openClipboard, false),
-            ("paintpalette.fill", skinName, .cycleSkin, false),
+            ("doc.on.clipboard.fill", "剪贴板历史", .openClipboard, false),
+            ("paintpalette.fill", "皮肤 · \(skinName)", .cycleSkin, false),
         ]
 
         grid.addArrangedSubview(makeRow(row1))
@@ -795,7 +800,7 @@ final class WeTypeQuickMenuView: UIView {
     private func makeRow(_ entries: [(String, String, WeTypeQuickMenuAction, Bool)]) -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
-        row.spacing = 8
+        row.spacing = 10
         row.distribution = .fillEqually
 
         for (symbol, title, action, highlighted) in entries {
@@ -820,18 +825,24 @@ private final class MenuTileButton: UIControl {
 
     init(symbol: String, title: String, highlighted: Bool) {
         super.init(frame: .zero)
-        backgroundColor = highlighted ? GoutouTheme.candidatePrimary : GoutouTheme.card
+        backgroundColor = highlighted ? GoutouTheme.brand.withAlphaComponent(0.14) : GoutouTheme.card
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
+        layer.borderWidth = highlighted ? 1.2 : 0.5
+        layer.borderColor = (highlighted ? GoutouTheme.brand.withAlphaComponent(0.45) : GoutouTheme.divider.withAlphaComponent(0.22)).cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.04
+        layer.shadowRadius = 3
+        layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)))
-        icon.tintColor = highlighted ? GoutouTheme.candidatePrimaryText : GoutouTheme.brand
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)))
+        icon.tintColor = highlighted ? GoutouTheme.brand : GoutouTheme.brand.withAlphaComponent(0.88)
         icon.contentMode = .scaleAspectFit
 
         let label = UILabel()
         label.text = title
-        label.font = .systemFont(ofSize: 12, weight: highlighted ? .semibold : .medium)
-        label.textColor = highlighted ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+        label.font = .systemFont(ofSize: 13, weight: highlighted ? .bold : .medium)
+        label.textColor = highlighted ? GoutouTheme.brand : GoutouTheme.text
         label.textAlignment = .center
 
         let stack = UIStackView(arrangedSubviews: [icon, label])
@@ -845,8 +856,8 @@ private final class MenuTileButton: UIControl {
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
         ])
 
         addTarget(self, action: #selector(handleTap), for: .touchUpInside)

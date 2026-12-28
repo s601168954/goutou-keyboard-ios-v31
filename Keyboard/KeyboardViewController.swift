@@ -62,12 +62,12 @@ final class KeyboardViewController: UIInputViewController {
 
     private static let modeStorageKey = "goutou.keyboard.mode"
     private static let lastChineseModeKey = "goutou.keyboard.lastChineseMode"
-    /// 紧凑低高度设计（适配 iOS 26 圆角键盘容器，比前代降低 30pt）：
-    /// 34pt 顶栏 + 190pt 键区 = 224pt，拼字 40+190 = 230pt；
-    /// 豪华军师工作台 296pt，经典全屏军师面板保持 302pt 兼容 GoutouPanelTests。
-    private let weTypeIdleHeight: CGFloat = 224
-    private let weTypeComposingHeight: CGFloat = 230
-    private let weTypeSmartHeight: CGFloat = 226
+    /// 恒定低高度零跳动设计（适配 iOS 26 圆角键盘容器）：
+    /// 空闲 / 拼字 / 智能回复统一固定为 38pt 顶栏 + 190pt 键区 = 228pt，打字与选词全程零上下抖动！
+    /// 军师工作台 296pt，经典全屏军师面板保持 302pt 兼容 GoutouPanelTests。
+    private let weTypeIdleHeight: CGFloat = 228
+    private let weTypeComposingHeight: CGFloat = 228
+    private let weTypeSmartHeight: CGFloat = 228
     private let deluxeHubHeight: CGFloat = 296
     private let mentorPanelHeight: CGFloat = 302
     private var nineKeyHeight: CGFloat { weTypeIdleHeight }
@@ -130,10 +130,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func applyPlaybook(_ plan: GoutouLovePlaybook) {
-        guard plan.personName == currentPersonName else { return }
+        guard GoutouContactNameSanitizer.clean(plan.personName) == GoutouContactNameSanitizer.clean(currentPersonName) || plan.personName == currentPersonName else { return }
         activeLovePlaybook = plan
         if let id = scoreOwner {
-            GoutouContactScores.save(plan.intimacyScore, for: id)
+            GoutouContactScores.save(plan.intimacyScore, fingerprint: plan.sourceFingerprint, for: id)
         }
     }
 
@@ -164,9 +164,11 @@ final class KeyboardViewController: UIInputViewController {
         recognizedChat = RecognizedChatSession()
         activeLovePlaybook = nil
         if let owner = scoreOwner, let score = GoutouContactScores.read(for: owner) {
-            activeLovePlaybook = GoutouLovePlaybookEngine.localBaseline(
+            var baseline = GoutouLovePlaybookEngine.localBaseline(
                 personName: currentPersonName, memories: currentMemories, warmthScore: score
             )
+            baseline.sourceFingerprint = GoutouContactScores.readFingerprint(for: owner)
+            activeLovePlaybook = baseline
         }
     }
 
@@ -1854,7 +1856,7 @@ extension KeyboardViewController {
         if !pendingBurstQueue.isEmpty {
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
-                personName: "连发剩余\(pendingBurstQueue.count)泡",
+                personName: "再发下句(\(pendingBurstQueue.count))",
                 items: pendingBurstQueue,
                 isRewrite: false
             ))
@@ -2297,7 +2299,8 @@ extension KeyboardViewController {
                 config = newCfg
             }
         }
-        let personName = payload.smartReply?.personName ?? payload.activePersonName
+        let rawPersonName = payload.smartReply?.personName ?? payload.activePersonName
+        let personName = rawPersonName.map { GoutouContactNameSanitizer.clean($0) }.flatMap { $0.isEmpty ? rawPersonName : $0 }
         if let personName, !personName.isEmpty {
             if activeSmartPersonName != personName || bridgePersonID != payload.activePersonID {
                 switchSmartContact(name: personName, id: payload.activePersonID)
@@ -2330,8 +2333,12 @@ extension KeyboardViewController {
             deluxeLoading = false
             deluxeBanner = nil
         }
-        if let syncedPB = payload.lovePlaybook, syncedPB.personName == personName {
-            applyPlaybook(syncedPB)
+        if var syncedPB = payload.lovePlaybook {
+            let cleanedPBName = GoutouContactNameSanitizer.clean(syncedPB.personName)
+            if !cleanedPBName.isEmpty { syncedPB.personName = cleanedPBName }
+            if syncedPB.personName == personName {
+                applyPlaybook(syncedPB)
+            }
         }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             pendingBurstQueue = []
@@ -2858,9 +2865,23 @@ extension KeyboardViewController {
                     }
                 } else {
                     if updateRelationship, let dict, GoutouLovePlaybookEngine.score(in: dict) != nil {
+                        let curFP: String
+                        if let activeMsgs = self.recognizedChat.active?.messages, !activeMsgs.isEmpty {
+                            curFP = GoutouLovePlaybookEngine.chatFingerprint(messages: activeMsgs)
+                        } else {
+                            curFP = GoutouLovePlaybookEngine.chatFingerprint(rawText: fallbackSourceText)
+                        }
+                        let prevFP = self.activeLovePlaybook?.sourceFingerprint
+                            ?? self.scoreOwner.flatMap { GoutouContactScores.readFingerprint(for: $0) }
+                        let hasPrior = (self.activeLovePlaybook?.isFromLLM == true) || (prevFP != nil && self.currentScore > 0)
                         let plan = GoutouLovePlaybookEngine.parsePlaybook(
-                            from: dict, personName: self.currentPersonName,
-                            memories: self.currentMemories, fallbackScore: self.currentScore
+                            from: dict,
+                            personName: self.currentPersonName,
+                            memories: self.currentMemories,
+                            fallbackScore: self.currentScore,
+                            previousFingerprint: prevFP,
+                            currentFingerprint: curFP,
+                            hasPriorLLMScore: hasPrior
                         )
                         self.applyPlaybook(plan)
                     }
@@ -3033,9 +3054,19 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             previousScore: prevScore
         ) + "\n请严格只输出包含 `playbook` 对象的 JSON，不要输出额外解释。"
 
+        let curFP: String
+        if let activeMsgs = recognizedChat.active?.messages, !activeMsgs.isEmpty {
+            curFP = GoutouLovePlaybookEngine.chatFingerprint(messages: activeMsgs)
+        } else {
+            curFP = GoutouLovePlaybookEngine.chatFingerprint(rawText: context.text)
+        }
+        let prevFP = activeLovePlaybook?.sourceFingerprint
+            ?? scoreOwner.flatMap { GoutouContactScores.readFingerprint(for: $0) }
+        let hasPrior = (activeLovePlaybook?.isFromLLM == true) || (prevFP != nil && prevScore > 0)
+
         let userPrompt = "最新聊天上下文：\n\(context.text)"
 
-        guard let req = try? GoutouAIClient.buildURLRequest(config: cfg, systemPrompt: systemPrompt, userMessage: userPrompt) else {
+        guard let req = try? GoutouAIClient.buildURLRequest(config: cfg, systemPrompt: systemPrompt, userMessage: userPrompt, temperature: 0.25) else {
             deluxeBanner = "模型地址格式无效"
             refreshDeluxeHub()
             return
@@ -3071,10 +3102,17 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                         from: payload,
                         personName: name,
                         memories: memTexts,
-                        fallbackScore: prevScore
+                        fallbackScore: prevScore,
+                        previousFingerprint: prevFP,
+                        currentFingerprint: curFP,
+                        hasPriorLLMScore: hasPrior
                     )
                     self.applyPlaybook(parsed)
-                    self.deluxeBanner = nil
+                    if hasPrior && prevFP == curFP && !curFP.isEmpty {
+                        self.deluxeBanner = "聊天内容未变化，亲密度保持 \(parsed.intimacyScore)°（已更新战略建议）"
+                    } else {
+                        self.deluxeBanner = nil
+                    }
                     self.refreshDeluxeHub()
                     self.refreshTopBarAndComposing()
                 } else {

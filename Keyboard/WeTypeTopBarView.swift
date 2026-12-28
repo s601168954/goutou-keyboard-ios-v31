@@ -41,9 +41,11 @@ final class WeTypeTopBarView: UIView {
         case notice(String)
     }
 
-    static let idleHeight: CGFloat = 34
-    static let composingHeight: CGFloat = 40
-    static let smartHeight: CGFloat = 36
+    /// 统一恒定 38pt 顶栏高度：空闲 / 拼字 / 联想 / 智能回复切换全程零跳动！
+    static let fixedHeight: CGFloat = 38
+    static let idleHeight: CGFloat = fixedHeight
+    static let composingHeight: CGFloat = fixedHeight
+    static let smartHeight: CGFloat = fixedHeight
 
     weak var delegate: WeTypeTopBarDelegate?
 
@@ -66,9 +68,11 @@ final class WeTypeTopBarView: UIView {
     private let emojiButton = NineKeyButton(type: .system)
     private let dismissButton = NineKeyButton(type: .system)
 
-    // Composing controls (16pt 纯字母拼音条 + 30pt 纯汉字候选条)
+    // Composing controls (13pt 纯字母拼音条 + 24pt 纯汉字候选条；纯联想时自动占满 38pt 单行)
     private let pinyinLabel = UILabel()
     private let pinyinDivider = UIView()
+    private var pinyinHeightConstraint: NSLayoutConstraint?
+    private var pinyinDividerHeightConstraint: NSLayoutConstraint?
     private let candidateScroll = UIScrollView()
     private let candidateStack = UIStackView()
     private let expandButton = NineKeyButton(type: .system)
@@ -133,32 +137,32 @@ final class WeTypeTopBarView: UIView {
     }
 
     private func setupToolbarContainer() {
-        // 左上角：唯一狗头菜单键（26pt 圆形，点开切换九宫格/26键/人物/语气/皮肤，长按直进军师工作台）
+        // 左上角：唯一狗头菜单键（28pt 圆形，点开切换九宫格/26键/英文/剪贴板/皮肤，长按直进军师工作台）
         brandButton.setTitle("🐶", for: .normal)
-        brandButton.titleLabel?.font = .systemFont(ofSize: 14.5)
-        brandButton.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.16), cornerRadius: 13)
-        brandButton.accessibilityLabel = "狗头菜单与输入法切换"
+        brandButton.titleLabel?.font = .systemFont(ofSize: 15)
+        brandButton.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.15), cornerRadius: 14)
+        brandButton.accessibilityLabel = "狗头快捷菜单"
         brandButton.addTarget(self, action: #selector(didTapBrand), for: .touchUpInside)
         let brandLong = UILongPressGestureRecognizer(target: self, action: #selector(didLongPressBrand(_:)))
         brandLong.minimumPressDuration = 0.35
         brandButton.addGestureRecognizer(brandLong)
         brandButton.translatesAutoresizingMaskIntoConstraints = false
 
-        // 实时 AI 亲密度 & 恋爱阶段微胶囊（点开直达键盘「💘 战略总控台」，零越界极简排布）
+        // 实时 AI 亲密度 & 恋爱阶段微胶囊（点开直达工作台「关系」页）
         intimacyBadgeButton.setTitle("0° 破冰", for: .normal)
-        intimacyBadgeButton.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .bold)
+        intimacyBadgeButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
         intimacyBadgeButton.titleLabel?.lineBreakMode = .byTruncatingTail
-        intimacyBadgeButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
-        intimacyBadgeButton.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.14), cornerRadius: 11, foreground: GoutouTheme.brand)
-        intimacyBadgeButton.accessibilityLabel = "实时 AI 亲密度与恋爱推进战略"
+        intimacyBadgeButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        intimacyBadgeButton.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.14), cornerRadius: 12, foreground: GoutouTheme.brand)
+        intimacyBadgeButton.accessibilityLabel = "当前亲密度与关系推进"
         intimacyBadgeButton.addTarget(self, action: #selector(didTapIntimacyBadge), for: .touchUpInside)
         intimacyBadgeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         intimacyBadgeButton.setContentHuggingPriority(.required, for: .horizontal)
         intimacyBadgeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        // 中间 4 个克制清晰的线性图标（彻底去掉冗余的双狗头与多余的切换键盘键）
-        configureIconButton(nextIconButton, symbol: "bolt.circle.fill", size: 17, tint: GoutouTheme.brand, action: #selector(didTapQuickNext))
-        nextIconButton.accessibilityLabel = "自动识屏与下一句"
+        // 中间 4 个克制清晰的线性图标（高对比易点，全高 38pt 触控热区）
+        configureIconButton(nextIconButton, symbol: "bolt.circle.fill", size: 18.5, tint: GoutouTheme.brand, action: #selector(didTapQuickNext))
+        nextIconButton.accessibilityLabel = "一键识屏出回复"
         let nextLong = UILongPressGestureRecognizer(target: self, action: #selector(didLongPressQuickNext(_:)))
         nextLong.minimumPressDuration = 0.4
         nextIconButton.addGestureRecognizer(nextLong)
@@ -193,13 +197,13 @@ final class WeTypeTopBarView: UIView {
             nextUnreadDot.centerXAnchor.constraint(equalTo: nextSlotContainer.centerXAnchor, constant: 9),
         ])
 
-        configureIconButton(rewriteButton, symbol: "wand.and.stars", size: 15.5, tint: GoutouTheme.text, action: #selector(didTapRewrite))
-        rewriteButton.accessibilityLabel = "高情商润色与军师工作台"
+        configureIconButton(rewriteButton, symbol: "wand.and.stars", size: 16.5, tint: GoutouTheme.text, action: #selector(didTapRewrite))
+        rewriteButton.accessibilityLabel = "军师工作台与润色"
 
-        configureIconButton(clipButton, symbol: "book.closed", size: 15, tint: GoutouTheme.text, action: #selector(didTapClipboard))
-        clipButton.accessibilityLabel = "43篇话术锦囊与剪贴板"
+        configureIconButton(clipButton, symbol: "book.closed", size: 16, tint: GoutouTheme.text, action: #selector(didTapClipboard))
+        clipButton.accessibilityLabel = "话题与话术锦囊"
 
-        configureIconButton(emojiButton, symbol: "face.smiling", size: 16, tint: GoutouTheme.text, action: #selector(didTapEmoji))
+        configureIconButton(emojiButton, symbol: "face.smiling", size: 17, tint: GoutouTheme.text, action: #selector(didTapEmoji))
         emojiButton.accessibilityLabel = "表情面板"
 
         toolsStack.axis = .horizontal
@@ -212,7 +216,7 @@ final class WeTypeTopBarView: UIView {
         }
 
         // 最右侧：纯净向下箭头收起键盘
-        configureIconButton(dismissButton, symbol: "chevron.down", size: 15.5, tint: GoutouTheme.secondary, action: #selector(didTapDismiss))
+        configureIconButton(dismissButton, symbol: "chevron.down", size: 16, tint: GoutouTheme.secondary, action: #selector(didTapDismiss))
         dismissButton.accessibilityLabel = "收起键盘"
         dismissButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -224,18 +228,18 @@ final class WeTypeTopBarView: UIView {
         NSLayoutConstraint.activate([
             brandButton.leadingAnchor.constraint(equalTo: toolbarContainer.leadingAnchor),
             brandButton.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
-            brandButton.widthAnchor.constraint(equalToConstant: 26),
-            brandButton.heightAnchor.constraint(equalToConstant: 26),
+            brandButton.widthAnchor.constraint(equalToConstant: 28),
+            brandButton.heightAnchor.constraint(equalToConstant: 28),
 
             intimacyBadgeButton.leadingAnchor.constraint(equalTo: brandButton.trailingAnchor, constant: 6),
             intimacyBadgeButton.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
-            intimacyBadgeButton.heightAnchor.constraint(equalToConstant: 23),
-            intimacyBadgeButton.widthAnchor.constraint(lessThanOrEqualToConstant: 96),
+            intimacyBadgeButton.heightAnchor.constraint(equalToConstant: 24),
+            intimacyBadgeButton.widthAnchor.constraint(lessThanOrEqualToConstant: 98),
 
             dismissButton.trailingAnchor.constraint(equalTo: toolbarContainer.trailingAnchor),
             dismissButton.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
-            dismissButton.widthAnchor.constraint(equalToConstant: 28),
-            dismissButton.heightAnchor.constraint(equalToConstant: 28),
+            dismissButton.widthAnchor.constraint(equalToConstant: 30),
+            dismissButton.heightAnchor.constraint(equalToConstant: 30),
 
             toolsStack.leadingAnchor.constraint(equalTo: intimacyBadgeButton.trailingAnchor, constant: 6),
             toolsStack.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -6),
@@ -247,8 +251,8 @@ final class WeTypeTopBarView: UIView {
     private func setupComposingContainer() {
         composingContainer.isHidden = true
 
-        // 顶部 16pt 拼音预览条（纯字母，清晰明了）
-        pinyinLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        // 顶部 13pt 拼音预览条（纯字母，纯联想态自动折叠让候选占满整栏 38pt）
+        pinyinLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
         pinyinLabel.textColor = GoutouTheme.brand
         pinyinLabel.lineBreakMode = .byTruncatingHead
         pinyinLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -261,7 +265,7 @@ final class WeTypeTopBarView: UIView {
         candidateScroll.translatesAutoresizingMaskIntoConstraints = false
 
         candidateStack.axis = .horizontal
-        candidateStack.spacing = 0
+        candidateStack.spacing = 2
         candidateStack.alignment = .center
         candidateStack.translatesAutoresizingMaskIntoConstraints = false
         candidateScroll.addSubview(candidateStack)
@@ -275,16 +279,21 @@ final class WeTypeTopBarView: UIView {
         composingContainer.addSubview(candidateScroll)
         composingContainer.addSubview(expandButton)
 
+        let pyH = pinyinLabel.heightAnchor.constraint(equalToConstant: 13)
+        let divH = pinyinDivider.heightAnchor.constraint(equalToConstant: 0.5)
+        pinyinHeightConstraint = pyH
+        pinyinDividerHeightConstraint = divH
+
         NSLayoutConstraint.activate([
-            pinyinLabel.leadingAnchor.constraint(equalTo: composingContainer.leadingAnchor, constant: 6),
-            pinyinLabel.trailingAnchor.constraint(lessThanOrEqualTo: composingContainer.trailingAnchor, constant: -6),
+            pinyinLabel.leadingAnchor.constraint(equalTo: composingContainer.leadingAnchor, constant: 4),
+            pinyinLabel.trailingAnchor.constraint(lessThanOrEqualTo: composingContainer.trailingAnchor, constant: -4),
             pinyinLabel.topAnchor.constraint(equalTo: composingContainer.topAnchor, constant: 1),
-            pinyinLabel.heightAnchor.constraint(equalToConstant: 15),
+            pyH,
 
             pinyinDivider.leadingAnchor.constraint(equalTo: composingContainer.leadingAnchor),
             pinyinDivider.trailingAnchor.constraint(equalTo: composingContainer.trailingAnchor),
-            pinyinDivider.topAnchor.constraint(equalTo: pinyinLabel.bottomAnchor, constant: 0.5),
-            pinyinDivider.heightAnchor.constraint(equalToConstant: 0.5),
+            pinyinDivider.topAnchor.constraint(equalTo: pinyinLabel.bottomAnchor),
+            divH,
 
             candidateScroll.leadingAnchor.constraint(equalTo: composingContainer.leadingAnchor),
             candidateScroll.trailingAnchor.constraint(equalTo: expandButton.leadingAnchor, constant: -2),
@@ -317,9 +326,9 @@ final class WeTypeTopBarView: UIView {
         smartStack.translatesAutoresizingMaskIntoConstraints = false
         smartScroll.addSubview(smartStack)
 
-        smartMentorButton.setTitle("✨ 军师", for: .normal)
-        smartMentorButton.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
-        smartMentorButton.applyStyle(background: GoutouTheme.brand, cornerRadius: 12, foreground: .white)
+        smartMentorButton.setTitle("工作台", for: .normal)
+        smartMentorButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        smartMentorButton.applyStyle(background: GoutouTheme.brand, cornerRadius: 13, foreground: .white)
         smartMentorButton.addTarget(self, action: #selector(didTapOpenMentor), for: .touchUpInside)
         smartMentorButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -340,8 +349,8 @@ final class WeTypeTopBarView: UIView {
 
             smartMentorButton.trailingAnchor.constraint(equalTo: smartContainer.trailingAnchor),
             smartMentorButton.centerYAnchor.constraint(equalTo: smartContainer.centerYAnchor),
-            smartMentorButton.widthAnchor.constraint(equalToConstant: 56),
-            smartMentorButton.heightAnchor.constraint(equalToConstant: 24),
+            smartMentorButton.widthAnchor.constraint(equalToConstant: 54),
+            smartMentorButton.heightAnchor.constraint(equalToConstant: 26),
         ])
     }
 
@@ -362,14 +371,14 @@ final class WeTypeTopBarView: UIView {
 
     func refreshTheme() {
         backgroundColor = GoutouTheme.background
-        brandButton.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.16), cornerRadius: 13)
+        brandButton.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.15), cornerRadius: 14)
         nextIconButton.tintColor = GoutouTheme.brand
         rewriteButton.tintColor = GoutouTheme.text
         clipButton.tintColor = GoutouTheme.text
         emojiButton.tintColor = GoutouTheme.text
         dismissButton.tintColor = GoutouTheme.secondary
         pinyinLabel.textColor = GoutouTheme.brand
-        smartMentorButton.applyStyle(background: GoutouTheme.brand, cornerRadius: 12, foreground: .white)
+        smartMentorButton.applyStyle(background: GoutouTheme.brand, cornerRadius: 13, foreground: .white)
         lastCandidateSignature = ""
         render(currentState)
     }
@@ -397,7 +406,7 @@ final class WeTypeTopBarView: UIView {
                     }
                 ) {
                     Image(systemName: "bolt.circle.fill")
-                        .font(.system(size: 17, weight: .medium))
+                        .font(.system(size: 18.5, weight: .medium))
                         .foregroundStyle(tintColor)
                 }
             } else {
@@ -427,15 +436,21 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = false
             smartContainer.isHidden = true
-            pinyinLabel.text = pinyin
-            let imgName = expanded ? "chevron.up" : "chevron.down"
-            let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+            let isAssociationOnly = (pinyin == "联想")
+            pinyinLabel.isHidden = isAssociationOnly
+            pinyinDivider.isHidden = isAssociationOnly
+            pinyinHeightConstraint?.constant = isAssociationOnly ? 0 : 13
+            pinyinDividerHeightConstraint?.constant = isAssociationOnly ? 0 : 0.5
+            pinyinLabel.text = isAssociationOnly ? "" : pinyin
+            let imgName = isAssociationOnly ? "xmark" : (expanded ? "chevron.up" : "chevron.down")
+            let cfg = UIImage.SymbolConfiguration(pointSize: isAssociationOnly ? 12 : 14, weight: .semibold)
             expandButton.setImage(UIImage(systemName: imgName, withConfiguration: cfg), for: .normal)
+            expandButton.accessibilityLabel = isAssociationOnly ? "关闭联想" : "展开更多候选词"
 
             let sig = pinyin + "#" + candidates.joined(separator: "|")
             if sig != lastCandidateSignature {
                 lastCandidateSignature = sig
-                rebuildCandidates(candidates)
+                rebuildCandidates(candidates, isAssociation: isAssociationOnly)
             }
 
         case .loading(let text):
@@ -489,15 +504,17 @@ final class WeTypeTopBarView: UIView {
                     .replacingOccurrences(of: "||", with: " · ")
                     .replacingOccurrences(of: "\n", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let short = cleanedDisplay.count > 24 ? String(cleanedDisplay.prefix(23)) + "…" : cleanedDisplay
+                let short = cleanedDisplay.count > 26 ? String(cleanedDisplay.prefix(25)) + "…" : cleanedDisplay
                 btn.setTitle(short, for: .normal)
-                btn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
-                btn.contentEdgeInsets = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10)
+                btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+                btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
                 btn.applyStyle(
                     background: idx == 0 ? GoutouTheme.candidatePrimary : GoutouTheme.card,
-                    cornerRadius: 12,
+                    cornerRadius: 13,
                     foreground: idx == 0 ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
                 )
+                btn.layer.borderWidth = 0.5
+                btn.layer.borderColor = (idx == 0 ? GoutouTheme.brand.withAlphaComponent(0.32) : GoutouTheme.divider.withAlphaComponent(0.22)).cgColor
                 btn.tag = idx
                 btn.addTarget(self, action: #selector(didTapSmartReply(_:)), for: .touchUpInside)
                 smartStack.addArrangedSubview(btn)
@@ -525,16 +542,26 @@ final class WeTypeTopBarView: UIView {
         }
     }
 
-    /// 微信输入法经典候选栏：纯汉字、零数字、首词清翠绿加粗、极细竖线轻分隔
-    private func rebuildCandidates(_ candidates: [String]) {
+    /// 微信输入法经典候选栏：纯汉字、零数字、首词醒目清翠绿高亮、充足横向触控留白
+    private func rebuildCandidates(_ candidates: [String], isAssociation: Bool = false) {
         for v in candidateStack.arrangedSubviews {
             candidateStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
+        if isAssociation {
+            let tag = UILabel()
+            tag.text = " 联想 "
+            tag.font = .systemFont(ofSize: 10.5, weight: .semibold)
+            tag.textColor = GoutouTheme.secondary
+            tag.backgroundColor = GoutouTheme.panelControl.withAlphaComponent(0.75)
+            tag.layer.cornerRadius = 6
+            tag.clipsToBounds = true
+            candidateStack.addArrangedSubview(tag)
+        }
         for (idx, word) in candidates.enumerated() {
             if idx > 0 {
                 let sep = UIView()
-                sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.32)
+                sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.28)
                 sep.translatesAutoresizingMaskIntoConstraints = false
                 NSLayoutConstraint.activate([
                     sep.widthAnchor.constraint(equalToConstant: 0.5),
@@ -547,10 +574,11 @@ final class WeTypeTopBarView: UIView {
             btn.setTitle(word, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: idx == 0 ? 17 : 16.5, weight: idx == 0 ? .semibold : .regular)
             btn.payload = word
-            btn.contentEdgeInsets = UIEdgeInsets(top: 2, left: 11, bottom: 2, right: 11)
+            btn.contentEdgeInsets = UIEdgeInsets(top: isAssociation ? 5 : 2, left: 12, bottom: isAssociation ? 5 : 2, right: 12)
+            let isFirstPinyin = (idx == 0 && !isAssociation)
             btn.applyStyle(
-                background: .clear,
-                cornerRadius: 6,
+                background: isFirstPinyin ? GoutouTheme.candidatePrimary.withAlphaComponent(0.75) : .clear,
+                cornerRadius: 8,
                 foreground: idx == 0 ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
             )
             btn.addTarget(self, action: #selector(didTapCandidate(_:)), for: .touchUpInside)

@@ -147,6 +147,90 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(plan(["intimacy_score": 0, "stage": "S6 确认"], first).stage, .s1Icebreak)
     }
 
+    func testContactNameSanitizerRemovesWeChatMuteBellNoise() {
+        XCTAssertEqual(GoutouContactNameSanitizer.clean("林知夏 A"), "林知夏")
+        XCTAssertEqual(GoutouContactNameSanitizer.clean("林知夏 🔕"), "林知夏")
+        XCTAssertEqual(GoutouContactNameSanitizer.clean("林夕 Δ"), "林夕")
+        XCTAssertEqual(GoutouContactNameSanitizer.clean("周周 4"), "周周")
+        XCTAssertEqual(GoutouContactNameSanitizer.clean("Alex"), "Alex")
+        XCTAssertEqual(GoutouContactNameSanitizer.clean("Alice Chen"), "Alice Chen")
+    }
+
+    func testIntimacyStabilizerLocksUnchangedChatAndDampsNewTurns() {
+        let msgs = [
+            GoutouChatClipboardMessage(role: .other, text: "我回家了"),
+            GoutouChatClipboardMessage(role: .other, text: "回来玩"),
+            GoutouChatClipboardMessage(role: .me, text: "你不上班？")
+        ]
+        let fpMsgs = GoutouLovePlaybookEngine.chatFingerprint(messages: msgs)
+        let fpText = GoutouLovePlaybookEngine.chatFingerprint(rawText: "对方: 我回家了\n对方: 回来玩\n我: 你不上班?")
+        XCTAssertFalse(fpMsgs.isEmpty)
+        XCTAssertEqual(fpMsgs, fpText)
+
+        // 同一段聊天重复扫描：无论模型抽样给出 26° 还是 6°，严格锁定在 14°
+        let lockedHigh = GoutouLovePlaybookEngine.stabilizeScore(
+            proposed: 26, previousScore: 14, previousFingerprint: fpMsgs, currentFingerprint: fpText, hasPriorLLMScore: true
+        )
+        XCTAssertTrue(lockedHigh.lockedUnchanged)
+        XCTAssertEqual(lockedHigh.score, 14)
+
+        let lockedLow = GoutouLovePlaybookEngine.stabilizeScore(
+            proposed: 6, previousScore: 14, previousFingerprint: fpMsgs, currentFingerprint: fpText, hasPriorLLMScore: true
+        )
+        XCTAssertTrue(lockedLow.lockedUnchanged)
+        XCTAssertEqual(lockedLow.score, 14)
+
+        // 出现新消息时：单轮正常平滑变化不超过 ±8°
+        let newFP = GoutouLovePlaybookEngine.chatFingerprint(rawText: "对方: 我回家了\n我: 周末约饭不\n对方: 好呀")
+        let damped = GoutouLovePlaybookEngine.stabilizeScore(
+            proposed: 45, previousScore: 14, previousFingerprint: fpMsgs, currentFingerprint: newFP, hasPriorLLMScore: true
+        )
+        XCTAssertFalse(damped.lockedUnchanged)
+        XCTAssertEqual(damped.score, 22)
+
+        // 触发红牌止损（level 3）允许立刻下调
+        let stopLoss = GoutouLovePlaybookEngine.stabilizeScore(
+            proposed: 5, previousScore: 40, previousFingerprint: fpMsgs, currentFingerprint: newFP, hasPriorLLMScore: true, stopLossLevel: 3
+        )
+        XCTAssertEqual(stopLoss.score, 5)
+    }
+
+    func testMemoryRadarPreservesFullDetailWithoutTruncation() {
+        let longMemory = "最近刚回家了，打算在家歇几天顺便回来玩，说平时上班太累了想彻底放松"
+        let reminders = GoutouMemoryRadar.scanReminders(personName: "林知夏 A", memories: [longMemory], lastUpdated: Date())
+        XCTAssertEqual(reminders.first?.personName, "林知夏")
+        XCTAssertEqual(reminders.first?.badge, "行程跟进")
+        XCTAssertEqual(reminders.first?.title, longMemory)
+        XCTAssertFalse((reminders.first?.detail ?? "").isEmpty)
+    }
+
+    @MainActor
+    func testTopBarConstantHeightHubHeaderAndTrimmedQuickMenu() throws {
+        // 顶栏空闲 / 拼字 / 智能回复三态恒定同高，打字绝不向上跳动
+        XCTAssertEqual(WeTypeTopBarView.idleHeight, WeTypeTopBarView.composingHeight)
+        XCTAssertEqual(WeTypeTopBarView.idleHeight, WeTypeTopBarView.smartHeight)
+
+        // 军师工作台关闭按钮保持 30x30 圆形，不再横向拉伸挤占标签栏
+        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 390, height: 296))
+        hub.render(hubSnapshot())
+        hub.layoutIfNeeded()
+        let close = try XCTUnwrap(descendants(hub).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "返回键盘" })
+        XCTAssertLessThanOrEqual(close.bounds.width, 34)
+        XCTAssertGreaterThanOrEqual(close.bounds.width, 26)
+
+        // 快捷中控已精简为 5 项，剔除冗余旧入口
+        let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 190))
+        menu.render(activeModeTag: 0, skinName: "微信白", shortcutScanEnabled: true)
+        menu.layoutIfNeeded()
+        let labels = descendants(menu).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(labels.contains("九宫格"))
+        XCTAssertTrue(labels.contains("26键全拼"))
+        XCTAssertTrue(labels.contains("英文键盘"))
+        XCTAssertTrue(labels.contains("剪贴板历史"))
+        XCTAssertFalse(labels.contains("全屏记忆"))
+        XCTAssertFalse(labels.contains("自动识屏:开"))
+    }
+
     @MainActor
     func testHubKeepsStopLossActionVisibleWithoutExpanding() throws {
         let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))

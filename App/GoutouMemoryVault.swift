@@ -338,7 +338,85 @@ final class GoutouMemoryVault: ObservableObject {
             people = [starter]
             activePersonID = starter.id
             save()
+        } else if cleanAndMergeGhostProfiles() {
+            save()
         }
+    }
+
+    /// 自动修复历史遗留的「某人 A」免打扰铃铛 OCR 幽灵档案：
+    /// 若同名干净档案已存在，则无损合并其记忆、会话与较新的关系评估；否则直接原地改回干净姓名。
+    @discardableResult
+    private func cleanAndMergeGhostProfiles() -> Bool {
+        var changed = false
+        var merged: [VaultPerson] = []
+        var remappedIDs: [UUID: UUID] = [:]
+
+        for var person in people {
+            let cleaned = GoutouContactNameSanitizer.clean(person.name)
+            let finalName = cleaned.isEmpty ? person.name.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+            if finalName != person.name {
+                person.name = finalName
+                if var pb = person.lovePlaybook {
+                    pb.personName = finalName
+                    person.lovePlaybook = pb
+                }
+                changed = true
+            }
+            let key = finalName.lowercased()
+            if let existingIdx = merged.firstIndex(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }) {
+                var target = merged[existingIdx]
+                var seenMems = Set(target.memories.map { Self.normalizeMemory($0.content) })
+                for mem in person.memories {
+                    let norm = Self.normalizeMemory(mem.content)
+                    if !norm.isEmpty && !seenMems.contains(norm) {
+                        seenMems.insert(norm)
+                        target.memories.append(mem)
+                    }
+                }
+                var seenSessionFPs = Set(target.sessions.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) })
+                for sess in person.sessions {
+                    let fp = GoutouLovePlaybookEngine.chatFingerprint(messages: sess.messages)
+                    if fp.isEmpty || !seenSessionFPs.contains(fp) {
+                        if !fp.isEmpty { seenSessionFPs.insert(fp) }
+                        target.sessions.append(sess)
+                    }
+                }
+                target.sessions.sort { $0.createdAt > $1.createdAt }
+                target.sessions = Array(target.sessions.prefix(20))
+                if target.note.isEmpty && !person.note.isEmpty {
+                    target.note = person.note
+                }
+                if let ghostPB = person.lovePlaybook {
+                    if let curPB = target.lovePlaybook {
+                        if ghostPB.isFromLLM && (!curPB.isFromLLM || ghostPB.updatedAt > curPB.updatedAt) {
+                            var adopted = ghostPB
+                            adopted.personName = target.name
+                            target.lovePlaybook = adopted
+                        }
+                    } else {
+                        var adopted = ghostPB
+                        adopted.personName = target.name
+                        target.lovePlaybook = adopted
+                    }
+                }
+                if person.updatedAt > target.updatedAt {
+                    target.updatedAt = person.updatedAt
+                }
+                merged[existingIdx] = target
+                remappedIDs[person.id] = target.id
+                changed = true
+            } else {
+                merged.append(person)
+            }
+        }
+
+        if changed {
+            people = merged
+            if let cur = activePersonID, let dest = remappedIDs[cur] {
+                activePersonID = dest
+            }
+        }
+        return changed
     }
 
     func save() {
@@ -403,11 +481,11 @@ final class GoutouMemoryVault: ObservableObject {
     }
 
     func findOrCreatePerson(named rawName: String?) -> VaultPerson {
-        if let raw = rawName?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let raw = rawName.map({ GoutouContactNameSanitizer.clean($0) }),
            !raw.isEmpty,
            raw.count <= 24 {
             let normalized = raw.lowercased()
-            if let existing = people.first(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized }) {
+            if let existing = people.first(where: { GoutouContactNameSanitizer.clean($0.name).lowercased() == normalized }) {
                 activePersonID = existing.id
                 return existing
             }
@@ -647,7 +725,8 @@ final class GoutouMemoryVault: ObservableObject {
         }
 
         // 快捷指令未识别到标题时仍然给出回复，但不能把这段对话写进上一个人的档案。
-        let titleLength = headerTitle?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0
+        let sanitizedHeader = headerTitle.map { GoutouContactNameSanitizer.clean($0) }
+        let titleLength = sanitizedHeader?.count ?? 0
         let temporary = temporaryIfUnnamed && overridePersonID == nil && !(1...24).contains(titleLength)
         let person: VaultPerson
         if temporary {
@@ -659,7 +738,7 @@ final class GoutouMemoryVault: ObservableObject {
             person = matched
             activePersonID = matched.id
         } else {
-            person = findOrCreatePerson(named: headerTitle)
+            person = findOrCreatePerson(named: sanitizedHeader)
         }
 
         let toneStyle = toneOverride ?? person.toneStyle
@@ -756,20 +835,33 @@ final class GoutouMemoryVault: ObservableObject {
         \(transcript)
         """
 
+        let currentChatFP = GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
+        let prevScoreFP = person.lovePlaybook?.sourceFingerprint
+            ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
+        let hasPriorScore = (person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0)
+
         let requestID = UUID()
         latestAnalysisID = requestID
-        let raw = try await sendChatCompletion(config: config, url: url, system: systemPrompt, user: userPrompt)
+        let raw = try await sendChatCompletion(config: config, url: url, system: systemPrompt, user: userPrompt, temperature: 0.45)
         guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
             throw CancellationError()
         }
-        let parsed = try parseSmartJSON(raw, personName: person.name, existingMemories: chosenMemories.map(\.content), fallbackScore: person.latestWarmthScore)
+        let parsed = try parseSmartJSON(
+            raw,
+            personName: person.name,
+            existingMemories: chosenMemories.map(\.content),
+            fallbackScore: person.latestWarmthScore,
+            previousFingerprint: prevScoreFP,
+            currentFingerprint: currentChatFP,
+            hasPriorLLMScore: hasPriorScore
+        )
         let hasIncoming = messages.suffix(24).contains { $0.role == .other }
         let score = hasIncoming ? parsed.playbook.intimacyScore : person.latestWarmthScore
 
         // 1. 自动提炼并去重写入本地记忆
         let added = temporary || !hasIncoming ? [] : mergeAutoMemories(parsed.memories, for: person.id)
 
-        // 2. 记录历史复盘会话 + 实时更新 AI 恋爱全周期推进战略与亲密度
+        // 2. 记录历史复盘会话（若同一张聊天截图重复测试未发送新消息，原地更新而非重复堆叠会话）+ 稳定更新亲密度
         let session = SavedChatSession(
             id: UUID(),
             createdAt: Date(),
@@ -785,8 +877,14 @@ final class GoutouMemoryVault: ObservableObject {
             guard let current = people.first(where: { $0.id == person.id }) else { throw CancellationError() }
             updatedPerson = current
         }
-        updatedPerson.sessions.insert(session, at: 0)
-        updatedPerson.sessions = Array(updatedPerson.sessions.prefix(20))
+        if let first = updatedPerson.sessions.first,
+           !currentChatFP.isEmpty,
+           GoutouLovePlaybookEngine.chatFingerprint(messages: first.messages) == currentChatFP {
+            updatedPerson.sessions[0] = session
+        } else {
+            updatedPerson.sessions.insert(session, at: 0)
+            updatedPerson.sessions = Array(updatedPerson.sessions.prefix(20))
+        }
         if hasIncoming { updatedPerson.lovePlaybook = parsed.playbook }
         updatedPerson.updatedAt = Date()
         if !temporary, let idx = people.firstIndex(where: { $0.id == person.id }) {
@@ -914,11 +1012,16 @@ final class GoutouMemoryVault: ObservableObject {
             previousScore: p.latestWarmthScore
         ) + "\n只返回严格 JSON 对象（含 `playbook` 字段），不要输出额外说明。"
 
+        let recentFP = GoutouLovePlaybookEngine.chatFingerprint(messages: Array(recentMessages.suffix(20)))
+        let prevScoreFP = p.lovePlaybook?.sourceFingerprint
+            ?? p.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
+        let hasPriorScore = (p.lovePlaybook?.isFromLLM == true) || (p.latestChatSession != nil && p.latestWarmthScore > 0)
+
         let user = "当前备注：\(p.note.isEmpty ? "无" : p.note)\n近期聊天摘录：\n\(recentChat)"
         let requestID = UUID()
         let selectedID = activePersonID
         latestAnalysisID = requestID
-        let raw = try await sendChatCompletion(config: cfg, url: url, system: system, user: user)
+        let raw = try await sendChatCompletion(config: cfg, url: url, system: system, user: user, temperature: 0.25)
         guard requestID == latestAnalysisID, selectedID == activePersonID,
               let idx = people.firstIndex(where: { $0.id == personID }) else {
             throw CancellationError()
@@ -932,7 +1035,10 @@ final class GoutouMemoryVault: ObservableObject {
             from: dict,
             personName: p.name,
             memories: mems,
-            fallbackScore: p.latestWarmthScore
+            fallbackScore: p.latestWarmthScore,
+            previousFingerprint: prevScoreFP,
+            currentFingerprint: recentFP,
+            hasPriorLLMScore: hasPriorScore
         )
         people[idx].lovePlaybook = pb
         people[idx].updatedAt = Date()
@@ -947,7 +1053,8 @@ final class GoutouMemoryVault: ObservableObject {
         config: GoutouConfig,
         url: URL,
         system: String,
-        user: String
+        user: String,
+        temperature: Double = 0.65
     ) async throws -> String {
         let body: [String: Any] = [
             "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -955,7 +1062,7 @@ final class GoutouMemoryVault: ObservableObject {
                 ["role": "system", "content": system],
                 ["role": "user", "content": user],
             ],
-            "temperature": 0.65,
+            "temperature": temperature,
             "max_tokens": 4096,
             "stream": false,
         ]
@@ -1010,7 +1117,10 @@ final class GoutouMemoryVault: ObservableObject {
         _ raw: String,
         personName: String = "对方",
         existingMemories: [String] = [],
-        fallbackScore: Int
+        fallbackScore: Int,
+        previousFingerprint: String? = nil,
+        currentFingerprint: String? = nil,
+        hasPriorLLMScore: Bool = false
     ) throws -> ParsedSmartPayload {
         let jsonText = extractJSONObject(from: raw)
         guard let data = jsonText.data(using: .utf8),
@@ -1046,7 +1156,10 @@ final class GoutouMemoryVault: ObservableObject {
             from: dict,
             personName: personName,
             memories: combinedMems,
-            fallbackScore: fallbackScore
+            fallbackScore: fallbackScore,
+            previousFingerprint: previousFingerprint,
+            currentFingerprint: currentFingerprint,
+            hasPriorLLMScore: hasPriorLLMScore
         )
         return ParsedSmartPayload(
             analysis: analysis,

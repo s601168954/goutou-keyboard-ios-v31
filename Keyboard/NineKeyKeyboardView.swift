@@ -170,7 +170,7 @@ enum GoutouTheme {
     static var englishText: UIColor { text }
 }
 
-private extension UIColor {
+extension UIColor {
     convenience init(goutouHex hex: UInt32) {
         self.init(
             red: CGFloat((hex >> 16) & 0xFF) / 255,
@@ -215,8 +215,8 @@ final class NineKeyButton: UIButton {
         setTitleColor(resolvedText, for: .normal)
     }
 
-    /// 微信输入法键帽风格：利落连续圆角 + 轻盈 0.8pt 底部投影
-    func applyKeycapStyle(background: UIColor, cornerRadius: CGFloat = 6, foreground: UIColor? = nil) {
+    /// 微信输入法键帽风格：利落 7.5pt 连续圆角 + 轻盈 0.8pt 底部投影
+    func applyKeycapStyle(background: UIColor, cornerRadius: CGFloat = 7.5, foreground: UIColor? = nil) {
         normalColor = background
         backgroundColor = background
         layer.cornerRadius = cornerRadius
@@ -354,12 +354,12 @@ final class NineKeyKeyboardView: UIView {
             contextRightButton.setTitle("重输", for: .normal)
             contextRightButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
             contextRightButton.accessibilityLabel = "重输拼音"
-            contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6)
+            contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
         } else {
             contextRightButton.setTitle("换行", for: .normal)
             contextRightButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
             contextRightButton.accessibilityLabel = "换行"
-            contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6)
+            contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
         }
     }
 
@@ -414,8 +414,8 @@ final class NineKeyKeyboardView: UIView {
         updateContextRightButton()
 
         returnButton.setTitle("换行", for: .normal)
-        returnButton.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .semibold)
-        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 6, foreground: .white)
+        returnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 7.5, foreground: .white)
         returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)
 
         rightCol.addArrangedSubview(deleteKey)
@@ -450,7 +450,7 @@ final class NineKeyKeyboardView: UIView {
     private func makeLeftDynamicCard() -> UIView {
         let card = UIView()
         card.backgroundColor = GoutouTheme.function
-        card.layer.cornerRadius = 6
+        card.layer.cornerRadius = 7.5
         card.layer.cornerCurve = .continuous
         card.clipsToBounds = true
 
@@ -468,10 +468,10 @@ final class NineKeyKeyboardView: UIView {
         for (index, symbol) in leftPunctuations.enumerated() {
             let btn = NineKeyButton(type: .system)
             btn.setTitle(symbol, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
+            btn.titleLabel?.font = .systemFont(ofSize: 17, weight: .regular)
             btn.payload = symbol
             btn.applyStyle(background: .clear, cornerRadius: 0)
-            btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: 34).isActive = true
             btn.addTarget(self, action: #selector(didTapLiteral(_:)), for: .touchUpInside)
             puncStack.addArrangedSubview(btn)
 
@@ -558,14 +558,25 @@ final class NineKeyKeyboardView: UIView {
     private func makeT9Key(digit: String, letters: String) -> NineKeyButton {
         let btn = NineKeyButton(type: .system)
         btn.payload = digit
-        btn.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 6)
+        btn.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7.5)
         btn.accessibilityLabel = digit == "1" ? "分词" : letters
 
-        // 纯净居中大字，彻底去除九宫格角落数字
+        // 纯净居中大字，彻底去除九宫格角落数字，字母加微字距更舒展易认
         let mainLabel = UILabel()
-        mainLabel.text = letters
-        mainLabel.font = .systemFont(ofSize: digit == "1" ? 14 : 16.5, weight: .medium)
-        mainLabel.textColor = GoutouTheme.text
+        if digit == "1" {
+            mainLabel.text = letters
+            mainLabel.font = .systemFont(ofSize: 14, weight: .medium)
+            mainLabel.textColor = GoutouTheme.secondary
+        } else {
+            mainLabel.attributedText = NSAttributedString(
+                string: letters,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 17, weight: .medium),
+                    .foregroundColor: GoutouTheme.text,
+                    .kern: 0.8,
+                ]
+            )
+        }
         mainLabel.textAlignment = .center
         mainLabel.isUserInteractionEnabled = false
         mainLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -600,7 +611,7 @@ final class NineKeyKeyboardView: UIView {
         let spaceKey = NineKeyButton(type: .system)
         spaceKey.setTitle("空格", for: .normal)
         spaceKey.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
-        spaceKey.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 6)
+        spaceKey.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7.5)
         spaceKey.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
         let spacePan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacebarPan(_:)))
         spaceKey.addGestureRecognizer(spacePan)
@@ -611,7 +622,7 @@ final class NineKeyKeyboardView: UIView {
         minimumSpace.isActive = true
 
         let modeKey = NineKeyButton(type: .system)
-        modeKey.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6)
+        modeKey.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
         let attr = NSMutableAttributedString(
             string: "中",
             attributes: [.font: UIFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: GoutouTheme.text]
@@ -644,7 +655,7 @@ final class NineKeyKeyboardView: UIView {
         let btn = NineKeyButton(type: .system)
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
-        btn.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6)
+        btn.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }

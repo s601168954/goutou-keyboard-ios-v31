@@ -9,11 +9,30 @@ struct GoutouMemoryReminder: Codable, Equatable, Identifiable {
     let badge: String
     let title: String
     let suggestedOpener: String
+    let detail: String?
+
+    init(
+        id: String,
+        personName: String,
+        icon: String,
+        badge: String,
+        title: String,
+        suggestedOpener: String,
+        detail: String? = nil
+    ) {
+        self.id = id
+        self.personName = personName
+        self.icon = icon
+        self.badge = badge
+        self.title = title
+        self.suggestedOpener = suggestedOpener
+        self.detail = detail
+    }
 }
 
 enum GoutouMemoryRadar {
 
-    /// 从任意联系人的本地记忆字符串中扫描近期高价值关怀锚点（生日 / 面试 / 考试 / 生病 / 旅行 / 久未联系）。
+    /// 从任意联系人的本地记忆字符串中扫描近期高价值关怀锚点（生日 / 面试 / 考试 / 生病 / 行程跟进 / 久未联系）。
     static func scanReminders(
         personName: String,
         memories: [String],
@@ -21,43 +40,49 @@ enum GoutouMemoryRadar {
         now: Date = Date()
     ) -> [GoutouMemoryReminder] {
         var results: [GoutouMemoryReminder] = []
+        let cleanName = GoutouContactNameSanitizer.clean(personName).isEmpty ? personName : GoutouContactNameSanitizer.clean(personName)
 
         let cal = Calendar.current
         let month = cal.component(.month, from: now)
         let day = cal.component(.day, from: now)
 
-        let eventRules: [(keywords: [String], icon: String, badge: String, template: String)] = [
-            (["生日"], "birthday.cake.fill", "生日锚点", "刚想起快到你生日啦，今年打算怎么庆祝呀"),
-            (["面试", "答辩", "汇报"], "briefcase.fill", "重要节点", "对了你之前提的那个面试/汇报准备得怎么样啦，加油呀"),
-            (["考试", "考研", "考公", "驾照"], "graduationcap.fill", "考试加油", "最近复习得咋样，别熬太晚记得给自己放放风"),
-            (["生病", "感冒", "发烧", "胃痛", "住院", "牙痛"], "cross.case.fill", "健康关心", "这两天身体好点没？记得按时吃饭多喝点热乎的"),
-            (["出差", "旅行", "旅游", "回家", "飞"], "airplane", "行程跟进", "落地安顿好了没？那边天气和吃的还习惯不"),
-            (["加班", "赶项目", "上线", "忙死了"], "moon.stars.fill", "忙完唤醒", "这波忙完没？感觉你这几天都在疯狂输出，歇口气呀"),
+        let eventRules: [(keywords: [String], icon: String, badge: String, reason: String, template: String)] = [
+            (["生日"], "birthday.cake.fill", "生日锚点", "提前轻声惦记生日最容易加分，别等当天零点才发群发式祝福", "刚想起快到你生日啦，今年打算怎么庆祝呀，提前沾沾寿星喜气"),
+            (["面试", "答辩", "汇报"], "briefcase.fill", "重要节点", "关键考核前后给一句轻松鼓励，能建立很强的情绪陪伴感", "对了你之前提的那个面试/汇报准备得怎么样啦，放轻松肯定稳的"),
+            (["考试", "考研", "考公", "驾照"], "graduationcap.fill", "考试加油", "备考阶段最缺懂她的轻关心，切忌说教式叮嘱", "最近复习得咋样，别熬太晚记得给自己放放风吃顿好的"),
+            (["生病", "感冒", "发烧", "胃痛", "住院", "牙痛"], "cross.case.fill", "健康关心", "不舒服时具体问一句恢复情况，比千篇一律的多喝热水走心十倍", "这两天身体好点没？有没有按时吃饭，感觉好些了记得跟我报个平安"),
+            (["回家", "回老家", "回来玩"], "house.fill", "行程跟进", "对方刚回家或回来放松，正好顺着聊轻松日常、家乡美食或顺势约见面", "回家这几天歇够没？在家最馋哪口家常菜，还是准备到处转转哈哈"),
+            (["出差", "旅行", "旅游", "飞", "高铁"], "airplane", "行程跟进", "外出或差旅途中顺嘴问候落地与吃住，自然推进还能顺手要一张随手拍", "落地安顿好了没？那边天气和吃的还习惯不，忙完记得发张随手拍瞧瞧"),
+            (["加班", "赶项目", "上线", "忙死了"], "moon.stars.fill", "忙完唤醒", "高压忙碌期后接住她的疲惫，顺手约顿轻松晚餐/奶茶通过率极高", "这波忙完没？感觉你这几天都在疯狂输出，该给自己放个小假犒劳一下了"),
         ]
 
         for mem in memories {
+            let cleanMem = mem.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanMem.isEmpty else { continue }
             // 检查是否含具体月日且临近（±3 天内）
-            if mem.contains("\(month)月\(day)日") || mem.contains("\(month)月\(day)号") || mem.contains("\(month).\(day)") {
+            if cleanMem.contains("\(month)月\(day)日") || cleanMem.contains("\(month)月\(day)号") || cleanMem.contains("\(month).\(day)") {
                 results.append(GoutouMemoryReminder(
-                    id: "\(personName)-today-\(mem.prefix(12))",
-                    personName: personName,
+                    id: "\(cleanName)-today-\(cleanMem.prefix(12))",
+                    personName: cleanName,
                     icon: "bell.badge.fill",
                     badge: "就是今天",
-                    title: "记住「\(mem)」",
-                    suggestedOpener: "哈哈我没忘今天这个日子呀，祝你今天顺顺利利开开心心！"
+                    title: "记住「\(cleanMem)」",
+                    suggestedOpener: "哈哈我没忘今天这个日子呀，祝你今天顺顺利利开开心心！",
+                    detail: "命中日期记忆锚点，今天主动轻声提起能极大提升专属感。"
                 ))
                 continue
             }
 
             for rule in eventRules {
-                if rule.keywords.contains(where: { mem.contains($0) }) {
+                if rule.keywords.contains(where: { cleanMem.contains($0) }) {
                     results.append(GoutouMemoryReminder(
-                        id: "\(personName)-\(rule.badge)-\(mem.prefix(10))",
-                        personName: personName,
+                        id: "\(cleanName)-\(rule.badge)-\(cleanMem.prefix(10))",
+                        personName: cleanName,
                         icon: rule.icon,
                         badge: rule.badge,
-                        title: "「\(personName)」：\(String(mem.prefix(24)))",
-                        suggestedOpener: rule.template
+                        title: cleanMem,
+                        suggestedOpener: rule.template,
+                        detail: rule.reason
                     ))
                     break
                 }
@@ -69,12 +94,13 @@ enum GoutouMemoryRadar {
         let daysSilent = cal.dateComponents([.day], from: lastUpdated, to: now).day ?? 0
         if daysSilent >= 4 && results.isEmpty {
             results.append(GoutouMemoryReminder(
-                id: "\(personName)-silent",
-                personName: personName,
+                id: "\(cleanName)-silent",
+                personName: cleanName,
                 icon: "sparkles",
                 badge: "\(daysSilent)天未聊",
-                title: "已 \(daysSilent) 天没和「\(personName)」互动",
-                suggestedOpener: "好几天没冒头啦，最近是在悄悄憋大招还是忙飞了哈哈"
+                title: "已 \(daysSilent) 天没和「\(cleanName)」互动，适合用轻松话题自然破冰",
+                suggestedOpener: "好几天没冒头啦，最近是在悄悄憋大招还是忙飞了哈哈",
+                detail: "超过 4 天未互动建议零需求感轻唤醒，切忌质问「怎么不理我」。"
             ))
         }
 

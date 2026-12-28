@@ -59,6 +59,8 @@ private struct HomeDashboardView: View {
     @State private var sampleText = ""
     @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
     @State private var showingBackTapGuide = false
+    @State private var copiedReminderID: String?
+    @State private var reminderIndex: Int = 0
     @FocusState private var isTryingKeyboard: Bool
 
     var body: some View {
@@ -67,8 +69,10 @@ private struct HomeDashboardView: View {
                 VStack(spacing: 16) {
                     heroAuroraCard
                     superHubEntryBanner
-                    if let firstReminder = vault.todayReminders.first {
-                        memoryReminderBanner(firstReminder)
+                    let reminders = vault.todayReminders
+                    if !reminders.isEmpty {
+                        let safeIdx = reminderIndex % reminders.count
+                        memoryReminderBanner(reminders[safeIdx], index: safeIdx, total: reminders.count)
                     }
                     backTapShortcutBanner
                     quickActionsGrid
@@ -238,51 +242,103 @@ private struct HomeDashboardView: View {
         .buttonStyle(PressScaleButtonStyle())
     }
 
-    // MARK: - 今日记忆锚点主动提醒
+    // MARK: - 今日记忆锚点主动提醒（完整多行展示，不再截断成半句）
 
-    private func memoryReminderBanner(_ reminder: GoutouMemoryReminder) -> some View {
-        Button {
-            UIPasteboard.general.string = reminder.suggestedOpener
-            AppHaptics.success()
-        } label: {
-            HStack(spacing: 12) {
+    private func memoryReminderBanner(_ reminder: GoutouMemoryReminder, index: Int, total: Int) -> some View {
+        let isCopied = (copiedReminderID == reminder.id)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(hex: 0x07C160).opacity(0.16))
-                        .frame(width: 42, height: 42)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color(hex: 0x07C160).opacity(0.15))
+                        .frame(width: 36, height: 36)
                     Image(systemName: reminder.icon)
-                        .font(.body.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color(hex: 0x07C160))
                 }
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(reminder.badge)
                             .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
                             .background(Color(hex: 0x07C160).opacity(0.16))
                             .foregroundStyle(Color(hex: 0x07C160))
                             .clipShape(Capsule())
-                        Text(reminder.title)
-                            .font(.caption.weight(.bold))
+                        Text(reminder.personName)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
-                    Text("点此复制开场：\(reminder.suggestedOpener)")
+                    Text("本地记忆锚点提醒")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "doc.on.doc")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                Spacer(minLength: 4)
+                if total > 1 {
+                    Button {
+                        AppHaptics.light()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            reminderIndex = (index + 1) % total
+                        }
+                    } label: {
+                        Text("\(index + 1)/\(total) 换一条")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.goutouGroupedBg)
+                            .foregroundStyle(.secondary)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .padding(12)
-            .background(Color.goutouCard)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("记忆依据：\(reminder.title)")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = reminder.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Button {
+                UIPasteboard.general.string = reminder.suggestedOpener
+                copiedReminderID = reminder.id
+                AppHaptics.success()
+            } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(isCopied ? "已复制开场话术，可直接粘贴发送" : "推荐跟进开场（点此一键复制）")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color(hex: 0x07C160))
+                        Text(reminder.suggestedOpener)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc.fill")
+                        .font(.callout)
+                        .foregroundStyle(Color(hex: 0x07C160))
+                        .padding(.top, 2)
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(hex: 0x07C160).opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(PressScaleButtonStyle(scale: 0.98))
         }
-        .buttonStyle(PressScaleButtonStyle())
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - 方案 A 背面轻点核心入口

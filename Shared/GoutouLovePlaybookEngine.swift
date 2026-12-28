@@ -1,6 +1,6 @@
 import Foundation
 
-/// 键盘只按档案 ID 缓存上次分数，不把聊天内容写进键盘偏好。
+/// 键盘只按档案 ID 缓存上次分数与对应聊天指纹，不把聊天内容写进键盘偏好。
 enum GoutouContactScores {
     static func read(for id: UUID, defaults: UserDefaults = .standard) -> Int? {
         defaults.object(forKey: "goutou.contact.score.\(id.uuidString)") as? Int
@@ -8,6 +8,69 @@ enum GoutouContactScores {
 
     static func save(_ score: Int, for id: UUID, defaults: UserDefaults = .standard) {
         defaults.set(min(100, max(0, score)), forKey: "goutou.contact.score.\(id.uuidString)")
+    }
+
+    static func readFingerprint(for id: UUID, defaults: UserDefaults = .standard) -> String? {
+        defaults.string(forKey: "goutou.contact.fp.\(id.uuidString)")
+    }
+
+    static func save(_ score: Int, fingerprint: String?, for id: UUID, defaults: UserDefaults = .standard) {
+        save(score, for: id, defaults: defaults)
+        if let fp = fingerprint, !fp.isEmpty {
+            defaults.set(fp, forKey: "goutou.contact.fp.\(id.uuidString)")
+        }
+    }
+}
+
+/// 微信顶部标题 OCR 清洗器：专门剔除免打扰铃铛（🔕）被 Vision 误识别成尾随 "A" / "Δ" / "4" 等噪点，
+/// 彻底杜绝本地记忆库生成「某人 A」幽灵重复档案。
+enum GoutouContactNameSanitizer {
+    private static let trailingIconSymbols = CharacterSet(charactersIn: "🔕🔇🔔🔈🔉🔊🔒🎧📱☎️✓✔✕✖△▲ΔΛ◬▽▼ÅÄÂ•·|/\\<>")
+    private static let singleCharBellNoise: Set<String> = [
+        "A", "a", "4", "Δ", "△", "▲", "Λ", "◬", "Q", "V", "O", "0", "Å", "Ä", "Â"
+    ]
+
+    static func clean(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+
+        // 1. 去掉末尾的免打扰/图标符号
+        while let last = s.unicodeScalars.last, trailingIconSymbols.contains(last) {
+            s.unicodeScalars.removeLast()
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // 2. 去掉中文昵称后因免打扰铃铛（🔕）产生的空格 + 单字符 OCR 噪点（如「林知夏 A」「林知夏 Δ」「林知夏 4」）
+        if let range = s.range(of: #"[ \t\u{3000}]+([^\s]{1,2})$"#, options: .regularExpression) {
+            let base = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let suffix = String(s[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if containsCJK(base) && isBellNoiseToken(suffix) {
+                s = base
+            }
+        }
+
+        // 3. 二次清理可能残留的尾随图标符
+        while let last = s.unicodeScalars.last, trailingIconSymbols.contains(last) {
+            s.unicodeScalars.removeLast()
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        return s
+    }
+
+    static func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value) ||
+            (0x3400...0x4DBF).contains(scalar.value)
+        }
+    }
+
+    private static func isBellNoiseToken(_ token: String) -> Bool {
+        if singleCharBellNoise.contains(token) { return true }
+        if token.count == 2 && (token == "/\\" || token == "A/" || token == "A\\" || token == "Δ/" || token == "4/") {
+            return true
+        }
+        return token.unicodeScalars.allSatisfy { trailingIconSymbols.contains($0) }
     }
 }
 
@@ -146,6 +209,8 @@ struct GoutouLovePlaybook: Codable, Equatable {
     var stopLoss: GoutouStopLossVerdict     // AI 及时止损判决
     var updatedAt: Date
     var isFromLLM: Bool
+    /// 本次推演对应的归一化聊天内容指纹：同一张截图/未发新消息时严格锁定亲密度，绝不随机抖动！
+    var sourceFingerprint: String? = nil
 
     /// 键盘顶栏超精简亲密度微胶囊文案（严控字数防 iOS 26 越界！）
     var topBarBadgeText: String {
@@ -175,6 +240,89 @@ enum GoutouLovePlaybookEngine {
             return score
         }
         return nil
+    }
+
+    /// 归一化聊天指纹（忽略微小标点/空格抖动，确保同一张微信截图在 App 与键盘两侧产生完全一致的指纹）。
+    static func chatFingerprint(messages: [GoutouChatClipboardMessage]) -> String {
+        let normalized = messages.suffix(24).compactMap { msg -> String? in
+            let body = normalizedBody(msg.text)
+            guard !body.isEmpty else { return nil }
+            let roleTag = (msg.role == .me) ? "m" : "o"
+            return "\(roleTag):\(body)"
+        }.joined(separator: "|")
+        return fnv1a64Hex(normalized)
+    }
+
+    static func chatFingerprint(rawText: String) -> String {
+        let lines = rawText
+            .components(separatedBy: .newlines)
+            .compactMap { rawLine -> String? in
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                var roleTag = "o"
+                var content = trimmed
+                if let r = trimmed.range(of: #"^(?:我|me)\s*[:：]\s*"#, options: [.regularExpression, .caseInsensitive]) {
+                    roleTag = "m"
+                    content = String(trimmed[r.upperBound...])
+                } else if let r = trimmed.range(of: #"^(?:对方(?:\([^)]*\)|（[^）]*）)?|other|对方刚发来)\s*[:：]\s*"#, options: [.regularExpression, .caseInsensitive]) {
+                    roleTag = "o"
+                    content = String(trimmed[r.upperBound...])
+                }
+                let body = normalizedBody(content)
+                guard !body.isEmpty else { return nil }
+                return "\(roleTag):\(body)"
+            }
+            .suffix(24)
+            .joined(separator: "|")
+        return fnv1a64Hex(lines)
+    }
+
+    /// 亲密度防抖稳定器：
+    /// 1. 同一段聊天（指纹未变，用户未发送/未收到新消息）：严格锁定上次分数，绝不因模型采样随机上下跳动！
+    /// 2. 首次基于真实对话从 0° 起评：直接采用客观初评（0...100）；
+    /// 3. 确有新消息互动时：平滑阻尼（单轮正常最多变化 ±8°；若触发高危红牌止损则允许立即下调）。
+    static func stabilizeScore(
+        proposed: Int,
+        previousScore: Int,
+        previousFingerprint: String?,
+        currentFingerprint: String?,
+        hasPriorLLMScore: Bool,
+        stopLossLevel: Int = 0
+    ) -> (score: Int, lockedUnchanged: Bool) {
+        let clampedProposed = min(100, max(0, proposed))
+        let clampedPrev = min(100, max(0, previousScore))
+
+        if hasPriorLLMScore,
+           let prevFP = previousFingerprint, !prevFP.isEmpty,
+           let curFP = currentFingerprint, !curFP.isEmpty,
+           prevFP == curFP {
+            return (clampedPrev, true)
+        }
+
+        if hasPriorLLMScore && clampedPrev > 0 {
+            if stopLossLevel >= 3 {
+                return (min(clampedPrev, clampedProposed), false)
+            }
+            let maxStep = 8
+            let bounded = min(clampedPrev + maxStep, max(clampedPrev - maxStep, clampedProposed))
+            return (min(100, max(0, bounded)), false)
+        }
+
+        return (clampedProposed, false)
+    }
+
+    private static func normalizedBody(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func fnv1a64Hex(_ string: String) -> String {
+        guard !string.isEmpty else { return "" }
+        var hash: UInt64 = 14695981039346656037
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return String(format: "%016llx", hash)
     }
 
 
@@ -238,11 +386,28 @@ enum GoutouLovePlaybookEngine {
         from dict: [String: Any],
         personName: String,
         memories: [String],
-        fallbackScore: Int
+        fallbackScore: Int,
+        previousFingerprint: String? = nil,
+        currentFingerprint: String? = nil,
+        hasPriorLLMScore: Bool = false
     ) -> GoutouLovePlaybook {
         let pb = (dict["playbook"] as? [String: Any]) ?? dict
+        let stopLossRawLevel = min(3, max(0, ((pb["stop_loss"] as? [String: Any])?["level"] as? Int) ?? 0))
         let estimated = Self.score(in: dict)
-        let score = estimated ?? min(100, max(0, fallbackScore))
+        let score: Int
+        if let estimated {
+            let stabilized = stabilizeScore(
+                proposed: estimated,
+                previousScore: fallbackScore,
+                previousFingerprint: previousFingerprint,
+                currentFingerprint: currentFingerprint,
+                hasPriorLLMScore: hasPriorLLMScore,
+                stopLossLevel: stopLossRawLevel
+            )
+            score = stabilized.score
+        } else {
+            score = min(100, max(0, fallbackScore))
+        }
         let stage = GoutouLoveStage.stage(forIntimacy: score)
 
         let stageGoal = ((pb["stage_goal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? stage.defaultGoal
@@ -299,7 +464,8 @@ enum GoutouLovePlaybookEngine {
             confessionReadiness: confession,
             stopLoss: stopLoss,
             updatedAt: Date(),
-            isFromLLM: estimated != nil
+            isFromLLM: estimated != nil,
+            sourceFingerprint: (currentFingerprint?.isEmpty == false) ? currentFingerprint : previousFingerprint
         )
     }
 

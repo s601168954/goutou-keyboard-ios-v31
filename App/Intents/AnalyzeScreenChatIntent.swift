@@ -83,27 +83,31 @@ struct AnalyzeScreenChatIntent: AppIntent {
         }
     }
 
-    /// 从屏幕顶部导航栏区域（y ∈ 4%...12%，居中偏上）启发式提取对方备注名。
+    /// 从屏幕顶部导航栏区域（y ∈ 4%...12%，居中偏上）启发式提取对方备注名，
+    /// 并剔除微信免打扰铃铛（🔕）被 Vision OCR 误读为尾随 "A" / "Δ" / "4" 的噪点。
     private static func inferHeaderName(from lines: [ChatOCRLine]) -> String? {
         let ignored: Set<String> = [
             "微信", "返回", "消息", "聊天", "QQ", "小红书", "抖音", "对方正在输入...", "对方正在输入"
         ]
-        let candidates = lines.filter { line in
-            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.count >= 1, text.count <= 16 else { return false }
-            guard !ignored.contains(text) else { return false }
+        let candidates = lines.compactMap { line -> (cleaned: String, centerX: CGFloat)? in
+            let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = GoutouContactNameSanitizer.clean(raw)
+            guard text.count >= 1, text.count <= 16 else { return nil }
+            guard !ignored.contains(text) else { return nil }
+            // 排除独立被识别成单字符免打扰图标的窄框（如单独的 "A" / "Δ" / "4"）
+            if text.count == 1 && !GoutouContactNameSanitizer.containsCJK(text) { return nil }
             // 排除状态栏时间（例如 09:41 / 22:30）和纯数字电量
-            if text.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil { return false }
-            if text.allSatisfy({ $0.isNumber || $0 == "%" || $0 == "+" || $0 == "." }) { return false }
+            if text.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil { return nil }
+            if text.allSatisfy({ $0.isNumber || $0 == "%" || $0 == "+" || $0 == "." }) { return nil }
             let cy = line.box.centerY
             let cx = line.box.centerX
-            return cy >= 0.045 && cy <= 0.125 && cx >= 0.22 && cx <= 0.78
+            guard cy >= 0.045 && cy <= 0.125 && cx >= 0.22 && cx <= 0.78 else { return nil }
+            return (text, cx)
         }
         return candidates
-            .sorted { abs($0.box.centerX - 0.5) < abs($1.box.centerX - 0.5) }
+            .sorted { abs($0.centerX - 0.5) < abs($1.centerX - 0.5) }
             .first?
-            .text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .cleaned
     }
 }
 
