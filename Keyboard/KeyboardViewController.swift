@@ -102,6 +102,8 @@ final class KeyboardViewController: UIInputViewController {
     private var activeSmartFollowUps: [String] = []
     private var activeRewriteDraft: String = ""
     private var activeRewriteReplies: [String] = []
+    private var activeSimulationReport: GoutouAdversarialSimulation?
+    private var activeAgentMissions: [GoutouAgentMission] = GoutouAgentMissionStore.load()
     private var activeTimingAdvice: String = ""
     private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     private var activeReminders: [GoutouMemoryReminder] = []
@@ -156,6 +158,7 @@ final class KeyboardViewController: UIInputViewController {
         activeSmartGuides = []
         activeSmartFollowUps = []
         activeRewriteReplies = []
+        activeSimulationReport = nil
         activeReminders = []
         activeInvestmentBadge = nil
         activeInvestmentCalibration = ""
@@ -1945,7 +1948,10 @@ extension KeyboardViewController {
         flushFullPinyin()
         activeRewriteDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !deluxeLoading { deluxeBanner = nil }
-        if activeRewriteDraft.isEmpty { activeRewriteReplies = [] }
+        if activeRewriteDraft.isEmpty {
+            activeRewriteReplies = []
+            activeSimulationReport = nil
+        }
         deluxeHubView?.selectTab(tab)
         setOverlay(.deluxeHub)
     }
@@ -1992,11 +1998,13 @@ extension KeyboardViewController {
             followUps: activeSmartFollowUps,
             rewriteDraft: activeRewriteDraft,
             preSendReport: guardReport,
+            simulationReport: activeSimulationReport,
             xrayReport: xrayReport,
             investmentBadge: activeInvestmentBadge,
             activeIntentTitle: activeStrategicIntentTitle,
             enabledCustomSkills: customSkills.filter(\.isEnabled),
             lovePlaybook: currentLivePlaybook(forName: currentName),
+            activeMissions: activeAgentMissions.filter { !$0.isCompleted },
             rewriteReplies: activeRewriteReplies,
             reminders: localReminders,
             personalizedTopics: topics,
@@ -2122,6 +2130,18 @@ extension KeyboardViewController {
                 return
             }
             runInlineDraftRewrite(overrideDraft: activeRewriteDraft, overrideTone: persona)
+
+        case .runAdversarialSimulation:
+            let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !draft.isEmpty {
+                activeRewriteDraft = draft
+            }
+            guard !activeRewriteDraft.isEmpty else {
+                deluxeBanner = "请先在微信输入框打一句准备发的草稿，再点对抗模拟"
+                refreshDeluxeHub()
+                return
+            }
+            runKeyboardAdversarialSimulation(draft: activeRewriteDraft)
 
         case .toggleMultiBubble:
             var next = keyboardPrefs
@@ -2318,6 +2338,10 @@ extension KeyboardViewController {
         if let syncedSkills = payload.customSkills, !syncedSkills.isEmpty {
             customSkills = syncedSkills
             GoutouSkillStudioStore.save(syncedSkills)
+        }
+        if let syncedMissions = payload.agentMissions {
+            activeAgentMissions = syncedMissions
+            GoutouAgentMissionStore.save(syncedMissions)
         }
         if payload.smartReply != nil || payload.lovePlaybook != nil {
             smartRequestID = UUID()
@@ -2529,14 +2553,23 @@ extension KeyboardViewController {
     /// 2. 校验完全访问权限与接口配置（彻底告别微信内莫名「网络失败」）；
     /// 3. 按需挂载 43 篇 `goutoujunshi` 知识库 + 本地人物记忆 + 独立 ephemeral URLSession；
     /// 4. 若断网则自动兜底离线 43 篇锦囊回复。
-    private func runQuickNextSentence(overrideText: String? = nil) {
-        if overrideText == nil,
+    private func runQuickNextSentence(overrideText: String? = nil, skipDraftDirectives: Bool = false) {
+        if !skipDraftDirectives,
+           overrideText == nil,
+           let rawDraft = textDocumentProxy.documentContextBeforeInput,
+           let freeDirective = GoutouFreeformDirective.parse(rawDraft) {
+            runFreeformAgentDirective(freeDirective)
+            return
+        }
+        if !skipDraftDirectives,
+           overrideText == nil,
            let rawDraft = textDocumentProxy.documentContextBeforeInput,
            let slash = GoutouSkillStudioStore.matchCustomSlash(rawDraft, in: customSkills) ?? GoutouSlashCommands.parse(rawDraft) {
             runSlashCommand(slash)
             return
         }
-        if overrideText == nil,
+        if !skipDraftDirectives,
+           overrideText == nil,
            let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
            GoutouSmartBridge.isNewer(payload),
            let packet = payload.smartReply,
@@ -2623,6 +2656,7 @@ extension KeyboardViewController {
         }()
         let systemPrompt = """
         你是「狗头军师智能体（Goutou Autonomous Dating Agent）」，全面由大模型智能思考与操盘。
+        \(GoutouAgentCouncilProtocol.internalVettingInstruction)
         【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
         \(intentBlock)
         \(pluginHeader)
@@ -2667,6 +2701,96 @@ extension KeyboardViewController {
             fallbackSourceText: contextText,
             updateRelationship: context.hasIncoming
         )
+    }
+
+    /// 微信输入框直接输入 `//自由指令`（例如 `//帮我自然把她约到明晚吃火锅`）：自动清掉指令并直连狗头超级智能体定制 6 行方案！
+    private func runFreeformAgentDirective(_ parsed: GoutouFreeformDirective) {
+        flushComposing()
+        flushFullPinyin()
+        let toDelete = min(parsed.rawDraftLength, 140)
+        for _ in 0..<toDelete {
+            textDocumentProxy.deleteBackward()
+        }
+        activeStrategicIntentTitle = "自由指令"
+        activeStrategicIntentInstruction = "【用户实时直达超级智能体指令（最高优先级，必须严格围绕此目标制定方案！）】\(parsed.directive)"
+        deluxeBanner = "🧠 正在执行超级智能体指令：\(parsed.directive)"
+        openDeluxeHub(tab: .strategy)
+        let hasCtx = !latestAvailableContext().text.isEmpty
+        runQuickNextSentence(
+            overrideText: hasCtx ? nil : "用户实时指令：\(parsed.directive)",
+            skipDraftDirectives: true
+        )
+    }
+
+    /// 键盘内双核对抗预演：1:1 克隆当前对象模拟看到草稿后的真实回复、内心 OS、心动/防备变化，并给出必杀精修版！
+    private func runKeyboardAdversarialSimulation(draft: String) {
+        guard hasFullAccess else {
+            deluxeBanner = "请先在设置→键盘→狗头军师开启「允许完全访问」"
+            refreshDeluxeHub()
+            return
+        }
+        guard let cfg = config ?? GoutouConfig.load(), cfg.isReady else {
+            deluxeBanner = "请先在主 App 配好 AI 模型接口并同步键盘"
+            refreshDeluxeHub()
+            return
+        }
+        let recentMsgs = recognizedChat.active?.messages.suffix(12) ?? []
+        let recentChat = recentMsgs.map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+        let myTexts = recentMsgs.filter { $0.role == .me }.map(\.text)
+        let prompts = GoutouAdversarialSimulation.buildPrompt(
+            personName: currentPersonName,
+            relationship: "重点发展对象",
+            memories: currentMemories,
+            recentChat: recentChat,
+            selfLearning: activeLovePlaybook?.agentPlan?.selfLearning,
+            voiceMirror: GoutouToneDNA.liveVoiceMirrorBlock(fromMyRecentMessages: myTexts),
+            dnaBlock: toneDNA.promptInjectionBlock(forContext: draft, multiBubbleEnabled: false),
+            draft: draft
+        )
+        guard let req = try? GoutouAIClient.buildURLRequest(config: cfg, systemPrompt: prompts.system, userMessage: prompts.user, temperature: 0.45) else {
+            deluxeBanner = "模型地址格式无效"
+            refreshDeluxeHub()
+            return
+        }
+
+        let requestID = UUID()
+        smartRequestID = requestID
+        smartStripTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = "⚔️ 正在 1:1 克隆「\(currentPersonName)」模拟她看到这句的真实反应…"
+        refreshDeluxeHub()
+
+        let session = URLSession(configuration: .ephemeral)
+        smartStripTask = session.dataTask(with: req) { [weak self] data, _, err in
+            defer { session.finishTasksAndInvalidate() }
+            DispatchQueue.main.async {
+                guard let self, self.smartRequestID == requestID else { return }
+                self.deluxeLoading = false
+                if let err {
+                    self.deluxeBanner = "对抗模拟失败：\(err.localizedDescription)"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                guard let data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choices = root["choices"] as? [[String: Any]],
+                      let msg = choices.first?["message"] as? [String: Any] else {
+                    self.deluxeBanner = "模型返回为空，请重试"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                if let dict = GoutouAIClient.decodePayload(rawText),
+                   let sim = GoutouAdversarialSimulation.parse(from: dict, draft: draft) {
+                    self.activeSimulationReport = sim
+                    self.deluxeBanner = nil
+                } else {
+                    self.deluxeBanner = "未能解析模拟结果，请重试"
+                }
+                self.refreshDeluxeHub()
+            }
+        }
+        smartStripTask?.resume()
     }
 
     /// 执行极速斜杠短令（`/约 /哄 /拒 /夸 /撩 /怼 /撤 /借`）：联网按 Tone DNA 定制，断网 0ms 离线模板兜底，点击直接原地替换！
@@ -2979,6 +3103,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapQuickNext(_ bar: WeTypeTopBarView) {
         hasUnreadSmartReply = false
         setOverlay(.none)
+        // 0. 微信输入框 `//自由指令` 直达超级智能体（如 `//怎么自然约她明晚吃火锅`）
+        if let rawDraft = textDocumentProxy.documentContextBeforeInput,
+           let freeDirective = GoutouFreeformDirective.parse(rawDraft) {
+            runFreeformAgentDirective(freeDirective)
+            return
+        }
         // 若输入框正写着极速斜杠短令（含自定义技能工坊指令，如 `/催款` `/约 周六看电影`），优先原地变身神句！
         if let rawDraft = textDocumentProxy.documentContextBeforeInput,
            let slash = GoutouSkillStudioStore.matchCustomSlash(rawDraft, in: customSkills) ?? GoutouSlashCommands.parse(rawDraft) {
@@ -3008,7 +3138,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
-        let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDraft = textDocumentProxy.documentContextBeforeInput ?? ""
+        if let freeDirective = GoutouFreeformDirective.parse(rawDraft) {
+            runFreeformAgentDirective(freeDirective)
+            return
+        }
+        let draft = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if let slash = GoutouSkillStudioStore.matchCustomSlash(draft, in: customSkills) ?? GoutouSlashCommands.parse(draft) {
             setOverlay(.none)
             runSlashCommand(slash)

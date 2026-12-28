@@ -68,6 +68,7 @@ private struct HomeDashboardView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     heroAuroraCard
+                    agentCommanderHeroEntry
                     superHubEntryBanner
                     let reminders = vault.todayReminders
                     if !reminders.isEmpty {
@@ -189,6 +190,94 @@ private struct HomeDashboardView: View {
         .padding(.vertical, 5)
         .background(Color.white.opacity(0.16))
         .clipShape(Capsule())
+    }
+
+    // MARK: - 🐶 超级智能体总参谋总入口（首页第 1 位：ReAct 对话指挥 + 全盘主动巡检 + 节奏定时任务）
+
+    private var agentCommanderHeroEntry: some View {
+        let pendingMissions = vault.agentMissions.filter { !$0.isCompleted }
+        return VStack(spacing: 10) {
+            NavigationLink {
+                AgentCommanderView(initialMode: .chat)
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(LinearGradient(
+                                colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ))
+                            .frame(width: 48, height: 48)
+                        Image(systemName: "brain.head.profile")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("🐶 狗头超级智能体 · 总参谋")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.primary)
+                            Text("ReAct 8工具")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color(hex: 0x07C160).opacity(0.16))
+                                .foregroundStyle(Color(hex: 0x07C160))
+                                .clipShape(Capsule())
+                        }
+                        Text("自然语言下指令：调档 · 对抗模拟她怎么回 · 写记忆 · 改方针 · 推键盘")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(14)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(PressScaleButtonStyle())
+
+            NavigationLink {
+                AgentCommanderView(initialMode: .patrol)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: pendingMissions.isEmpty ? "antenna.radiowaves.left.and.right" : "bell.badge.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(Color.goutouAmber)
+                    if let first = pendingMissions.first {
+                        Text("\(first.countdownText()) · [\(first.personName)] \(first.title)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text("🛰️ 一键全盘关系主动巡检 · 排定今日最该联系谁 / 晾谁 / 发什么朋友圈")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Text(pendingMissions.isEmpty ? "去巡检" : "\(pendingMissions.count) 项")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.goutouAmber.opacity(0.16))
+                        .foregroundStyle(Color.goutouAmber)
+                        .clipShape(Capsule())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(PressScaleButtonStyle())
+        }
     }
 
     // MARK: - 17 合 1 超级兵器库总入口

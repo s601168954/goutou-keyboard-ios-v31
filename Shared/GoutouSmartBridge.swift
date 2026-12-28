@@ -184,6 +184,8 @@ struct GoutouBridgePayload: Codable, Equatable {
     var customSkills: [GoutouCustomSkill]? = nil
     var lovePlaybook: GoutouLovePlaybook? = nil
     var activePersonID: UUID? = nil
+    /// v4.0.15：狗头超级智能体定时战术任务（App 与键盘双向实时感知节奏倒计时）
+    var agentMissions: [GoutouAgentMission]? = nil
 }
 
 /// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。

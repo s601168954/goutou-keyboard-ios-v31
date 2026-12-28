@@ -7,6 +7,15 @@ struct SuperHubView: View {
 
     var body: some View {
         List {
+            Section("🐶 超级智能体总指挥部") {
+                hubRow(icon: "brain.head.profile", color: Color(hex: 0x07C160), title: "狗头超级智能体 · 对话总参谋", subtitle: "ReAct 自主调用 8 项本地工具：调档 / 对抗模拟 / 写记忆 / 推键盘 / 定时提醒") {
+                    AgentCommanderView(initialMode: .chat)
+                }
+                hubRow(icon: "antenna.radiowaves.left.and.right", color: Color(hex: 0x0EA5E9), title: "全盘关系主动巡检 & 定时战术任务", subtitle: "扫描全部联系人，自动统筹今天该撩谁、晾谁、发什么朋友圈诱饵") {
+                    AgentCommanderView(initialMode: .patrol)
+                }
+            }
+
             Section("🧠 核心大脑 · 口癖与知识图谱") {
                 hubRow(icon: "waveform.and.person.filled", color: Color(hex: 0x07C160), title: "Tone DNA 大语料口癖克隆", subtitle: "\(vault.toneDNA.maturityLevel.level) · 4 大供血通道彻底去 AI 味") {
                     ToneDNATrainerView()

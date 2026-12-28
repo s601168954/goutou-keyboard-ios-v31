@@ -600,6 +600,87 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(baitLabels.contains { $0.contains("偷得半日闲") })
     }
 
+    /// v4.0.15：验证超级智能体定时战术任务持久化与倒计时、//自由指令解析、双核对抗预演解析，
+    /// 以及键盘工作台「润色」页触发对抗模拟 &「操盘」页实时联动定时任务卡片。
+    @MainActor
+    func testSuperAgentMissionsAdversarialSimulationAndFreeformDirective() throws {
+        // 1. 微信输入框 //自由指令 解析（支持半角 // 与全角 ／／）
+        let d1 = try XCTUnwrap(GoutouFreeformDirective.parse("//帮我自然把她约到明晚吃火锅"))
+        XCTAssertEqual(d1.directive, "帮我自然把她约到明晚吃火锅")
+        XCTAssertEqual(d1.rawDraftLength, "//帮我自然把她约到明晚吃火锅".count)
+        let d2 = try XCTUnwrap(GoutouFreeformDirective.parse("／／故意冷她一下拉回框架"))
+        XCTAssertEqual(d2.directive, "故意冷她一下拉回框架")
+        XCTAssertNil(GoutouFreeformDirective.parse("/约 周末"))
+        XCTAssertNil(GoutouFreeformDirective.parse("普通聊天消息"))
+
+        // 2. 定时战术任务持久存储 & 倒计时格式化
+        let suite = "test.missions.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let futureMission = GoutouAgentMission(
+            personName: "测试对象",
+            title: "晾20分钟再松弛接话",
+            actionType: "延迟回复",
+            scheduledAt: Date().addingTimeInterval(20 * 60),
+            script: "回来玩几天呀",
+            reason: "避免秒回暴露需求感"
+        )
+        let saved = GoutouAgentMissionStore.upsert(futureMission, in: defaults)
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertTrue(futureMission.countdownText().contains("分钟后出手"))
+        let dueMission = GoutouAgentMission(
+            personName: "测试对象",
+            title: "黄金破冰",
+            actionType: "黄金破冰",
+            scheduledAt: Date().addingTimeInterval(-60),
+            script: "刚刚路过一家超香的店"
+        )
+        XCTAssertTrue(dueMission.isDue)
+        XCTAssertTrue(dueMission.countdownText().contains("已到最佳出手窗口"))
+        let afterDone = GoutouAgentMissionStore.markCompleted(id: futureMission.id, in: defaults)
+        XCTAssertEqual(afterDone.first?.isCompleted, true)
+
+        // 3. 双核对抗预演解析（模拟她怎么回 + 内心OS + 心动/防备变化 + 必杀精修版）
+        let simDict: [String: Any] = [
+            "predicted_reply": "啊还好吧，周末再看",
+            "inner_monologue": "感觉你有点太急着约我了，还没那么熟",
+            "attraction_delta": -2,
+            "defense_delta": 5,
+            "verdict_badge": "🔴 易掉价·建议换精修版",
+            "critique": "直接问周末有没有空压力太大，容易触发防备",
+            "upgraded_reply": "发现一家巨绝的火锅，改天带你去探探雷"
+        ]
+        let sim = try XCTUnwrap(GoutouAdversarialSimulation.parse(from: simDict, draft: "周末有空一起吃饭吗"))
+        XCTAssertEqual(sim.attractionDelta, -2)
+        XCTAssertEqual(sim.defenseDelta, 5)
+        XCTAssertEqual(sim.upgradedReply, "发现一家巨绝的火锅，改天带你去探探雷")
+
+        // 4. 键盘工作台「润色」页触发对抗模拟并渲染判决 +「操盘」页联动显示定时任务
+        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 390, height: 332))
+        var triggeredSim = false
+        hub.onAction = {
+            if case .runAdversarialSimulation = $0 { triggeredSim = true }
+        }
+        var snap = hubSnapshot()
+        snap.rewriteDraft = "周末有空一起吃饭吗"
+        snap.simulationReport = sim
+        snap.activeMissions = [futureMission]
+        hub.selectTab(.rewrite)
+        hub.render(snap)
+        hub.layoutIfNeeded()
+        let rewriteLabels = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(rewriteLabels.contains { $0.contains("发现一家巨绝的火锅") })
+        XCTAssertTrue(rewriteLabels.contains { $0.contains("啊还好吧，周末再看") })
+        try tap("⚔️ 模拟她看到这句怎么回", in: hub)
+        XCTAssertTrue(triggeredSim)
+
+        hub.selectTab(.playbook)
+        hub.render(snap)
+        hub.layoutIfNeeded()
+        let playbookLabels = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(playbookLabels.contains { $0.contains("回来玩几天呀") })
+    }
+
     @MainActor
     func testHubKeepsStopLossActionVisibleWithoutExpanding() throws {
         let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))

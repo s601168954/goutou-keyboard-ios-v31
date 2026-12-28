@@ -273,6 +273,7 @@ final class GoutouMemoryVault: ObservableObject {
     @Published var keyboardPrefs: GoutouKeyboardPrefs = .load()
     @Published var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     @Published var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
+    @Published var agentMissions: [GoutouAgentMission] = GoutouAgentMissionStore.load()
     /// 仅允许最新一次分析更新当前键盘，避免较慢的旧请求覆盖刚识别的聊天。
     private var latestAnalysisID: UUID?
 
@@ -640,6 +641,7 @@ final class GoutouMemoryVault: ObservableObject {
                 lastIncoming: p.latestChatSession?.messages.last(where: { $0.role == .other })?.text ?? ""
             )
         }
+        let activeMissions = Array(agentMissions.filter { !$0.isCompleted }.prefix(6))
         let payload = GoutouBridgePayload(
             updatedAt: Date(),
             smartReply: smartReply,
@@ -653,7 +655,8 @@ final class GoutouMemoryVault: ObservableObject {
             investmentBadge: ecg?.stageBadge,
             customSkills: customSkills,
             lovePlaybook: resolvedPlaybook,
-            activePersonID: target?.id
+            activePersonID: target?.id,
+            agentMissions: activeMissions
         )
         // 为快捷指令「拷贝至剪贴板」生成精简极速载荷（去掉冗余全量词条，保证 1ms 写入与解析）
         let compactPayload = GoutouBridgePayload(
@@ -669,7 +672,8 @@ final class GoutouMemoryVault: ObservableObject {
             investmentBadge: ecg?.stageBadge,
             customSkills: nil,
             lovePlaybook: resolvedPlaybook,
-            activePersonID: target?.id
+            activePersonID: target?.id,
+            agentMissions: Array(activeMissions.prefix(3))
         )
         let isForeground = UIApplication.shared.applicationState == .active
         GoutouSmartBridge.publish(payload, preservePlainText: isForeground)
@@ -825,6 +829,7 @@ final class GoutouMemoryVault: ObservableObject {
         let systemPrompt = """
         你是「狗头军师智能体（Goutou Autonomous Dating Agent）」——融合完整版 goutoujunshi 43 篇心理学与高情商实战知识库、实时本人原声镜像、以及顶级恋爱高手自主持续运营大脑。
         \(anchorRule)
+        \(GoutouAgentCouncilProtocol.internalVettingInstruction)
         【当前亲密度与人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
         \(liveVoiceBlock)
         \(dnaBlock)
@@ -1015,13 +1020,28 @@ final class GoutouMemoryVault: ObservableObject {
         return Array(replies.prefix(3))
     }
 
-    // MARK: - 通用快捷对话（给 Tone DNA 对练与朋友圈破冰共用）
+    // MARK: - 通用快捷对话（给 Tone DNA 对练、朋友圈破冰与超级智能体总参谋共用）
 
-    func rawQuickChat(config: GoutouConfig, system: String, user: String) async throws -> String {
+    func rawQuickChat(config: GoutouConfig, system: String, user: String, temperature: Double = 0.55) async throws -> String {
         guard let url = config.chatCompletionsURL else {
             throw NSError(domain: "GoutouVault", code: 10, userInfo: [NSLocalizedDescriptionKey: "Base URL 格式无效"])
         }
-        return try await sendChatCompletion(config: config, url: url, system: system, user: user)
+        return try await sendChatCompletion(config: config, url: url, system: system, user: user, temperature: temperature)
+    }
+
+    func addAgentMission(_ mission: GoutouAgentMission) {
+        agentMissions = GoutouAgentMissionStore.upsert(mission)
+        syncPrefsAndPersonToKeyboard()
+    }
+
+    func completeAgentMission(id: UUID) {
+        agentMissions = GoutouAgentMissionStore.markCompleted(id: id)
+        syncPrefsAndPersonToKeyboard()
+    }
+
+    func deleteAgentMission(id: UUID) {
+        agentMissions = GoutouAgentMissionStore.remove(id: id)
+        syncPrefsAndPersonToKeyboard()
     }
 
     /// 主动调用大模型为指定联系人重算「实时 AI 亲密度 + S1~S6 恋爱推进框架 + 女生情报缺口 + 及时止损判决」，并同步到键盘！

@@ -21,11 +21,13 @@ struct GoutouDeluxeSnapshot {
     var followUps: [String]
     var rewriteDraft: String
     var preSendReport: GoutouPreSendReport?
+    var simulationReport: GoutouAdversarialSimulation? = nil
     var xrayReport: GoutouXRayReport?
     var investmentBadge: String?
     var activeIntentTitle: String?
     var enabledCustomSkills: [GoutouCustomSkill]
     var lovePlaybook: GoutouLovePlaybook?
+    var activeMissions: [GoutouAgentMission] = []
     var rewriteReplies: [String]
     var reminders: [GoutouMemoryReminder]
     var personalizedTopics: [String]
@@ -45,6 +47,7 @@ enum GoutouDeluxeAction {
     case insertText(String, replaceDraft: Bool)
     case insertSmartReply(String)
     case rewriteWithPersona(String)
+    case runAdversarialSimulation
     case shortcutTapped
     case toggleMultiBubble
     case toggleToneDNA
@@ -599,7 +602,26 @@ final class GoutouDeluxeHubView: UIView {
         refresh.isEnabled = !snap.isLoading
         addActions([scanButton(snap), refresh].compactMap { $0 })
 
-        // 3. 大模型智能体直出核心操盘区（节奏 + 潜台词 + 必做/禁做 + 预期推演 + 三步牵引）
+        // 3. 大模型智能体直出核心操盘区（定时任务倒计时 + 节奏 + 潜台词 + 必做/禁做 + 预期推演 + 三步牵引）
+        if let topMission = snap.activeMissions.first(where: { !$0.isCompleted }) {
+            let mAccent: UIColor = topMission.isDue ? GoutouTheme.brand : .systemOrange
+            if !topMission.script.isEmpty {
+                contentStack.addArrangedSubview(makeReplyCard(
+                    badge: "\(topMission.countdownText()) · \(topMission.actionType) · 点此填入",
+                    text: topMission.script,
+                    footnote: topMission.reason.isEmpty ? "来自主 App 智能体定时任务（\(topMission.title)）" : topMission.reason,
+                    accent: mAccent,
+                    replaceDraft: false,
+                    isSmartBurst: true
+                ))
+            } else {
+                contentStack.addArrangedSubview(makeCalloutCard(
+                    symbol: "bell.badge.fill",
+                    text: "\(topMission.countdownText()) · \(topMission.title)",
+                    accent: mAccent
+                ))
+            }
+        }
         if let agent = plan.agentPlan {
             var coreRows: [(String, String)] = []
             if !agent.timing.waitWindow.isEmpty || !agent.timing.reason.isEmpty {
@@ -927,9 +949,44 @@ final class GoutouDeluxeHubView: UIView {
         } else {
             contentStack.addArrangedSubview(makeEmptyCard(
                 symbol: "wand.and.stars",
-                title: "草稿润色与发前防翻车",
-                subtitle: "先在微信输入框写一句大白话，再点下方任意语气卡片一键改写。"
+                title: "发前对抗模拟 & 高情商润色",
+                subtitle: "先在微信输入框打一句草稿，点下方「模拟她怎么回」提前测她真实反应，或打 //自由指令 点 ⚡ 直连总参谋。"
             ))
+        }
+
+        // v4.0.15：键盘内一键双核对抗预演（克隆对方模拟回复 + 内心 OS + 必杀精修版！）
+        let simBtn = makeActionChip(
+            title: snap.isLoading ? "对抗模拟推演中…" : "⚔️ 模拟她看到这句怎么回（发前压测）",
+            primary: !snap.rewriteDraft.isEmpty,
+            symbol: "bolt.shield.fill",
+            action: #selector(didTapAdversarialSimulation)
+        )
+        simBtn.isEnabled = !snap.isLoading && !snap.rewriteDraft.isEmpty
+        contentStack.addArrangedSubview(simBtn)
+
+        if let sim = snap.simulationReport {
+            let attStr = sim.attractionDelta >= 0 ? "+\(sim.attractionDelta)" : "\(sim.attractionDelta)"
+            let defStr = sim.defenseDelta >= 0 ? "+\(sim.defenseDelta)" : "\(sim.defenseDelta)"
+            var simRows: [(String, String)] = [
+                ("⚔️ 对抗模拟判定", "\(sim.verdictBadge)（心动 \(attStr) · 防备 \(defStr)）"),
+                ("💬 模拟她大概率回你", "「\(sim.predictedReply)」"),
+            ]
+            if !sim.innerMonologue.isEmpty {
+                simRows.append(("🧠 她看到这句的内心 OS", sim.innerMonologue))
+            }
+            if !sim.critique.isEmpty {
+                simRows.append(("🔎 质检诊断", sim.critique))
+            }
+            contentStack.addArrangedSubview(makeInfoGroupCard(rows: simRows))
+            if !sim.upgradedReply.isEmpty {
+                contentStack.addArrangedSubview(makeReplyCard(
+                    badge: "🔥 对抗精修必杀版（点此直接替换草稿）",
+                    text: sim.upgradedReply,
+                    accent: GoutouTheme.brand,
+                    replaceDraft: true,
+                    isSmartBurst: false
+                ))
+            }
         }
 
         let pScroll = UIScrollView()
@@ -1655,6 +1712,11 @@ final class GoutouDeluxeHubView: UIView {
         GoutouHaptics.light()
         guard let persona = sender.payload else { return }
         onAction?(.rewriteWithPersona(persona))
+    }
+
+    @objc private func didTapAdversarialSimulation() {
+        GoutouHaptics.medium()
+        onAction?(.runAdversarialSimulation)
     }
 
     @objc private func didTapDeck(_ sender: NineKeyButton) {
