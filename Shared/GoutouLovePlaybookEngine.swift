@@ -25,7 +25,9 @@ enum GoutouContactScores {
 /// 微信顶部标题 OCR 清洗器：专门剔除免打扰铃铛（🔕）被 Vision 误识别成尾随 "A" / "Δ" / "4" 等噪点，
 /// 彻底杜绝本地记忆库生成「某人 A」幽灵重复档案。
 enum GoutouContactNameSanitizer {
-    private static let trailingIconSymbols = CharacterSet(charactersIn: "🔕🔇🔔🔈🔉🔊🔒🎧📱☎️✓✔✕✖△▲ΔΛ◬▽▼ÅÄÂ•·|/\\<>")
+    private static let trailingIconScalars: Set<Unicode.Scalar> = Set(
+        "🔕🔇🔔🔈🔉🔊🔒🎧📱☎️✓✔✕✖△▲ΔΛ◬▽▼ÅÄÂ•·|/\\<>".unicodeScalars
+    )
     private static let singleCharBellNoise: Set<String> = [
         "A", "a", "4", "Δ", "△", "▲", "Λ", "◬", "Q", "V", "O", "0", "Å", "Ä", "Â"
     ]
@@ -34,8 +36,8 @@ enum GoutouContactNameSanitizer {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
 
-        // 1. 去掉末尾的免打扰/图标符号
-        while let last = s.unicodeScalars.last, trailingIconSymbols.contains(last) {
+        // 1. 去掉末尾的免打扰/图标符号（使用 Set<Unicode.Scalar> 避免 CharacterSet 对 🔕 等非 BMP 标量匹配失效）
+        while let last = s.unicodeScalars.last, trailingIconScalars.contains(last) {
             s.unicodeScalars.removeLast()
             s = s.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -50,7 +52,7 @@ enum GoutouContactNameSanitizer {
         }
 
         // 3. 二次清理可能残留的尾随图标符
-        while let last = s.unicodeScalars.last, trailingIconSymbols.contains(last) {
+        while let last = s.unicodeScalars.last, trailingIconScalars.contains(last) {
             s.unicodeScalars.removeLast()
             s = s.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -70,7 +72,7 @@ enum GoutouContactNameSanitizer {
         if token.count == 2 && (token == "/\\" || token == "A/" || token == "A\\" || token == "Δ/" || token == "4/") {
             return true
         }
-        return token.unicodeScalars.allSatisfy { trailingIconSymbols.contains($0) }
+        return token.unicodeScalars.allSatisfy { trailingIconScalars.contains($0) }
     }
 }
 
