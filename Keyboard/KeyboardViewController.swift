@@ -112,6 +112,7 @@ final class KeyboardViewController: UIInputViewController {
     private var bridgePersonID: UUID?
     private var bridgeMemories: [String] = []
     private var smartRequestID = UUID()
+    private var lastTextChangeSyncTime: CFTimeInterval = 0
 
     private var currentPersonName: String {
         activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "默认对象"
@@ -864,9 +865,14 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         updateReturnKeyTitle()
-        if keyboardPrefs.smartBarAutoDetect {
-            syncFromSmartBridge(allowPasteboard: false)
-        }
+        // 打字过程中绝不在主线程频繁扫 App Group 磁盘 JSON，节流 1.5s 保持 120Hz 流畅
+        guard keyboardPrefs.smartBarAutoDetect,
+              nineKeyEngine.digits.isEmpty,
+              fullPinyinEngine.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastTextChangeSyncTime >= 1.5 else { return }
+        lastTextChangeSyncTime = now
+        syncFromSmartBridge(allowPasteboard: false)
     }
 
     private func hideMentorPanel() {
@@ -1372,7 +1378,7 @@ final class KeyboardViewController: UIInputViewController {
     /// 把正在拼的拼音按首候选上屏，并顺手学习个人用字习惯。
     private func flushComposing() {
         let digitsBefore = nineKeyEngine.digits
-        let pyBefore = nineKeyEngine.weTypeState(limit: 2).pinyinDisplay.replacingOccurrences(of: "'", with: "")
+        let pyBefore = nineKeyEngine.weTypeState(limit: 28).pinyinDisplay.replacingOccurrences(of: "'", with: "")
         if let text = nineKeyEngine.flushWeTypeText() {
             if !digitsBefore.isEmpty {
                 GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text, extraKey: "d:\(digitsBefore)")
@@ -1768,46 +1774,23 @@ extension KeyboardViewController {
     }
 
     private func enrichWithProLexicon(pinyin: String, baseCandidates: [String]) -> [String] {
+        // 30 万 Pro 词库精确/前缀/模糊音已在 GoutouPinyinTable 联合网格内核一次融合，
+        // 这里仅做 O(k) 自定义快捷短语前置（避免每次按键重复 6 次 mmap 二分拖慢帧率）
+        guard !keyboardPrefs.customPhrases.isEmpty else { return baseCandidates }
         let clean = pinyin.lowercased().filter { $0 >= "a" && $0 <= "z" }
         guard !clean.isEmpty else { return baseCandidates }
 
-        var merged: [String] = []
-        var seen = Set<String>()
-        func add(_ list: [String]) {
-            for w in list where !w.isEmpty && !seen.contains(w) && merged.count < 32 {
-                seen.insert(w)
-                merged.append(w)
-            }
+        var customHits: [String] = []
+        for phrase in keyboardPrefs.customPhrases where phrase.shortcut == clean && !phrase.text.isEmpty {
+            customHits.append(phrase.text)
         }
+        guard !customHits.isEmpty else { return baseCandidates }
 
-        // 1. 自定义快捷短语（如打 dz → 家庭地址、gt → 狗头军师已上线）
-        let customHits = keyboardPrefs.customPhrases
-            .filter { $0.shortcut == clean }
-            .map(\.text)
-        add(customHits)
-
-        // 2. 优先保留引擎已按「口语高频单字 + 单音节保护 + Pro词库 + Viterbi整句 + 个人打字习惯」精排的候选，
-        // 绝不再让未筛选的 Pro 多字词（如 西安/提案/吉安/迪奥）插队挤掉常用单字或个人置顶习惯！
-        add(baseCandidates)
-
-        // 3. 仅在非单音节场景补齐更多 Pro 词库精确/前缀与模糊音候选
-        let isSingleSyllable = GoutouPinyinTable.shared.hasSyllable(clean)
-        if !isSingleSyllable && merged.count < 26 && clean.count >= 2 {
-            let proExact = GoutouLexiconPro.shared.exactWords(forPinyin: clean).map(\.word)
-            add(proExact)
-        }
-        if merged.count < 26 && clean.count >= 3 {
-            let proPref = GoutouLexiconPro.shared.prefixWords(forPinyin: clean, limit: 10).map(\.word)
-            add(proPref)
-        }
-
-        // 4. 模糊音容错（z/zh, c/ch, s/sh, n/l, an/ang, en/eng, in/ing）
-        if !isSingleSyllable && keyboardPrefs.fuzzyPinyinEnabled && merged.count < 18 && clean.count >= 3 {
-            for variant in GoutouLexiconPro.fuzzyVariants(of: clean, maxVariants: 4) {
-                let hits = GoutouLexiconPro.shared.exactWords(forPinyin: variant).map(\.word)
-                add(hits)
-                if merged.count >= 22 { break }
-            }
+        var merged = customHits
+        var seen = Set(customHits)
+        for w in baseCandidates where !w.isEmpty && !seen.contains(w) && merged.count < 32 {
+            seen.insert(w)
+            merged.append(w)
         }
         return merged
     }
@@ -1816,7 +1799,7 @@ extension KeyboardViewController {
         switch mode {
         case .chineseNineKey:
             guard !nineKeyEngine.digits.isEmpty else { return nil }
-            let state = nineKeyEngine.weTypeState(limit: 24)
+            let state = nineKeyEngine.weTypeState(limit: 28)
             let enriched = enrichWithProLexicon(pinyin: state.pinyinDisplay, baseCandidates: state.candidates)
             return (state.pinyinDisplay, enriched)
         case .chineseFullPinyin:
@@ -2192,7 +2175,7 @@ extension KeyboardViewController {
         let extraDigitKey: String?
         switch mode {
         case .chineseNineKey:
-            committedPinyin = nineKeyEngine.weTypeState(limit: 2).pinyinDisplay.replacingOccurrences(of: "'", with: "")
+            committedPinyin = nineKeyEngine.weTypeState(limit: 28).pinyinDisplay.replacingOccurrences(of: "'", with: "")
             extraDigitKey = nineKeyEngine.digits.isEmpty ? nil : "d:\(nineKeyEngine.digits)"
         case .chineseFullPinyin:
             committedPinyin = fullPinyinEngine.letters.replacingOccurrences(of: "'", with: "")

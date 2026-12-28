@@ -25,6 +25,15 @@ final class NineKeyInputEngine {
     /// 微信输入法九宫格左侧拼音栏手动点选锁定的首音节（例如 64426 里点选 `mi` 锁定首音节为 `mi`）。
     private(set) var lockedSyllable: String?
 
+    /// 实时解码结果缓存：避免同一按键下 `refreshNineKeyView` / `currentComposingInfo` / `commitCandidate` 重复解码 2~4 次造成卡顿！
+    private var cachedStateKey: (digits: String, locked: String?, boundaries: Set<Int>, limit: Int)?
+    private var cachedStateResult: GoutouPinyinTable.WeTypeNineKeyResult?
+
+    private func invalidateCache() {
+        cachedStateKey = nil
+        cachedStateResult = nil
+    }
+
     /// 顶部显示的输入串：人工边界处补一个 `'`（`64'426`）。
     var digitsDisplay: String {
         guard !boundaries.isEmpty else { return digits }
@@ -62,12 +71,31 @@ final class NineKeyInputEngine {
 
     /// 微信输入法九宫格完整实时状态：永远输出纯字母拼音（绝不暴露数字）、左栏可选拼音音节、纯汉字候选词。
     func weTypeState(limit: Int = 28) -> GoutouPinyinTable.WeTypeNineKeyResult {
-        table.weTypeNineKeyState(
+        if let key = cachedStateKey,
+           let cached = cachedStateResult,
+           key.digits == digits,
+           key.locked == lockedSyllable,
+           key.boundaries == boundaries,
+           key.limit >= limit {
+            if cached.candidates.count <= limit {
+                return cached
+            }
+            return GoutouPinyinTable.WeTypeNineKeyResult(
+                pinyinDisplay: cached.pinyinDisplay,
+                candidates: Array(cached.candidates.prefix(limit)),
+                syllableOptions: cached.syllableOptions,
+                bestSegments: cached.bestSegments
+            )
+        }
+        let result = table.weTypeNineKeyState(
             digits: digits,
             lockedFirstSyllable: lockedSyllable,
             boundaries: boundaries,
             limit: limit
         )
+        cachedStateKey = (digits, lockedSyllable, boundaries, limit)
+        cachedStateResult = result
+        return result
     }
 
     /// 微信输入法左侧拼音栏点选某个音节：再次点击同一音节可解除锁定。
@@ -78,6 +106,7 @@ final class NineKeyInputEngine {
         } else {
             lockedSyllable = syllable
         }
+        invalidateCache()
     }
 
     /// 「分词」键：在当前输入末尾钉一条边界；同一个位置再点一次取消。
@@ -88,12 +117,14 @@ final class NineKeyInputEngine {
         } else {
             boundaries.insert(digits.count)
         }
+        invalidateCache()
     }
 
     /// 只在九键的 2…9 上调用；1 和 0 是独立动作，不进入数字序列。
     func appendDigit(_ key: Character) {
         guard digits.count < 48, !NineKeyMapper.group(for: key).isEmpty else { return }
         digits.append(key)
+        invalidateCache()
     }
 
     /// 有数字序列就吃一位；返回 true 表示被它吃掉了，没轮到删正文。
@@ -106,6 +137,7 @@ final class NineKeyInputEngine {
         if let locked = lockedSyllable, digits.count < locked.count {
             lockedSyllable = nil
         }
+        invalidateCache()
         return true
     }
 
@@ -113,12 +145,13 @@ final class NineKeyInputEngine {
         digits = ""
         boundaries = []
         lockedSyllable = nil
+        invalidateCache()
     }
 
     /// 微信输入法逐词/逐字上屏：若输入多音节（如 64426 ni'hao）而用户点了单字「你」，只消耗首音节 64，保留 426 继续选「好」！
     func commitCandidate(_ word: String) {
         guard !digits.isEmpty else { return }
-        let state = weTypeState(limit: 4)
+        let state = weTypeState(limit: 28)
         let segs = state.bestSegments
         let wordCharCount = word.count
 
@@ -137,6 +170,7 @@ final class NineKeyInputEngine {
                 return shifted > 0 && shifted < digits.count ? shifted : nil
             })
             lockedSyllable = nil
+            invalidateCache()
         } else {
             clear()
         }
@@ -145,7 +179,7 @@ final class NineKeyInputEngine {
     /// 微信输入法空格/提交上屏：优先取 weType 候选首词，无候选才回退原串。
     func flushWeTypeText() -> String? {
         guard !digits.isEmpty else { return nil }
-        let state = weTypeState(limit: 4)
+        let state = weTypeState(limit: 28)
         let text = state.candidates.first ?? (state.pinyinDisplay.isEmpty ? digits : state.pinyinDisplay.replacingOccurrences(of: "'", with: ""))
         clear()
         return text

@@ -76,6 +76,10 @@ final class WeTypeTopBarView: UIView {
     private let candidateScroll = UIScrollView()
     private let candidateStack = UIStackView()
     private let expandButton = NineKeyButton(type: .system)
+    /// 候选栏控件复用池：快速连打时零销毁、零重建 UIButton/约束，消除主线程 Auto Layout 卡顿
+    private let associationTagLabel = UILabel()
+    private var candidateButtonsPool: [NineKeyButton] = []
+    private var candidateDividersPool: [UIView] = []
 
     // Smart reply / loading / notice controls
     private let smartScroll = UIScrollView()
@@ -269,6 +273,15 @@ final class WeTypeTopBarView: UIView {
         candidateStack.alignment = .center
         candidateStack.translatesAutoresizingMaskIntoConstraints = false
         candidateScroll.addSubview(candidateStack)
+
+        associationTagLabel.text = " 联想 "
+        associationTagLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        associationTagLabel.textColor = GoutouTheme.secondary
+        associationTagLabel.backgroundColor = GoutouTheme.panelControl.withAlphaComponent(0.75)
+        associationTagLabel.layer.cornerRadius = 6
+        associationTagLabel.clipsToBounds = true
+        associationTagLabel.isHidden = true
+        candidateStack.addArrangedSubview(associationTagLabel)
 
         configureIconButton(expandButton, symbol: "chevron.down", size: 14, tint: GoutouTheme.secondary, action: #selector(didTapExpand))
         expandButton.accessibilityLabel = "展开更多候选词"
@@ -542,23 +555,16 @@ final class WeTypeTopBarView: UIView {
         }
     }
 
-    /// 微信输入法经典候选栏：纯汉字、零数字、首词醒目清翠绿高亮、充足横向触控留白
+    /// 微信输入法经典候选栏：纯汉字、零数字、首词无背景填充（纯净品牌色加粗）、复用按钮池零卡顿
     private func rebuildCandidates(_ candidates: [String], isAssociation: Bool = false) {
-        for v in candidateStack.arrangedSubviews {
-            candidateStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        if isAssociation {
-            let tag = UILabel()
-            tag.text = " 联想 "
-            tag.font = .systemFont(ofSize: 10.5, weight: .semibold)
-            tag.textColor = GoutouTheme.secondary
-            tag.backgroundColor = GoutouTheme.panelControl.withAlphaComponent(0.75)
-            tag.layer.cornerRadius = 6
-            tag.clipsToBounds = true
-            candidateStack.addArrangedSubview(tag)
-        }
-        for (idx, word) in candidates.enumerated() {
+        associationTagLabel.isHidden = !isAssociation
+        associationTagLabel.textColor = GoutouTheme.secondary
+        associationTagLabel.backgroundColor = GoutouTheme.panelControl.withAlphaComponent(0.75)
+
+        let count = candidates.count
+        // 按需扩充复用池（上限 32），打字期间绝不销毁重建视图
+        while candidateButtonsPool.count < count {
+            let idx = candidateButtonsPool.count
             if idx > 0 {
                 let sep = UIView()
                 sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.28)
@@ -567,24 +573,46 @@ final class WeTypeTopBarView: UIView {
                     sep.widthAnchor.constraint(equalToConstant: 0.5),
                     sep.heightAnchor.constraint(equalToConstant: 13),
                 ])
+                candidateDividersPool.append(sep)
                 candidateStack.addArrangedSubview(sep)
             }
-
             let btn = NineKeyButton(type: .system)
-            btn.setTitle(word, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: idx == 0 ? 17 : 16.5, weight: idx == 0 ? .semibold : .regular)
-            btn.payload = word
-            btn.contentEdgeInsets = UIEdgeInsets(top: isAssociation ? 5 : 2, left: 12, bottom: isAssociation ? 5 : 2, right: 12)
-            let isFirstPinyin = (idx == 0 && !isAssociation)
-            btn.applyStyle(
-                background: isFirstPinyin ? GoutouTheme.candidatePrimary.withAlphaComponent(0.75) : .clear,
-                cornerRadius: 8,
-                foreground: idx == 0 ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
-            )
             btn.addTarget(self, action: #selector(didTapCandidate(_:)), for: .touchUpInside)
+            candidateButtonsPool.append(btn)
             candidateStack.addArrangedSubview(btn)
         }
-        candidateScroll.setContentOffset(.zero, animated: false)
+
+        let insets = UIEdgeInsets(top: isAssociation ? 5 : 2, left: 12, bottom: isAssociation ? 5 : 2, right: 12)
+        for idx in 0..<candidateButtonsPool.count {
+            let btn = candidateButtonsPool[idx]
+            let visible = idx < count
+            if idx > 0 {
+                candidateDividersPool[idx - 1].isHidden = !visible
+            }
+            btn.isHidden = !visible
+            guard visible else { continue }
+
+            let word = candidates[idx]
+            if btn.payload != word {
+                UIView.performWithoutAnimation {
+                    btn.setTitle(word, for: .normal)
+                    btn.layoutIfNeeded()
+                }
+                btn.payload = word
+            }
+            btn.titleLabel?.font = .systemFont(ofSize: idx == 0 ? 17 : 16.5, weight: idx == 0 ? .semibold : .regular)
+            btn.contentEdgeInsets = insets
+            // 首候选不再带背景填充，仅用品牌主色加粗，清爽利落不突兀
+            btn.applyStyle(
+                background: .clear,
+                cornerRadius: 6,
+                foreground: idx == 0 ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+            )
+        }
+
+        if candidateScroll.contentOffset.x != 0 {
+            candidateScroll.setContentOffset(.zero, animated: false)
+        }
     }
 
     private func clearSmartStack() {

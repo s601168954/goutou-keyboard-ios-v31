@@ -32,6 +32,21 @@ final class GoutouPinyinTable {
     private(set) var charRank: [Character: Int] = [:]
     private(set) var isLoaded = false
 
+    /// 联合 Viterbi 网格 O(1) 高速词条索引（一次加载构建，打字期零二分、零组合爆炸）
+    private struct LatticeWordEntry {
+        let bucket: Int
+        let word: String
+        let syllables: [String]
+    }
+    private var latticeWordsByPinyin: [String: [LatticeWordEntry]] = [:]
+    private var latticeWordsByDigits: [String: [LatticeWordEntry]] = [:]
+    private var topCharsByDigits: [String: [(ch: Character, syllable: String)]] = [:]
+    private var spokenPrimaryCache: [String: [Character]] = [:]
+    /// 不应参与多音节连打切分的叹词/极生僻单字母音节（杜绝 xi+a+mi / fa+n / ga+n 拆碎正常句子）
+    private static let nonCompositionalSyllables: Set<String> = [
+        "m", "n", "ng", "hm", "hng", "fiao", "den", "kei", "nou", "nun", "tei"
+    ]
+
     /// 可选挂载的 30 万 Pro 词库 & Bigram & 模糊音 & 个人打字高频自学习钩子（保持纯 Foundation 零外部依赖）
     var externalExactLookup: ((String) -> [(bucket: Int, word: String)])?
     var externalPrefixLookup: ((String, Int) -> [(bucket: Int, word: String)])?
@@ -155,6 +170,136 @@ final class GoutouPinyinTable {
             let sorted = list.sorted { $0.bucket > $1.bucket }
             jianpinWords[abbr] = Array(sorted.prefix(12))
         }
+
+        // 构建 O(1) 联合 Viterbi 网格索引（预计算口语单字缓存、九键数字→高频单字、拼音/九键数字→严格对齐音节的词条）
+        buildLatticeIndices()
+    }
+
+    private func buildLatticeIndices() {
+        spokenPrimaryCache.removeAll(keepingCapacity: true)
+        topCharsByDigits.removeAll(keepingCapacity: true)
+        latticeWordsByPinyin.removeAll(keepingCapacity: true)
+        latticeWordsByDigits.removeAll(keepingCapacity: true)
+
+        // 1. 缓存每个音节的口语优化单字表
+        for syl in syllableSet {
+            var out: [Character] = []
+            var seen = Set<Character>()
+            if let top = Self.spokenTopCharsBySyllable[syl] {
+                for ch in top where !seen.contains(ch) {
+                    seen.insert(ch)
+                    out.append(ch)
+                }
+            }
+            if let base = charsTextBySyllable[syl] {
+                for ch in base where !seen.contains(ch) {
+                    seen.insert(ch)
+                    out.append(ch)
+                }
+            }
+            spokenPrimaryCache[syl] = out
+        }
+
+        // 2. 九键数字串（1..6 位）→ Top 6 口语高频单字（过滤掉 m/n/ng 等拆句噪点音节）
+        for (dig, syls) in syllablesByDigits {
+            let valid = syls.filter { !Self.nonCompositionalSyllables.contains($0) }
+            guard !valid.isEmpty else { continue }
+            var pool: [(rank: Int, ch: Character, syl: String)] = []
+            var seen = Set<Character>()
+            for syl in valid {
+                let chars = spokenPrimaryCache[syl] ?? []
+                for ch in chars.prefix(3) where !seen.contains(ch) {
+                    seen.insert(ch)
+                    pool.append((effectiveSpokenCharRank(ch), ch, syl))
+                }
+            }
+            pool.sort { $0.rank < $1.rank }
+            topCharsByDigits[dig] = Array(pool.prefix(6).map { ($0.ch, $0.syl) })
+        }
+
+        // 3. 合并口语核心短语（bucket 10）与内置 21k 词库，建立 O(1) 拼音与九键数字词表（严格保证 word.count == syllables.count）
+        func registerLatticeWord(pinyin: String, bucket: Int, word: String, cachedSegs: [String]?) {
+            let targetCount = word.count
+            guard targetCount >= 2, targetCount <= 6 else { return }
+            let segs: [String]
+            if let c = cachedSegs, c.count == targetCount {
+                segs = c
+            } else if let exact = exactSyllables(of: pinyin, targetCount: targetCount) {
+                segs = exact
+            } else {
+                return
+            }
+            let entry = LatticeWordEntry(bucket: bucket, word: word, syllables: segs)
+            var pyList = latticeWordsByPinyin[pinyin] ?? []
+            if !pyList.contains(where: { $0.word == word }) {
+                pyList.append(entry)
+                latticeWordsByPinyin[pinyin] = pyList
+            }
+            if let dig = GoutouPinyinTable.digits(of: pinyin) {
+                var digList = latticeWordsByDigits[dig] ?? []
+                if !digList.contains(where: { $0.word == word }) {
+                    digList.append(entry)
+                    latticeWordsByDigits[dig] = digList
+                }
+            }
+        }
+
+        for (py, words) in Self.spokenHighFreqWords {
+            for word in words {
+                registerLatticeWord(pinyin: py, bucket: 10, word: word, cachedSegs: nil)
+            }
+        }
+        for (py, tokens) in wordsByPinyin {
+            let greedy = greedySyllables(of: py)
+            for tok in tokens {
+                guard let decoded = GoutouPinyinTable.decode(tok) else { continue }
+                registerLatticeWord(
+                    pinyin: py,
+                    bucket: decoded.bucket,
+                    word: decoded.word,
+                    cachedSegs: greedy.count == decoded.word.count ? greedy : nil
+                )
+            }
+        }
+
+        for (py, list) in latticeWordsByPinyin {
+            latticeWordsByPinyin[py] = list.sorted { $0.bucket > $1.bucket }
+        }
+        for (dig, list) in latticeWordsByDigits {
+            let sorted = list.sorted { $0.bucket > $1.bucket }
+            latticeWordsByDigits[dig] = sorted.count > 10 ? Array(sorted.prefix(10)) : sorted
+        }
+    }
+
+    /// 将整串拼音切分成恰好 `targetCount` 个合法音节（优先较长音节，保证每个汉字与一个音节严格 1 对 1 对齐）。
+    private func exactSyllables(of pinyin: String, targetCount: Int) -> [String]? {
+        let chars = Array(pinyin)
+        let n = chars.count
+        guard targetCount >= 1, n >= targetCount else { return nil }
+        var result: [String]?
+        var stack: [String] = []
+        stack.reserveCapacity(targetCount)
+
+        func dfs(_ idx: Int, _ rem: Int) {
+            if result != nil { return }
+            let left = n - idx
+            if rem == 0 {
+                if left == 0 { result = stack }
+                return
+            }
+            if left < rem || left > rem * 6 { return }
+            let maxLen = min(6, left - (rem - 1))
+            for len in stride(from: maxLen, through: 1, by: -1) {
+                let sub = String(chars[idx..<(idx + len)])
+                guard syllableSet.contains(sub), !Self.nonCompositionalSyllables.contains(sub) else { continue }
+                stack.append(sub)
+                dfs(idx + len, rem - 1)
+                stack.removeLast()
+                if result != nil { return }
+            }
+        }
+        dfs(0, targetCount)
+        return result
     }
 
     // MARK: - 候选
@@ -509,31 +654,35 @@ final class GoutouPinyinTable {
         return found.prefix(limit).map { ($0.bucket, $0.word) }
     }
 
-    /// 九宫格左侧拼音栏：列出当前数字串首音节的所有合法拼音（按常用度排序，绝无数字）。
-    func leadingSyllableOptions(forDigits digits: String, boundaries: Set<Int> = []) -> [String] {
+    /// 九宫格左侧拼音栏：O(1) 列出当前数字串首音节的所有合法拼音（按口语常用度排序，绝不做长串回溯卡顿）。
+    func leadingSyllableOptions(
+        forDigits digits: String,
+        boundaries: Set<Int> = [],
+        preferredFirstSyllables: [String] = []
+    ) -> [String] {
         loadIfNeeded()
         guard isLoaded, !digits.isEmpty else { return [] }
 
         let chars = Array(digits)
         let firstCut = boundaries.filter { $0 > 0 && $0 < chars.count }.min() ?? chars.count
         let maxLen = min(firstCut, chars.count, 6)
+        let preferredSet = Set(preferredFirstSyllables)
 
         var scored: [(priority: Int, rank: Int, syl: String)] = []
         var seen = Set<String>()
 
-        // 1. 完整合法音节（优先能匹配多音节词或更长音节的，按常用度排）
-        let fullSplits = split(chars, maxResults: 40, boundaries: boundaries)
-        let fullFirstSet = Set(fullSplits.compactMap(\.first))
-
+        // 1. 完整合法首音节（优先出现在最优整句路径中的音节，按口语常用度排序）
         for len in stride(from: maxLen, through: 1, by: -1) {
             let subDigits = String(chars[0..<len])
             if let exactList = syllablesByDigits[subDigits] {
-                let sortedExact = exactList.sorted { (syllableRank[$0] ?? Int.max) < (syllableRank[$1] ?? Int.max) }
+                let sortedExact = exactList
+                    .filter { len == chars.count || !Self.nonCompositionalSyllables.contains($0) }
+                    .sorted { effectiveSyllableRank($0) < effectiveSyllableRank($1) }
                 for syl in sortedExact where !seen.contains(syl) {
                     seen.insert(syl)
-                    let inFull = fullFirstSet.contains(syl)
-                    let prio = inFull ? (len >= 2 ? 0 : 1) : (len >= 2 ? 2 : 3)
-                    scored.append((prio, syllableRank[syl] ?? Int.max, syl))
+                    let inBest = preferredSet.contains(syl)
+                    let prio = inBest ? 0 : (len >= 2 ? 1 : 3)
+                    scored.append((prio, effectiveSyllableRank(syl), syl))
                 }
             }
         }
@@ -546,7 +695,7 @@ final class GoutouPinyinTable {
                 var prefBestRank: [String: Int] = [:]
                 for syl in matchingSyls {
                     let p = String(syl.prefix(len))
-                    let r = syllableRank[syl] ?? Int.max
+                    let r = effectiveSyllableRank(syl)
                     if let cur = prefBestRank[p] {
                         if r < cur { prefBestRank[p] = r }
                     } else {
@@ -556,7 +705,7 @@ final class GoutouPinyinTable {
                 let sortedPrefs = prefBestRank.sorted { $0.value < $1.value }
                 for (p, r) in sortedPrefs where !seen.contains(p) {
                     seen.insert(p)
-                    scored.append((len == 2 ? 1 : 4, r, p))
+                    scored.append((len == 2 ? 2 : 4, r, p))
                 }
             }
         }
@@ -642,6 +791,7 @@ final class GoutouPinyinTable {
         "zhou": "周粥洲州舟", "jin": "今进近金尽紧", "gan": "干感敢赶甘", "gao": "高告搞糕",
         "yi": "一以已意衣医", "zi": "子自字紫仔", "li": "里理力立离礼", "di": "地第底低弟",
         "kai": "开凯慨", "yong": "用永拥泳勇", "zhong": "中种重终钟", "chu": "出除初处厨",
+        "chuan": "穿传船串喘", "bei": "杯被北备倍背",
     ]
 
     /// 日常微信口语单字全局排名（用于九宫格同数字多音节混排：例如 926 优先「要玩晚早」、5426 优先「见叫聊连」、9426 优先「小先笑找现」、43 优先「个和喝」）。
@@ -692,6 +842,63 @@ final class GoutouPinyinTable {
         "buhui": ["不会"], "bushi": ["不是"], "jintian": ["今天"], "mingtian": ["明天"],
         "zuotian": ["昨天"], "wanshang": ["晚上"], "zaoshang": ["早上"], "zhongwu": ["中午"],
         "xiawu": ["下午"], "xianzai": ["现在"], "ganggang": ["刚刚"], "gangcai": ["刚才"],
+        // 核心口语主谓 / 动补 / 疑问 / 日常高频短语（杜绝「卧室>我是」「相去>想去」「泰勒>太累」等反直觉错词）
+        "woshi": ["我是"], "nishi": ["你是"], "tashi": ["他是", "她是"],
+        "woxiang": ["我想"], "woxiangqu": ["我想去"], "xiangqu": ["想去"], "yaoqu": ["要去"],
+        "woyao": ["我要"], "woyaoqu": ["我要去"], "woqu": ["我去"], "wozai": ["我在"],
+        "woyou": ["我有"], "womei": ["我没"], "wobu": ["我不"], "wohui": ["我会"],
+        "woshuo": ["我说"], "wokan": ["我看"], "woneng": ["我能"], "woye": ["我也"],
+        "wohai": ["我还"], "wojiu": ["我就"], "wode": ["我的"], "wogang": ["我刚"],
+        "woxian": ["我先"], "wodou": ["我都"], "wohen": ["我很"], "wozhen": ["我真"],
+        "woxiangchi": ["我想吃"], "wobuxiang": ["我不想"], "wobuxiangqu": ["我不想去"],
+        "nizai": ["你在"], "niyao": ["你要"], "niqu": ["你去"], "niyou": ["你有"],
+        "nimei": ["你没"], "nibu": ["你不"], "nihui": ["你会"], "nishuo": ["你说"],
+        "nikan": ["你看"], "nineng": ["你能"], "niye": ["你也"], "nibie": ["你别"],
+        "nikuai": ["你快"], "nide": ["你的"], "nihen": ["你很"], "nishishei": ["你是谁"],
+        "tade": ["她的", "他的"], "women": ["我们"], "nimen": ["你们"], "tamen": ["他们", "她们"],
+        "shide": ["是的"], "duide": ["对的"], "xingde": ["行的"], "haole": ["好了"],
+        "xingle": ["行了", "醒了"], "daole": ["到了"], "laile": ["来了"], "zoule": ["走了"],
+        "chile": ["吃了"], "shuile": ["睡了"], "wanle": ["完了"], "leile": ["累了"], "mangle": ["忙了"],
+        "buxing": ["不行"], "buxiang": ["不想"], "buqu": ["不去"], "meikong": ["没空"],
+        "meisha": ["没啥"], "quna": ["去哪"], "zaina": ["在哪"], "zheli": ["这里"],
+        "nali": ["哪里", "那里"], "yige": ["一个"], "zhege": ["这个"], "nage": ["那个"],
+        "yixia": ["一下"], "yihui": ["一会"], "zheyang": ["这样"], "nayang": ["那样"],
+        "chulai": ["出来"], "huilai": ["回来"], "guolai": ["过来"], "guoqu": ["过去"],
+        "chuqu": ["出去"], "huiqu": ["回去"], "jinqu": ["进去"], "qilai": ["起来"],
+        "shanglai": ["上来"], "xialai": ["下来"], "youkong": ["有空"], "youkongma": ["有空吗"],
+        "zaimang": ["在忙"], "zaimangma": ["在忙吗"], "daojia": ["到家"], "daojialema": ["到家了吗"],
+        "xiabanlema": ["下班了吗"], "shuixing": ["睡醒"], "shuixingle": ["睡醒了"],
+        "shibushi": ["是不是"], "haobuhao": ["好不好"], "xingbuxing": ["行不行"],
+        "duibudui": ["对不对"], "youmeiyou": ["有没有"], "nengbuneng": ["能不能"],
+        "huibuhui": ["会不会"], "yaobuyao": ["要不要"], "xiangbuxiang": ["想不想"],
+        "qubuqu": ["去不去"], "mangbumang": ["忙不忙"], "leibulei": ["累不累"],
+        "chihuoguo": ["吃火锅"], "huoguo": ["火锅"], "shaokao": ["烧烤"], "waimai": ["外卖"],
+        "dianwaimai": ["点外卖"], "chiwaimai": ["吃外卖"], "dayouxi": ["打游戏"],
+        "xizao": ["洗澡"], "xizaole": ["洗澡了"], "qichuang": ["起床"], "zhoumo": ["周末"],
+        "mingwan": ["明晚"], "jinwan": ["今晚"], "yiqi": ["一起"], "yihou": ["以后"],
+        "yiqian": ["以前"], "shihou": ["时候"], "shenmeshihou": ["什么时候"],
+        "zenmeyang": ["怎么样"], "zenmeban": ["怎么办"], "naicha": ["奶茶"], "kafei": ["咖啡"],
+        "yibei": ["一杯"], "dianying": ["电影"], "shouji": ["手机"], "weixin": ["微信"],
+        "faweixin": ["发微信"], "pengyou": ["朋友"], "pengyouquan": ["朋友圈"], "tongshi": ["同事"],
+        "gongsi": ["公司"], "ditie": ["地铁"], "dache": ["打车"], "kaiche": ["开车"],
+        "xiayu": ["下雨"], "tianqi": ["天气"], "zaodian": ["早点"], "zaodianshui": ["早点睡"],
+        "zaodianxiuxi": ["早点休息"], "lushangxiaoxin": ["路上小心"], "gaosuwo": ["告诉我"],
+        "siwole": ["死我了"], "xiaosiwole": ["笑死我了"], "keshuisiwole": ["瞌睡死我了"],
+        "leisiwole": ["累死我了"], "leisile": ["累死了"], "esiwole": ["饿死我了"], "qisiwole": ["气死我了"],
+        "kankan": ["看看"], "dengwo": ["等我"], "daihui": ["待会"], "zhunbei": ["准备"],
+        "jianmian": ["见面"], "nane": ["哪呢"], "shishei": ["是谁"], "ganmane": ["干嘛呢"],
+        "zainane": ["在哪呢"], "lema": ["了吗"], "buhaochi": ["不好吃"], "buhaowan": ["不好玩"],
+        "zhemeduo": ["这么多"], "zhemewan": ["这么晚"], "zhemezao": ["这么早"],
+        "duoshao": ["多少"], "duoshaoqian": ["多少钱"], "jiandao": ["见到"], "shijian": ["时间"],
+        "difang": ["地方"], "shiqing": ["事情"], "dongxi": ["东西"], "wenti": ["问题"],
+        "yisi": ["意思"], "qishi": ["其实"], "danshi": ["但是"], "keshi": ["可是"],
+        "yinwei": ["因为"], "suoyi": ["所以"], "ruguo": ["如果"], "ranhou": ["然后"],
+        "fanzheng": ["反正"], "shunbian": ["顺便"], "zhenghao": ["正好"], "ganghao": ["刚好"],
+        "fangjia": ["放假"], "tailei": ["太累"], "taimang": ["太忙"], "xiaoxi": ["消息"],
+        "jide": ["记得"], "zhuyi": ["注意"], "anquan": ["安全"], "daisan": ["带伞"],
+        "xiaci": ["下次"], "zaiyue": ["再约"], "haohaokan": ["好好看"], "kaiwanhui": ["开完会"],
+        "kandao": ["看到"], "dadianhua": ["打电话"], "geini": ["给你"], "geiwo": ["给我"],
+        "chufa": ["出发"], "xialou": ["下楼"], "bucuo": ["不错"], "anpai": ["安排"],
     ]
 
     /// 计算口语优化后的单字排名（日常高频微信字稳居 0...199，其余按原有词库词频顺排）。
@@ -703,8 +910,18 @@ final class GoutouPinyinTable {
         return 300 + base
     }
 
-    /// 获取音节的口语优化单字序列（把高频口语字置顶，同时保留原表全部生僻字不丢失）。
+    private func effectiveSyllableRank(_ syl: String) -> Int {
+        if let first = spokenPrimaryChars(forSyllable: syl).first {
+            return effectiveSpokenCharRank(first)
+        }
+        return syllableRank[syl] ?? Int.max
+    }
+
+    /// 获取音节的口语优化单字序列（O(1) 查预构建缓存，零堆分配）。
     private func spokenPrimaryChars(forSyllable syl: String) -> [Character] {
+        if let cached = spokenPrimaryCache[syl] {
+            return cached
+        }
         var out: [Character] = []
         var seen = Set<Character>()
         if let top = Self.spokenTopCharsBySyllable[syl] {
@@ -722,11 +939,9 @@ final class GoutouPinyinTable {
         return out
     }
 
-    /// 微信输入法九宫格统一实时计算：始终展示清晰拼音、左栏音节、纯汉字候选（绝无数字）。
-    /// 关键体验保障：
-    /// 1. 单音节保护：当数字串本身就是合法单音节（如 7484=shui、8426=tian、9426=xiao/xian/zhao、5426=jian/jiao/liao、3426=dian/diao）
-    ///    且未手动加分词符时，绝不让「气体/提案/议案/吉安/迪奥/纳米」等 2 字词劫持首选并挤掉常用单字！
-    /// 2. 日常微信口语高频单字与口语词组优先，告别逐页翻拼音找常见字。
+    /// 微信输入法九宫格统一实时计算（v4.0.13 联合非重叠 Viterbi 网格引擎）：
+    /// 1. 单音节保护：7484=水/睡/谁、8426=天、3426=点/电/掉、9426=小/先/笑/找/现、5426=见/叫/聊/连、6264=忙；
+    /// 2. 多音节整句：严格单调对数概率 + 非重叠 O(1) 数字词库网格解码，打 `969426478` 一步出「我想去」，长句连打毫秒级不卡顿！
     func weTypeNineKeyState(
         digits: String,
         lockedFirstSyllable: String? = nil,
@@ -739,7 +954,7 @@ final class GoutouPinyinTable {
         }
 
         let chars = Array(digits)
-        let options = leadingSyllableOptions(forDigits: digits, boundaries: boundaries)
+        let n = chars.count
 
         func matchesLock(_ firstSeg: String) -> Bool {
             guard let locked = lockedFirstSyllable, !locked.isEmpty else { return true }
@@ -749,180 +964,18 @@ final class GoutouPinyinTable {
             return firstSeg.hasPrefix(locked)
         }
 
-        // 检查整个数字串是否本身对应合法单音节（例如 7484=shui, 8426=tian/tiao, 5426=jian/jiao/lian/liao, 9426=xian/xiao/zhan/zhao）
+        // 检查整个数字串是否本身对应合法单音节（单音节强保护）
         let rawDirectSingles = boundaries.isEmpty ? (syllablesByDigits[digits] ?? []) : []
         let directSingleSyllables: [String] = rawDirectSingles
             .filter { matchesLock($0) }
             .sorted { a, b in
-                let ra = spokenPrimaryChars(forSyllable: a).first.map { effectiveSpokenCharRank($0) } ?? 99999
-                let rb = spokenPrimaryChars(forSyllable: b).first.map { effectiveSpokenCharRank($0) } ?? 99999
+                let ra = effectiveSyllableRank(a)
+                let rb = effectiveSyllableRank(b)
                 if ra != rb { return ra < rb }
                 return (syllableRank[a] ?? Int.max) < (syllableRank[b] ?? Int.max)
             }
         let hasDirectSingleSyllable = !directSingleSyllables.isEmpty
 
-        // 1. 先求完整切分（长数字串走 Beam Search，彻底解决九宫格连打 3~12 字卡死或搜不到正确切分的问题）
-        var fullSplits: [[String]]
-        if chars.count <= 7 {
-            fullSplits = split(chars, maxResults: 56, boundaries: boundaries)
-            if let locked = lockedFirstSyllable, !locked.isEmpty {
-                fullSplits = fullSplits.filter { segs in
-                    guard let first = segs.first else { return false }
-                    return matchesLock(first)
-                }
-            }
-        } else {
-            fullSplits = weTypeNineKeyBeamSplits(
-                chars,
-                lockedFirstSyllable: lockedFirstSyllable,
-                boundaries: boundaries,
-                beamWidth: 16
-            )
-            if fullSplits.isEmpty {
-                fullSplits = split(chars, maxResults: 40, boundaries: boundaries)
-                if let locked = lockedFirstSyllable, !locked.isEmpty {
-                    fullSplits = fullSplits.filter { segs in
-                        guard let first = segs.first else { return false }
-                        return matchesLock(first)
-                    }
-                }
-            }
-        }
-
-        // 为完整切分打分：综合整词命中、多字子词命中、音节紧凑度与常用度
-        func scoreSplit(_ segs: [String]) -> (wordScore: Int, segCount: Int, rankSum: Int) {
-            let joined = segs.joined()
-            var score = 0
-            // 单音节保护：单音节本身不是多字词，不因碰撞 2 字词（如 tian vs 提案）而加假词分
-            if segs.count >= 2, let top = lookupCombinedExactWords(forPinyin: joined, allowFuzzy: false).first {
-                score += segs.count * segs.count * 200 + top.bucket * 25
-            } else if segs.count >= 2 {
-                // 检查前 2~4 音节是否成高频词
-                let maxSpan = min(4, segs.count)
-                for span in stride(from: maxSpan, through: 2, by: -1) {
-                    let prefixKey = segs.prefix(span).joined()
-                    if let top = lookupCombinedExactWords(forPinyin: prefixKey, allowFuzzy: false).first {
-                        score += span * span * 80 + top.bucket * 12
-                        break
-                    }
-                }
-            }
-            let rankSum = segs.reduce(0) { acc, syl in
-                let topRank = spokenPrimaryChars(forSyllable: syl).first.map { effectiveSpokenCharRank($0) } ?? 15000
-                return acc + min(topRank, 15000)
-            }
-            return (score, segs.count, rankSum)
-        }
-
-        let sortedFull = fullSplits.sorted { a, b in
-            let sa = scoreSplit(a)
-            let sb = scoreSplit(b)
-            if sa.wordScore != sb.wordScore { return sa.wordScore > sb.wordScore }
-            if sa.segCount != sb.segCount { return sa.segCount < sb.segCount }
-            return sa.rankSum < sb.rankSum
-        }
-
-        var pinyinDisplay = ""
-        var bestSegments: [String] = []
-        var prefixJoinedPaths: [String] = []
-        var firstSyllablesForChars: [String] = []
-
-        if hasDirectSingleSyllable {
-            // 单音节强保护：首选拼音与单字池优先归属合法单音节，同时保留多音节精确词作后排候选！
-            let primarySyl = directSingleSyllables[0]
-            bestSegments = [primarySyl]
-            pinyinDisplay = primarySyl
-            firstSyllablesForChars.append(contentsOf: directSingleSyllables)
-            for s in directSingleSyllables {
-                prefixJoinedPaths.append(s)
-            }
-            for segs in sortedFull.prefix(8) where segs.count >= 2 {
-                prefixJoinedPaths.append(segs.joined())
-            }
-        } else if let best = sortedFull.first {
-            bestSegments = best
-            pinyinDisplay = best.joined(separator: "'")
-            for segs in sortedFull.prefix(12) {
-                prefixJoinedPaths.append(segs.joined())
-                if let f = segs.first { firstSyllablesForChars.append(f) }
-            }
-        } else {
-            // 没有完整切分（例如刚打 `644` = ni'h、`74366` = shen'm、`4` = h）：
-            // 从最长合法完整前缀 + 尾段合法拼音前缀拼接！
-            var foundPrefixSplits: [[String]] = []
-            var matchedPrefixLen = 0
-            if chars.count > 1 {
-                for prefixLen in stride(from: chars.count - 1, through: 1, by: -1) {
-                    let subChars = Array(chars[0..<prefixLen])
-                    let subBounds = boundaries.filter { $0 < prefixLen }
-                    var subSplits = split(subChars, maxResults: 24, boundaries: subBounds)
-                    if let locked = lockedFirstSyllable, !locked.isEmpty {
-                        subSplits = subSplits.filter { segs in
-                            guard let first = segs.first else { return false }
-                            return matchesLock(first)
-                        }
-                    }
-                    if !subSplits.isEmpty {
-                        foundPrefixSplits = subSplits.sorted { a, b in
-                            let sa = scoreSplit(a)
-                            let sb = scoreSplit(b)
-                            if sa.wordScore != sb.wordScore { return sa.wordScore > sb.wordScore }
-                            if sa.segCount != sb.segCount { return sa.segCount < sb.segCount }
-                            return sa.rankSum < sb.rankSum
-                        }
-                        matchedPrefixLen = prefixLen
-                        break
-                    }
-                }
-            }
-
-            if !foundPrefixSplits.isEmpty {
-                let tailDigits = String(chars[matchedPrefixLen..<chars.count])
-                let tailPinyin = bestPartialPinyin(forDigits: tailDigits)
-                let bestPre = foundPrefixSplits[0]
-                bestSegments = bestPre + [tailPinyin]
-                pinyinDisplay = (bestPre + [tailPinyin]).joined(separator: "'")
-
-                // 用前几个前缀切分 × 尾段候选拼音前缀做词库联想（例如 644 -> nih -> 你好！）
-                let tailPrefixes: [String]
-                if let list = syllablesByDigitPrefix[tailDigits] {
-                    var seenTail = Set<String>()
-                    var arr: [String] = []
-                    for syl in list {
-                        let p = String(syl.prefix(tailDigits.count))
-                        if !seenTail.contains(p) {
-                            seenTail.insert(p)
-                            arr.append(p)
-                            if arr.count >= 4 { break }
-                        }
-                    }
-                    tailPrefixes = arr
-                } else {
-                    tailPrefixes = [tailPinyin.replacingOccurrences(of: "'", with: "")]
-                }
-
-                for segs in foundPrefixSplits.prefix(6) {
-                    if let f = segs.first { firstSyllablesForChars.append(f) }
-                    let base = segs.joined()
-                    for tp in tailPrefixes {
-                        prefixJoinedPaths.append(base + tp)
-                    }
-                }
-            } else {
-                // 纯前缀（例如单按 `4`、`7`、`9` 或锁了 `sh`）：
-                let chosenPrefix: String
-                if let locked = lockedFirstSyllable, !locked.isEmpty {
-                    chosenPrefix = locked
-                } else {
-                    chosenPrefix = bestPartialPinyin(forDigits: digits)
-                }
-                pinyinDisplay = chosenPrefix
-                bestSegments = [chosenPrefix]
-                prefixJoinedPaths.append(chosenPrefix.replacingOccurrences(of: "'", with: ""))
-            }
-        }
-
-        // 2. 汇总纯汉字候选（严格屏蔽数字字符）
         var result: [String] = []
         var seen = Set<String>()
         func add(_ items: [String]) {
@@ -933,65 +986,199 @@ final class GoutouPinyinTable {
             }
         }
 
-        // 2a. 精确整词（内置 + 口语高频 + 30 万 Pro 词库 + 模糊音，按频次降序；仅对多音节切分查多字词）
-        var exactWords: [(bucket: Int, word: String)] = []
-        var wordSeen = Set<String>()
-        for segs in sortedFull.prefix(12) where segs.count >= 2 {
-            let allowFuzzy = segs.count <= 4
-            for item in lookupCombinedExactWords(forPinyin: segs.joined(), allowFuzzy: allowFuzzy) where !wordSeen.contains(item.word) {
-                wordSeen.insert(item.word)
-                exactWords.append(item)
-            }
-        }
-        exactWords.sort { $0.bucket > $1.bucket }
+        // 1. 单音节快路径（1..6 位且本身是合法单音节，如 64=ni, 7484=shui, 8426=tian, 9426=xiao/xian/zhao, 5426=jian/jiao/liao）
+        if hasDirectSingleSyllable {
+            let primarySyl = directSingleSyllables[0]
+            let bestSegments = [primarySyl]
+            let pinyinDisplay = primarySyl
+            let options = leadingSyllableOptions(
+                forDigits: digits,
+                boundaries: boundaries,
+                preferredFirstSyllables: directSingleSyllables
+            )
 
-        // 2a+. 多字长句 Viterbi DP 连打候选 + 多字前缀词（彻底打破只能连打 2 个字的瓶颈！）
-        var sentenceCandidates: [String] = []
-        var prefixPhraseCandidates: [String] = []
-        let completeBestSegs = bestSegments.filter { syllableSet.contains($0) }
-        if completeBestSegs.count >= 2 {
-            // 对最优的几条多音节切分分别做 DP 整句拼装
-            let topPaths: [[String]] = sortedFull.isEmpty ? [completeBestSegs] : Array(sortedFull.prefix(3))
-            var sentSeen = Set<String>()
-            for path in topPaths where path.count >= 2 {
-                for sentence in composeSentences(segments: path, maxResults: 2) where !sentSeen.contains(sentence) {
-                    sentSeen.insert(sentence)
-                    sentenceCandidates.append(sentence)
+            // 收集单音节单字池（口语高频单字稳居前排）
+            let orderedChars = collectOrderedChars(forSyllables: directSingleSyllables)
+
+            // 同数字 2 字碰撞词（如 7484=气体、8426=提案、3426=迪奥）放到常用单字后面
+            let collisionWords = (latticeWordsByDigits[digits] ?? [])
+                .filter { matchesLock($0.syllables.first ?? "") }
+                .map(\.word)
+
+            if n == 1 {
+                add(orderedChars)
+            } else {
+                add(Array(orderedChars.prefix(8)))
+                add(Array(collisionWords.prefix(4)))
+                // 2~4 位单音节允许少量前缀联想词垫后
+                if n >= 2 {
+                    let prefWords = wordsWithPrefix(primarySyl, limit: 6).map(\.word)
+                    add(Array(prefWords.prefix(4)))
+                }
+                add(orderedChars)
+            }
+
+            let finalCandidates = applyHabitBoost(digits: digits, pinyinKey: primarySyl, candidates: result)
+            return WeTypeNineKeyResult(
+                pinyinDisplay: pinyinDisplay,
+                candidates: Array(finalCandidates.prefix(limit)),
+                syllableOptions: options,
+                bestSegments: bestSegments
+            )
+        }
+
+        // 2. 多音节 / 未打完前缀快路径：一次 O(N) 联合非重叠 Viterbi 网格解码（彻底杜绝 969426478 拆成 wo'xi'a'mi'ru 且 0.1ms 不卡顿！）
+        let lattice = decodeNineKeyLattice(
+            digits: chars,
+            lockedFirstSyllable: lockedFirstSyllable,
+            boundaries: boundaries,
+            beamWidth: 10
+        )
+
+        let bestHyp = lattice.hypotheses.first
+        let bestCompleteSegs = bestHyp?.segments ?? []
+        let bestPos = lattice.bestPos
+        let tailDigits = bestPos < n ? String(chars[bestPos..<n]) : ""
+        let tailPinyin = tailDigits.isEmpty ? "" : bestPartialPinyin(forDigits: tailDigits)
+
+        let bestSegments: [String]
+        let pinyinDisplay: String
+        if !bestCompleteSegs.isEmpty {
+            if tailPinyin.isEmpty {
+                bestSegments = bestCompleteSegs
+                pinyinDisplay = bestCompleteSegs.joined(separator: "'")
+            } else {
+                bestSegments = bestCompleteSegs + [tailPinyin]
+                pinyinDisplay = (bestCompleteSegs + [tailPinyin]).joined(separator: "'")
+            }
+        } else {
+            let chosenPrefix = (lockedFirstSyllable?.isEmpty == false) ? lockedFirstSyllable! : bestPartialPinyin(forDigits: digits)
+            bestSegments = [chosenPrefix]
+            pinyinDisplay = chosenPrefix
+        }
+
+        let preferredFirsts = lattice.hypotheses.compactMap { $0.segments.first }
+        let options = leadingSyllableOptions(
+            forDigits: digits,
+            boundaries: boundaries,
+            preferredFirstSyllables: preferredFirsts
+        )
+
+        // 2a. 若整串完整命中（无残尾数字）：融合 30万 Pro 词库整词（仅对 Top 2 最优路径查 1~2 次缓存 O(1)）+ 联合 Viterbi 整句候选！
+        if tailDigits.isEmpty && bestCompleteSegs.count >= 2 {
+            var topPaths: [[String]] = []
+            var pathSeen = Set<String>()
+            for h in lattice.hypotheses.prefix(4) {
+                let k = h.segments.joined()
+                if !pathSeen.contains(k) {
+                    pathSeen.insert(k)
+                    topPaths.append(h.segments)
                 }
             }
-            // 多字前缀词（例如打 5 个字时，同时给出前 4/3/2 字词方便分段点选）
-            prefixPhraseCandidates = collectPrefixPhrases(segments: completeBestSegs, maxPerLength: 3)
+            // 口语核心整词直接置最前
+            for path in topPaths.prefix(2) {
+                let joined = path.joined()
+                if let spoken = Self.spokenHighFreqWords[joined] {
+                    add(spoken.filter { $0.count == path.count })
+                }
+            }
+            // 联合 Viterbi 最优整句（Top 5）
+            add(Array(lattice.hypotheses.prefix(5).map(\.text)))
+
+            // 30 万 Pro 词库精准整词补齐（仅对最优路径查 1~2 次，极速零卡顿，支持高情商/双向奔赴/情绪价值/星巴克）
+            for path in topPaths.prefix(2) where path.count <= 6 {
+                let joined = path.joined()
+                if let ext = externalExactLookup?(joined) {
+                    let matched = ext.filter { $0.word.count == path.count && $0.bucket >= 2 }.map(\.word)
+                    add(Array(matched.prefix(3)))
+                }
+            }
+
+            // 整串九键直接命中的其他高分同码多字词（如 92626 晚安/早安、94894 注意/休息/主席）
+            if let directWords = latticeWordsByDigits[digits] {
+                let matched = directWords
+                    .filter { matchesLock($0.syllables.first ?? "") }
+                    .map(\.word)
+                add(Array(matched.prefix(6)))
+            }
+
+            // 分段前缀高频词（例如打「我想去吃饭」，候选同时给出「我想去」「我想」，方便点选前半段继续改后半段）
+            if bestCompleteSegs.count >= 3 {
+                add(collectPrefixPhrases(segments: bestCompleteSegs, maxPerLength: 2))
+            }
+        } else {
+            // 2b. 未打完尾键（例如 96942647 = wo'xiang'q 或 644 = ni'h）：先给前缀联想整词，再给已完成前半整句！
+            if !bestCompleteSegs.isEmpty {
+                let prefixKey = bestCompleteSegs.joined() + tailPinyin.replacingOccurrences(of: "'", with: "")
+                if prefixKey.count >= 2 {
+                    var prefAll: [(bucket: Int, word: String)] = wordsWithPrefix(prefixKey, limit: 8)
+                    if let extPref = externalPrefixLookup?(prefixKey, 8) {
+                        prefAll.append(contentsOf: extPref)
+                    }
+                    prefAll.sort { $0.bucket > $1.bucket }
+                    add(Array(prefAll.prefix(6).map(\.word)))
+                }
+                add(Array(lattice.hypotheses.prefix(4).map(\.text)))
+            }
         }
 
-        // 2b. 单字池（按常用度排序：单音节输入取当前音节，多音节输入取首音节以便逐字上屏）
-        var charPool: [(secondary: Int, ch: Character)] = []
-        var charSeen = Set<Character>()
-        var targetSyllables = firstSyllablesForChars
-        if targetSyllables.isEmpty {
+        // 2c. 短串九键简拼联想（2~5 位数字，如 76=sm→什么、969=zmy→怎么样、2497=bhys→不好意思）
+        if n >= 2 && n <= 5 && lockedFirstSyllable == nil {
+            let abbrs = digitJianpinCombinations(chars, maxCount: 20)
+            var jpWords: [(bucket: Int, word: String)] = []
+            var jpSeen = Set<String>()
+            for abbr in abbrs {
+                for item in jianpinWords[abbr] ?? [] where !jpSeen.contains(item.word) {
+                    jpSeen.insert(item.word)
+                    jpWords.append(item)
+                }
+            }
+            jpWords.sort { $0.bucket > $1.bucket }
+            add(Array(jpWords.prefix(4).map(\.word)))
+        }
+
+        // 2d. 首音节单字兜底（随时支持逐字上屏：如打 969426478 也能点「我」只消 96，留 9426478）
+        var firstSyls: [String] = []
+        var fsSeen = Set<String>()
+        for s in preferredFirsts where !fsSeen.contains(s) {
+            fsSeen.insert(s)
+            firstSyls.append(s)
+        }
+        if firstSyls.isEmpty {
             if let locked = lockedFirstSyllable, !locked.isEmpty {
                 if syllableSet.contains(locked) {
-                    targetSyllables = [locked]
+                    firstSyls = [locked]
                 } else {
-                    targetSyllables = (syllablesByDigitPrefix[digits] ?? []).filter { $0.hasPrefix(locked) }
+                    firstSyls = (syllablesByDigitPrefix[digits] ?? []).filter { $0.hasPrefix(locked) }
                 }
             } else {
-                targetSyllables = Array((syllablesByDigitPrefix[digits] ?? []).prefix(12))
+                firstSyls = Array((syllablesByDigitPrefix[digits] ?? []).prefix(8))
             }
         }
-        var uniqueSyls: [String] = []
-        var sylSeen = Set<String>()
-        for s in targetSyllables where !sylSeen.contains(s) {
-            sylSeen.insert(s)
-            uniqueSyls.append(s)
-        }
-        for syl in uniqueSyls {
-            let primaryChars = spokenPrimaryChars(forSyllable: syl)
-            let secondaryChars = Array(secondaryCharsBySyllable[syl] ?? "")
-            for ch in primaryChars where !charSeen.contains(ch) {
+        add(collectOrderedChars(forSyllables: firstSyls))
+
+        let pyKey = pinyinDisplay.replacingOccurrences(of: "'", with: "")
+        let finalCandidates = applyHabitBoost(digits: digits, pinyinKey: pyKey, candidates: result)
+
+        return WeTypeNineKeyResult(
+            pinyinDisplay: pinyinDisplay,
+            candidates: Array(finalCandidates.prefix(limit)),
+            syllableOptions: options,
+            bestSegments: bestSegments
+        )
+    }
+
+    private func collectOrderedChars(forSyllables syls: [String]) -> [String] {
+        var charPool: [(secondary: Int, ch: Character)] = []
+        var charSeen = Set<Character>()
+        for syl in syls {
+            let primary = spokenPrimaryChars(forSyllable: syl)
+            let secondary = Array(secondaryCharsBySyllable[syl] ?? "")
+            for ch in primary where !charSeen.contains(ch) {
                 charSeen.insert(ch)
                 charPool.append((0, ch))
             }
-            for ch in secondaryChars where !charSeen.contains(ch) {
+            for ch in secondary where !charSeen.contains(ch) {
                 charSeen.insert(ch)
                 charPool.append((1, ch))
             }
@@ -1001,75 +1188,14 @@ final class GoutouPinyinTable {
                 ? effectiveSpokenCharRank($0.ch) < effectiveSpokenCharRank($1.ch)
                 : $0.secondary < $1.secondary
         }
-        let orderedChars = charPool.map { String($0.ch) }
+        return charPool.map { String($0.ch) }
+    }
 
-        // 2c. 前缀联想整词（内置 + 30 万 Pro 词库，例如 644 -> nih -> 你好，74366 -> shenm -> 什么）
-        var prefixWords: [(bucket: Int, word: String)] = []
-        var pWordSeen = Set<String>()
-        for path in prefixJoinedPaths.prefix(6) where path.count >= 2 {
-            for item in wordsWithPrefix(path, limit: 10) where !pWordSeen.contains(item.word) {
-                pWordSeen.insert(item.word)
-                prefixWords.append(item)
-            }
-            if let extPrefix = externalPrefixLookup?(path, 10) {
-                for item in extPrefix where !pWordSeen.contains(item.word) {
-                    pWordSeen.insert(item.word)
-                    prefixWords.append(item)
-                }
-            }
-        }
-        prefixWords.sort { $0.bucket > $1.bucket }
-
-        // 2d. 九键简拼联想（2~6 位数字时，如 76=sm → 什么、969=zmy → 怎么样、2497=bhys → 不好意思）
-        var jpWords: [(bucket: Int, word: String)] = []
-        if digits.count >= 2 && digits.count <= 6 && lockedFirstSyllable == nil {
-            let abbrs = digitJianpinCombinations(chars, maxCount: 28)
-            var jpSeen = Set<String>()
-            for abbr in abbrs {
-                for item in jianpinWords[abbr] ?? [] where !jpSeen.contains(item.word) {
-                    jpSeen.insert(item.word)
-                    jpWords.append(item)
-                }
-            }
-            jpWords.sort { $0.bucket > $1.bucket }
-        }
-
-        // 按输入形态排最优顺序
-        let isSingleSyllableExact = hasDirectSingleSyllable || (sortedFull.first?.count == 1)
-        let isSingleDigit = (digits.count == 1)
-        if isSingleDigit {
-            add(orderedChars)
-            add(prefixWords.map(\.word))
-        } else if isSingleSyllableExact {
-            // 单音节（如 64=ni, 7484=shui, 8426=tian, 5426=jian/jiao/liao, 9426=xiao/xian/zhao）：
-            // 先稳稳摆出最常用的日常单字（前 8 个），再放同数字 2 字词（如 气体/提案/秘密）和前缀联想，最后补齐其余单字！
-            add(Array(orderedChars.prefix(8)))
-            add(Array(exactWords.prefix(4).map(\.word)))
-            add(Array(jpWords.prefix(3).map(\.word)))
-            add(Array(prefixWords.prefix(5).map(\.word)))
-            add(orderedChars)
-        } else {
-            // 多音节连打（2~12+ 字）：精确整词 → DP 整句连打 → 前缀联想整词 → 多字前缀词 → 简拼 → 首音节单字
-            add(exactWords.map(\.word))
-            add(sentenceCandidates)
-            add(Array(prefixWords.prefix(8).map(\.word)))
-            add(prefixPhraseCandidates)
-            add(Array(jpWords.prefix(4).map(\.word)))
-            add(orderedChars)
-        }
-
-        // 个人打字习惯置顶：先按拼音继承跨键盘习惯，再按九宫格精确数字键 d:<digits> 优胜覆盖，选过一次立刻记住并置顶！
-        let pyKey = pinyinDisplay.replacingOccurrences(of: "'", with: "")
-        let boostedByPinyin = externalUserBoostLookup?(pyKey, result) ?? result
+    private func applyHabitBoost(digits: String, pinyinKey: String, candidates: [String]) -> [String] {
+        // 先按拼音继承跨键盘习惯，再按九宫格精确数字键 d:<digits> 优胜覆盖，选过一次立刻记住并置顶！
+        let boostedByPinyin = externalUserBoostLookup?(pinyinKey, candidates) ?? candidates
         let habitKey = "d:\(digits)"
-        let finalCandidates = externalUserBoostLookup?(habitKey, boostedByPinyin) ?? boostedByPinyin
-
-        return WeTypeNineKeyResult(
-            pinyinDisplay: pinyinDisplay,
-            candidates: Array(finalCandidates.prefix(limit)),
-            syllableOptions: options,
-            bestSegments: bestSegments
-        )
+        return externalUserBoostLookup?(habitKey, boostedByPinyin) ?? boostedByPinyin
     }
 
     private func digitJianpinCombinations(_ digits: [Character], maxCount: Int) -> [String] {
@@ -1090,7 +1216,8 @@ final class GoutouPinyinTable {
         return acc
     }
 
-    /// 微信输入法 26 键全拼统一实时计算：支持 `'` 人工分词、前缀切分显示（`ni'h`）、前缀词联想与简拼！
+    /// 微信输入法 26 键全拼统一实时计算（v4.0.13 联合非重叠 Viterbi 网格引擎）：
+    /// 支持人工 `'` 分词（`xi'an` → 西安，`xian` → 先）、整句连打（`woxiangqu` → 我想去）、前缀联想与简拼，0.1ms 极速响应！
     func weTypeFullPinyinState(rawPinyin: String, limit: Int = 28) -> WeTypeFullPinyinResult {
         loadIfNeeded()
         let cleaned = rawPinyin.lowercased().filter { ($0 >= "a" && $0 <= "z") || $0 == "'" }
@@ -1098,28 +1225,24 @@ final class GoutouPinyinTable {
             return WeTypeFullPinyinResult(pinyinDisplay: "", candidates: [], bestSegments: [])
         }
 
-        // 按人工分词 `'` 拆成段，各自做前缀感知切分
-        let rawChunks = cleaned.split(separator: "'", omittingEmptySubsequences: true).map(String.init)
-        guard !rawChunks.isEmpty else {
+        // 提取纯净字母串和人工 `'` 分词边界下标
+        var lettersArr: [Character] = []
+        var letterBoundaries = Set<Int>()
+        for ch in cleaned {
+            if ch == "'" {
+                if !lettersArr.isEmpty {
+                    letterBoundaries.insert(lettersArr.count)
+                }
+            } else {
+                lettersArr.append(ch)
+            }
+        }
+        guard !lettersArr.isEmpty else {
             return WeTypeFullPinyinResult(pinyinDisplay: cleaned, candidates: [], bestSegments: [])
         }
 
-        var displaySegments: [String] = []
-        var hasTrailingPartial = false
-
-        for (idx, chunk) in rawChunks.enumerated() {
-            let flex = splitPinyinFlexible(Array(chunk))
-            displaySegments.append(contentsOf: flex.complete)
-            if !flex.partial.isEmpty {
-                displaySegments.append(flex.partial)
-                if idx == rawChunks.count - 1 {
-                    hasTrailingPartial = true
-                }
-            }
-        }
-
-        let joinedLetters = rawChunks.joined()
-        let pinyinDisplay = displaySegments.joined(separator: "'")
+        let joinedLetters = String(lettersArr)
+        let n = lettersArr.count
 
         var result: [String] = []
         var seen = Set<String>()
@@ -1131,76 +1254,104 @@ final class GoutouPinyinTable {
             }
         }
 
-        // 判断是否是「纯净单音节」（未加手动分词符 `'`，且整体就是一个合法音节，例如 xian / tian / jian / diao / xiang / en / shei）
-        let isPureSingleSyllable = !hasTrailingPartial
-            && rawChunks.count == 1
-            && displaySegments.count == 1
-            && syllableSet.contains(joinedLetters)
-
-        if isPureSingleSyllable {
-            // 单音节优先放口语高频单字（先放前 8 个最常用字，避免被「西安/提案/吉安/迪奥」2字词挤走！）
+        // 1. 纯净单音节保护（未加手动分词符 `'`，且整体就是一个合法单音节，如 xian / tian / jian / diao / xiang / en / shei）
+        if letterBoundaries.isEmpty && syllableSet.contains(joinedLetters) {
             let primary = spokenPrimaryChars(forSyllable: joinedLetters).map(String.init)
             let secondary = (secondaryCharsBySyllable[joinedLetters] ?? "").map(String.init)
             add(Array(primary.prefix(8)))
-            let exactCollision = lookupCombinedExactWords(forPinyin: joinedLetters, allowFuzzy: false)
-            add(Array(exactCollision.prefix(3).map(\.word)))
+            if let collision = latticeWordsByPinyin[joinedLetters] {
+                add(Array(collision.prefix(3).map(\.word)))
+            }
             add(primary)
             add(secondary)
-        } else {
-            // 1. 精确整词匹配（日常口语词 + 内置 + 30 万 Pro 词库 + 模糊音）
-            let combinedExact = lookupCombinedExactWords(forPinyin: joinedLetters, allowFuzzy: displaySegments.count <= 4)
-            add(combinedExact.map(\.word))
+
+            // 声母/单音节也能顺带补少量高频前缀词（如输入 xiang 时在单字后面补「想你」等，绝不抢单字前排）
+            if result.count < limit && n >= 2 {
+                let pref = wordsWithPrefix(joinedLetters, limit: 6).map(\.word)
+                add(Array(pref.prefix(4)))
+            }
+
+            let finalCandidates = externalUserBoostLookup?(joinedLetters, result) ?? result
+            return WeTypeFullPinyinResult(
+                pinyinDisplay: joinedLetters,
+                candidates: Array(finalCandidates.prefix(limit)),
+                bestSegments: [joinedLetters]
+            )
         }
 
-        // 3. 多音节长句 Viterbi DP 连打 + 多字前缀词（支持 3~16 字一口气连打上屏！）
-        let completeSegs = displaySegments.filter { syllableSet.contains($0) }
-        if completeSegs.count >= 2 {
-            // 3a. 完整多音节先补齐所有切分的精确词 + DP 整句拼装
-            if !hasTrailingPartial {
-                let multiSplits = splitPinyin(Array(joinedLetters), maxResults: 12)
-                var exactMulti: [(bucket: Int, word: String)] = []
-                var wSeen = Set<String>()
-                for segs in multiSplits {
-                    for item in lookupCombinedExactWords(forPinyin: segs.joined(), allowFuzzy: false) where !wSeen.contains(item.word) {
-                        wSeen.insert(item.word)
-                        exactMulti.append(item)
+        // 2. 多音节 / 带人工分词 / 未打完前缀：联合非重叠 Viterbi 网格解码
+        let lattice = decodeFullPinyinLattice(
+            letters: lettersArr,
+            boundaries: letterBoundaries,
+            beamWidth: 10
+        )
+
+        let bestHyp = lattice.hypotheses.first
+        let bestCompleteSegs = bestHyp?.segments ?? []
+        let bestPos = lattice.bestPos
+        let tailStr = bestPos < n ? String(lettersArr[bestPos..<n]) : ""
+
+        let displaySegments: [String]
+        if !bestCompleteSegs.isEmpty {
+            displaySegments = tailStr.isEmpty ? bestCompleteSegs : (bestCompleteSegs + [tailStr])
+        } else {
+            displaySegments = [joinedLetters]
+        }
+        let pinyinDisplay = displaySegments.joined(separator: "'")
+
+        // 2a. 完整多音节命中
+        if tailStr.isEmpty && bestCompleteSegs.count >= 2 {
+            // 口语核心整词直接置最前
+            if let spoken = Self.spokenHighFreqWords[joinedLetters] {
+                add(spoken.filter { $0.count == bestCompleteSegs.count })
+            }
+            // 联合 Viterbi 最优整句（Top 5）
+            add(Array(lattice.hypotheses.prefix(5).map(\.text)))
+
+            // 30 万 Pro 词库精确整词 + 模糊音补齐（严格校验字数等于音节数，绝不被「相去/西安」错字数劫持）
+            if bestCompleteSegs.count <= 6 {
+                if let ext = externalExactLookup?(joinedLetters) {
+                    let matched = ext.filter { $0.word.count == bestCompleteSegs.count && $0.bucket >= 2 }.map(\.word)
+                    add(Array(matched.prefix(4)))
+                }
+                if bestCompleteSegs.count <= 4, let variants = externalFuzzyVariants?(joinedLetters) {
+                    for v in variants.prefix(3) {
+                        if let spokenV = Self.spokenHighFreqWords[v] {
+                            add(spokenV.filter { $0.count == bestCompleteSegs.count })
+                        }
+                        if let extV = externalExactLookup?(v) {
+                            let matched = extV.filter { $0.word.count == bestCompleteSegs.count && $0.bucket >= 3 }.map(\.word)
+                            add(Array(matched.prefix(2)))
+                        }
                     }
                 }
-                exactMulti.sort { $0.bucket > $1.bucket }
-                add(exactMulti.map(\.word))
+            }
 
-                let candidatePaths = multiSplits.isEmpty ? [completeSegs] : Array(multiSplits.prefix(3))
-                for path in candidatePaths where path.count >= 2 {
-                    add(composeSentences(segments: path, maxResults: 3))
+            // 多字前缀词（打 5 字时同步给出前 4/3/2 字高频词，支持逐词上屏）
+            if bestCompleteSegs.count >= 3 {
+                add(collectPrefixPhrases(segments: bestCompleteSegs, maxPerLength: 2))
+            }
+        } else {
+            // 2b. 未打完尾字母（例如 nih / woxiangq / gaoqingsh）：先给前缀联想整词，再给已完成前半整句！
+            if n >= 2 {
+                var prefAll: [(bucket: Int, word: String)] = wordsWithPrefix(joinedLetters, limit: 10)
+                if let extPref = externalPrefixLookup?(joinedLetters, 10) {
+                    prefAll.append(contentsOf: extPref)
                 }
-            } else {
-                // 带未打完尾字母（例如 woxiangquc → 我想去 + c前缀）也立即给出前半整句！
-                add(composeSentences(segments: completeSegs, maxResults: 2))
+                prefAll.sort { $0.bucket > $1.bucket }
+                add(Array(prefAll.prefix(8).map(\.word)))
+            }
+            if !bestCompleteSegs.isEmpty {
+                add(Array(lattice.hypotheses.prefix(4).map(\.text)))
             }
         }
 
-        // 4. 前缀词联想（内置 + 30 万 Pro 词库 O(log N)，例如 nih → 你好、gaoqingsh → 高情商）
-        if joinedLetters.count >= 2 {
-            var prefAll: [(bucket: Int, word: String)] = wordsWithPrefix(joinedLetters, limit: 12)
-            if let extPref = externalPrefixLookup?(joinedLetters, 12) {
-                prefAll.append(contentsOf: extPref)
-            }
-            prefAll.sort { $0.bucket > $1.bucket }
-            add(prefAll.map(\.word))
+        // 3. 简拼联想（如 nh → 你好、wm → 我们、wsm → 为什么、bhys → 不好意思）
+        if n >= 2 && n <= 6, let jp = jianpinWords[joinedLetters] {
+            add(Array(jp.prefix(6).map(\.word)))
         }
 
-        // 4b. 多字前缀词（打 5 字时同时在候选栏给出前 4/3/2 字高频词，支持逐词连续上屏）
-        if completeSegs.count >= 3 {
-            add(collectPrefixPhrases(segments: completeSegs, maxPerLength: 3))
-        }
-
-        // 5. 简拼联想（如 nh → 你好、wm → 我们、wsm → 为什么、bhys → 不好意思）
-        if joinedLetters.count >= 2 && joinedLetters.count <= 6,
-           let jp = jianpinWords[joinedLetters] {
-            add(jp.map(\.word))
-        }
-
-        // 6. 首音节单字（便于逐字上屏：打 woxiangni 点「我」只消 wo，留 xiangni）
+        // 4. 首音节单字（便于逐字上屏：打 woxiangqu 点「我」只消 wo，留 xiangqu）
         if let firstSyl = displaySegments.first, syllableSet.contains(firstSyl) {
             let primary = spokenPrimaryChars(forSyllable: firstSyl).map(String.init)
             let secondary = (secondaryCharsBySyllable[firstSyl] ?? "").map(String.init)
@@ -1208,12 +1359,12 @@ final class GoutouPinyinTable {
             add(secondary)
         }
 
-        // 7. 声母/单音节前缀单字（如打 zh、sh、n 时即时给高频单字）
+        // 5. 声母/单音节前缀单字（如打 zh、sh、n 时即时给高频单字）
         if result.count < limit {
             let target = displaySegments.first ?? joinedLetters
             var prefixChars: [(rank: Int, ch: Character)] = []
             var chSeen = Set<Character>()
-            for syl in syllableSet where syl.hasPrefix(target) {
+            for syl in syllableSet where syl.hasPrefix(target) && !Self.nonCompositionalSyllables.contains(syl) {
                 for ch in spokenPrimaryChars(forSyllable: syl).prefix(6) where !chSeen.contains(ch) {
                     chSeen.insert(ch)
                     prefixChars.append((effectiveSpokenCharRank(ch), ch))
@@ -1223,9 +1374,7 @@ final class GoutouPinyinTable {
             add(prefixChars.map { String($0.ch) })
         }
 
-        // 个人打字习惯置顶：把用户高频/最近常选字词稳定放到第 1、第 2 位
         let finalCandidates = externalUserBoostLookup?(joinedLetters, result) ?? result
-
         return WeTypeFullPinyinResult(
             pinyinDisplay: pinyinDisplay,
             candidates: Array(finalCandidates.prefix(limit)),
@@ -1233,12 +1382,10 @@ final class GoutouPinyinTable {
         )
     }
 
-    /// 前缀感知 26 键切分：例如 `"nih"` → `(["ni"], "h")`，`"woxiangquchif"` → `(["wo", "xiang", "qu", "chi"], "f")`。
-    /// 使用 DP 最优切分，避免长串拼音回溯爆栈，支持 3~16+ 字一口气连打！
+    /// 前缀感知 26 键切分（供辅助工具或单测复用）。
     func splitPinyinFlexible(_ letters: [Character]) -> (complete: [String], partial: String) {
         guard isLoaded, !letters.isEmpty else { return ([], "") }
         let n = letters.count
-        // DP 求最长可完整切分的前缀（以及最优切分路径：音节越少、越高频越好）
         var bestSegs: [[String]?] = Array(repeating: nil, count: n + 1)
         var bestScore: [Int] = Array(repeating: Int.min, count: n + 1)
         bestSegs[0] = []
@@ -1251,10 +1398,11 @@ final class GoutouPinyinTable {
             let maxEnd = min(n, i + 6)
             for end in (i + 1)...maxEnd {
                 chunk.append(letters[end - 1])
-                if syllableSet.contains(chunk) {
-                    let rankPenalty = min(syllableRank[chunk] ?? 12000, 12000) / 100
-                    let lenBonus = (end - i) * 60
-                    let nextScore = curScore + lenBonus - 40 - rankPenalty
+                if syllableSet.contains(chunk), !Self.nonCompositionalSyllables.contains(chunk) {
+                    let sr = effectiveSyllableRank(chunk)
+                    let uni = sr < 180 ? (120 - sr / 3) : max(0, 45 - min(sr, 4500) / 100)
+                    let singlePen = (chunk.count == 1 && i > 0) ? 140 : 0
+                    let nextScore = curScore - 260 - singlePen + uni
                     if nextScore > bestScore[end] {
                         bestScore[end] = nextScore
                         bestSegs[end] = curSegs + [chunk]
@@ -1266,243 +1414,349 @@ final class GoutouPinyinTable {
         if let full = bestSegs[n] {
             return (full, "")
         }
-        // 从最长合法前缀向短回退，拆出已完成音节 + 未完成尾段
         for prefixLen in stride(from: n - 1, through: 1, by: -1) {
             if let pre = bestSegs[prefixLen] {
-                let tail = String(letters[prefixLen..<n])
-                return (pre, tail)
+                return (pre, String(letters[prefixLen..<n]))
             }
         }
         return ([], String(letters))
     }
 
-    // MARK: - v4.0.7 长句多字连打引擎（Viterbi DP 整句拼装 + 九宫格 Beam Search + 30 万 Pro 词库融合）
+    // MARK: - v4.0.13 联合非重叠单调对数概率 Viterbi 网格解码引擎（九宫格 + 26 键统一核心）
 
-    /// 合并查询日常口语高频词 + 内置高频词库 + 30 万 Pro 词库 + 模糊音精确词。
-    private func lookupCombinedExactWords(forPinyin pinyin: String, allowFuzzy: Bool) -> [(bucket: Int, word: String)] {
-        guard !pinyin.isEmpty else { return [] }
-        var out: [(bucket: Int, word: String)] = []
-        var seen = Set<String>()
-
-        if let spoken = Self.spokenHighFreqWords[pinyin] {
-            for w in spoken where !seen.contains(w) {
-                seen.insert(w)
-                out.append((10, w))
-            }
-        }
-        if let tokens = wordsByPinyin[pinyin] {
-            for tok in tokens {
-                if let d = GoutouPinyinTable.decode(tok), !seen.contains(d.word) {
-                    seen.insert(d.word)
-                    out.append(d)
-                }
-            }
-        }
-        if let ext = externalExactLookup?(pinyin) {
-            for item in ext where !seen.contains(item.word) {
-                seen.insert(item.word)
-                out.append(item)
-            }
-        }
-        if allowFuzzy, let variants = externalFuzzyVariants?(pinyin) {
-            for v in variants.prefix(4) {
-                if let tokens = wordsByPinyin[v] {
-                    for tok in tokens.prefix(3) {
-                        if let d = GoutouPinyinTable.decode(tok), !seen.contains(d.word) {
-                            seen.insert(d.word)
-                            out.append((max(1, d.bucket - 1), d.word))
-                        }
-                    }
-                }
-                if let ext = externalExactLookup?(v) {
-                    for item in ext.prefix(3) where !seen.contains(item.word) {
-                        seen.insert(item.word)
-                        out.append((max(1, item.bucket - 1), item.word))
-                    }
-                }
-            }
-        }
-        out.sort { $0.bucket > $1.bucket }
-        return out
+    private struct LatticeHypothesis {
+        let score: Int
+        let text: String
+        let lastWord: String
+        let segments: [String]
     }
 
-    /// Viterbi DP 整句连打引擎：将 2~20 个音节（例如 `wo'xiang'qu'chi'huo'guo`）毫秒级拼装为最自然的整句候选！
-    private func composeSentences(segments: [String], maxResults: Int = 3) -> [String] {
-        let n = min(segments.count, 20)
-        guard n >= 2 else { return [] }
-        let segs = Array(segments.prefix(n))
+    /// 严格单调对数概率词分：每多一个汉字必然更贵（总分恒为负），确保 6 字伪切分绝不击败 5 字真实句；
+    /// 同时高频口语词显著优于零散单字，而低频生僻词（bucket 1~2）绝不盖过高频口语单字组合！
+    private static func latticeWordScore(wordLen: Int, bucket: Int) -> Int {
+        let perCharCost: Int
+        if bucket >= 10 {
+            perCharCost = wordLen == 2 ? 82 : (wordLen == 3 ? 74 : 68)
+        } else if bucket >= 5 {
+            perCharCost = wordLen == 2 ? 92 : (wordLen == 3 ? 84 : 78)
+        } else if bucket == 4 {
+            perCharCost = wordLen == 2 ? 97 : (wordLen == 3 ? 89 : 82)
+        } else if bucket == 3 {
+            perCharCost = wordLen == 2 ? 107 : (wordLen == 3 ? 98 : 90)
+        } else if bucket == 2 {
+            perCharCost = wordLen == 2 ? 122 : (wordLen == 3 ? 112 : 104)
+        } else {
+            perCharCost = 142
+        }
+        return -perCharCost * wordLen
+    }
 
-        struct Hyp {
-            let text: String
-            let lastWord: String
-            let score: Int
+    private func latticeCharScore(ch: Character, syllableLen: Int, atStart: Bool) -> Int {
+        let r = effectiveSpokenCharRank(ch)
+        var cost = r < 180 ? (120 + r / 4) : (165 + min(r - 180, 4500) / 65)
+        if syllableLen == 1 && !atStart {
+            cost += 95
+        }
+        return -cost
+    }
+
+    /// 检查从 `start` 开始、长度为 `totalLen` 的词条是否满足所有落在 `(start, start+totalLen)` 区间内的人工分词边界。
+    private static func wordRespectsBoundaries(
+        syllables: [String],
+        start: Int,
+        end: Int,
+        cuts: [Int]
+    ) -> Bool {
+        guard !cuts.isEmpty else { return true }
+        var internalCuts: [Int] = []
+        for c in cuts where c > start && c < end {
+            internalCuts.append(c - start)
+        }
+        guard !internalCuts.isEmpty else { return true }
+        var validOffsets = Set<Int>()
+        var acc = 0
+        for syl in syllables.dropLast() {
+            acc += syl.count
+            validOffsets.insert(acc)
+        }
+        return internalCuts.allSatisfy { validOffsets.contains($0) }
+    }
+
+    private static func pruneLatticeBucket(_ bucket: inout [LatticeHypothesis], beamWidth: Int) {
+        guard bucket.count > beamWidth * 2 else { return }
+        bucket.sort { $0.score > $1.score }
+        var pruned: [LatticeHypothesis] = []
+        pruned.reserveCapacity(beamWidth)
+        var seenText = Set<String>()
+        for h in bucket where !seenText.contains(h.text) {
+            seenText.insert(h.text)
+            pruned.append(h)
+            if pruned.count >= beamWidth { break }
+        }
+        bucket = pruned
+    }
+
+    /// 九宫格联合非重叠 Viterbi 网格解码：一次 O(N) 扫描直接输出最优中文整句与严格对齐的拼音音节序列。
+    private func decodeNineKeyLattice(
+        digits: [Character],
+        lockedFirstSyllable: String?,
+        boundaries: Set<Int>,
+        beamWidth: Int
+    ) -> (hypotheses: [LatticeHypothesis], bestPos: Int) {
+        let n = min(digits.count, 36)
+        guard n > 0 else { return ([], 0) }
+        let cuts = boundaries.filter { $0 > 0 && $0 < n }.sorted()
+
+        func matchesLock(_ firstSeg: String) -> Bool {
+            guard let locked = lockedFirstSyllable, !locked.isEmpty else { return true }
+            if syllableSet.contains(locked) {
+                return firstSeg == locked
+            }
+            return firstSeg.hasPrefix(locked)
         }
 
-        var dp: [[Hyp]] = Array(repeating: [], count: n + 1)
-        dp[0] = [Hyp(text: "", lastWord: "", score: 0)]
-        var bigramCache: [String: Set<String>] = [:]
+        var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
+        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: "", segments: [])]
+        var bgCache: [String: Set<String>] = [:]
 
         func bigramSet(after word: String) -> Set<String> {
-            if let cached = bigramCache[word] { return cached }
+            if let hit = bgCache[word] { return hit }
             let preds = Set(externalNextWordLookup?(word, 12) ?? [])
-            bigramCache[word] = preds
+            bgCache[word] = preds
             return preds
         }
 
         for i in 0..<n {
             let states = dp[i]
             guard !states.isEmpty else { continue }
-            let maxSpan = min(6, n - i)
-            for span in 1...maxSpan {
-                let end = i + span
-                var spanOptions: [(word: String, baseScore: Int)] = []
+            let nextCut = cuts.first(where: { $0 > i }) ?? n
 
-                if span >= 2 {
-                    let key = segs[i..<end].joined()
-                    let matches = lookupCombinedExactWords(forPinyin: key, allowFuzzy: span <= 3)
-                    for (idx, m) in matches.prefix(2).enumerated() {
-                        let s = span * span * 155 + m.bucket * 24 - idx * 18
-                        spanOptions.append((m.word, s))
+            // 1. 单音节汉字转移（长度 1..6，不得跨越人工边界）
+            let maxSingleEnd = min(n, nextCut, i + 6)
+            if maxSingleEnd > i {
+                var sub = ""
+                for end in (i + 1)...maxSingleEnd {
+                    sub.append(digits[end - 1])
+                    guard let rawOpts = topCharsByDigits[sub], !rawOpts.isEmpty else { continue }
+                    let opts: [(ch: Character, syllable: String)]
+                    if i == 0, let locked = lockedFirstSyllable, !locked.isEmpty {
+                        opts = rawOpts.filter { matchesLock($0.syllable) }
+                    } else {
+                        opts = rawOpts
                     }
-                } else {
-                    let syl = segs[i]
-                    let chars = Array(spokenPrimaryChars(forSyllable: syl).prefix(3))
-                    for (idx, ch) in chars.enumerated() {
-                        let globalBonus = max(0, 45 - min(effectiveSpokenCharRank(ch), 4500) / 100)
-                        let s = max(12, 85 - idx * 22 + globalBonus)
-                        spanOptions.append((String(ch), s))
+                    guard !opts.isEmpty else { continue }
+                    for prev in states {
+                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
+                        for (idx, opt) in opts.prefix(4).enumerated() {
+                            let s = String(opt.ch)
+                            let bgBonus = bg.contains(s) ? 45 : 0
+                            let nextScore = prev.score
+                                + latticeCharScore(ch: opt.ch, syllableLen: opt.syllable.count, atStart: i == 0)
+                                - idx * 6
+                                + bgBonus
+                            dp[end].append(LatticeHypothesis(
+                                score: nextScore,
+                                text: prev.text + s,
+                                lastWord: s,
+                                segments: prev.segments + [opt.syllable]
+                            ))
+                        }
                     }
                 }
+            }
 
-                guard !spanOptions.isEmpty else { continue }
-
-                for prev in states {
-                    let nextPreds = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
-                    for opt in spanOptions {
-                        let bgBonus = nextPreds.contains(opt.word) ? 75 : 0
-                        let nextText = prev.text + opt.word
-                        let nextScore = prev.score + opt.baseScore + bgBonus
-                        dp[end].append(Hyp(text: nextText, lastWord: opt.word, score: nextScore))
+            // 2. 多音节词组转移（长度 2..18，通过 O(1) latticeWordsByDigits 零二分查找）
+            let maxWordEnd = min(n, i + 18)
+            if maxWordEnd >= i + 2 {
+                var sub = String(digits[i])
+                for end in (i + 2)...maxWordEnd {
+                    sub.append(digits[end - 1])
+                    guard let rawWords = latticeWordsByDigits[sub], !rawWords.isEmpty else { continue }
+                    var matchedWords: [LatticeWordEntry] = []
+                    for entry in rawWords {
+                        if i == 0, let locked = lockedFirstSyllable, !locked.isEmpty {
+                            guard let first = entry.syllables.first, matchesLock(first) else { continue }
+                        }
+                        if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: i, end: end, cuts: cuts) {
+                            continue
+                        }
+                        matchedWords.append(entry)
+                        if matchedWords.count >= 4 { break }
+                    }
+                    guard !matchedWords.isEmpty else { continue }
+                    for prev in states {
+                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
+                        for (idx, entry) in matchedWords.enumerated() {
+                            let bgBonus = bg.contains(entry.word) ? 55 : 0
+                            let nextScore = prev.score
+                                + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
+                                - idx * 8
+                                + bgBonus
+                            dp[end].append(LatticeHypothesis(
+                                score: nextScore,
+                                text: prev.text + entry.word,
+                                lastWord: entry.word,
+                                segments: prev.segments + entry.syllables
+                            ))
+                        }
                     }
                 }
+            }
 
-                // 剪枝：每个位置只保留最优 3 条不同文本假设，保 O(n) 毫秒级速度
-                if dp[end].count > 6 {
-                    dp[end].sort { $0.score > $1.score }
-                    var pruned: [Hyp] = []
-                    var seenText = Set<String>()
-                    for h in dp[end] where !seenText.contains(h.text) {
-                        seenText.insert(h.text)
-                        pruned.append(h)
-                        if pruned.count >= 3 { break }
-                    }
-                    dp[end] = pruned
+            // 对刚更新的节点进行轻量剪枝
+            let pruneEnd = max(maxSingleEnd, maxWordEnd)
+            if pruneEnd > i {
+                for end in (i + 1)...pruneEnd {
+                    Self.pruneLatticeBucket(&dp[end], beamWidth: beamWidth)
                 }
             }
         }
 
-        let finalHyps = dp[n].sorted { $0.score > $1.score }
-        var out: [String] = []
-        var seen = Set<String>()
-        for h in finalHyps where !h.text.isEmpty && !seen.contains(h.text) {
-            seen.insert(h.text)
-            out.append(h.text)
-            if out.count >= maxResults { break }
+        var bestPos = n
+        while bestPos > 0 && dp[bestPos].isEmpty {
+            bestPos -= 1
         }
-        return out
+        guard bestPos > 0 else { return ([], 0) }
+        let sorted = dp[bestPos].sorted { $0.score > $1.score }
+        var out: [LatticeHypothesis] = []
+        var seenText = Set<String>()
+        for h in sorted where !h.text.isEmpty && !seenText.contains(h.text) {
+            seenText.insert(h.text)
+            out.append(h)
+            if out.count >= 8 { break }
+        }
+        return (out, bestPos)
     }
 
-    /// 收集多字前缀高频词（例如输入 5 音节时，补充前 4/3/2 音节成词，支持分段选词连打）。
-    private func collectPrefixPhrases(segments: [String], maxPerLength: Int = 3) -> [String] {
-        guard segments.count >= 3 else { return [] }
-        var out: [String] = []
-        var seen = Set<String>()
-        let maxLen = min(segments.count - 1, 5)
-        for len in stride(from: maxLen, through: 2, by: -1) {
-            let key = segments.prefix(len).joined()
-            for item in lookupCombinedExactWords(forPinyin: key, allowFuzzy: false).prefix(maxPerLength) {
-                if !seen.contains(item.word) {
-                    seen.insert(item.word)
-                    out.append(item.word)
-                }
-            }
-        }
-        return out
-    }
-
-    /// 九宫格长数字串 Beam Search 切分器：支持 3~12+ 字连续九键输入（如 16~30 位数字）毫秒级输出最优拼音切分。
-    private func weTypeNineKeyBeamSplits(
-        _ digits: [Character],
-        lockedFirstSyllable: String?,
+    /// 26 键全拼联合非重叠 Viterbi 网格解码：毫秒级整句连打，支持人工 `'` 分词。
+    private func decodeFullPinyinLattice(
+        letters: [Character],
         boundaries: Set<Int>,
-        beamWidth: Int = 16
-    ) -> [[String]] {
-        let n = digits.count
-        guard n > 0 else { return [] }
+        beamWidth: Int
+    ) -> (hypotheses: [LatticeHypothesis], bestPos: Int) {
+        let n = min(letters.count, 48)
+        guard n > 0 else { return ([], 0) }
         let cuts = boundaries.filter { $0 > 0 && $0 < n }.sorted()
 
-        struct BeamState {
-            let segs: [String]
-            let score: Int
-        }
+        var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
+        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: "", segments: [])]
+        var bgCache: [String: Set<String>] = [:]
 
-        var dp: [[BeamState]] = Array(repeating: [], count: n + 1)
-        dp[0] = [BeamState(segs: [], score: 0)]
+        func bigramSet(after word: String) -> Set<String> {
+            if let hit = bgCache[word] { return hit }
+            let preds = Set(externalNextWordLookup?(word, 12) ?? [])
+            bgCache[word] = preds
+            return preds
+        }
 
         for i in 0..<n {
             let states = dp[i]
             guard !states.isEmpty else { continue }
-            let limit = cuts.first(where: { $0 > i }) ?? n
-            let maxEnd = min(n, limit, i + 6)
-            var chunk = ""
+            let nextCut = cuts.first(where: { $0 > i }) ?? n
 
-            for end in (i + 1)...maxEnd {
-                chunk.append(digits[end - 1])
-                guard let options = syllablesByDigits[chunk], !options.isEmpty else { continue }
-
-                // 按音节常用度只保留前 4 个最常见音节（长数字串避免组合爆炸）
-                let sortedOpts = options.sorted { (syllableRank[$0] ?? Int.max) < (syllableRank[$1] ?? Int.max) }
-                let pickedOpts: [String]
-                if i == 0, let locked = lockedFirstSyllable, !locked.isEmpty {
-                    pickedOpts = sortedOpts.filter { syllableSet.contains(locked) ? ($0 == locked) : $0.hasPrefix(locked) }
-                } else {
-                    pickedOpts = Array(sortedOpts.prefix(4))
-                }
-                guard !pickedOpts.isEmpty else { continue }
-
-                for prev in states {
-                    for syl in pickedOpts {
-                        let nextSegs = prev.segs + [syl]
-                        let lenBonus = (end - i) * 55
-                        let rankPenalty = min(syllableRank[syl] ?? 14000, 14000) / 120
-                        var wordBonus = 0
-                        // 若与前 1~2 个音节组成高频词，给予强力加分，让最优真实语义路径胜出！
-                        if nextSegs.count >= 2 {
-                            let pairKey = nextSegs[nextSegs.count - 2] + syl
-                            if let top = lookupCombinedExactWords(forPinyin: pairKey, allowFuzzy: false).first {
-                                wordBonus += 180 + top.bucket * 20
-                            }
+            // 1. 单音节汉字转移
+            let maxSingleEnd = min(n, nextCut, i + 6)
+            if maxSingleEnd > i {
+                var sub = ""
+                for end in (i + 1)...maxSingleEnd {
+                    sub.append(letters[end - 1])
+                    guard syllableSet.contains(sub), !Self.nonCompositionalSyllables.contains(sub) else { continue }
+                    let chars = spokenPrimaryChars(forSyllable: sub)
+                    guard !chars.isEmpty else { continue }
+                    for prev in states {
+                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
+                        for (idx, ch) in chars.prefix(4).enumerated() {
+                            let s = String(ch)
+                            let bgBonus = bg.contains(s) ? 45 : 0
+                            let nextScore = prev.score
+                                + latticeCharScore(ch: ch, syllableLen: sub.count, atStart: i == 0)
+                                - idx * 14
+                                + bgBonus
+                            dp[end].append(LatticeHypothesis(
+                                score: nextScore,
+                                text: prev.text + s,
+                                lastWord: s,
+                                segments: prev.segments + [sub]
+                            ))
                         }
-                        if nextSegs.count >= 3 {
-                            let triKey = nextSegs.suffix(3).joined()
-                            if let top = lookupCombinedExactWords(forPinyin: triKey, allowFuzzy: false).first {
-                                wordBonus += 320 + top.bucket * 25
-                            }
-                        }
-                        let nextScore = prev.score + lenBonus + wordBonus - 35 - rankPenalty
-                        dp[end].append(BeamState(segs: nextSegs, score: nextScore))
                     }
                 }
             }
 
-            // 对后续刚更新的节点进行 Beam 剪枝
-            for end in (i + 1)...maxEnd where dp[end].count > beamWidth * 2 {
-                dp[end].sort { $0.score > $1.score }
-                dp[end] = Array(dp[end].prefix(beamWidth))
+            // 2. 多音节词组转移（O(1) latticeWordsByPinyin 查表）
+            let maxWordEnd = min(n, i + 18)
+            if maxWordEnd >= i + 2 {
+                var sub = String(letters[i])
+                for end in (i + 2)...maxWordEnd {
+                    sub.append(letters[end - 1])
+                    guard let rawWords = latticeWordsByPinyin[sub], !rawWords.isEmpty else { continue }
+                    var matchedWords: [LatticeWordEntry] = []
+                    for entry in rawWords {
+                        if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: i, end: end, cuts: cuts) {
+                            continue
+                        }
+                        matchedWords.append(entry)
+                        if matchedWords.count >= 4 { break }
+                    }
+                    guard !matchedWords.isEmpty else { continue }
+                    for prev in states {
+                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
+                        for (idx, entry) in matchedWords.enumerated() {
+                            let bgBonus = bg.contains(entry.word) ? 55 : 0
+                            let nextScore = prev.score
+                                + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
+                                - idx * 8
+                                + bgBonus
+                            dp[end].append(LatticeHypothesis(
+                                score: nextScore,
+                                text: prev.text + entry.word,
+                                lastWord: entry.word,
+                                segments: prev.segments + entry.syllables
+                            ))
+                        }
+                    }
+                }
+            }
+
+            let pruneEnd = max(maxSingleEnd, maxWordEnd)
+            if pruneEnd > i {
+                for end in (i + 1)...pruneEnd {
+                    Self.pruneLatticeBucket(&dp[end], beamWidth: beamWidth)
+                }
             }
         }
 
-        let finished = dp[n].sorted { $0.score > $1.score }
-        return Array(finished.prefix(beamWidth).map(\.segs))
+        var bestPos = n
+        while bestPos > 0 && dp[bestPos].isEmpty {
+            bestPos -= 1
+        }
+        guard bestPos > 0 else { return ([], 0) }
+        let sorted = dp[bestPos].sorted { $0.score > $1.score }
+        var out: [LatticeHypothesis] = []
+        var seenText = Set<String>()
+        for h in sorted where !h.text.isEmpty && !seenText.contains(h.text) {
+            seenText.insert(h.text)
+            out.append(h)
+            if out.count >= 8 { break }
+        }
+        return (out, bestPos)
+    }
+
+    /// 收集多字前缀高频词（例如输入 5 音节时，补充前 4/3/2 音节成词，支持分段选词连打）。
+    private func collectPrefixPhrases(segments: [String], maxPerLength: Int = 2) -> [String] {
+        guard segments.count >= 3 else { return [] }
+        var out: [String] = []
+        var seen = Set<String>()
+        let maxLen = min(segments.count - 1, 4)
+        for len in stride(from: maxLen, through: 2, by: -1) {
+            let key = segments.prefix(len).joined()
+            if let entries = latticeWordsByPinyin[key] {
+                for entry in entries.prefix(maxPerLength) where entry.word.count == len && !seen.contains(entry.word) {
+                    seen.insert(entry.word)
+                    out.append(entry.word)
+                }
+            }
+        }
+        return out
     }
 }

@@ -369,6 +369,83 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(table.weTypeNineKeyState(digits: "5426", limit: 8).candidates.first, "聊")
     }
 
+    /// v4.0.13：验证联合非重叠 Viterbi 网格整句解码（九宫格 + 26 键「我想去 / 我想去吃饭 / 我是 / 你在干嘛 / 我很想你 / 我有点饿了」）、
+    /// 部分上屏、26 键人工分词，以及候选栏第 1 个零背景填充与按钮池复用。
+    @MainActor
+    func testJointLatticeDecodesSentencesAndTopBarHasNoFirstBackgroundFill() throws {
+        let synthetic = GoutouPinyinTable()
+        let charsTSV = [
+            "#rank\t的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严喝玩笑找聊睡吧吗呀哇啦哈恩谁掉嗯饿饭虾米室嘛",
+            "wo\t我握窝卧", "yo\t哟唷", "xiang\t相想向像象", "zhang\t长张账掌",
+            "qu\t区去取曲趣", "ru\t如入乳", "su\t速素苏", "pu\t普扑铺",
+            "xi\t西系细喜洗", "xia\t下夏辖吓", "a\t阿啊", "mi\t米密秘迷",
+            "ni\t你尼泥拟", "ng\t|嗯", "m\t呣", "n\t嗯", "o\t哦噢喔",
+            "chi\t持吃池赤尺", "fan\t反范饭烦翻", "fa\t发法罚", "dao\t到道倒刀",
+            "zai\t在再载", "wai\t外歪", "gan\t干感敢赶", "ga\t尬嘎",
+            "ma\t马吗麻妈码嘛", "ha\t哈蛤", "hao\t好号豪",
+            "hen\t很恨狠", "gen\t跟根", "shi\t是时事十市",
+            "you\t有又友游右", "dian\t点电典殿店", "e\t额恶饿鹅", "le\t了乐",
+            "xian\t现先县线显", "an\t安按暗案",
+        ].joined(separator: "\n")
+        let wordsTSV = [
+            "xiami\t虾米4",
+            "xiangqu\t相去2|乡曲1|想去1",
+            "woshi\t卧室2|我市2",
+            "chifan\t吃饭3",
+            "chidao\t迟到3",
+            "ganma\t干吗2",
+            "haoma\t好吗3",
+            "xian\t西安4",
+            "youdian\t有点3",
+        ].joined(separator: "\n")
+        synthetic.load(charsText: charsTSV, wordsText: wordsTSV)
+
+        // 1. 九宫格打「我想去」(969426478)：绝不再拆成 wo'xi'a'mi'ru，一步出「我想去」
+        let r9 = synthetic.weTypeNineKeyState(digits: "969426478", limit: 12)
+        XCTAssertEqual(r9.candidates.first, "我想去", "九宫格 969426478 首选必须为「我想去」，实际 \(r9.candidates.prefix(6))")
+        XCTAssertEqual(r9.pinyinDisplay, "wo'xiang'qu")
+        XCTAssertEqual(r9.bestSegments, ["wo", "xiang", "qu"])
+
+        // 2. 26 键打「woxiangqu」：绝不再出「我相去」，一步出「我想去」
+        let r26 = synthetic.weTypeFullPinyinState(rawPinyin: "woxiangqu", limit: 12)
+        XCTAssertEqual(r26.candidates.first, "我想去", "26 键 woxiangqu 首选必须为「我想去」，实际 \(r26.candidates.prefix(6))")
+
+        // 3. 长句与高频口语连打：我想去吃饭 / 你在干嘛 / 我很想你 / 我是 / 我有点饿了
+        XCTAssertEqual(synthetic.weTypeNineKeyState(digits: "969426478244326", limit: 10).candidates.first, "我想去吃饭")
+        XCTAssertEqual(synthetic.weTypeFullPinyinState(rawPinyin: "woxiangquchifan", limit: 10).candidates.first, "我想去吃饭")
+        XCTAssertEqual(synthetic.weTypeNineKeyState(digits: "6492442662", limit: 10).candidates.first, "你在干嘛")
+        XCTAssertEqual(synthetic.weTypeNineKeyState(digits: "964369426464", limit: 10).candidates.first, "我很想你")
+        XCTAssertEqual(synthetic.weTypeNineKeyState(digits: "96744", limit: 10).candidates.first, "我是")
+        XCTAssertEqual(synthetic.weTypeFullPinyinState(rawPinyin: "woshi", limit: 10).candidates.first, "我是")
+        XCTAssertEqual(synthetic.weTypeNineKeyState(digits: "969683426353", limit: 10).candidates.first, "我有点饿了")
+
+        // 4. 26 键人工分词 xi'an → 西安，而 xian → 先
+        XCTAssertEqual(synthetic.weTypeFullPinyinState(rawPinyin: "xi'an", limit: 8).candidates.first, "西安")
+        XCTAssertEqual(synthetic.weTypeFullPinyinState(rawPinyin: "xian", limit: 8).candidates.first, "先")
+
+        // 5. 九宫格缓存 + 逐词上屏：打 969426478 点「我想」只消耗 7 位数字，剩余 78 → 「去」
+        let engine = NineKeyInputEngine(table: synthetic)
+        for d in "969426478" { engine.appendDigit(d) }
+        XCTAssertEqual(engine.weTypeState(limit: 28).candidates.first, "我想去")
+        engine.commitCandidate("我想")
+        XCTAssertEqual(engine.digits, "78")
+        XCTAssertEqual(engine.weTypeState(limit: 28).candidates.first, "去")
+
+        // 6. 顶栏候选第 1 个无背景填充，且连续更新复用同一批 UIButton 实例零重建
+        let topBar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: 38))
+        topBar.render(.composing(pinyin: "wo'xiang'qu", candidates: ["我想去", "我想", "我"], expanded: false))
+        topBar.layoutIfNeeded()
+        let firstButtons = descendants(topBar).compactMap { $0 as? NineKeyButton }.filter { !$0.isHidden && $0.payload == "我想去" }
+        let firstBtn = try XCTUnwrap(firstButtons.first)
+        XCTAssertEqual(firstBtn.normalColor, .clear, "首候选不得有背景填充")
+        XCTAssertEqual(firstBtn.backgroundColor, .clear, "首候选背景色必须为透明")
+
+        topBar.render(.composing(pinyin: "wo'xiang'qu'chi'fan", candidates: ["我想去吃饭", "我想去", "我"], expanded: false))
+        topBar.layoutIfNeeded()
+        let updatedFirst = try XCTUnwrap(descendants(topBar).compactMap { $0 as? NineKeyButton }.first { !$0.isHidden && $0.payload == "我想去吃饭" })
+        XCTAssertTrue(firstBtn === updatedFirst, "连续打字应复用同一候选按钮实例而非销毁重建")
+    }
+
     @MainActor
     func testHubKeepsStopLossActionVisibleWithoutExpanding() throws {
         let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))

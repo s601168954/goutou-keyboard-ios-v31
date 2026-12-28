@@ -28,6 +28,7 @@ final class GoutouUserFrequencyStore {
     private var bigram: [String: [String: Int]] = [:]
     private var lastCommittedWord: String = ""
     private var dirtyWrites = 0
+    private let saveQueue = DispatchQueue(label: "goutou.userfreq.save", qos: .utility)
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -89,10 +90,10 @@ final class GoutouUserFrequencyStore {
         lastCommittedWord = cleanWord
 
         dirtyWrites += 1
-        if dirtyWrites >= 2 {
+        if dirtyWrites >= 6 {
             dirtyWrites = 0
             pruneIfNeeded()
-            save()
+            saveAsync()
         }
     }
 
@@ -111,7 +112,7 @@ final class GoutouUserFrequencyStore {
             }
         }
         pruneIfNeeded()
-        save()
+        saveAsync()
     }
 
     /// 根据个人打字习惯重排候选列表：把该拼音/九键/语境下最常打、最近选过的 Top 2 字词稳定置顶到第 1、第 2 位！
@@ -209,10 +210,15 @@ final class GoutouUserFrequencyStore {
         bigram = snap.bigram
     }
 
-    private func save() {
+    /// 后台串行队列异步落盘，彻底避免快速打字时在主线程同步 JSON 编码卡顿
+    private func saveAsync() {
         let snap = Snapshot(byPinyin: byPinyin, globalWord: globalWord, bigram: bigram)
-        if let data = try? JSONEncoder().encode(snap) {
-            defaults.set(data, forKey: storageKey)
+        let key = storageKey
+        let targetDefaults = defaults
+        saveQueue.async {
+            if let data = try? JSONEncoder().encode(snap) {
+                targetDefaults.set(data, forKey: key)
+            }
         }
     }
 }

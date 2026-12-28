@@ -7,19 +7,27 @@ enum GoutouHaptics {
     private static let lightGen = UIImpactFeedbackGenerator(style: .light)
     private static let mediumGen = UIImpactFeedbackGenerator(style: .medium)
     private static let selectGen = UISelectionFeedbackGenerator()
+    private static var lastImpactTime: CFTimeInterval = 0
 
     static func light() {
         guard isEnabled else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastImpactTime >= 0.022 else { return }
+        lastImpactTime = now
         lightGen.impactOccurred(intensity: 0.65)
     }
 
     static func medium() {
         guard isEnabled else { return }
+        lastImpactTime = CACurrentMediaTime()
         mediumGen.impactOccurred(intensity: 0.85)
     }
 
     static func selection() {
         guard isEnabled else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastImpactTime >= 0.022 else { return }
+        lastImpactTime = now
         selectGen.selectionChanged()
     }
 }
@@ -291,6 +299,9 @@ final class NineKeyKeyboardView: UIView {
     private let syllableScroll = UIScrollView()
     private let syllableStack = UIStackView()
     private var lastSyllableSignature = ""
+    /// 左侧拼音列复用池：快速打字期间零销毁重建视图，保证丝滑流畅
+    private var syllableButtonsPool: [NineKeyButton] = []
+    private var syllableDividersPool: [UIView] = []
 
     private let contextRightButton = NineKeyButton(type: .system)
     private let returnButton = NineKeyButton(type: .system)
@@ -524,35 +535,53 @@ final class NineKeyKeyboardView: UIView {
     }
 
     private func rebuildSyllableColumn(options: [String], locked: String?) {
-        for v in syllableStack.arrangedSubviews {
-            syllableStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        for (idx, syl) in options.enumerated() {
-            let isSelected = (locked == syl)
+        let count = options.count
+        while syllableButtonsPool.count < count {
+            let idx = syllableButtonsPool.count
+            if idx > 0 {
+                let sep = UIView()
+                sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.24)
+                sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                syllableDividersPool.append(sep)
+                syllableStack.addArrangedSubview(sep)
+            }
             let btn = NineKeyButton(type: .system)
-            btn.setTitle(syl, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: syl.count >= 5 ? 12.5 : 14.5, weight: isSelected ? .bold : .medium)
             btn.titleLabel?.adjustsFontSizeToFitWidth = true
             btn.titleLabel?.minimumScaleFactor = 0.72
-            btn.payload = syl
+            btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            btn.addTarget(self, action: #selector(didTapSyllable(_:)), for: .touchUpInside)
+            syllableButtonsPool.append(btn)
+            syllableStack.addArrangedSubview(btn)
+        }
+
+        for idx in 0..<syllableButtonsPool.count {
+            let btn = syllableButtonsPool[idx]
+            let visible = idx < count
+            if idx > 0 {
+                syllableDividersPool[idx - 1].isHidden = !visible
+            }
+            btn.isHidden = !visible
+            guard visible else { continue }
+
+            let syl = options[idx]
+            let isSelected = (locked == syl)
+            if btn.payload != syl {
+                UIView.performWithoutAnimation {
+                    btn.setTitle(syl, for: .normal)
+                    btn.layoutIfNeeded()
+                }
+                btn.payload = syl
+            }
+            btn.titleLabel?.font = .systemFont(ofSize: syl.count >= 5 ? 12.5 : 14.5, weight: isSelected ? .bold : .medium)
             btn.applyStyle(
                 background: isSelected ? GoutouTheme.candidatePrimary : .clear,
                 cornerRadius: 0,
                 foreground: isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
             )
-            btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-            btn.addTarget(self, action: #selector(didTapSyllable(_:)), for: .touchUpInside)
-            syllableStack.addArrangedSubview(btn)
-
-            if idx < options.count - 1 {
-                let sep = UIView()
-                sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.24)
-                sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-                syllableStack.addArrangedSubview(sep)
-            }
         }
-        syllableScroll.setContentOffset(.zero, animated: false)
+        if syllableScroll.contentOffset.y != 0 {
+            syllableScroll.setContentOffset(.zero, animated: false)
+        }
     }
 
     private func makeT9Key(digit: String, letters: String) -> NineKeyButton {
