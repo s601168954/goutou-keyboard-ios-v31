@@ -36,15 +36,26 @@ final class GoutouUserFrequencyStore {
 
     var currentPreviousWord: String { lastCommittedWord }
 
-    /// 用户每选一次候选词/字时调用，实时学习个人用字习惯。
-    func recordCommit(pinyin: String, word: String) {
+    /// 归一化个人习惯键（支持普通拼音 `xiang` 与九宫格数字键 `d:5426`）。
+    private func normalizeHabitKey(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.hasPrefix("d:") {
+            let digits = lower.dropFirst(2).filter { $0 >= "2" && $0 <= "9" }
+            return digits.isEmpty ? "" : "d:\(digits)"
+        }
+        return lower.filter { $0 >= "a" && $0 <= "z" }
+    }
+
+    /// 用户每选一次候选词/字时调用，实时学习个人用字习惯（点选 1 次即生效，越打越懂你）。
+    func recordCommit(pinyin: String, word: String, extraKey: String? = nil) {
         let cleanWord = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanWord.isEmpty, cleanWord.count <= 16 else { return }
         let now = Date().timeIntervalSince1970
-        let cleanPy = pinyin.lowercased().filter { $0 >= "a" && $0 <= "z" }
 
-        // 1. 精确拼音 → 字词频次
-        if !cleanPy.isEmpty {
+        // 1. 精确拼音 / 九宫格数字键 → 字词频次
+        for rawKey in [pinyin, extraKey ?? ""] {
+            let cleanPy = normalizeHabitKey(rawKey)
+            guard !cleanPy.isEmpty else { continue }
             var map = byPinyin[cleanPy] ?? [:]
             var rec = map[cleanWord] ?? UsageRecord(count: 0, lastUsed: now)
             rec.count = min(rec.count + 1, 9999)
@@ -103,19 +114,19 @@ final class GoutouUserFrequencyStore {
         save()
     }
 
-    /// 根据个人打字习惯重排候选列表：把该拼音/语境下最常打、最近选过的 Top 2 字词稳定置顶到第 1、第 2 位！
+    /// 根据个人打字习惯重排候选列表：把该拼音/九键/语境下最常打、最近选过的 Top 2 字词稳定置顶到第 1、第 2 位！
     func boostCandidates(forPinyin rawPinyin: String, candidates: [String]) -> [String] {
         guard !candidates.isEmpty else { return candidates }
-        let cleanPy = rawPinyin.lowercased().filter { $0 >= "a" && $0 <= "z" }
+        let cleanPy = normalizeHabitKey(rawPinyin)
         let now = Date().timeIntervalSince1970
         let pyRecords = cleanPy.isEmpty ? nil : byPinyin[cleanPy]
         let bgRecords = lastCommittedWord.isEmpty ? nil : bigram[lastCommittedWord]
 
-        // 收集候选池（现有候选 + 用户该拼音下高频自学习词）
+        // 收集候选池（现有候选 + 用户该拼音下高频自学习词：选过 1 次即可进入候选池）
         var pool = candidates
         if let pyRecords {
             let learnedExtras = pyRecords
-                .filter { $0.value.count >= 2 }
+                .filter { $0.value.count >= 1 }
                 .sorted { score($0.value, now: now) > score($1.value, now: now) }
                 .prefix(2)
                 .map(\.key)

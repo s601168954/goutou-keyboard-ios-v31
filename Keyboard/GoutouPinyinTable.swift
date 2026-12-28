@@ -601,7 +601,132 @@ final class GoutouPinyinTable {
         return out.joined(separator: "'")
     }
 
+    /// 日常微信口语高频单字优先表（修正新闻/百科语料中「相>想」「区>去」「持>吃」「马>吗」「亚>呀」「恩缺嗯」「shei缺谁」等反直觉排序）。
+    /// 仅作用于实时输入引擎（weTypeNineKeyState / weTypeFullPinyinState），保持既有 NineKeyCheck 契约 100% 兼容。
+    private static let spokenTopCharsBySyllable: [String: String] = [
+        "de": "的得地", "le": "了乐", "wo": "我握窝", "ni": "你呢拟泥", "ta": "他她它",
+        "shi": "是时事十试", "bu": "不部步补", "zai": "在再载", "you": "有又友游右", "hao": "好号豪",
+        "xiang": "想相像向香", "qu": "去取趣区", "chi": "吃迟池持", "he": "喝和合河何",
+        "shui": "睡水谁税", "shei": "谁", "shuo": "说硕", "kan": "看砍刊", "wan": "玩晚完万碗",
+        "zao": "早造糟澡", "tian": "天甜田添填", "dian": "点电店典", "xian": "先现线显闲",
+        "jian": "见件简建间", "liao": "聊料辽疗", "jiao": "叫交教脚觉", "xiao": "小笑校消",
+        "diao": "掉调钓吊", "zhao": "找照招召", "yao": "要药摇咬", "ba": "吧把爸八巴",
+        "ma": "吗妈嘛马麻", "na": "那哪拿纳", "ne": "呢", "ya": "呀压牙亚雅", "wa": "哇挖娃瓦",
+        "la": "啦拉辣落", "ha": "哈蛤", "a": "啊阿", "o": "哦噢喔", "en": "嗯恩摁",
+        "dei": "得嘚", "lo": "咯囖", "yo": "哟唷", "ei": "诶欸",
+        "zhe": "这着者折", "xie": "些写谢协鞋", "ge": "个哥歌各格", "hen": "很恨狠", "gen": "跟根", "dou": "都豆斗抖",
+        "hai": "还海害孩嗨", "mei": "没美每妹眉", "jiu": "就久九酒旧救", "dui": "对队堆",
+        "hui": "会回灰惠", "neng": "能", "gei": "给", "lai": "来赖", "jia": "家加假架嫁",
+        "lei": "累泪雷类", "mang": "忙盲茫", "kun": "困昆捆", "e": "饿恶鹅额", "ai": "爱哎唉矮挨",
+        "zuo": "做坐左昨作座", "hua": "话花画化划", "ren": "人认忍任", "men": "们门闷",
+        "shen": "什身深神审", "me": "么麽", "zen": "怎", "wen": "问文闻温稳", "zhi": "知只之直值指", "dao": "到道倒刀岛",
+        "guo": "过果国锅", "zheng": "正整政挣证", "jie": "接姐结解借街", "bie": "别憋",
+        "kuai": "快块筷", "jue": "觉决绝", "qing": "请情清轻青", "ming": "明名命",
+        "nian": "年念粘", "mian": "面免棉眠", "gang": "刚港钢岗", "guan": "关管惯馆官",
+        "huan": "换还欢环缓", "fang": "放房方防访", "dang": "当党挡档", "shao": "少烧稍勺",
+        "qian": "钱前千签欠", "shan": "山删闪善衫", "nong": "弄农浓", "leng": "冷愣",
+        "sha": "啥傻杀沙纱", "za": "咋杂砸扎", "zan": "咱赞暂", "zui": "最嘴醉罪",
+        "zhen": "真枕阵针镇", "tai": "太台抬态泰", "duo": "多躲朵夺", "ting": "挺听停厅",
+        "deng": "等灯瞪", "bang": "帮棒绑旁", "pao": "跑泡抛炮", "zou": "走奏揍",
+        "mai": "买卖麦迈", "dai": "带待戴代袋呆", "pa": "怕爬趴啪", "xi": "喜洗系细息习",
+        "dong": "懂动东冬冻", "song": "送松宋耸", "pang": "胖旁庞", "shou": "手收受首瘦",
+        "shu": "书熟输数树叔", "cha": "茶差查插擦", "fan": "饭烦翻反范", "cai": "才菜猜采彩",
+        "ji": "几记急机己极鸡", "bi": "比必闭逼笔鼻", "ci": "次词磁刺", "suan": "算酸蒜",
+        "guang": "逛光广", "tang": "躺糖汤趟堂", "shuang": "爽双霜", "ga": "尬嘎噶",
+        "chan": "馋产缠颤", "meng": "懵梦萌猛蒙", "ke": "可客刻课科渴", "xin": "心新信辛",
+        "xing": "行醒星性兴", "shua": "刷耍", "shuai": "帅衰甩", "que": "却确缺",
+        "chui": "吹垂锤", "chuang": "床窗创闯", "bing": "病并冰饼兵", "ding": "定顶订盯",
+        "duan": "断短段端", "cong": "从聪葱", "chou": "抽丑愁臭", "lian": "连脸练联恋",
+        "liang": "两亮凉量辆", "jiang": "讲将江奖酱", "ling": "领零灵另铃", "jing": "经静精竟景",
+        "da": "大打达答搭", "fa": "发法罚乏", "qi": "起气期其奇骑", "si": "四思死司私",
+        "zhou": "周粥洲州舟", "jin": "今进近金尽紧", "gan": "干感敢赶甘", "gao": "高告搞糕",
+        "yi": "一以已意衣医", "zi": "子自字紫仔", "li": "里理力立离礼", "di": "地第底低弟",
+        "kai": "开凯慨", "yong": "用永拥泳勇", "zhong": "中种重终钟", "chu": "出除初处厨",
+    ]
+
+    /// 日常微信口语单字全局排名（用于九宫格同数字多音节混排：例如 926 优先「要玩晚早」、5426 优先「见叫聊连」、9426 优先「小先笑找现」、43 优先「个和喝」）。
+    private static let spokenCharPriorityRank: [Character: Int] = {
+        let ordered = Array(
+            "的我你了是不在有他她一好想这就也都会说看去要能来大个和跟很给吧吗那哪呀哈哦嗯啊嘛呢啦哇" +
+            "小先笑找现见叫聊连点电掉天水睡谁吃喝做话玩晚早忙累困饿爱太真多挺等帮懂买带走跑怕手收" +
+            "人打发开机起气四问今进近周写谢妈爸比次别快觉请明刚关换放少钱弄冷啥咋咱最正接姐结过知" +
+            "到道还回出上下来没对把被让再又才只几记急里理地第可喜送瘦胖饭菜猜算逛躺爽尬馋懵心行刷" +
+            "帅却确床病定短两讲领静花画们门什怎么家里外面年干感高用以子自用中出"
+        )
+        var map: [Character: Int] = [:]
+        for (idx, ch) in ordered.enumerated() where map[ch] == nil {
+            map[ch] = idx
+        }
+        return map
+    }()
+
+    /// 日常高频口语词组优先表（bucket = 10，稳居最高优先级，一打即出）。
+    private static let spokenHighFreqWords: [String: [String]] = [
+        "enen": ["嗯嗯"], "haha": ["哈哈"], "hahaha": ["哈哈哈"], "oo": ["哦哦"],
+        "haode": ["好的"], "haoya": ["好呀"], "haoba": ["好吧"], "haolei": ["好累", "好嘞"],
+        "xingba": ["行吧"], "xinga": ["行啊"], "keyi": ["可以"], "keyia": ["可以啊"], "keyide": ["可以的"],
+        "ganma": ["干嘛"], "zaiganma": ["在干嘛"], "zenme": ["怎么"], "zenmele": ["怎么了"],
+        "shenme": ["什么"], "weishenme": ["为什么"], "meishi": ["没事"], "meiguanxi": ["没关系"],
+        "buhaoyisi": ["不好意思"], "duibuqi": ["对不起"], "xiexie": ["谢谢"], "meiwenti": ["没问题"],
+        "wanan": ["晚安"], "zaoan": ["早安"], "baibai": ["拜拜"], "xianshuile": ["先睡了"],
+        "kuaishuiba": ["快睡吧"], "shuilema": ["睡了吗"], "shuijiao": ["睡觉"], "chifan": ["吃饭"],
+        "chifanlema": ["吃饭了吗"], "chisha": ["吃啥"], "henaicha": ["喝奶茶"], "hekafei": ["喝咖啡"],
+        "liaotian": ["聊天"], "guangjie": ["逛街"], "huijia": ["回家"], "huijiale": ["回家了"],
+        "huilaiwan": ["回来玩"], "chulaiwan": ["出来玩"], "kandianying": ["看电影"], "shangban": ["上班"],
+        "xiaban": ["下班"], "xiabanle": ["下班了"], "jiaban": ["加班"], "bushangban": ["不上班"],
+        "keshui": ["瞌睡"], "dahaqian": ["打哈欠"], "haokun": ["好困"], "haoe": ["好饿"],
+        "xiangni": ["想你"], "xiangnile": ["想你了"], "aini": ["爱你"], "baobao": ["抱抱", "宝宝"],
+        "baobei": ["宝贝"], "xihuan": ["喜欢"], "kaixin": ["开心"], "wuyu": ["无语"], "xiaosi": ["笑死"],
+        "lipu": ["离谱"], "juele": ["绝了"], "zhende": ["真的"], "zhendema": ["真的吗"],
+        "zhendejiade": ["真的假的"], "duiya": ["对呀"], "duia": ["对啊"], "shia": ["是啊"],
+        "shiya": ["是呀"], "shiba": ["是吧"], "bushiba": ["不是吧"], "nahaoba": ["那好吧"],
+        "suanleba": ["算了吧"], "dengyixia": ["等一下"], "denghui": ["等会"], "mashang": ["马上"],
+        "yihuier": ["一会儿"], "youdian": ["有点"], "haihao": ["还好"], "haixing": ["还行"],
+        "buzhidao": ["不知道"], "woyeshi": ["我也是"], "woyexiang": ["我也想"], "nizaina": ["你在哪"],
+        "jidian": ["几点"], "mingtianjian": ["明天见"], "huitouliao": ["回头聊"], "xinkule": ["辛苦了"],
+        "jiayou": ["加油"], "haokeai": ["好可爱"], "haokan": ["好看"], "haochi": ["好吃"],
+        "haowan": ["好玩"], "haohe": ["好喝"], "wuliao": ["无聊"], "suibian": ["随便"],
+        "queshi": ["确实"], "ganjue": ["感觉"], "haoxiang": ["好像"], "juede": ["觉得"],
+        "zhidao": ["知道"], "yijing": ["已经"], "haishi": ["还是"], "jiushi": ["就是"],
+        "meiyou": ["没有"], "buyao": ["不要"], "buyong": ["不用"], "buneng": ["不能"],
+        "buhui": ["不会"], "bushi": ["不是"], "jintian": ["今天"], "mingtian": ["明天"],
+        "zuotian": ["昨天"], "wanshang": ["晚上"], "zaoshang": ["早上"], "zhongwu": ["中午"],
+        "xiawu": ["下午"], "xianzai": ["现在"], "ganggang": ["刚刚"], "gangcai": ["刚才"],
+    ]
+
+    /// 计算口语优化后的单字排名（日常高频微信字稳居 0...199，其余按原有词库词频顺排）。
+    private func effectiveSpokenCharRank(_ ch: Character) -> Int {
+        if let spoken = Self.spokenCharPriorityRank[ch] {
+            return spoken
+        }
+        let base = charRank[ch] ?? 50000
+        return 300 + base
+    }
+
+    /// 获取音节的口语优化单字序列（把高频口语字置顶，同时保留原表全部生僻字不丢失）。
+    private func spokenPrimaryChars(forSyllable syl: String) -> [Character] {
+        var out: [Character] = []
+        var seen = Set<Character>()
+        if let top = Self.spokenTopCharsBySyllable[syl] {
+            for ch in top where !seen.contains(ch) {
+                seen.insert(ch)
+                out.append(ch)
+            }
+        }
+        if let base = charsTextBySyllable[syl] {
+            for ch in base where !seen.contains(ch) {
+                seen.insert(ch)
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
     /// 微信输入法九宫格统一实时计算：始终展示清晰拼音、左栏音节、纯汉字候选（绝无数字）。
+    /// 关键体验保障：
+    /// 1. 单音节保护：当数字串本身就是合法单音节（如 7484=shui、8426=tian、9426=xiao/xian/zhao、5426=jian/jiao/liao、3426=dian/diao）
+    ///    且未手动加分词符时，绝不让「气体/提案/议案/吉安/迪奥/纳米」等 2 字词劫持首选并挤掉常用单字！
+    /// 2. 日常微信口语高频单字与口语词组优先，告别逐页翻拼音找常见字。
     func weTypeNineKeyState(
         digits: String,
         lockedFirstSyllable: String? = nil,
@@ -623,6 +748,18 @@ final class GoutouPinyinTable {
             }
             return firstSeg.hasPrefix(locked)
         }
+
+        // 检查整个数字串是否本身对应合法单音节（例如 7484=shui, 8426=tian/tiao, 5426=jian/jiao/lian/liao, 9426=xian/xiao/zhan/zhao）
+        let rawDirectSingles = boundaries.isEmpty ? (syllablesByDigits[digits] ?? []) : []
+        let directSingleSyllables: [String] = rawDirectSingles
+            .filter { matchesLock($0) }
+            .sorted { a, b in
+                let ra = spokenPrimaryChars(forSyllable: a).first.map { effectiveSpokenCharRank($0) } ?? 99999
+                let rb = spokenPrimaryChars(forSyllable: b).first.map { effectiveSpokenCharRank($0) } ?? 99999
+                if ra != rb { return ra < rb }
+                return (syllableRank[a] ?? Int.max) < (syllableRank[b] ?? Int.max)
+            }
+        let hasDirectSingleSyllable = !directSingleSyllables.isEmpty
 
         // 1. 先求完整切分（长数字串走 Beam Search，彻底解决九宫格连打 3~12 字卡死或搜不到正确切分的问题）
         var fullSplits: [[String]]
@@ -656,7 +793,8 @@ final class GoutouPinyinTable {
         func scoreSplit(_ segs: [String]) -> (wordScore: Int, segCount: Int, rankSum: Int) {
             let joined = segs.joined()
             var score = 0
-            if let top = lookupCombinedExactWords(forPinyin: joined, allowFuzzy: false).first {
+            // 单音节保护：单音节本身不是多字词，不因碰撞 2 字词（如 tian vs 提案）而加假词分
+            if segs.count >= 2, let top = lookupCombinedExactWords(forPinyin: joined, allowFuzzy: false).first {
                 score += segs.count * segs.count * 200 + top.bucket * 25
             } else if segs.count >= 2 {
                 // 检查前 2~4 音节是否成高频词
@@ -669,7 +807,10 @@ final class GoutouPinyinTable {
                     }
                 }
             }
-            let rankSum = segs.reduce(0) { $0 + min(syllableRank[$1] ?? 15000, 15000) }
+            let rankSum = segs.reduce(0) { acc, syl in
+                let topRank = spokenPrimaryChars(forSyllable: syl).first.map { effectiveSpokenCharRank($0) } ?? 15000
+                return acc + min(topRank, 15000)
+            }
             return (score, segs.count, rankSum)
         }
 
@@ -686,7 +827,19 @@ final class GoutouPinyinTable {
         var prefixJoinedPaths: [String] = []
         var firstSyllablesForChars: [String] = []
 
-        if let best = sortedFull.first {
+        if hasDirectSingleSyllable {
+            // 单音节强保护：首选拼音与单字池优先归属合法单音节，同时保留多音节精确词作后排候选！
+            let primarySyl = directSingleSyllables[0]
+            bestSegments = [primarySyl]
+            pinyinDisplay = primarySyl
+            firstSyllablesForChars.append(contentsOf: directSingleSyllables)
+            for s in directSingleSyllables {
+                prefixJoinedPaths.append(s)
+            }
+            for segs in sortedFull.prefix(8) where segs.count >= 2 {
+                prefixJoinedPaths.append(segs.joined())
+            }
+        } else if let best = sortedFull.first {
             bestSegments = best
             pinyinDisplay = best.joined(separator: "'")
             for segs in sortedFull.prefix(12) {
@@ -780,10 +933,10 @@ final class GoutouPinyinTable {
             }
         }
 
-        // 2a. 精确整词（内置 + 30 万 Pro 词库 + 模糊音，按频次降序）
+        // 2a. 精确整词（内置 + 口语高频 + 30 万 Pro 词库 + 模糊音，按频次降序；仅对多音节切分查多字词）
         var exactWords: [(bucket: Int, word: String)] = []
         var wordSeen = Set<String>()
-        for segs in sortedFull.prefix(12) {
+        for segs in sortedFull.prefix(12) where segs.count >= 2 {
             let allowFuzzy = segs.count <= 4
             for item in lookupCombinedExactWords(forPinyin: segs.joined(), allowFuzzy: allowFuzzy) where !wordSeen.contains(item.word) {
                 wordSeen.insert(item.word)
@@ -832,17 +985,20 @@ final class GoutouPinyinTable {
             uniqueSyls.append(s)
         }
         for syl in uniqueSyls {
-            let groups = [(0, charsTextBySyllable[syl] ?? ""), (1, secondaryCharsBySyllable[syl] ?? "")]
-            for (flag, text) in groups {
-                for ch in text where !charSeen.contains(ch) {
-                    charSeen.insert(ch)
-                    charPool.append((flag, ch))
-                }
+            let primaryChars = spokenPrimaryChars(forSyllable: syl)
+            let secondaryChars = Array(secondaryCharsBySyllable[syl] ?? "")
+            for ch in primaryChars where !charSeen.contains(ch) {
+                charSeen.insert(ch)
+                charPool.append((0, ch))
+            }
+            for ch in secondaryChars where !charSeen.contains(ch) {
+                charSeen.insert(ch)
+                charPool.append((1, ch))
             }
         }
         charPool.sort {
             $0.secondary == $1.secondary
-                ? (charRank[$0.ch] ?? Int.max) < (charRank[$1.ch] ?? Int.max)
+                ? effectiveSpokenCharRank($0.ch) < effectiveSpokenCharRank($1.ch)
                 : $0.secondary < $1.secondary
         }
         let orderedChars = charPool.map { String($0.ch) }
@@ -879,17 +1035,18 @@ final class GoutouPinyinTable {
         }
 
         // 按输入形态排最优顺序
-        let isSingleSyllableExact = (sortedFull.first?.count == 1)
+        let isSingleSyllableExact = hasDirectSingleSyllable || (sortedFull.first?.count == 1)
         let isSingleDigit = (digits.count == 1)
         if isSingleDigit {
             add(orderedChars)
             add(prefixWords.map(\.word))
         } else if isSingleSyllableExact {
-            // 单音节（如 64=ni）：先出最常用单字（你、呢…），再出同音词、简拼词、前缀联想词
+            // 单音节（如 64=ni, 7484=shui, 8426=tian, 5426=jian/jiao/liao, 9426=xiao/xian/zhao）：
+            // 先稳稳摆出最常用的日常单字（前 8 个），再放同数字 2 字词（如 气体/提案/秘密）和前缀联想，最后补齐其余单字！
             add(Array(orderedChars.prefix(8)))
-            add(exactWords.map(\.word))
-            add(Array(jpWords.prefix(4).map(\.word)))
-            add(Array(prefixWords.prefix(6).map(\.word)))
+            add(Array(exactWords.prefix(4).map(\.word)))
+            add(Array(jpWords.prefix(3).map(\.word)))
+            add(Array(prefixWords.prefix(5).map(\.word)))
             add(orderedChars)
         } else {
             // 多音节连打（2~12+ 字）：精确整词 → DP 整句连打 → 前缀联想整词 → 多字前缀词 → 简拼 → 首音节单字
@@ -901,9 +1058,11 @@ final class GoutouPinyinTable {
             add(orderedChars)
         }
 
-        // 个人打字习惯置顶：把用户高频/最近常选字词稳定放到第 1、第 2 位
-        let habitKey = pinyinDisplay.replacingOccurrences(of: "'", with: "")
-        let finalCandidates = externalUserBoostLookup?(habitKey, result) ?? result
+        // 个人打字习惯置顶：先按拼音继承跨键盘习惯，再按九宫格精确数字键 d:<digits> 优胜覆盖，选过一次立刻记住并置顶！
+        let pyKey = pinyinDisplay.replacingOccurrences(of: "'", with: "")
+        let boostedByPinyin = externalUserBoostLookup?(pyKey, result) ?? result
+        let habitKey = "d:\(digits)"
+        let finalCandidates = externalUserBoostLookup?(habitKey, boostedByPinyin) ?? boostedByPinyin
 
         return WeTypeNineKeyResult(
             pinyinDisplay: pinyinDisplay,
@@ -972,16 +1131,25 @@ final class GoutouPinyinTable {
             }
         }
 
-        // 1. 精确整词匹配（内置 + 30 万 Pro 词库 + 模糊音）
-        let combinedExact = lookupCombinedExactWords(forPinyin: joinedLetters, allowFuzzy: displaySegments.count <= 4)
-        add(combinedExact.map(\.word))
+        // 判断是否是「纯净单音节」（未加手动分词符 `'`，且整体就是一个合法音节，例如 xian / tian / jian / diao / xiang / en / shei）
+        let isPureSingleSyllable = !hasTrailingPartial
+            && rawChunks.count == 1
+            && displaySegments.count == 1
+            && syllableSet.contains(joinedLetters)
 
-        // 2. 完整单音节单字（如打 ni、hao）
-        if !hasTrailingPartial && displaySegments.count == 1 && syllableSet.contains(joinedLetters) {
-            let primary = (charsTextBySyllable[joinedLetters] ?? "").map(String.init)
+        if isPureSingleSyllable {
+            // 单音节优先放口语高频单字（先放前 8 个最常用字，避免被「西安/提案/吉安/迪奥」2字词挤走！）
+            let primary = spokenPrimaryChars(forSyllable: joinedLetters).map(String.init)
             let secondary = (secondaryCharsBySyllable[joinedLetters] ?? "").map(String.init)
+            add(Array(primary.prefix(8)))
+            let exactCollision = lookupCombinedExactWords(forPinyin: joinedLetters, allowFuzzy: false)
+            add(Array(exactCollision.prefix(3).map(\.word)))
             add(primary)
             add(secondary)
+        } else {
+            // 1. 精确整词匹配（日常口语词 + 内置 + 30 万 Pro 词库 + 模糊音）
+            let combinedExact = lookupCombinedExactWords(forPinyin: joinedLetters, allowFuzzy: displaySegments.count <= 4)
+            add(combinedExact.map(\.word))
         }
 
         // 3. 多音节长句 Viterbi DP 连打 + 多字前缀词（支持 3~16 字一口气连打上屏！）
@@ -1034,7 +1202,7 @@ final class GoutouPinyinTable {
 
         // 6. 首音节单字（便于逐字上屏：打 woxiangni 点「我」只消 wo，留 xiangni）
         if let firstSyl = displaySegments.first, syllableSet.contains(firstSyl) {
-            let primary = (charsTextBySyllable[firstSyl] ?? "").map(String.init)
+            let primary = spokenPrimaryChars(forSyllable: firstSyl).map(String.init)
             let secondary = (secondaryCharsBySyllable[firstSyl] ?? "").map(String.init)
             add(primary)
             add(secondary)
@@ -1046,9 +1214,9 @@ final class GoutouPinyinTable {
             var prefixChars: [(rank: Int, ch: Character)] = []
             var chSeen = Set<Character>()
             for syl in syllableSet where syl.hasPrefix(target) {
-                for ch in (charsTextBySyllable[syl] ?? "").prefix(6) where !chSeen.contains(ch) {
+                for ch in spokenPrimaryChars(forSyllable: syl).prefix(6) where !chSeen.contains(ch) {
                     chSeen.insert(ch)
-                    prefixChars.append((charRank[ch] ?? Int.max, ch))
+                    prefixChars.append((effectiveSpokenCharRank(ch), ch))
                 }
             }
             prefixChars.sort { $0.rank < $1.rank }
@@ -1110,12 +1278,18 @@ final class GoutouPinyinTable {
 
     // MARK: - v4.0.7 长句多字连打引擎（Viterbi DP 整句拼装 + 九宫格 Beam Search + 30 万 Pro 词库融合）
 
-    /// 合并查询内置高频词库 + 30 万 Pro 词库 + 模糊音精确词。
+    /// 合并查询日常口语高频词 + 内置高频词库 + 30 万 Pro 词库 + 模糊音精确词。
     private func lookupCombinedExactWords(forPinyin pinyin: String, allowFuzzy: Bool) -> [(bucket: Int, word: String)] {
         guard !pinyin.isEmpty else { return [] }
         var out: [(bucket: Int, word: String)] = []
         var seen = Set<String>()
 
+        if let spoken = Self.spokenHighFreqWords[pinyin] {
+            for w in spoken where !seen.contains(w) {
+                seen.insert(w)
+                out.append((10, w))
+            }
+        }
         if let tokens = wordsByPinyin[pinyin] {
             for tok in tokens {
                 if let d = GoutouPinyinTable.decode(tok), !seen.contains(d.word) {
@@ -1192,9 +1366,9 @@ final class GoutouPinyinTable {
                     }
                 } else {
                     let syl = segs[i]
-                    let chars = Array((charsTextBySyllable[syl] ?? "").prefix(3))
+                    let chars = Array(spokenPrimaryChars(forSyllable: syl).prefix(3))
                     for (idx, ch) in chars.enumerated() {
-                        let globalBonus = max(0, 40 - min(charRank[ch] ?? 4000, 4000) / 100)
+                        let globalBonus = max(0, 45 - min(effectiveSpokenCharRank(ch), 4500) / 100)
                         let s = max(12, 85 - idx * 22 + globalBonus)
                         spanOptions.append((String(ch), s))
                     }

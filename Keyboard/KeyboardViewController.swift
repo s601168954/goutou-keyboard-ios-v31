@@ -1369,9 +1369,14 @@ final class KeyboardViewController: UIInputViewController {
         refreshTopBarAndComposing()
     }
 
-    /// 把正在拼的拼音按首候选上屏。
+    /// 把正在拼的拼音按首候选上屏，并顺手学习个人用字习惯。
     private func flushComposing() {
+        let digitsBefore = nineKeyEngine.digits
+        let pyBefore = nineKeyEngine.weTypeState(limit: 2).pinyinDisplay.replacingOccurrences(of: "'", with: "")
         if let text = nineKeyEngine.flushWeTypeText() {
+            if !digitsBefore.isEmpty {
+                GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text, extraKey: "d:\(digitsBefore)")
+            }
             textDocumentProxy.insertText(text)
         }
         refreshNineKeyView()
@@ -1781,31 +1786,27 @@ extension KeyboardViewController {
             .map(\.text)
         add(customHits)
 
-        // 2. 30 万 Pro 离线大词库精确命中（4~6 字成语、网络热词、高情商社交词）
-        if clean.count >= 4 {
-            let proExact = GoutouLexiconPro.shared.exactWords(forPinyin: clean).map(\.word)
-            add(proExact)
-        }
-
-        // 3. 原生引擎高频词与首字
+        // 2. 优先保留引擎已按「口语高频单字 + 单音节保护 + Pro词库 + Viterbi整句 + 个人打字习惯」精排的候选，
+        // 绝不再让未筛选的 Pro 多字词（如 西安/提案/吉安/迪奥）插队挤掉常用单字或个人置顶习惯！
         add(baseCandidates)
 
-        // 4. Pro 词库补充精确与前缀联想
-        if merged.count < 24 && clean.count >= 2 {
+        // 3. 仅在非单音节场景补齐更多 Pro 词库精确/前缀与模糊音候选
+        let isSingleSyllable = GoutouPinyinTable.shared.hasSyllable(clean)
+        if !isSingleSyllable && merged.count < 26 && clean.count >= 2 {
             let proExact = GoutouLexiconPro.shared.exactWords(forPinyin: clean).map(\.word)
             add(proExact)
         }
-        if merged.count < 24 && clean.count >= 3 {
+        if merged.count < 26 && clean.count >= 3 {
             let proPref = GoutouLexiconPro.shared.prefixWords(forPinyin: clean, limit: 10).map(\.word)
             add(proPref)
         }
 
-        // 5. 模糊音容错（z/zh, c/ch, s/sh, n/l, an/ang, en/eng, in/ing）
-        if keyboardPrefs.fuzzyPinyinEnabled && merged.count < 16 && clean.count >= 3 {
+        // 4. 模糊音容错（z/zh, c/ch, s/sh, n/l, an/ang, en/eng, in/ing）
+        if !isSingleSyllable && keyboardPrefs.fuzzyPinyinEnabled && merged.count < 18 && clean.count >= 3 {
             for variant in GoutouLexiconPro.fuzzyVariants(of: clean, maxVariants: 4) {
                 let hits = GoutouLexiconPro.shared.exactWords(forPinyin: variant).map(\.word)
                 add(hits)
-                if merged.count >= 20 { break }
+                if merged.count >= 22 { break }
             }
         }
         return merged
@@ -2188,15 +2189,19 @@ extension KeyboardViewController {
 
     private func commitExpandedCandidate(_ word: String) {
         let committedPinyin: String
+        let extraDigitKey: String?
         switch mode {
         case .chineseNineKey:
             committedPinyin = nineKeyEngine.weTypeState(limit: 2).pinyinDisplay.replacingOccurrences(of: "'", with: "")
+            extraDigitKey = nineKeyEngine.digits.isEmpty ? nil : "d:\(nineKeyEngine.digits)"
         case .chineseFullPinyin:
             committedPinyin = fullPinyinEngine.letters.replacingOccurrences(of: "'", with: "")
+            extraDigitKey = nil
         case .englishQWERTY:
             committedPinyin = ""
+            extraDigitKey = nil
         }
-        GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word)
+        GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word, extraKey: extraDigitKey)
         textDocumentProxy.insertText(word)
         let wasComposing: Bool
         switch mode {
@@ -2366,7 +2371,11 @@ extension KeyboardViewController {
     }
 
     private func flushFullPinyin() {
+        let pyBefore = fullPinyinEngine.letters.replacingOccurrences(of: "'", with: "")
         if let text = fullPinyinEngine.flushText() {
+            if !pyBefore.isEmpty {
+                GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text)
+            }
             textDocumentProxy.insertText(text)
         }
         refreshTopBarAndComposing()

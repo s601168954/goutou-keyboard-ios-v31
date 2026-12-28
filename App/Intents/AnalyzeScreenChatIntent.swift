@@ -89,7 +89,7 @@ struct AnalyzeScreenChatIntent: AppIntent {
         let ignored: Set<String> = [
             "微信", "返回", "消息", "聊天", "QQ", "小红书", "抖音", "对方正在输入...", "对方正在输入"
         ]
-        let candidates = lines.compactMap { line -> (cleaned: String, centerX: CGFloat)? in
+        let candidates = lines.compactMap { line -> (cleaned: String, centerX: Double)? in
             let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let text = GoutouContactNameSanitizer.clean(raw)
             guard text.count >= 1, text.count <= 16 else { return nil }
@@ -102,12 +102,10 @@ struct AnalyzeScreenChatIntent: AppIntent {
             let cy = line.box.centerY
             let cx = line.box.centerX
             guard cy >= 0.045 && cy <= 0.125 && cx >= 0.22 && cx <= 0.78 else { return nil }
-            return (text, cx)
+            return (cleaned: text, centerX: cx)
         }
-        return candidates
-            .sorted { abs($0.centerX - 0.5) < abs($1.centerX - 0.5) }
-            .first?
-            .cleaned
+        let sorted = candidates.sorted { abs($0.centerX - 0.5) < abs($1.centerX - 0.5) }
+        return sorted.first?.cleaned
     }
 }
 

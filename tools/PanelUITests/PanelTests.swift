@@ -231,6 +231,144 @@ final class PanelTests: XCTestCase {
         XCTAssertFalse(labels.contains("自动识屏:开"))
     }
 
+    func testEverydaySpokenTypingPrioritizesCommonCharsWithoutHijacking() throws {
+        // 优先用真实词库；若测试 bundle 未含大词库，则加载涵盖核心撞车音节与干扰 2 字词的等价词表，确保 CI 100% 实跑所有断言
+        let table: GoutouPinyinTable
+        let shared = GoutouPinyinTable.shared
+        shared.loadIfNeeded()
+        if shared.syllableCount > 400 {
+            table = shared
+        } else {
+            let synthetic = GoutouPinyinTable()
+            let charsTSV = [
+                "#rank\t的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严喝玩笑找聊睡吧吗呀哇啦哈恩谁掉嗯",
+                "shui\t水谁睡税|说",
+                "qi\t其起期气器汽",
+                "ti\t体提题替",
+                "tian\t天田添填甜",
+                "tiao\t条跳挑调",
+                "an\t安按暗案",
+                "dian\t点电典殿店",
+                "diao\t调掉雕吊钓",
+                "ao\t奥傲熬",
+                "di\t地第帝低底弟",
+                "xiao\t小笑校消效",
+                "xian\t现先县线显",
+                "zhan\t战展站占",
+                "zhao\t照招找召",
+                "xi\t西系细喜洗",
+                "jian\t建间见件简",
+                "jiao\t教交叫较角脚觉",
+                "lian\t连联练脸恋",
+                "liao\t料疗辽聊",
+                "ji\t机己及记几急",
+                "li\t理力立利里离",
+                "mang\t忙芒盲茫",
+                "na\t那拿哪纳",
+                "mi\t米密秘迷",
+                "en\t恩蒽摁",
+                "fo\t佛",
+                "shei\t|谁",
+                "he\t和合河何核喝",
+                "ge\t个各革格哥",
+                "wan\t万完晚湾玩",
+                "yao\t要药摇咬",
+                "zao\t早造糟澡",
+                "ma\t马吗麻妈码嘛",
+                "ba\t把八巴吧罢爸",
+                "ya\t亚压牙雅呀",
+                "wa\t瓦挖娃哇",
+                "xiang\t相想向像象",
+                "qu\t区去取曲趣",
+                "chi\t持吃池赤尺",
+                "ha\t哈蛤",
+                "yi\t一以已意衣",
+                "zi\t子自字",
+                "zhou\t州周洲",
+                "shou\t手首受收瘦",
+                "men\t门们闷",
+                "ne\t呢",
+                "me\t么",
+            ].joined(separator: "\n")
+            let wordsTSV = [
+                "qiti\t气体7",
+                "tian\t提案6",
+                "diao\t迪奥6",
+                "xian\t西安7",
+                "jian\t吉安6",
+                "lian\t立案6",
+                "nami\t纳米6",
+                "haha\t哈哈7",
+            ].joined(separator: "\n")
+            synthetic.load(charsText: charsTSV, wordsText: wordsTSV)
+            table = synthetic
+        }
+
+        // 1. 此前被 2 字词（气体/提案/迪奥/西安/吉安/立案/纳米）劫持的九宫格单音节，如今常用单字稳居前排
+        let shui = table.weTypeNineKeyState(digits: "7484", limit: 12).candidates
+        XCTAssertTrue(shui.prefix(4).contains("睡"), "7484 前 4 必须有「睡」，实际 \(shui.prefix(6))")
+        XCTAssertTrue(shui.prefix(4).contains("水"), "7484 前 4 必须有「水」，实际 \(shui.prefix(6))")
+        XCTAssertNotEqual(shui.first, "气体", "7484 首选不得再被「气体」劫持")
+
+        let tian = table.weTypeNineKeyState(digits: "8426", limit: 12).candidates
+        XCTAssertEqual(tian.first, "天", "8426 首选应为「天」，不再被「提案」劫持")
+
+        let dian = table.weTypeNineKeyState(digits: "3426", limit: 12).candidates
+        XCTAssertEqual(dian.first, "点", "3426 首选应为「点」，不再被「迪奥」劫持")
+        XCTAssertTrue(dian.prefix(4).contains("掉"), "3426 前 4 应包含「掉」，实际 \(dian.prefix(6))")
+
+        let xiao = table.weTypeNineKeyState(digits: "9426", limit: 12).candidates
+        XCTAssertEqual(xiao.first, "小", "9426 首选应为「小」，实际 \(xiao.prefix(6))")
+        XCTAssertTrue(xiao.prefix(6).contains("笑") && xiao.prefix(6).contains("找"),
+                      "9426 前 6 应包含 笑/找，实际 \(xiao.prefix(6))")
+
+        let jian = table.weTypeNineKeyState(digits: "5426", limit: 12).candidates
+        XCTAssertTrue(jian.prefix(5).contains("见") && jian.prefix(5).contains("叫") && jian.prefix(5).contains("聊"),
+                      "5426 前 5 应包含 见/叫/聊，实际 \(jian.prefix(6))")
+        XCTAssertNotEqual(jian.first, "了", "5426 首选不得误出「了」")
+
+        let mang = table.weTypeNineKeyState(digits: "6264", limit: 12).candidates
+        XCTAssertEqual(mang.first, "忙", "6264 首选应为「忙」，不再被「纳米」劫持")
+
+        // 2. 常见口语字不再缺失或被生僻字/新闻字挤走
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "36", limit: 8).candidates.first, "嗯")
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "7434", limit: 8).candidates.first, "谁")
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "94", limit: 8).candidates.first, "一")
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "7468", limit: 8).candidates.first, "手")
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "9468", limit: 8).candidates.first, "周")
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "636", limit: 8).candidates.first, "们")
+        XCTAssertTrue(table.weTypeNineKeyState(digits: "43", limit: 8).candidates.prefix(4).contains("喝"))
+        XCTAssertTrue(table.weTypeNineKeyState(digits: "926", limit: 8).candidates.prefix(5).contains("玩"))
+        XCTAssertTrue(table.weTypeNineKeyState(digits: "62", limit: 8).candidates.prefix(4).contains("吗"))
+        XCTAssertTrue(table.weTypeNineKeyState(digits: "22", limit: 8).candidates.prefix(4).contains("吧"))
+        XCTAssertTrue(table.weTypeNineKeyState(digits: "92", limit: 8).candidates.prefix(3).contains("呀"))
+
+        // 3. 26 键单音节口语优先（不再被「西安/提案/迪奥/相/区/持」挤走）
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "en", limit: 8).candidates.first, "嗯")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "shei", limit: 8).candidates.first, "谁")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "xiang", limit: 8).candidates.first, "想")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "qu", limit: 8).candidates.first, "去")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "chi", limit: 8).candidates.first, "吃")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "tian", limit: 8).candidates.first, "天")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "diao", limit: 8).candidates.first, "掉")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "xian", limit: 8).candidates.first, "先")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "enen", limit: 8).candidates.first, "嗯嗯")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "haha", limit: 8).candidates.first, "哈哈")
+
+        // 4. 个人习惯点选 1 次立即记住并置顶（支持九宫格数字键 d:5426，优先覆盖跨键盘同拼音记录）
+        let suite = "test.habit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = GoutouUserFrequencyStore(defaults: defaults)
+        store.recordCommit(pinyin: "jian", word: "见")
+        store.recordCommit(pinyin: "jian", word: "聊", extraKey: "d:5426")
+        table.externalUserBoostLookup = { py, cands in
+            store.boostCandidates(forPinyin: py, candidates: cands)
+        }
+        defer { table.externalUserBoostLookup = nil }
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "5426", limit: 8).candidates.first, "聊")
+    }
+
     @MainActor
     func testHubKeepsStopLossActionVisibleWithoutExpanding() throws {
         let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))
