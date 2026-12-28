@@ -193,7 +193,7 @@ struct PeopleVaultView: View {
                 HStack(spacing: 10) {
                     Label("\(person.activeMemories.count) 条记忆", systemImage: "sparkles")
                     Label("\(person.sessions.count) 次复盘", systemImage: "bubble.left.and.bubble.right")
-                    Label("温度 \(person.latestWarmthScore)", systemImage: "flame.fill")
+                    Label("亲密度 \(person.latestWarmthScore)°", systemImage: "flame.fill")
                 }
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -253,7 +253,14 @@ struct PersonDetailView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         headerProfileCard(person)
-                        lovePlaybookCard(person)
+                        if person.latestChatSession != nil {
+                            lovePlaybookCard(person)
+                        } else {
+                            Text("亲密度从 0° 开始。识屏或导入聊天并分析后，AI 会根据你们的互动更新估算。")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         preferencesCard(person)
                         memoriesSection(person)
                         if !person.sessions.isEmpty {

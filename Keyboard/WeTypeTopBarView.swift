@@ -37,7 +37,7 @@ final class WeTypeTopBarView: UIView {
         )
         case composing(pinyin: String, candidates: [String], expanded: Bool)
         case loading(String)
-        case smartReplies(personName: String?, items: [String], isRewrite: Bool)
+        case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil)
         case notice(String)
     }
 
@@ -145,7 +145,7 @@ final class WeTypeTopBarView: UIView {
         brandButton.translatesAutoresizingMaskIntoConstraints = false
 
         // 实时 AI 亲密度 & 恋爱阶段微胶囊（点开直达键盘「💘 战略总控台」，零越界极简排布）
-        intimacyBadgeButton.setTitle("✨55° 吸引", for: .normal)
+        intimacyBadgeButton.setTitle("0° 破冰", for: .normal)
         intimacyBadgeButton.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .bold)
         intimacyBadgeButton.titleLabel?.lineBreakMode = .byTruncatingTail
         intimacyBadgeButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
@@ -404,7 +404,7 @@ final class WeTypeTopBarView: UIView {
                 nextSwiftUILink.isHidden = true
                 nextIconButton.isHidden = false
             }
-            let badgeText = (intimacyBadge?.isEmpty == false) ? intimacyBadge! : "✨55° 吸引"
+            let badgeText = (intimacyBadge?.isEmpty == false) ? intimacyBadge! : "0° 破冰"
             intimacyBadgeButton.setTitle(badgeText, for: .normal)
             let badgeTint: UIColor
             if stopLossLevel >= 3 {
@@ -457,7 +457,7 @@ final class WeTypeTopBarView: UIView {
             label.textColor = GoutouTheme.secondary
             smartStack.addArrangedSubview(label)
 
-        case .smartReplies(let personName, let items, let isRewrite):
+        case .smartReplies(let personName, let items, let isRewrite, let intimacyScore):
             heightConstraint?.constant = Self.smartHeight
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
@@ -469,7 +469,12 @@ final class WeTypeTopBarView: UIView {
             let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissReplies))
             smartStack.addArrangedSubview(close)
 
-            if let personName, !personName.isEmpty {
+            if let score = intimacyScore, !isRewrite {
+                let title = "\(String((personName ?? "").prefix(5))) \(score)°"
+                let badge = makePill(title: title, accent: false, action: #selector(didTapIntimacyBadge))
+                badge.accessibilityLabel = "\(personName ?? "")，亲密度估算 \(score) 度，查看关系"
+                smartStack.addArrangedSubview(badge)
+            } else if let personName, !personName.isEmpty {
                 let badge = UILabel()
                 badge.text = isRewrite ? "润色" : personName
                 badge.font = .systemFont(ofSize: 11, weight: .semibold)

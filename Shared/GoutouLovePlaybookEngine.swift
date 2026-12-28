@@ -1,5 +1,16 @@
 import Foundation
 
+/// 键盘只按档案 ID 缓存上次分数，不把聊天内容写进键盘偏好。
+enum GoutouContactScores {
+    static func read(for id: UUID, defaults: UserDefaults = .standard) -> Int? {
+        defaults.object(forKey: "goutou.contact.score.\(id.uuidString)") as? Int
+    }
+
+    static func save(_ score: Int, for id: UUID, defaults: UserDefaults = .standard) {
+        defaults.set(min(100, max(0, score)), forKey: "goutou.contact.score.\(id.uuidString)")
+    }
+}
+
 // MARK: - 顶级恋爱高手「全周期关系推进框架 + 女生 12 维深度情报 + 及时止损判决」引擎（v4.0.8）
 
 /// 恋爱全周期 6 阶段推进框架（从初识破冰 → 熟悉舒适 → 价值吸引 → 暧昧拉扯 → 窗口锁定 → 确认关系）
@@ -149,6 +160,23 @@ struct GoutouLovePlaybook: Codable, Equatable {
 }
 
 enum GoutouLovePlaybookEngine {
+    static let scoringRule = """
+    亲密度从 0 开始，只依据这个人的真实对话重新估算。参考双方主动联系、相互回应、分享细节、约定是否兑现及明确表达的边界。
+    没有对方的消息或只有我的草稿时保持上次分数，首次为 0。礼貌寒暄不等于亲密，重复分析相同聊天不要累加。
+    新消息可以让分数升高、持平或降低。不要根据称呼、意向、档案标签或模型生成的候选回复猜测亲密度。
+    """
+
+    /// 接受模型的数字或整数字符串。无有效结果时由调用方沿用同一联系人的历史值。
+    static func score(in response: [String: Any]) -> Int? {
+        let nested = response["playbook"] as? [String: Any]
+        for raw in [nested?["intimacy_score"], response["intimacy_score"], response["warmth"]] {
+            guard let raw, let score = Int(String(describing: raw).trimmingCharacters(in: .whitespacesAndNewlines)),
+                  (0...100).contains(score) else { continue }
+            return score
+        }
+        return nil
+    }
+
 
     /// 顶级恋爱高手 12 维女生情报清单（用于引导 AI 主动侦测情报盲区）
     static let twelveIntelDimensions: [(dim: String, keywords: [String], why: String, probe: String)] = [
@@ -176,6 +204,7 @@ enum GoutouLovePlaybookEngine {
         你不仅是回消息助手，更是精通两性心理学、关系推进框架与风险控制的顶级恋爱军师。你的终极目标是：在尊重对方与保护用户尊严的前提下，帮用户通过「S1破冰(0-25°) → S2熟悉(26-45°) → S3吸引(46-65°) → S4暧昧(66-80°) → S5锁定(81-92°) → S6确认关系(93-100°)」一步一步推进并最终自然确认关系；若检测到持续冷暴力/画饼养鱼/严重单向内耗/情感操控，必须果断亮出「及时止损」判决，绝不让用户卑微内耗！
 
         当前对象：\(personName)（标签：\(relationship)，上次亲密度参考：\(previousScore)°）
+        \(scoringRule)
         投入与心电参考：\(ecgSummary)
         已掌握女生档案情报：\(memText)
 
@@ -212,9 +241,9 @@ enum GoutouLovePlaybookEngine {
         fallbackScore: Int
     ) -> GoutouLovePlaybook {
         let pb = (dict["playbook"] as? [String: Any]) ?? dict
-        let score = min(100, max(0, (pb["intimacy_score"] as? Int) ?? (dict["warmth"] as? Int) ?? fallbackScore))
-        let stageRaw = (pb["stage"] as? String) ?? ""
-        let stage = GoutouLoveStage.parse(stageRaw, fallbackScore: score)
+        let estimated = Self.score(in: dict)
+        let score = estimated ?? min(100, max(0, fallbackScore))
+        let stage = GoutouLoveStage.stage(forIntimacy: score)
 
         let stageGoal = ((pb["stage_goal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? stage.defaultGoal
         let nextMilestone = ((pb["next_milestone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? stage.defaultMilestone
@@ -270,7 +299,7 @@ enum GoutouLovePlaybookEngine {
             confessionReadiness: confession,
             stopLoss: stopLoss,
             updatedAt: Date(),
-            isFromLLM: true
+            isFromLLM: estimated != nil
         )
     }
 
@@ -282,7 +311,7 @@ enum GoutouLovePlaybookEngine {
         myCharRatio: Double = 0.5,
         lastIncoming: String = ""
     ) -> GoutouLovePlaybook {
-        let clamped = min(100, max(10, warmthScore))
+        let clamped = min(100, max(0, warmthScore))
         let stage = GoutouLoveStage.stage(forIntimacy: clamped)
         let missing = detectMissingIntelLocally(memories: memories, limit: 3)
         let known = detectKnownIntelTags(memories: memories)

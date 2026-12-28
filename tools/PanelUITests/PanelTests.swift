@@ -3,6 +3,35 @@ import UIKit
 
 final class PanelTests: XCTestCase {
     @MainActor
+    func testNineKeyColumnWidthsAdaptWithoutCrowdingSpace() throws {
+        let sizes: [(width: CGFloat, symbol: CGFloat, send: CGFloat)] = [
+            (320, 52, 60), (390, 56, 64), (844, 62, 70)
+        ]
+        let paddingAndGaps: CGFloat = 2 * 5 + 4 * 4.5
+        for showsGlobe in [true, false] {
+            let keyboard = NineKeyKeyboardView(showsGlobeKey: showsGlobe)
+            keyboard.setReturnTitle("发送")
+            let keys = descendants(keyboard).compactMap { $0 as? NineKeyButton }
+            let symbol = try XCTUnwrap(keys.first { $0.title(for: .normal) == "符" })
+            let send = try XCTUnwrap(keys.first { $0.title(for: .normal) == "发送" })
+            let space = try XCTUnwrap(keys.first { $0.title(for: .normal) == "空格" })
+            let digits = keys.filter { Int($0.payload ?? "") != nil }
+            XCTAssertEqual(digits.count, 9)
+            for size in sizes {
+                keyboard.frame = CGRect(x: 0, y: 0, width: size.width, height: 190)
+                keyboard.layoutIfNeeded()
+                XCTAssertEqual(symbol.bounds.width, size.symbol, accuracy: 0.5)
+                XCTAssertEqual(send.bounds.width, size.send, accuracy: 0.5)
+                XCTAssertGreaterThanOrEqual(space.bounds.width, 44)
+                let digitWidth = (size.width - size.symbol - size.send - paddingAndGaps) / 3
+                for digit in digits {
+                    XCTAssertEqual(digit.bounds.width, digitWidth, accuracy: 0.5)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testFinalAutomaticContextShowsAnalysisWithoutPreviewOrUse() throws {
         let messages = [GoutouChatClipboardMessage(role: .other, text: "合成消息")]
         var snapshot = GoutouPanelSnapshot(state: .empty(banner: nil), segments: [], memory: [],
@@ -41,13 +70,115 @@ final class PanelTests: XCTestCase {
     }
 
     @MainActor
-    private func tap(_ prefix: String, in panel: GoutouPanelView) throws {
+    private func tap(_ prefix: String, in panel: UIView) throws {
         let button = try XCTUnwrap(descendants(panel).compactMap { $0 as? UIButton }.first {
             $0.isEnabled && ($0.title(for: .normal) ?? "").hasPrefix(prefix)
         })
         button.sendActions(for: .touchUpInside)
         panel.setNeedsLayout()
         panel.layoutIfNeeded()
+    }
+
+    @MainActor
+    private func hubSnapshot() -> GoutouDeluxeSnapshot {
+        GoutouDeluxeSnapshot(
+            personName: "测试对象", profiles: [], activeProfileID: UUID(), defaultTone: "",
+            activeMicroPersona: "", activeTargetMBTI: "", multiBubbleEnabled: true,
+            toneDNAMaturity: "", toneDNAEnabled: false, timingAdvice: "稍晚回复",
+            analysisHeadline: "正在确认时间", subtext: "询问安排", matchedGuides: ["邀约"],
+            replies: ["好啊||周六见", "好呀", "下午吧", "我有空", "老地方见", "可以呀"],
+            followUps: ["再确认地点"], rewriteDraft: "", preSendReport: nil, xrayReport: nil,
+            investmentBadge: "互动均衡", activeIntentTitle: nil, enabledCustomSkills: [], lovePlaybook: nil,
+            rewriteReplies: [], reminders: [], personalizedTopics: [], isLoading: false,
+            statusBanner: nil, shortcutScanEnabled: false
+        )
+    }
+
+    @MainActor
+    func testHubPrioritizesRepliesAndPreservesBurstPayload() throws {
+        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))
+        let snapshot = hubSnapshot()
+        var inserted: [String] = []
+        hub.onAction = { if case .insertSmartReply(let raw) = $0 { inserted.append(raw) } }
+        hub.selectTab(.strategy)
+        hub.render(snapshot)
+        hub.layoutIfNeeded()
+
+        @MainActor func replyButtons() -> [NineKeyButton] {
+            descendants(hub).compactMap { $0 as? NineKeyButton }.filter {
+                snapshot.replies.contains($0.payload ?? "")
+            }
+        }
+        XCTAssertEqual(replyButtons().compactMap(\.payload), Array(snapshot.replies.prefix(2)))
+        let first = try XCTUnwrap(replyButtons().first)
+        assertFullyVisible(first, in: hub)
+        XCTAssertFalse(descendants(hub).contains { $0 is UISlider })
+        try tap("更多回复", in: hub)
+        XCTAssertEqual(replyButtons().compactMap(\.payload), snapshot.replies)
+        XCTAssertTrue(inserted.isEmpty)
+        try XCTUnwrap(replyButtons().first).sendActions(for: .touchUpInside)
+        XCTAssertEqual(inserted, [snapshot.replies[0]])
+        try tap("回复设置", in: hub)
+        XCTAssertFalse(descendants(hub).contains { $0 is UISlider })
+        XCTAssertTrue(descendants(hub).compactMap { ($0 as? UIButton)?.currentTitle }.contains { $0.hasPrefix("短句连发") })
+        hub.selectTab(.playbook)
+        XCTAssertTrue(descendants(hub).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains("亲密度 0°") })
+    }
+
+    func testIntimacyUsesChatEvidenceAndPerPersonHistory() throws {
+        let suite = "test.score.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = UUID(), second = UUID()
+        func plan(_ dict: [String: Any], _ id: UUID) -> GoutouLovePlaybook {
+            GoutouLovePlaybookEngine.parsePlaybook(
+                from: dict, personName: "测试", memories: [],
+                fallbackScore: GoutouContactScores.read(for: id, defaults: defaults) ?? 0
+            )
+        }
+        XCTAssertEqual(GoutouLovePlaybookEngine.localBaseline(personName: "测试", memories: [], warmthScore: 0).intimacyScore, 0)
+        let initial = plan(["playbook": ["intimacy_score": "41"]], first)
+        XCTAssertEqual(initial.intimacyScore, 41)
+        GoutouContactScores.save(initial.intimacyScore, for: first, defaults: defaults)
+        XCTAssertEqual(plan([:], second).intimacyScore, 0)
+        XCTAssertEqual(plan(["intimacy_score": 120], first).intimacyScore, 41)
+        XCTAssertEqual(plan(["warmth": 13], first).intimacyScore, 13)
+        XCTAssertEqual(plan(["intimacy_score": 0], first).intimacyScore, 0)
+        XCTAssertEqual(plan(["intimacy_score": 0, "stage": "S6 确认"], first).stage, .s1Icebreak)
+    }
+
+    @MainActor
+    func testHubKeepsStopLossActionVisibleWithoutExpanding() throws {
+        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 320, height: 296))
+        var snapshot = hubSnapshot()
+        var plan = GoutouLovePlaybookEngine.localBaseline(
+            personName: snapshot.personName, memories: [], warmthScore: 0
+        )
+        plan.stopLoss = GoutouStopLossVerdict(level: 3, badge: "止损", reason: "明确拒绝",
+            evidence: "请勿联系", action: "尊重对方意愿，停止联系", gracefulExitLine: "")
+        snapshot.lovePlaybook = plan
+        hub.render(snapshot)
+        hub.selectTab(.playbook)
+        hub.layoutIfNeeded()
+        let advice = try XCTUnwrap(descendants(hub).compactMap { $0 as? UILabel }.first {
+            ($0.text ?? "").contains(plan.stopLoss.action)
+        })
+        assertFullyVisible(advice, in: hub)
+    }
+
+    @MainActor
+    private func assertFullyVisible(_ view: UIView, in hub: GoutouDeluxeHubView) {
+        XCTAssertFalse(view.bounds.isEmpty)
+        var parent: UIView? = view
+        while let current = parent {
+            XCTAssertFalse(current.isHidden)
+            if current.clipsToBounds || current === hub {
+                XCTAssertTrue(current.bounds.contains(view.convert(view.bounds, to: current)))
+            }
+            if current === hub { return }
+            parent = current.superview
+        }
+        XCTFail("该视图不在工作台内")
     }
 
     @MainActor

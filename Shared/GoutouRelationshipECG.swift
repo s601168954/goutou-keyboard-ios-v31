@@ -76,7 +76,7 @@ enum GoutouRelationshipECG {
 
         let totalChars = max(1, totalMyChars + totalOtherChars)
         let myRatio = (totalMyChars + totalOtherChars == 0) ? 0.5 : Double(totalMyChars) / Double(totalChars)
-        let latestWarmth = points.last?.warmth ?? 68
+        let latestWarmth = points.last?.warmth ?? 0
         let prevWarmth = points.count >= 2 ? points[points.count - 2].warmth : latestWarmth
         let delta = latestWarmth - prevWarmth
 

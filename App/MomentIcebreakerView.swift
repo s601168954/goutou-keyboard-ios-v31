@@ -249,7 +249,7 @@ struct MomentIcebreakerView: View {
         defer { isAnalyzing = false }
 
         let dnaBlock = vault.toneDNA.promptInjectionBlock(forContext: extractedText + extraNote, multiBubbleEnabled: false)
-        let intimacy = GoutouIntimacyScale.instruction(for: vault.keyboardPrefs.intimacyLevel)
+        let intimacy = GoutouIntimacyScale.instruction(for: vault.activePerson?.latestWarmthScore ?? 0)
         let system = """
         你是狗头军师朋友圈与视觉破冰专家。原则：绝不泛泛夸“真好看/美美哒”，要抓住具体生活细节用轻松幽默或真诚欣赏的口吻留钩子。
         \(intimacy)

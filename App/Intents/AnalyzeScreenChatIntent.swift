@@ -63,10 +63,11 @@ struct AnalyzeScreenChatIntent: AppIntent {
 
             let outcome = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(
                 messages: chatMessages,
-                headerTitle: targetName
+                headerTitle: targetName,
+                temporaryIfUnnamed: true
             )
 
-            let transferText = GoutouMemoryVault.shared.latestBridgeTransferString ?? ""
+            let transferText = outcome.bridgeTransferString ?? ""
             let memNote = outcome.addedMemories.isEmpty
                 ? ""
                 : "，并自动记住了 \(outcome.addedMemories.count) 条新记忆"

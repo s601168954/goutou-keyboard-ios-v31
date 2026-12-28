@@ -274,10 +274,9 @@ protocol NineKeyKeyboardViewDelegate: AnyObject {
 
 // MARK: - 微信输入法（WeType）精准比例中文九宫格
 //
-// 严格对齐微信输入法 iOS 九宫格（214pt 键区 + 40~46pt 顶栏 = 254~260pt）：
-// - 左列（48pt）：空闲时为垂直可滚动常用标点栏；打字瞬间自动切换为「拼音音节选择列」（如 ni / mi / sh），点选即锁音节！
+// - 左列：空闲时为可滚动的常用标点栏，打字时切换为拼音音节选择列。
 // - 中间（3 列 × 3 行）：利落圆角 T9 键帽（2~9 支持上滑直出对应数字）
-// - 右列（56pt）：⌫（长按加速删 + 左滑清拼音）、重输/🐶 军师、2 行高微信绿主操作键（发送/换行）
+// - 右列：⌫、重输/换行、2 行高主操作键（发送/换行）
 // - 底行：符 | 123 | [🌐] | 空格（左右滑动移光标） | 中/英
 
 final class NineKeyKeyboardView: UIView {
@@ -376,11 +375,10 @@ final class NineKeyKeyboardView: UIView {
         mainHStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(mainHStack)
 
-        // 1. 最左列（46pt）：上 3 行高「标点/拼音自适应列」 + 底行「符」键
+        // 1. 最左列：上 3 行高「标点/拼音自适应列」 + 底行「符」键
         let leftCol = UIStackView()
         leftCol.axis = .vertical
         leftCol.spacing = keySpacing
-        leftCol.widthAnchor.constraint(equalToConstant: 46).isActive = true
 
         let leftCard = makeLeftDynamicCard()
         let symbolKey = makeFunctionKey(title: "符", fontSize: 14, action: #selector(didTapShowSymbols))
@@ -406,11 +404,10 @@ final class NineKeyKeyboardView: UIView {
         }
         centerCol.addArrangedSubview(makeCenterBottomRow())
 
-        // 3. 最右列（54pt）：⌫（1 行）+ 重输/换行（1 行）+ 发送/换行（2 行高主按钮）
+        // 3. 最右列：⌫（1 行）+ 重输/换行（1 行）+ 发送/换行（2 行高主按钮）
         let rightCol = UIStackView()
         rightCol.axis = .vertical
         rightCol.spacing = keySpacing
-        rightCol.widthAnchor.constraint(equalToConstant: 54).isActive = true
 
         let deleteKey = makeDeleteKey()
         contextRightButton.addTarget(self, action: #selector(didTapContextRight), for: .touchUpInside)
@@ -432,7 +429,16 @@ final class NineKeyKeyboardView: UIView {
         mainHStack.addArrangedSubview(centerCol)
         mainHStack.addArrangedSubview(rightCol)
 
+        // 320pt 时两侧为 52/60pt，390pt 时为 56/64pt。横屏限制上限，余宽由中间三列平分。
+        let growth: CGFloat = 4 / 70
+        let symbolWidth = leftCol.widthAnchor.constraint(
+            equalTo: widthAnchor, multiplier: growth, constant: 52 - 320 * growth
+        )
+        symbolWidth.priority = UILayoutPriority(998)
         NSLayoutConstraint.activate([
+            symbolWidth,
+            leftCol.widthAnchor.constraint(lessThanOrEqualToConstant: 62),
+            rightCol.widthAnchor.constraint(equalTo: leftCol.widthAnchor, constant: 8),
             mainHStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: outerPadding),
             mainHStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -outerPadding),
             mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
@@ -599,6 +605,10 @@ final class NineKeyKeyboardView: UIView {
         let spacePan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacebarPan(_:)))
         spaceKey.addGestureRecognizer(spacePan)
         row.addArrangedSubview(spaceKey)
+        // 带地球键的小键盘优先保留空格的点击和滑动区域。
+        let minimumSpace = spaceKey.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        minimumSpace.priority = UILayoutPriority(999)
+        minimumSpace.isActive = true
 
         let modeKey = NineKeyButton(type: .system)
         modeKey.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6)

@@ -7,7 +7,7 @@ struct WeeklyEQReportView: View {
     @State private var aiCoachReview = ""
 
     private var avgWarmth: Int {
-        guard !vault.people.isEmpty else { return 70 }
+        guard !vault.people.isEmpty else { return 0 }
         let sum = vault.people.reduce(0) { $0 + $1.latestWarmthScore }
         return sum / vault.people.count
     }

@@ -58,7 +58,6 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var shortcutScanEnabled: Bool = true
     var shortcutScanName: String = "狗头识屏"
     var multiBubbleEnabled: Bool = true
-    var intimacyLevel: Int = 55
     var activeMicroPersona: String = "松弛高情商"
     var activeTargetMBTI: String = "未知"
 
@@ -77,7 +76,6 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         shortcutScanEnabled: Bool = true,
         shortcutScanName: String = "狗头识屏",
         multiBubbleEnabled: Bool = true,
-        intimacyLevel: Int = 55,
         activeMicroPersona: String = "松弛高情商",
         activeTargetMBTI: String = "未知"
     ) {
@@ -93,7 +91,6 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.shortcutScanEnabled = shortcutScanEnabled
         self.shortcutScanName = shortcutScanName
         self.multiBubbleEnabled = multiBubbleEnabled
-        self.intimacyLevel = intimacyLevel
         self.activeMicroPersona = activeMicroPersona
         self.activeTargetMBTI = activeTargetMBTI
     }
@@ -112,7 +109,6 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         shortcutScanEnabled = (try? c.decode(Bool.self, forKey: .shortcutScanEnabled)) ?? true
         shortcutScanName = (try? c.decode(String.self, forKey: .shortcutScanName)) ?? "狗头识屏"
         multiBubbleEnabled = (try? c.decode(Bool.self, forKey: .multiBubbleEnabled)) ?? true
-        intimacyLevel = (try? c.decode(Int.self, forKey: .intimacyLevel)) ?? 55
         activeMicroPersona = (try? c.decode(String.self, forKey: .activeMicroPersona)) ?? "松弛高情商"
         activeTargetMBTI = (try? c.decode(String.self, forKey: .activeTargetMBTI)) ?? "未知"
     }
@@ -175,6 +171,7 @@ struct GoutouBridgePayload: Codable, Equatable {
     var investmentBadge: String? = nil
     var customSkills: [GoutouCustomSkill]? = nil
     var lovePlaybook: GoutouLovePlaybook? = nil
+    var activePersonID: UUID? = nil
 }
 
 /// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。

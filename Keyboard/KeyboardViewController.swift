@@ -109,6 +109,67 @@ final class KeyboardViewController: UIInputViewController {
     private var activeStrategicIntentTitle: String?
     private var activeStrategicIntentInstruction: String?
     private var activeLovePlaybook: GoutouLovePlaybook?
+    private var bridgePersonID: UUID?
+    private var bridgeMemories: [String] = []
+    private var smartRequestID = UUID()
+
+    private var currentPersonName: String {
+        activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "默认对象"
+    }
+
+    private var currentMemories: [String] {
+        activeSmartPersonName == nil ? memory.map(\.content) : bridgeMemories
+    }
+
+    private var currentScore: Int {
+        activeLovePlaybook?.intimacyScore ?? 0
+    }
+
+    private var scoreOwner: UUID? {
+        activeSmartPersonName == nil ? activeProfileID : bridgePersonID
+    }
+
+    private func applyPlaybook(_ plan: GoutouLovePlaybook) {
+        guard plan.personName == currentPersonName else { return }
+        activeLovePlaybook = plan
+        if let id = scoreOwner {
+            GoutouContactScores.save(plan.intimacyScore, for: id)
+        }
+    }
+
+    // 更换联系人时不能沿用前一人的回复、聊天或仍在请求中的估分。
+    private func switchSmartContact(name: String?, id: UUID?) {
+        smartRequestID = UUID()
+        smartStripTask?.cancel()
+        smartStripTask = nil
+        deluxeLoading = false
+        deluxeBanner = nil
+        activeSmartPersonName = name
+        bridgePersonID = id
+        bridgeMemories = []
+        activeSmartReplies = []
+        activeSmartHeadline = ""
+        activeSmartSubtext = ""
+        activeSmartGuides = []
+        activeSmartFollowUps = []
+        activeRewriteReplies = []
+        activeReminders = []
+        activeInvestmentBadge = nil
+        activeInvestmentCalibration = ""
+        activeTimingAdvice = ""
+        activeStrategicIntentTitle = nil
+        activeStrategicIntentInstruction = nil
+        pendingBurstQueue = []
+        draftLengthBeforeRewrite = 0
+        recognizedChat = RecognizedChatSession()
+        activeLovePlaybook = nil
+        if let owner = scoreOwner, let score = GoutouContactScores.read(for: owner) {
+            activeLovePlaybook = GoutouLovePlaybookEngine.localBaseline(
+                personName: currentPersonName, memories: currentMemories, warmthScore: score
+            )
+        }
+    }
+
     private var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
     /// 真人短句拆条连发队列（发完第 1 泡后，第 2/3 泡自动挂在顶栏，一点即上屏）
     private var pendingBurstQueue: [String] = []
@@ -687,8 +748,9 @@ final class KeyboardViewController: UIInputViewController {
             self?.handleDeluxeHubAction(action)
         }
         deluxeHub.translatesAutoresizingMaskIntoConstraints = false
-        contentArea.addSubview(deluxeHub)
-        pinEdges(deluxeHub, to: contentArea)
+        // 工作台独占键盘区域，避免顶栏和正文同时显示同一组回复。
+        view.addSubview(deluxeHub)
+        pinEdges(deluxeHub, to: view)
 
         // 全屏军师分析 / 人物记忆面板（保持原 302pt 完整兼容）
         let panel = GoutouPanelView()
@@ -891,8 +953,10 @@ final class KeyboardViewController: UIInputViewController {
     /// 重新读一遍档案总表（改过档案之后调一次）。
     private func refreshProfiles() {
         let book = GoutouProfileStore.loadBook()
+        let changed = activeProfileID != book.activeProfileID || profiles.isEmpty
         profiles = book.profiles
         activeProfileID = book.activeProfileID
+        if changed { switchSmartContact(name: nil, id: nil) }
     }
 
     /// 切到另一个人物：上下文/记忆/上次总结整组换掉。
@@ -973,7 +1037,9 @@ final class KeyboardViewController: UIInputViewController {
 
     private func clipboardText() -> String? {
         let text = UIPasteboard.general.string?.trimmed
-        return (text?.isEmpty ?? true) ? nil : text
+        guard let text, !text.isEmpty, !GoutouSmartBridge.isTextTransfer(text),
+              !text.hasPrefix(GoutouConfig.marker) else { return nil }
+        return text
     }
 
     /// 剪贴板第一行（记忆管理的搜索词 / 替换内容都只用第一行）
@@ -1761,8 +1827,9 @@ extension KeyboardViewController {
 
     private func updateKeyboardHeight(for height: CGFloat) {
         guard !isPanelVisible else { return }
-        if heightConstraint?.constant != height {
-            heightConstraint?.constant = height
+        let target = activeOverlay == .deluxeHub ? deluxeHubHeight : height
+        if heightConstraint?.constant != target {
+            heightConstraint?.constant = target
         }
     }
 
@@ -1794,9 +1861,10 @@ extension KeyboardViewController {
         } else if !activeSmartReplies.isEmpty {
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
-                personName: activeSmartPersonName,
+                personName: currentPersonName,
                 items: activeSmartReplies,
-                isRewrite: draftLengthBeforeRewrite > 0
+                isRewrite: draftLengthBeforeRewrite > 0,
+                intimacyScore: currentScore
             ))
         } else if !activeAssociations.isEmpty && keyboardPrefs.bigramPredictionEnabled {
             updateKeyboardHeight(for: weTypeComposingHeight)
@@ -1839,10 +1907,10 @@ extension KeyboardViewController {
         emojiPickerView?.isHidden = (overlay != .emoji)
         quickMenuView?.isHidden = (overlay != .quickMenu)
         deluxeHubView?.isHidden = (overlay != .deluxeHub)
+        weTypeTopBar?.isHidden = isPanelVisible || overlay == .deluxeHub
 
         if overlay == .deluxeHub {
             updateKeyboardHeight(for: deluxeHubHeight)
-            refreshDeluxeHub()
         } else if !isPanelVisible && currentComposingInfo() == nil {
             updateKeyboardHeight(for: activeSmartReplies.isEmpty ? weTypeIdleHeight : weTypeSmartHeight)
         }
@@ -1887,16 +1955,16 @@ extension KeyboardViewController {
         flushComposing()
         flushFullPinyin()
         activeRewriteDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !deluxeLoading { deluxeBanner = nil }
+        if activeRewriteDraft.isEmpty { activeRewriteReplies = [] }
         deluxeHubView?.selectTab(tab)
         setOverlay(.deluxeHub)
     }
 
     private func refreshDeluxeHub() {
         guard let hub = deluxeHubView else { return }
-        let currentName = activeSmartPersonName
-            ?? profiles.first(where: { $0.id == activeProfileID })?.name
-            ?? "默认对象"
-        let memTexts = memory.map(\.content)
+        let currentName = currentPersonName
+        let memTexts = currentMemories
         let currentDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !currentDraft.isEmpty {
             activeRewriteDraft = currentDraft
@@ -1906,23 +1974,23 @@ extension KeyboardViewController {
             : GoutouPreSendGuard.inspect(
                 draft: activeRewriteDraft,
                 memories: memTexts,
-                intimacy: keyboardPrefs.intimacyLevel
+                intimacy: currentScore
             )
         let localReminders = activeReminders.isEmpty
             ? GoutouMemoryRadar.scanReminders(personName: currentName, memories: memTexts, lastUpdated: Date())
             : activeReminders
         let topics = GoutouMemoryRadar.personalizedTopics(personName: currentName, memories: memTexts)
-        let incomingForXRay = (hasFullAccess ? clipboardText() : nil) ?? recognizedChat.active?.messages.last(where: { $0.role == .other })?.text ?? ""
+        let incomingForXRay = recognizedChat.active?.messages.last(where: { $0.role == .other })?.text
+            ?? (hasFullAccess ? clipboardText() : nil) ?? ""
         let xrayReport: GoutouXRayReport? = incomingForXRay.isEmpty ? nil : GoutouSubtextXRay.inspect(incomingForXRay)
 
         let snap = GoutouDeluxeSnapshot(
             personName: currentName,
             profiles: profiles,
-            activeProfileID: activeProfileID,
+            activeProfileID: scoreOwner ?? activeProfileID,
             defaultTone: keyboardPrefs.defaultTone,
             activeMicroPersona: keyboardPrefs.activeMicroPersona,
             activeTargetMBTI: keyboardPrefs.activeTargetMBTI,
-            intimacyLevel: keyboardPrefs.intimacyLevel,
             multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled,
             toneDNAMaturity: toneDNA.maturityLevel.level,
             toneDNAEnabled: toneDNA.isEnabled,
@@ -1944,7 +2012,7 @@ extension KeyboardViewController {
             personalizedTopics: topics,
             isLoading: deluxeLoading,
             statusBanner: deluxeBanner,
-            shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled,
+            shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled && hasFullAccess,
             shortcutScanName: keyboardPrefs.shortcutScanName
         )
         hub.render(snap)
@@ -1993,6 +2061,9 @@ extension KeyboardViewController {
         case .close:
             setOverlay(.none)
 
+        case .shortcutTapped:
+            collapseAfterShortcut()
+
         case .triggerScanOrAnalyze:
             activeStrategicIntentTitle = nil
             activeStrategicIntentInstruction = nil
@@ -2000,19 +2071,17 @@ extension KeyboardViewController {
             runQuickNextSentence()
 
         case .triggerPlaybookAI:
-            deluxeBanner = "🧠 大模型正在推算实时亲密度、恋爱阶段框架、女生情报缺口与止损判决…"
-            refreshDeluxeHub()
+            deluxeBanner = "正在分析聊天…"
             runKeyboardLovePlaybookWithAI()
 
         case .triggerIntent(let title, let instruction):
             activeStrategicIntentTitle = title
             activeStrategicIntentInstruction = instruction
-            deluxeBanner = "正按战略意图「\(title)」定制杀手锏回复…"
-            refreshDeluxeHub()
+            deluxeBanner = nil
             runQuickNextSentence()
 
         case .triggerOfflineFallback:
-            let source = latestAvailableContextText()
+            let source = latestAvailableContext().text
             let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: source)
             activeSmartHeadline = offline.headline
             activeSmartSubtext = "已使用 43 篇离线军师知识库应急生成（零网络延迟）"
@@ -2064,30 +2133,25 @@ extension KeyboardViewController {
             }
             runInlineDraftRewrite(overrideDraft: activeRewriteDraft, overrideTone: persona)
 
-        case .setIntimacy(let value):
-            var next = keyboardPrefs
-            next.intimacyLevel = min(100, max(0, value))
-            applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
-            deluxeBanner = "亲密度已调至 \(GoutouIntimacyScale.label(for: next.intimacyLevel))"
-            refreshDeluxeHub()
-
         case .toggleMultiBubble:
             var next = keyboardPrefs
             next.multiBubbleEnabled.toggle()
             applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
-            deluxeBanner = next.multiBubbleEnabled ? "已开启真人短句连发：每条回复拆成 2~3 泡逐条发" : "已关闭短句连发：单条完整发送"
+            deluxeBanner = nil
             refreshDeluxeHub()
 
         case .toggleToneDNA:
             toneDNA.isEnabled.toggle()
             toneDNA.save()
-            deluxeBanner = toneDNA.isEnabled ? "已开启个人口癖克隆（\(toneDNA.maturityLevel.level)）" : "已暂停个人口癖克隆"
+            deluxeBanner = nil
             refreshDeluxeHub()
 
         case .selectProfile(let id):
+            if id == activeProfileID && activeSmartPersonName != nil {
+                switchSmartContact(name: nil, id: nil)
+            }
             selectProfile(id: id)
-            activeSmartPersonName = profiles.first(where: { $0.id == id })?.name
-            deluxeBanner = "已切换聊天对象为「\(activeSmartPersonName ?? "默认")」"
+            refreshTopBarAndComposing()
             refreshDeluxeHub()
 
         case .saveClipboardToMemory:
@@ -2115,7 +2179,7 @@ extension KeyboardViewController {
             var next = keyboardPrefs
             next.activeTargetMBTI = mbti
             applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
-            deluxeBanner = "已设定对方 MBTI 为「\(mbti)」，回复策略已自动适配"
+            deluxeBanner = nil
             refreshDeluxeHub()
         }
     }
@@ -2233,8 +2297,12 @@ extension KeyboardViewController {
                 config = newCfg
             }
         }
-        if let personName = payload.activePersonName, !personName.isEmpty {
-            activeSmartPersonName = personName
+        let personName = payload.smartReply?.personName ?? payload.activePersonName
+        if let personName, !personName.isEmpty {
+            if activeSmartPersonName != personName || bridgePersonID != payload.activePersonID {
+                switchSmartContact(name: personName, id: payload.activePersonID)
+            }
+            bridgeMemories = payload.activePersonMemories ?? []
         }
         if let syncedDNA = payload.toneDNA {
             // 合并主 App 训练的语料与键盘自己日常采集的语料，绝不互相覆盖！
@@ -2256,14 +2324,17 @@ extension KeyboardViewController {
             customSkills = syncedSkills
             GoutouSkillStudioStore.save(syncedSkills)
         }
-        if let syncedPB = payload.lovePlaybook {
-            activeLovePlaybook = syncedPB
-            var updatedPrefs = keyboardPrefs
-            updatedPrefs.intimacyLevel = syncedPB.intimacyScore
-            applyKeyboardPrefs(updatedPrefs, rebuildIfSkinChanged: false)
+        if payload.smartReply != nil || payload.lovePlaybook != nil {
+            smartRequestID = UUID()
+            smartStripTask?.cancel()
+            deluxeLoading = false
+            deluxeBanner = nil
+        }
+        if let syncedPB = payload.lovePlaybook, syncedPB.personName == personName {
+            applyPlaybook(syncedPB)
         }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
-            activeSmartPersonName = packet.personName
+            pendingBurstQueue = []
             activeSmartHeadline = packet.analysis
             activeSmartSubtext = packet.subtext ?? packet.tone
             activeSmartGuides = packet.matchedGuides ?? []
@@ -2278,6 +2349,8 @@ extension KeyboardViewController {
             let snapshot = SharedChatSnapshot(messages: packet.messages, updatedAt: packet.generatedAt)
             recognizedChat.adoptActive(snapshot)
             knownSharedChatFingerprint = packet.fingerprint
+        }
+        if personName != nil || payload.lovePlaybook != nil {
             refreshTopBarAndComposing()
             if activeOverlay == .deluxeHub {
                 refreshDeluxeHub()
@@ -2375,39 +2448,30 @@ extension KeyboardViewController {
         completion(false)
     }
 
-    private func latestAvailableContextText(overrideText: String? = nil) -> String {
-        if let overrideText, !overrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "对方刚发来：\(overrideText.trimmingCharacters(in: .whitespacesAndNewlines))"
+    private func latestAvailableContext(overrideText: String? = nil) -> (text: String, hasIncoming: Bool) {
+        if let text = overrideText?.trimmed, !text.isEmpty {
+            return ("对方刚发来：\(text)", true)
         }
-        // 1. 优先使用结构化聊天剪贴板（由识图/识屏导出）
-        if hasFullAccess,
-           let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !clip.isEmpty,
-           !clip.hasPrefix(GoutouConfig.marker),
-           let parsedChat = try? GoutouChatClipboardCodec.decode(clip) {
-            return parsedChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+        let clip = hasFullAccess ? clipboardText() : nil
+        let copiedChat = clip.flatMap { try? GoutouChatClipboardCodec.decode($0) }
+        if let messages = copiedChat?.messages ?? recognizedChat.active?.messages, !messages.isEmpty {
+            let recent = messages.suffix(12)
+            let text = recent.map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+            return (text, recent.contains { $0.role == .other && !$0.text.trimmed.isEmpty })
         }
-        // 2. 其次绝对优先使用最近一次真实微信识屏聊天记录（避免被无关旧剪贴板文字劫持！）
-        if let activeChat = recognizedChat.active, !activeChat.messages.isEmpty {
-            return activeChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
-        }
-        // 3. 尚未识屏时，再回退读取当前普通剪贴板或历史片段
-        if hasFullAccess,
-           let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !clip.isEmpty,
-           !clip.hasPrefix(GoutouConfig.marker),
-           !GoutouSmartBridge.isTextTransfer(clip),
-           clip.count <= 800 {
+        if let clip, clip.count <= 800 {
             WeTypeClipboardHistory.record(clip)
-            return "对方刚发来：\(clip)"
+            return ("对方刚发来：\(clip)", true)
         }
-        if !segments.isEmpty {
-            return segments.suffix(6).map(\.text).joined(separator: "\n")
+        if activeSmartPersonName == nil && !segments.isEmpty {
+            let recent = segments.suffix(6)
+            let text = recent.map { "\($0.speaker.promptLabel)：\($0.text)" }.joined(separator: "\n")
+            return (text, recent.contains { $0.speaker == .opponent && !$0.text.trimmed.isEmpty })
         }
-        if let before = textDocumentProxy.documentContextBeforeInput?.trimmingCharacters(in: .whitespacesAndNewlines), !before.isEmpty {
-            return "我正在输入：\(before)"
+        if let draft = textDocumentProxy.documentContextBeforeInput?.trimmed, !draft.isEmpty {
+            return ("我正在输入：\(draft)", false)
         }
-        return ""
+        return ("", false)
     }
 
     /// 强力清洗 AI 回复数组：彻底剔除「这三句里我最爱最后一句」「建议发这句」「点评：」等模型旁白元评论，
@@ -2482,9 +2546,10 @@ extension KeyboardViewController {
             return
         }
 
-        let contextText = latestAvailableContextText(overrideText: overrideText)
+        let context = latestAvailableContext(overrideText: overrideText)
+        let contextText = context.text
         guard !contextText.isEmpty else {
-            let msg = "敲背面无感识屏、开狗头菜单「自动识屏」、或复制对方一句再点 ⚡"
+            let msg = "请先识屏或复制对方的消息。"
             deluxeBanner = msg
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             updateKeyboardHeight(for: weTypeSmartHeight)
@@ -2499,7 +2564,7 @@ extension KeyboardViewController {
             forContext: contextText,
             multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled
         )
-        let intimacyBlock = GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel)
+        let intimacyBlock = GoutouIntimacyScale.instruction(for: currentScore)
         let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
         let mbtiBlock = GoutouMBTIGuide.strategy(for: keyboardPrefs.activeTargetMBTI)
         let intentBlock = activeStrategicIntentInstruction ?? ""
@@ -2509,7 +2574,7 @@ extension KeyboardViewController {
             .map { "[\($0.name)] \($0.systemRule)" }
             .joined(separator: "\n")
         let pluginHeader = activePluginBlock.isEmpty ? "" : "【用户已启用的自定义军师插件】\n\(activePluginBlock)"
-        let memoryHints = memory.prefix(8).map { "- \($0.content)" }.joined(separator: "\n")
+        let memoryHints = currentMemories.prefix(8).map { "- \($0)" }.joined(separator: "\n")
         let systemPrompt = """
         你是狗头军师（融合完整版 goutoujunshi 43 篇心理学与实战知识库 + 用户个人口癖克隆）。
         【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
@@ -2518,12 +2583,15 @@ extension KeyboardViewController {
         \(activeInvestmentCalibration)
         \(dnaBlock)
         \(routed.promptBlock)
+        \(GoutouLovePlaybookEngine.scoringRule)
+        请在同一次分析中给出 playbook，intimacy_score 为 0 到 100 的整数，结合本次对话给一句具体行动建议。如有明确拒绝或边界，stop_loss.level 为 1 到 3，正常为 0。
         请根据聊天上下文，输出严格合法 JSON（不要 Markdown 围栏）：
         {
           "headline": "20字以内局势判断",
           "subtext": "35字以内对方潜台词透视",
           "replies": ["稳健接住版", "轻松幽默版", "温柔共情版", "自然推进版", "反客为主版", "清晰边界版"],
-          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."]
+          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],
+          "playbook": {"intimacy_score": "整数", "strategy_brief": "判断依据", "must_do": ["下一步建议"], "must_avoid": ["需要避免的事"], "stop_loss": {"level": "整数", "reason": "原因", "action": "行动建议"}}
         }
         要求：replies 必须给 4~6 条可直接发微信的口语化中文成品，不带序号，高度贴合用户本人真实口癖。
         """
@@ -2536,9 +2604,10 @@ extension KeyboardViewController {
             config: cfg,
             system: systemPrompt,
             user: userPrompt,
-            loadingText: "军师正结合 43 篇秘籍思考…",
+            loadingText: "正在生成回复…",
             isRewrite: false,
-            fallbackSourceText: contextText
+            fallbackSourceText: contextText,
+            updateRelationship: context.hasIncoming
         )
     }
 
@@ -2562,7 +2631,7 @@ extension KeyboardViewController {
 
         guard let cfg = config else { return }
         let dnaBlock = toneDNA.promptInjectionBlock(forContext: slash.argument, multiBubbleEnabled: false)
-        let intimacyBlock = GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel)
+        let intimacyBlock = GoutouIntimacyScale.instruction(for: currentScore)
         let systemPrompt = """
         你是狗头军师极速斜杠指令代写专家（当前指令：\(slash.command) · \(slash.label)）。
         【指令任务】\(slash.systemDirective)
@@ -2622,7 +2691,7 @@ extension KeyboardViewController {
         let guardInfo = GoutouPreSendGuard.inspect(
             draft: targetDraft,
             memories: memory.map(\.content),
-            intimacy: keyboardPrefs.intimacyLevel
+            intimacy: currentScore
         )
         let guardHint = guardInfo.flags.isEmpty
             ? ""
@@ -2631,7 +2700,7 @@ extension KeyboardViewController {
         let systemPrompt = """
         你是狗头军师高情商排雷润色大师。
         【目标微人设】\(personaInst)
-        【当前亲密度】\(GoutouIntimacyScale.instruction(for: keyboardPrefs.intimacyLevel))
+        【当前亲密度】\(GoutouIntimacyScale.instruction(for: currentScore))
         \(guardHint)
         \(dnaBlock)
         \(routed.promptBlock)
@@ -2654,8 +2723,11 @@ extension KeyboardViewController {
         user: String,
         loadingText: String,
         isRewrite: Bool,
-        fallbackSourceText: String
+        fallbackSourceText: String,
+        updateRelationship: Bool = false
     ) {
+        let requestID = UUID()
+        smartRequestID = requestID
         smartStripTask?.cancel()
         deluxeLoading = true
         deluxeBanner = loadingText
@@ -2688,7 +2760,7 @@ extension KeyboardViewController {
         let task = session.dataTask(with: request) { [weak self] data, response, error in
             defer { session.finishTasksAndInvalidate() }
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.smartRequestID == requestID else { return }
                 self.deluxeLoading = false
 
                 if let err = error as NSError?, err.code == NSURLErrorCancelled { return }
@@ -2785,15 +2857,18 @@ extension KeyboardViewController {
                         ))
                     }
                 } else {
+                    if updateRelationship, let dict, GoutouLovePlaybookEngine.score(in: dict) != nil {
+                        let plan = GoutouLovePlaybookEngine.parsePlaybook(
+                            from: dict, personName: self.currentPersonName,
+                            memories: self.currentMemories, fallbackScore: self.currentScore
+                        )
+                        self.applyPlaybook(plan)
+                    }
                     self.activeSmartReplies = Array(replies.prefix(6))
                     if self.activeOverlay == .deluxeHub {
                         self.refreshDeluxeHub()
                     }
-                    self.weTypeTopBar?.render(.smartReplies(
-                        personName: self.activeSmartPersonName,
-                        items: self.activeSmartReplies,
-                        isRewrite: false
-                    ))
+                    self.refreshTopBarAndComposing()
                 }
             }
         }
@@ -2902,23 +2977,27 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBarDidTriggerDirectShortcut(_ bar: WeTypeTopBarView) {
-        // 先让原生 SwiftUI Link 顺利完成跳转（0.35 秒后），再平滑收起键盘露出全屏聊天气泡！
+        collapseAfterShortcut()
+    }
+
+    private func collapseAfterShortcut() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            if self?.activeOverlay == .deluxeHub { self?.setOverlay(.none) }
             self?.dismissKeyboard()
         }
     }
 
     /// 返回当前联系人最新的 AI 恋爱推进战略（若尚未跑过大模型，先给出基于本地记忆的实时基线）。
     private func currentLivePlaybook(forName name: String) -> GoutouLovePlaybook {
-        if let pb = activeLovePlaybook {
+        if let pb = activeLovePlaybook, pb.personName == name {
             return pb
         }
-        let memTexts = memory.map(\.content)
+        let memTexts = currentMemories
         let lastIncoming = recognizedChat.active?.messages.last(where: { $0.role == .other })?.text ?? ""
         return GoutouLovePlaybookEngine.localBaseline(
             personName: name,
             memories: memTexts,
-            warmthScore: keyboardPrefs.intimacyLevel,
+            warmthScore: 0,
             lastIncoming: lastIncoming
         )
     }
@@ -2935,10 +3014,15 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             refreshDeluxeHub()
             return
         }
-        let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "对方"
-        let memTexts = memory.map(\.content)
-        let chatCtx = latestAvailableContextText()
-        let prevScore = activeLovePlaybook?.intimacyScore ?? keyboardPrefs.intimacyLevel
+        let name = currentPersonName
+        let memTexts = currentMemories
+        let context = latestAvailableContext()
+        guard context.hasIncoming else {
+            deluxeBanner = "请先识屏或复制对方的消息。"
+            refreshDeluxeHub()
+            return
+        }
+        let prevScore = currentScore
         let ecgNote = activeInvestmentBadge ?? "结合聊天判断投入天平"
 
         let systemPrompt = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
@@ -2949,9 +3033,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             previousScore: prevScore
         ) + "\n请严格只输出包含 `playbook` 对象的 JSON，不要输出额外解释。"
 
-        let userPrompt = chatCtx.isEmpty
-            ? "当前暂无最新聊天摘录，请结合已有档案情报给出本阶段最佳破冰/推进策略与急需了解的女生关键信息套话。"
-            : "最新聊天上下文：\n\(chatCtx)"
+        let userPrompt = "最新聊天上下文：\n\(context.text)"
 
         guard let req = try? GoutouAIClient.buildURLRequest(config: cfg, systemPrompt: systemPrompt, userMessage: userPrompt) else {
             deluxeBanner = "模型地址格式无效"
@@ -2959,12 +3041,16 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             return
         }
 
+        let requestID = UUID()
+        smartRequestID = requestID
+        smartStripTask?.cancel()
         deluxeLoading = true
         refreshDeluxeHub()
         let session = URLSession(configuration: .ephemeral)
-        session.dataTask(with: req) { [weak self] data, _, err in
+        smartStripTask = session.dataTask(with: req) { [weak self] data, _, err in
+            defer { session.finishTasksAndInvalidate() }
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.smartRequestID == requestID else { return }
                 self.deluxeLoading = false
                 if let err {
                     self.deluxeBanner = "战略推演失败：\(err.localizedDescription)"
@@ -2980,28 +3066,24 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                     return
                 }
                 let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
-                if let payload = GoutouAIClient.decodePayload(rawText) {
+                if let payload = GoutouAIClient.decodePayload(rawText), GoutouLovePlaybookEngine.score(in: payload) != nil {
                     let parsed = GoutouLovePlaybookEngine.parsePlaybook(
                         from: payload,
                         personName: name,
                         memories: memTexts,
                         fallbackScore: prevScore
                     )
-                    self.activeLovePlaybook = parsed
-                    var nextPrefs = self.keyboardPrefs
-                    nextPrefs.intimacyLevel = parsed.intimacyScore
-                    self.applyKeyboardPrefs(nextPrefs, rebuildIfSkinChanged: false)
-                    self.deluxeBanner = parsed.stopLoss.level >= 2
-                        ? "🚨 \(parsed.stopLoss.badge)（亲密度 \(parsed.intimacyScore)°）"
-                        : "✨ 已推算实时亲密度 \(parsed.intimacyScore)° · \(parsed.stage.rawValue)"
+                    self.applyPlaybook(parsed)
+                    self.deluxeBanner = nil
                     self.refreshDeluxeHub()
                     self.refreshTopBarAndComposing()
                 } else {
-                    self.deluxeBanner = "返回 JSON 解析失败，建议切换非推理高速模型重试"
+                    self.deluxeBanner = "未获得有效估分，已保留原分数。"
                     self.refreshDeluxeHub()
                 }
             }
-        }.resume()
+        }
+        smartStripTask?.resume()
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String) {
