@@ -96,18 +96,21 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
-- **最新已产出成品 v4.0.15**（2026-12-28，[Run #27](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52289979749)，构建提交 `fe4e7ed`，遵循 `+0.0.1` 规范）：
-  - 桌面 `GoutouInput-v4.0.15-unsigned.ipa`（108,841,956 bytes，103.80 MiB）。已核对 GitHub Artifact SHA-256（`6fc7d5dfd8c81038c996dc7fa131d8ca79ae1c80f370134b965d908c5391f8e6`）、IPA CRC（无损）、主 App 与唯一键盘扩展 `GoutouKeyboard.appex` 均为 `4.0.15 (1)`，以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`，Sideloadly/SideStore 可直接读取）。IPA SHA-256 为 `6653D4E6A82BC63F9A53A9BAD790563BE299970508B07164FB990E11D30A709E`。
-  - 全量验证通过：Swift 括号配平（113 文件 0 错）、Vision OCR 合成回归、15 项 Foundation 基础逻辑/合约测试、Xcode 模拟器全量编译、19 项键盘/打字/超级智能体 UIKit 回归测试（含 `testSuperAgentMissionsAdversarialSimulationAndFreeformDirective`）及 Release 打包均一次全绿。
-  1. **真·ReAct 工具调用自主总参谋（`App/GoutouAgentCommander.swift`、`App/AgentCommanderView.swift`）**：
-     - 8 个本地可执行工具（`inspect_all_contacts` / `get_contact_dossier` / `save_memory` / `update_operating_strategy` / `run_adversarial_simulation` / `push_replies_to_keyboard` / `create_timed_mission` + iOS 本地通知 / `search_skill_kb`），最多 4 步自主 ReAct 循环并实时展示工具调用轨迹，支持一句话直接调档、对抗压测、改写方针、创建定时任务并推送到微信键盘；
-     - 新增**「🛰️ 全盘主动巡检」**：跨全部联系人档案扫描冷却窗口/黄金出手期/朋友圈狙击/止损风险，一键采纳为定时任务并写入系统提醒与键盘桥接。
-  2. **双核对抗压测 + `//自由指令` + 三角色内部会议室审稿（`Shared/GoutouAgentSuperCore.swift`、`Keyboard/GoutouDeluxeHubView.swift`、`Keyboard/KeyboardViewController.swift`）**：
-     - 键盘「润色」页新增 **⚔️ 模拟她看到这句怎么回（发前压测）**：1:1 克隆当前联系人性格与历史聊天，输出预期回复 + 真实内心 OS + 心动/防备变化 + 风险判决 + 必杀精修版（一键替换）；
-     - 微信输入框直接输入 `//指令`（或全角 `／／指令`，如 `//把她约到明晚吃火锅`）点 `⚡` 即可直连智能体按指令出 6 条原声回复并自动清空草稿；
-     - 「操盘」页联动展示主 App 下发的定时战术任务倒计时与一键填入话术；全链路注入三角色审稿协议（心理读心师 → 去 AI 味质检官 → 顶级操盘手）。
-  3. **进行中**：`v4.0.16`（[Run #28](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52294230015)，构建提交 `f4b7eac`）正在云端构建，新增 2 秒极速双通道识屏 + 1440px OCR + 0.2s 监听 + 5 档跨厂商思考强度调节（含 HTTP 400 自动降级重试）+ 操作按钮「静音/微信识屏」双合一向导。
+- **最新已产出成品 v4.0.16**（2026-12-28，[Run #28](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52294230015)，构建提交 `f4b7eac`，遵循 `+0.0.1` 规范）：
+  - 桌面 `GoutouInput-v4.0.16-unsigned.ipa`（108,879,165 bytes，103.84 MiB）。已核对 GitHub Artifact SHA-256（`59aca1b0a0581f860697eeff843e8c4acb255dde0533a3c5882666602cafc52d`）、IPA CRC（无损）、主 App 与唯一键盘扩展 `GoutouKeyboard.appex` 均为 `4.0.16 (1)`，以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`，Sideloadly/SideStore 可直接读取）。IPA SHA-256 为 `76F1F934C8506EB5F852A0D614E35A7F2A82015DF1ED9B6793E28C5391E844D5`。
+  - 全量验证通过：Swift 括号配平（113 文件 0 错）、Vision OCR 合成回归、15 项 Foundation 基础逻辑/合约测试、Xcode 模拟器全量编译、20 项键盘/打字/超级智能体/极速识屏与思考强度 UIKit 回归测试（含新增 `testFastScanPrefsReasoningEffortAndFastLanePlaybookPreservation`）及 Release 打包均一次全绿。
+  1. **⚡ 2~3 秒极速双通道识屏 + 1440px 实时 OCR + 0.2s 键盘监听（`App/ChatOCRService.swift`、`Shared/GoutouChatOCRGeometry.swift`、`App/GoutouMemoryVault.swift`、`App/Intents/AnalyzeScreenChatIntent.swift`、`Shared/GoutouSmartBridge.swift`、`App/SettingsView.swift`）**：
+     - 新增 `ChatOCRTilingConfig.fastLiveScan`（最长边 1440px，像素面积降 64%）与 `ChatOCRService.recognizeFastSingleScreen`（240px 紧凑气泡扫描 + `minimumTextHeight = 0.010` + 异形长图自动回退全精度），单屏 OCR 压缩至 ~0.25s 且零回归常规长截图与 CI `vision-regression`；
+     - 新增 `GoutouKeyboardPrefs.fastScanModeEnabled`（默认开启，设置内可切换）与 `GoutouMemoryVault.analyzeChatFastLane`：紧凑高密度 Prompt 优先 2 秒出 6 行零 AI 味原声回复 + 节奏控场 + 潜台词 + 亲密度 + ≤2 条新记忆，解析时通过 `priorAgentPlan` / `priorPlaybook` 无损保留该联系人已有的深层三步路线/朋友圈/自学档案；需要全量深度推演时随时在键盘「操盘」页一键点 `AI 深度操盘`；
+     - `GoutouSmartBridgeWatcher` 整数 `changeCount` 监听提速至 `0.2s`（leeway 80ms），快捷指令写完剪贴板瞬间弹出多行回复页并在弹窗播报真实耗时。
+  2. **🧠 跨厂商 5 档「思考强度（Reasoning Effort）」可视化调节 + HTTP 400 自动降级重试（`Keyboard/GoutouConfig.swift`、`Keyboard/GoutouAIClient.swift`、`App/APIConfigView.swift`、`App/GoutouMemoryVault.swift`、`Keyboard/KeyboardViewController.swift`）**：
+     - 在「设置 → AI 模型接口」新增 5 档分段切换：**`默认(auto)` / `关闭(极速 none)` / `低(low)` / `中(medium)` / `高(high)`**，通过剪贴板配置导出与智能桥接实时同步至键盘；
+     - 自动适配各厂商协议：OpenAI/Gemini/DeepSeek/Claude 中转/NewAPI（`reasoning_effort`）、通义千问 DashScope（`enable_thinking` + `reasoning_effort`）、火山引擎/豆包（`thinking: {type}` + `reasoning_effort`）、智谱 GLM（`thinking: {type}`）；
+     - App（`sendChatCompletion`）与键盘（`GoutouAIClient.send` / `performRaw`）全链路内置 HTTP 400 自动降级重试（`none → low → auto`），遇到不支持思考参数的中转站或旧模型绝不报错卡死。
+  3. **🔘 零跳转极速向导升级（`App/DesignSystem.swift`、`App/ContentView.swift`）**：
+     - 内置 iPhone 16 Pro 左侧操作按钮**「静音 + 微信零跳转识屏」双合一快捷指令教程**（利用内置「获取当前 App」按场景自动分流：在微信内按=3 步零跳转 2 秒识屏，其他界面按=切换静音/响铃）。
 - **历史版本**：
+  - **`v4.0.15`**（2026-12-28，[Run #27](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52289979749)，构建提交 `fe4e7ed`，`103.80 MiB` / `108,841,956` bytes，SHA-256 `6653D4E6A82BC63F9A53A9BAD790563BE299970508B07164FB990E11D30A709E`）：真·ReAct 8 工具自主总参谋（`GoutouAgentCommander` / `AgentCommanderView`）、跨全盘联系人主动巡检 + 定时战术任务与 iOS 本地提醒、键盘「润色」页双核对抗压测（模拟她看到这句怎么回）、微信输入框 `//自由指令` 直连与三角色内部审稿协议。
   - **`v4.0.14`**（2026-12-28，[Run #26](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52278541396)，构建提交 `6ae027e`，`103.62 MiB` / `108,650,350` bytes，SHA-256 `02EA8EBADEB628A7D8AF2290F22689042F9D6FFB52228584D09DEC33419BAB3E`）：全量 LLM 狗头军师自主恋爱智能体大脑（节奏控场/潜台词 X 光/双路径沙盘/三步牵引/朋友圈狙击/邀约 Plan B/跨回合自学）、最新消息绝对锚定 + 实时原声镜像 + 识屏完自动弹出 332pt 多行 6 回复页、九宫格 `.touchDown` 零延迟多段锁音 + 30 万 Pro 词库接入 Viterbi 网格。
   - **`v4.0.13`**（2026-12-28，[Run #25](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52257818307)，构建提交 `77d2707`，`103.50 MiB` / `108,528,525` bytes，SHA-256 `E76CF8D19E71E8233DEF5789C221DD04B71474F1F884741EFADD49B120276833`）：非重叠单调对数概率联合 Viterbi Lattice 整句解码、候选栏首位去背景填充、按钮池复用 + `weTypeState` 缓存 + 零分配 Pro 二分 + 后台批量频次落盘；同步产出 8 页图文实战说明书 PDF `狗头军师-v4.0.13-全功能实战使用说明书.pdf`。
   - **`v4.0.12`**（2026-12-28，[Run #24](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52250509670)，构建提交 `93b7c58`，`103.49 MiB` / `108,512,529` bytes，SHA-256 `ED1A19639F5D86545FEE01060B450136036753CF57197B49CC54EE3CF6EE6F5F`）：九宫格 53 组单音节抢词治理 + 163 组高频单字置顶、顶栏三态恒定 `38pt` 零跳动、军师工作台重塑、`Set<Unicode.Scalar>` 彻底根治「某人 A」幽灵档案、亲密度指纹防抖锁与完整「行程跟进」卡片。
@@ -135,5 +138,5 @@
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 待 `v4.0.16`（Run `#28`）出包后下载校验 `GoutouInput-v4.0.16-unsigned.ipa`（可直接装 `v4.0.16`，完整包含 `v4.0.15` 全部超级智能体能力 + `v4.0.16` 极速 2 秒识屏与思考强度 5 档调节）；
+  1. 在真机安装验收 `GoutouInput-v4.0.16-unsigned.ipa`（若 SideStore 遇苹果服务端认证变更报错 `-20970`，先用电脑端 Sideloadly 安装，或升级新版带修复的 `SideStore` / `LiveContainer+SideStore`）；重点实测「设置 → AI 模型接口 → 思考强度（关闭/低）」+「极速 2 秒识屏」+「操作按钮静音/识屏双合一」+「总参谋 ReAct 8 工具 / 对抗模拟 / `//自由指令`」；
   2. 后续版本继续严格遵守 `+0.0.1` 规则（下一版本 `v4.0.17`）。
