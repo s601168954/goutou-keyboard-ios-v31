@@ -97,7 +97,7 @@
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
 - **最新已产出成品**：
-  - **`v4.0.10`（编译中，打通 iOS 26 后台无感识屏「最后一公里」回传键盘！）**：
+  - **`v4.0.10`（Run `#20` 一次全绿通过，`GoutouInput-v4.0.10-unsigned.ipa`，`103.42 MB` / `108,442,704` bytes，SHA-256 `53C83C95CE16D733833DBAEC636A5DE1A64F6C94B085A92ADE996878E8843E9B`，主 App 与键盘均验证为 `4.0.10 build 1`，已下载至桌面验证完毕）**：打通 iOS 26 后台无感识屏「最后一公里」回传键盘！
     1. **彻底穿透 iOS 18/26 后台禁止 App 写剪贴板 (`PBErrorDomain Code=10`) 限制**：`AnalyzeScreenChatIntent` 升级为 `ReturnsValue<String>` 直接输出精简 `GTB1:<base64>` 桥接载荷；配合快捷指令末尾第 5 步系统内置 **`拷贝至剪贴板`**（系统级权限 100% 写入成功），键盘 `GoutouSmartBridgeWatcher` 0.1 秒自动解码，瞬间在顶栏弹出该联系人的 6 条回复 + 实时亲密度徽章 + 恋爱战略面板，且自动屏蔽 `GTB1:` 不污染剪贴板历史；
     2. **点键盘 `⚡` 跳转后平滑收起键盘**：在原生 SwiftUI `Link` 上挂载 `.simultaneousGesture` 延时 0.35s 调用 `dismissKeyboard()`，兼顾 100% 跳转成功与自动收起露出全屏聊天气泡；
     3. **提升 `GoutouMemoryVault` `max_tokens` 至 `4096`**，确保 6 条回复 + 新记忆 + 完整 `playbook` 恋爱推进战略永不截断。
@@ -115,11 +115,11 @@
     3. **键盘实时呈现**：键盘顶栏左侧新增紧凑实时 AI 亲密度微胶囊（如 `🔥68° 暧昧` / `🛑止损 22°`），点一下直达键盘内新增的第 1 标签页 **`💘 战略`（恋爱高手关系总控台）**，支持键盘内一键调大模型实时重算！
   - **`v4.0.7`（Run `#17`）**：ARM64e PAC 安全 `⚡` 识屏 + 九宫格/26 键 Viterbi DP 长句多字连打 + Tone DNA 无限随机大模型出题 + 全功能大模型优先思考。
   - **`v4.0.6`（Run `#16` 全绿，`GoutouInput-v4.0.6-unsigned.ipa`，`103.22 MB`）** 与 **`v4.0.5`（Run `#15` 全绿，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB`）**。
-  - **图文使用说明书 PDF**：[狗头军师-v4.0.5-使用说明书.pdf](file:///C:/Users/Administrator/Desktop/狗头军师-v4.0.5-使用说明书.pdf)（9 页全彩苹果风图文手册，已输出至桌面）。
+  - **图文使用说明书 PDF**：`狗头军师-v4.0.5-使用说明书.pdf`（9 页全彩苹果风图文手册，已输出至桌面）。
 - **协议与隐私保护（2026-12-28 完成）**：
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 等待 `v4.0.8` 云端编译出包并自动拉取 `GoutouInput-v4.0.8-unsigned.ipa` 到桌面；
-  2. 将桌面 `GoutouInput-v4.0.8-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**）覆盖安装到 iPhone 验收；
-  3. 后续版本严格遵守 `+0.0.1` 规则（下一版本为 `v4.0.9`）。
+  1. 将桌面 `GoutouInput-v4.0.10-unsigned.ipa` 通过 SideStore（选 **Keep App Extensions**）覆盖安装到 iPhone；
+  2. 打开「快捷指令 → 狗头识屏」，把第 5 步 `将 内容 拷贝至剪贴板` 的 `内容` 连上第 4 步 `无感识屏出下一句` 的返回值，在微信里点键盘 `⚡` 验收全自动识屏 + 自动收起键盘 + 顶栏出回复词与实时亲密度；
+  3. 后续版本严格遵守 `+0.0.1` 规则（下一版本为 `v4.0.11`）。
