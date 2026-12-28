@@ -1809,11 +1809,17 @@ extension KeyboardViewController {
             updateKeyboardHeight(for: weTypeIdleHeight)
             let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
             let pb = currentLivePlaybook(forName: name ?? "默认对象")
+            let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let isTypingSlash = rawDraft.hasPrefix("/") || rawDraft.hasPrefix("／")
+            let directURL: URL? = (keyboardPrefs.shortcutScanEnabled && hasFullAccess && !isTypingSlash)
+                ? KeyboardSwiftUILinkHost.shortcutURL(named: keyboardPrefs.shortcutScanName)
+                : nil
             weTypeTopBar?.render(.toolbar(
                 personName: name,
                 hasUnreadSmartReply: hasUnreadSmartReply,
                 intimacyBadge: pb.topBarBadgeText,
-                stopLossLevel: pb.stopLoss.level
+                stopLossLevel: pb.stopLoss.level,
+                directShortcutURL: directURL
             ))
         }
     }
@@ -1937,7 +1943,8 @@ extension KeyboardViewController {
             personalizedTopics: topics,
             isLoading: deluxeLoading,
             statusBanner: deluxeBanner,
-            shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled
+            shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled,
+            shortcutScanName: keyboardPrefs.shortcutScanName
         )
         hub.render(snap)
     }
@@ -2370,19 +2377,26 @@ extension KeyboardViewController {
         if let overrideText, !overrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "对方刚发来：\(overrideText.trimmingCharacters(in: .whitespacesAndNewlines))"
         }
+        // 1. 优先使用结构化聊天剪贴板（由识图/识屏导出）
         if hasFullAccess,
            let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
            !clip.isEmpty,
-           !clip.hasPrefix(GoutouConfig.marker) {
-            WeTypeClipboardHistory.record(clip)
-            if let parsedChat = try? GoutouChatClipboardCodec.decode(clip) {
-                return parsedChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
-            } else if clip.count <= 800 {
-                return "对方刚发来：\(clip)"
-            }
+           !clip.hasPrefix(GoutouConfig.marker),
+           let parsedChat = try? GoutouChatClipboardCodec.decode(clip) {
+            return parsedChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
         }
+        // 2. 其次绝对优先使用最近一次真实微信识屏聊天记录（避免被无关旧剪贴板文字劫持！）
         if let activeChat = recognizedChat.active, !activeChat.messages.isEmpty {
             return activeChat.messages.suffix(12).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+        }
+        // 3. 尚未识屏时，再回退读取当前普通剪贴板或历史片段
+        if hasFullAccess,
+           let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !clip.isEmpty,
+           !clip.hasPrefix(GoutouConfig.marker),
+           clip.count <= 800 {
+            WeTypeClipboardHistory.record(clip)
+            return "对方刚发来：\(clip)"
         }
         if !segments.isEmpty {
             return segments.suffix(6).map(\.text).joined(separator: "\n")
@@ -2391,6 +2405,33 @@ extension KeyboardViewController {
             return "我正在输入：\(before)"
         }
         return ""
+    }
+
+    /// 强力清洗 AI 回复数组：彻底剔除「这三句里我最爱最后一句」「建议发这句」「点评：」等模型旁白元评论，
+    /// 保证每条挂到顶栏的胶囊都是 100% 可直接发送给对方的真实微信原话！
+    private func sanitizeSmartReplies(_ raw: [String]) -> [String] {
+        let metaMarkers = [
+            "这三句", "这几句", "最爱最后一句", "最推荐", "推荐发", "建议发", "建议你",
+            "第一句", "第二句", "第三句", "最后一句", "点评", "解析：", "思路：", "理由：",
+            "为什么这样回", "这句话的好处", "说明："
+        ]
+        var out: [String] = []
+        var seen = Set<String>()
+        for item in raw {
+            var line = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 去掉前导序号（如 "1. "、"① "、"回复1："）
+            if let r = line.range(of: #"^(?:[1-6][\.\、\)\:]\s*|[①②③④⑤⑥]\s*|回复\s*[1-6]\s*[\:：]\s*)"#, options: .regularExpression) {
+                line.removeSubrange(r)
+            }
+            line = line.trimmingCharacters(in: CharacterSet(charactersIn: " \"“”「」"))
+            guard !line.isEmpty, line.count <= 140 else { continue }
+            if metaMarkers.contains(where: { line.contains($0) }) { continue }
+            if !seen.contains(line) {
+                seen.insert(line)
+                out.append(line)
+            }
+        }
+        return out
     }
 
     /// 顶栏「⚡ 下一句」：
@@ -2704,9 +2745,9 @@ extension KeyboardViewController {
                 var replies: [String] = []
                 if let d = dict {
                     if let arr = d["replies"] as? [String] {
-                        replies = arr.map { $0.trimmed }.filter { !$0.isEmpty }
+                        replies = self.sanitizeSmartReplies(arr)
                     } else if let result = GoutouAIClient.buildResult(fromText: rawText) {
-                        replies = result.replies
+                        replies = self.sanitizeSmartReplies(result.replies)
                     }
                     if !isRewrite {
                         if let h = (d["headline"] as? String)?.trimmed, !h.isEmpty {

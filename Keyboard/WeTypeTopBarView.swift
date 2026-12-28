@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// 微信输入法（WeType）精准紧凑顶栏（适配 iOS 26 圆角键盘框，零越界）：
@@ -26,7 +27,13 @@ protocol WeTypeTopBarDelegate: AnyObject {
 final class WeTypeTopBarView: UIView {
 
     enum DisplayState: Equatable {
-        case toolbar(personName: String?, hasUnreadSmartReply: Bool, intimacyBadge: String? = nil, stopLossLevel: Int = 0)
+        case toolbar(
+            personName: String?,
+            hasUnreadSmartReply: Bool,
+            intimacyBadge: String? = nil,
+            stopLossLevel: Int = 0,
+            directShortcutURL: URL? = nil
+        )
         case composing(pinyin: String, candidates: [String], expanded: Bool)
         case loading(String)
         case smartReplies(personName: String?, items: [String], isRewrite: Bool)
@@ -49,7 +56,9 @@ final class WeTypeTopBarView: UIView {
     private let brandButton = NineKeyButton(type: .system)
     private let intimacyBadgeButton = NineKeyButton(type: .system)
     private let toolsStack = UIStackView()
+    private let nextSlotContainer = UIView()
     private let nextIconButton = NineKeyButton(type: .system)
+    private let nextSwiftUILink = KeyboardSwiftUILinkHost()
     private let nextUnreadDot = UIView()
     private let rewriteButton = NineKeyButton(type: .system)
     private let clipButton = NineKeyButton(type: .system)
@@ -152,18 +161,35 @@ final class WeTypeTopBarView: UIView {
         let nextLong = UILongPressGestureRecognizer(target: self, action: #selector(didLongPressQuickNext(_:)))
         nextLong.minimumPressDuration = 0.4
         nextIconButton.addGestureRecognizer(nextLong)
+        nextIconButton.translatesAutoresizingMaskIntoConstraints = false
+
+        nextSwiftUILink.isHidden = true
+        nextSwiftUILink.translatesAutoresizingMaskIntoConstraints = false
+        nextSlotContainer.translatesAutoresizingMaskIntoConstraints = false
+        nextSlotContainer.addSubview(nextIconButton)
+        nextSlotContainer.addSubview(nextSwiftUILink)
 
         nextUnreadDot.backgroundColor = UIColor.systemOrange
         nextUnreadDot.layer.cornerRadius = 3
         nextUnreadDot.isHidden = true
         nextUnreadDot.isUserInteractionEnabled = false
         nextUnreadDot.translatesAutoresizingMaskIntoConstraints = false
-        nextIconButton.addSubview(nextUnreadDot)
+        nextSlotContainer.addSubview(nextUnreadDot)
         NSLayoutConstraint.activate([
+            nextIconButton.leadingAnchor.constraint(equalTo: nextSlotContainer.leadingAnchor),
+            nextIconButton.trailingAnchor.constraint(equalTo: nextSlotContainer.trailingAnchor),
+            nextIconButton.topAnchor.constraint(equalTo: nextSlotContainer.topAnchor),
+            nextIconButton.bottomAnchor.constraint(equalTo: nextSlotContainer.bottomAnchor),
+
+            nextSwiftUILink.leadingAnchor.constraint(equalTo: nextSlotContainer.leadingAnchor),
+            nextSwiftUILink.trailingAnchor.constraint(equalTo: nextSlotContainer.trailingAnchor),
+            nextSwiftUILink.topAnchor.constraint(equalTo: nextSlotContainer.topAnchor),
+            nextSwiftUILink.bottomAnchor.constraint(equalTo: nextSlotContainer.bottomAnchor),
+
             nextUnreadDot.widthAnchor.constraint(equalToConstant: 6),
             nextUnreadDot.heightAnchor.constraint(equalToConstant: 6),
-            nextUnreadDot.topAnchor.constraint(equalTo: nextIconButton.topAnchor, constant: 4),
-            nextUnreadDot.centerXAnchor.constraint(equalTo: nextIconButton.centerXAnchor, constant: 9),
+            nextUnreadDot.topAnchor.constraint(equalTo: nextSlotContainer.topAnchor, constant: 4),
+            nextUnreadDot.centerXAnchor.constraint(equalTo: nextSlotContainer.centerXAnchor, constant: 9),
         ])
 
         configureIconButton(rewriteButton, symbol: "wand.and.stars", size: 15.5, tint: GoutouTheme.text, action: #selector(didTapRewrite))
@@ -180,7 +206,7 @@ final class WeTypeTopBarView: UIView {
         toolsStack.distribution = .fillEqually
         toolsStack.alignment = .fill
         toolsStack.translatesAutoresizingMaskIntoConstraints = false
-        for btn in [nextIconButton, rewriteButton, clipButton, emojiButton] {
+        for btn in [nextSlotContainer, rewriteButton, clipButton, emojiButton] {
             toolsStack.addArrangedSubview(btn)
         }
 
@@ -351,12 +377,25 @@ final class WeTypeTopBarView: UIView {
         currentState = state
 
         switch state {
-        case .toolbar(_, let hasUnread, let intimacyBadge, let stopLossLevel):
+        case .toolbar(_, let hasUnread, let intimacyBadge, let stopLossLevel, let directShortcutURL):
             heightConstraint?.constant = Self.idleHeight
             toolbarContainer.isHidden = false
             composingContainer.isHidden = true
             smartContainer.isHidden = true
             nextUnreadDot.isHidden = !hasUnread
+            if let shortcutURL = directShortcutURL, !hasUnread {
+                nextSwiftUILink.isHidden = false
+                nextIconButton.isHidden = true
+                let tintColor = Color(GoutouTheme.brand)
+                nextSwiftUILink.configure(url: shortcutURL, signature: "bolt_\(GoutouTheme.activeSkin.rawValue)") {
+                    Image(systemName: "bolt.circle.fill")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(tintColor)
+                }
+            } else {
+                nextSwiftUILink.isHidden = true
+                nextIconButton.isHidden = false
+            }
             let badgeText = (intimacyBadge?.isEmpty == false) ? intimacyBadge! : "✨55° 吸引"
             intimacyBadgeButton.setTitle(badgeText, for: .normal)
             let badgeTint: UIColor
@@ -430,10 +469,14 @@ final class WeTypeTopBarView: UIView {
                 smartStack.addArrangedSubview(badge)
             }
 
-            // 纯净候选回复胶囊，支持多条横向滑动，绝不加任何数字序号
+            // 纯净候选回复胶囊，支持多条横向滑动，隐藏 || 拆条标记并绝不加任何数字序号
             for (idx, text) in items.prefix(6).enumerated() {
                 let btn = NineKeyButton(type: .system)
-                let short = text.count > 24 ? String(text.prefix(23)) + "…" : text
+                let cleanedDisplay = text
+                    .replacingOccurrences(of: "||", with: " · ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let short = cleanedDisplay.count > 24 ? String(cleanedDisplay.prefix(23)) + "…" : cleanedDisplay
                 btn.setTitle(short, for: .normal)
                 btn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
                 btn.contentEdgeInsets = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10)

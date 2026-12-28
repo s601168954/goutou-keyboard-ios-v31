@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// 键盘内「✨ 狗头军师 · 终极豪华工作台」（v4.0.2）：
@@ -35,6 +36,7 @@ struct GoutouDeluxeSnapshot {
     var isLoading: Bool
     var statusBanner: String?
     var shortcutScanEnabled: Bool
+    var shortcutScanName: String = "狗头识屏"
 }
 
 enum GoutouDeluxeAction {
@@ -67,11 +69,11 @@ final class GoutouDeluxeHubView: UIView {
 
         var title: String {
             switch self {
-            case .playbook: return "💘 战略"
-            case .strategy: return "⚡ 下句"
-            case .rewrite: return "🛡️ 体检"
-            case .tactics: return "📖 锦囊"
-            case .profile: return "👤 档案"
+            case .playbook: return "💘战略"
+            case .strategy: return "⚡下句"
+            case .rewrite: return "🛡️体检"
+            case .tactics: return "📖锦囊"
+            case .profile: return "👤档案"
             }
         }
     }
@@ -121,24 +123,28 @@ final class GoutouDeluxeHubView: UIView {
 
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         tabStack.axis = .horizontal
-        tabStack.spacing = 5
+        tabStack.spacing = 3
         tabStack.distribution = .fillEqually
         tabStack.translatesAutoresizingMaskIntoConstraints = false
 
         for tab in Tab.allCases {
             let btn = NineKeyButton(type: .system)
             btn.setTitle(tab.title, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .semibold)
+            btn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+            btn.titleLabel?.adjustsFontSizeToFitWidth = true
+            btn.titleLabel?.minimumScaleFactor = 0.78
+            btn.titleLabel?.lineBreakMode = .byClipping
+            btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
             btn.tag = tab.rawValue
             btn.addTarget(self, action: #selector(didTapTab(_:)), for: .touchUpInside)
             tabButtons.append(btn)
             tabStack.addArrangedSubview(btn)
         }
 
-        closeButton.setTitle("返回", for: .normal)
-        closeButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        closeButton.setTitle("✕", for: .normal)
+        closeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
         closeButton.applyStyle(background: GoutouTheme.panelControl, cornerRadius: 11)
-        closeButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
+        closeButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
         closeButton.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
         closeButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -248,13 +254,29 @@ final class GoutouDeluxeHubView: UIView {
             action: #selector(didTapPlaybookAI)
         )
         aiBtn.isEnabled = !snap.isLoading
-        let scanBtn = makeActionChip(
-            title: "⚡ 识屏/出下句",
-            primary: false,
-            action: #selector(didTapScanOrAnalyze)
-        )
         topRow.addArrangedSubview(aiBtn)
-        topRow.addArrangedSubview(scanBtn)
+        if snap.shortcutScanEnabled, let shortcutURL = KeyboardSwiftUILinkHost.shortcutURL(named: snap.shortcutScanName) {
+            let linkChip = KeyboardSwiftUILinkHost()
+            linkChip.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            let bgColor = Color(GoutouTheme.card)
+            let fgColor = Color(GoutouTheme.text)
+            linkChip.configure(url: shortcutURL, signature: "hub_scan_\(GoutouTheme.activeSkin.rawValue)") {
+                Text("⚡ 一键无感识屏")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(fgColor)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(bgColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            topRow.addArrangedSubview(linkChip)
+        } else {
+            let scanBtn = makeActionChip(
+                title: "⚡ 识屏/出下句",
+                primary: false,
+                action: #selector(didTapScanOrAnalyze)
+            )
+            topRow.addArrangedSubview(scanBtn)
+        }
         contentStack.addArrangedSubview(topRow)
 
         // 1. 🚨 及时止损红/橙/黄牌警报卡（若触发，直接置顶保护用户绝不当舔狗！）
