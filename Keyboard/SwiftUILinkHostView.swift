@@ -9,7 +9,12 @@ final class KeyboardSwiftUILinkHost: UIView {
     private var hostingController: UIHostingController<AnyView>?
     private var lastSignature: String = ""
 
-    func configure(url: URL?, signature: String, @ViewBuilder label: () -> some View) {
+    func configure(
+        url: URL?,
+        signature: String,
+        onTap: (() -> Void)? = nil,
+        @ViewBuilder label: () -> some View
+    ) {
         let sig = "\(url?.absoluteString ?? "nil")#\(signature)"
         if sig == lastSignature, hostingController != nil { return }
         lastSignature = sig
@@ -24,6 +29,9 @@ final class KeyboardSwiftUILinkHost: UIView {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded {
+                    onTap?()
+                })
             )
         } else {
             root = AnyView(Color.clear)

@@ -24,9 +24,12 @@ struct AnalyzeScreenChatIntent: AppIntent {
     var personHint: String?
 
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         guard let image = UIImage(data: screenshot.data) else {
-            return .result(dialog: IntentDialog("未能读取屏幕画面，请检查快捷指令是否已将「截屏」传给本动作。"))
+            return .result(
+                value: "",
+                dialog: IntentDialog("未能读取屏幕画面，请检查快捷指令是否已将「截屏」传给本动作。")
+            )
         }
 
         do {
@@ -47,7 +50,10 @@ struct AnalyzeScreenChatIntent: AppIntent {
                 }
 
             guard !chatMessages.isEmpty else {
-                return .result(dialog: IntentDialog("当前屏幕键盘以外区域未检测到聊天气泡，请在聊天界面再试。"))
+                return .result(
+                    value: "",
+                    dialog: IntentDialog("当前屏幕键盘以外区域未检测到聊天气泡，请在聊天界面再试。")
+                )
             }
 
             let detectedHeader = Self.inferHeaderName(from: effectiveLines)
@@ -60,14 +66,19 @@ struct AnalyzeScreenChatIntent: AppIntent {
                 headerTitle: targetName
             )
 
+            let transferText = GoutouMemoryVault.shared.latestBridgeTransferString ?? ""
             let memNote = outcome.addedMemories.isEmpty
                 ? ""
                 : "，并自动记住了 \(outcome.addedMemories.count) 条新记忆"
             return .result(
+                value: transferText,
                 dialog: IntentDialog("已为「\(outcome.person.name)」生成 \(outcome.replies.count) 条下一句回复到键盘顶栏\(memNote)。")
             )
         } catch {
-            return .result(dialog: IntentDialog("识屏分析失败：\(error.localizedDescription)"))
+            return .result(
+                value: "",
+                dialog: IntentDialog("识屏分析失败：\(error.localizedDescription)")
+            )
         }
     }
 

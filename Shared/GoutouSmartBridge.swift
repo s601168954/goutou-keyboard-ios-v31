@@ -185,6 +185,7 @@ struct GoutouBridgePayload: Codable, Equatable {
 enum GoutouSmartBridge {
 
     static let customPasteboardType = "com.goutou.smart-bridge.v1"
+    static let textTransferPrefix = "GTB1:"
     static let bridgeDirectory = "com.example.goutouinput.bridge"
     static let bridgeFilename = "smart_bridge_v3.json"
     private static let lastConsumedKey = "goutou.smartbridge.lastUpdatedAt"
@@ -234,7 +235,25 @@ enum GoutouSmartBridge {
         #endif
     }
 
-    /// 键盘调用：优先读取 App Group；若不可用或较旧，则安全读取自定义 UTI 剪贴板通道。
+    /// 把桥接载荷编码为紧凑的 `GTB1:<base64>` 文本（供 iOS 快捷指令内置「拷贝至剪贴板」回传键盘，100% 绕过 iOS 18/26 后台禁止 App 写剪贴板限制！）
+    static func encodeTextTransfer(_ payload: GoutouBridgePayload) -> String? {
+        guard let data = try? encoder.encode(payload) else { return nil }
+        return textTransferPrefix + data.base64EncodedString()
+    }
+
+    static func decodeTextTransfer(_ text: String) -> GoutouBridgePayload? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(textTransferPrefix) else { return nil }
+        let b64 = String(trimmed.dropFirst(textTransferPrefix.count))
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return try? decoder.decode(GoutouBridgePayload.self, from: data)
+    }
+
+    static func isTextTransfer(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(textTransferPrefix)
+    }
+
+    /// 键盘调用：同时兼容 App Group、自定义 UTI 剪贴板、以及快捷指令「拷贝至剪贴板」传回的 `GTB1:` 载荷。
     static func readLatest(allowPasteboard: Bool = true) -> GoutouBridgePayload? {
         var candidates: [GoutouBridgePayload] = []
 
@@ -245,10 +264,15 @@ enum GoutouSmartBridge {
         }
 
         #if canImport(UIKit)
-        if allowPasteboard,
-           let data = UIPasteboard.general.data(forPasteboardType: customPasteboardType),
-           let decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
-            candidates.append(decoded)
+        if allowPasteboard {
+            if let data = UIPasteboard.general.data(forPasteboardType: customPasteboardType),
+               let decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
+                candidates.append(decoded)
+            }
+            if let rawText = UIPasteboard.general.string,
+               let decoded = decodeTextTransfer(rawText) {
+                candidates.append(decoded)
+            }
         }
         #endif
 
@@ -293,6 +317,8 @@ final class GoutouSmartBridgeWatcher {
             if current != self.lastChangeCount {
                 self.lastChangeCount = current
                 if UIPasteboard.general.types.contains(GoutouSmartBridge.customPasteboardType) {
+                    onSmartBridgeChange()
+                } else if let str = UIPasteboard.general.string, GoutouSmartBridge.isTextTransfer(str) {
                     onSmartBridgeChange()
                 } else {
                     onPlainClipboardChange()

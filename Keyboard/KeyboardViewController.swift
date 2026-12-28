@@ -757,7 +757,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         updateReturnKeyTitle()
-        if hasFullAccess, let clip = UIPasteboard.general.string {
+        if hasFullAccess, let clip = UIPasteboard.general.string, !GoutouSmartBridge.isTextTransfer(clip) {
             WeTypeClipboardHistory.record(clip)
         }
         if keyboardPrefs.smartBarAutoDetect {
@@ -1853,7 +1853,8 @@ extension KeyboardViewController {
                 candidateGridView?.render(candidates: comp.candidates)
             }
         case .clipboard:
-            let clip = hasFullAccess ? UIPasteboard.general.string : nil
+            let rawClip = hasFullAccess ? UIPasteboard.general.string : nil
+            let clip = (rawClip != nil && !GoutouSmartBridge.isTextTransfer(rawClip!)) ? rawClip : nil
             clipboardPanelView?.reload(currentPasteboard: clip)
         case .quickMenu:
             let tag: Int
@@ -2270,7 +2271,8 @@ extension KeyboardViewController {
             activeTimingAdvice = GoutouPreSendGuard.timingAdvice(
                 forIncoming: packet.messages.last?.text ?? ""
             )
-            activeSmartReplies = packet.replies
+            let cleanedReplies = sanitizeSmartReplies(packet.replies)
+            activeSmartReplies = cleanedReplies.isEmpty ? packet.replies : cleanedReplies
             draftLengthBeforeRewrite = 0
             hasUnreadSmartReply = false
             let snapshot = SharedChatSnapshot(messages: packet.messages, updatedAt: packet.generatedAt)
@@ -2394,6 +2396,7 @@ extension KeyboardViewController {
            let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
            !clip.isEmpty,
            !clip.hasPrefix(GoutouConfig.marker),
+           !GoutouSmartBridge.isTextTransfer(clip),
            clip.count <= 800 {
             WeTypeClipboardHistory.record(clip)
             return "对方刚发来：\(clip)"
@@ -2896,6 +2899,13 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBarDidTapIntimacyBadge(_ bar: WeTypeTopBarView) {
         openDeluxeHub(tab: .playbook)
+    }
+
+    func weTypeTopBarDidTriggerDirectShortcut(_ bar: WeTypeTopBarView) {
+        // 先让原生 SwiftUI Link 顺利完成跳转（0.35 秒后），再平滑收起键盘露出全屏聊天气泡！
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.dismissKeyboard()
+        }
     }
 
     /// 返回当前联系人最新的 AI 恋爱推进战略（若尚未跑过大模型，先给出基于本地记忆的实时基线）。

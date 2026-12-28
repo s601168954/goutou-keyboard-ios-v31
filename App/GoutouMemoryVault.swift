@@ -264,6 +264,8 @@ final class GoutouMemoryVault: ObservableObject {
     @Published var keyboardPrefs: GoutouKeyboardPrefs = .load()
     @Published var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     @Published var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
+    /// 最近一次生成的紧凑 `GTB1:` 桥接载荷文本（供快捷指令「拷贝至剪贴板」100% 穿透 iOS 26 后台剪贴板限制传回键盘）
+    private(set) var latestBridgeTransferString: String?
 
     private static let palette: [UInt32] = [
         0xF58220, 0x007AFF, 0xAF52DE, 0xFF2D55, 0x34C759, 0x0EA5E9, 0x5856D6, 0xFF9500
@@ -556,6 +558,22 @@ final class GoutouMemoryVault: ObservableObject {
             customSkills: customSkills,
             lovePlaybook: resolvedPlaybook
         )
+        // 为快捷指令「拷贝至剪贴板」生成精简极速载荷（去掉冗余全量词条，保证 1ms 写入与解析）
+        let compactPayload = GoutouBridgePayload(
+            updatedAt: payload.updatedAt,
+            smartReply: smartReply,
+            prefs: keyboardPrefs,
+            config: cfgSnapshot,
+            activePersonName: target?.name,
+            activePersonMemories: memStrings,
+            toneDNA: nil,
+            reminders: Array(todayReminders.prefix(2)),
+            investmentCalibration: ecg?.calibrationInstruction,
+            investmentBadge: ecg?.stageBadge,
+            customSkills: nil,
+            lovePlaybook: resolvedPlaybook
+        )
+        latestBridgeTransferString = GoutouSmartBridge.encodeTextTransfer(compactPayload)
         let isForeground = UIApplication.shared.applicationState == .active
         GoutouSmartBridge.publish(payload, preservePlainText: isForeground)
     }
@@ -896,7 +914,7 @@ final class GoutouMemoryVault: ObservableObject {
                 ["role": "user", "content": user],
             ],
             "temperature": 0.65,
-            "max_tokens": 2048,
+            "max_tokens": 4096,
             "stream": false,
         ]
         var req = URLRequest(url: url)

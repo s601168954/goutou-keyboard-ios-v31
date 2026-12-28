@@ -18,6 +18,7 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapDismissKeyboard(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapOpenMentor(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapIntimacyBadge(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTriggerDirectShortcut(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String)
     func weTypeTopBarDidTapExpandCandidates(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool)
@@ -387,7 +388,14 @@ final class WeTypeTopBarView: UIView {
                 nextSwiftUILink.isHidden = false
                 nextIconButton.isHidden = true
                 let tintColor = Color(GoutouTheme.brand)
-                nextSwiftUILink.configure(url: shortcutURL, signature: "bolt_\(GoutouTheme.activeSkin.rawValue)") {
+                nextSwiftUILink.configure(
+                    url: shortcutURL,
+                    signature: "bolt_\(GoutouTheme.activeSkin.rawValue)",
+                    onTap: { [weak self] in
+                        guard let self else { return }
+                        self.delegate?.weTypeTopBarDidTriggerDirectShortcut(self)
+                    }
+                ) {
                     Image(systemName: "bolt.circle.fill")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(tintColor)
