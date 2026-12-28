@@ -96,20 +96,24 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
-- **最新已产出成品 v4.0.12**（2026-12-28，[Run #24](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52250509670)，构建提交 `93b7c58`，遵循 `+0.0.1` 规范）：
-  - 桌面 `GoutouInput-v4.0.12-unsigned.ipa`（108,512,529 bytes，103.49 MiB）。已核对 GitHub Artifact SHA-256（`fdf7919be9026b6443dc4c0c5702c9f4d4029bba0b046d2ff28fa2f920fa8e62`）、IPA CRC（无损）、主 App 与唯一键盘扩展 `GoutouKeyboard.appex` 均为 `4.0.12 (1)`，以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`，Sideloadly/SideStore 可直接读取）。IPA SHA-256 为 `ED1A19639F5D86545FEE01060B450136036753CF57197B49CC54EE3CF6EE6F5F`。
-  - 全量验证通过：Swift 括号配平（110 文件 0 错）、Vision OCR 合成回归、15 项 Foundation 基础逻辑/合约测试（含 `NineKeyCheck`）、Xcode 模拟器全量编译、16 项键盘/打字 UIKit 回归测试（含新增 5 项）及 Release 打包均一次全绿。
-  1. **核心打字体验脱胎换骨（重中之重：常见字一步直出 + 零跳动）**：
-     - 彻底根治九宫格 53 组单音节被 2 字词劫持的历史大坑（如打 `7484` 不再出「气体」而是稳出 `水/睡/谁`、`8426` 出 `天` 不再出「提案」、`3426` 出 `点/电/掉` 不再出「迪奥」、`9426` 出 `小/先/笑/找/现`、`5426` 出 `见/叫/聊/连` 不再出「吉安/立案」、`6264` 出 `忙` 不再出「纳米」）；
-     - 补齐并置顶 163 组微信日常口语高频单字与 122 组高频口语词（修复 `en` 缺「嗯」、`shei` 缺「谁」、`dei` 缺「得」、`xiang` 排「想」第一、`qu` 排「去」第一、`chi` 排「吃」第一、`he` 排「喝」靠前、`wan/ba/ma/ya/yi/shou/zhou/men` 全面首屏直出，且不再被 Pro 多字词插队）；
-     - 个人打字习惯升级为**选 1 次即生效**并按九宫格精确数字键 `d:<digits>` 与拼音双索引记忆（九宫格精确按键优胜覆盖），空格上屏同步学习；
-     - 统一顶栏三态恒定 `38pt`（整键盘恒定 `228pt`），彻底根治打字/选词时键盘向上突出抖动；纯联想态展满单行，九宫格/26 键圆角与字距精雕，文案全面通俗化；
-  2. **军师工作台整体重塑**（`Keyboard/GoutouDeluxeHubView.swift`）：修复顶部 `✕` 按钮横向拉伸挤压标签栏的布局缺陷，改为原生分段胶囊栏 + 固定 `30×30pt` 圆形关闭键；「关系」页重塑为高质感主卡（头像 + 阶段胶囊 + 6 阶段进度轨 + 亲密度 + 下一步/止损高亮区 + 精简目标避坑卡），「回复/润色/话题/档案」统一为左色条苹果风高对比易点卡片；
-  3. **彻底根治「某人 A」幽灵档案**（`GoutouContactNameSanitizer` + `GoutouMemoryVault.cleanAndMergeGhostProfiles`）：使用 `Set<Unicode.Scalar>` 精准剥离微信免打扰铃铛（🔕）及其被 Vision OCR 误识别的尾随 `A`/`Δ`/`4` 等噪点，并在 App 启动时自动无损合并已产生的「某人 A」重复档案回本尊；
-  4. **亲密度指纹防抖锁 + 平滑阻尼**（`GoutouLovePlaybookEngine.stabilizeScore`）：对同一段聊天（未发新消息/重复识屏同一张截图）通过归一化聊天指纹严格锁定亲密度，零随机波动、不重复堆叠历史会话；确有新消息互动时单轮平滑变化（±8° 内，高危红牌止损可立刻下调），并将关系推演温度降至 `0.25`；
-  5. **「行程跟进」完整详细展示**（`Shared/GoutouMemoryRadar.swift` + `App/ContentView.swift`）：取消 `prefix(24)` 与 `.lineLimit(1)` 半句截断，区分「回家/回来玩」与「出差/旅行」给出精准话术与跟进依据，首页卡片完整展示记忆依据 + 策略提示 + 一键复制反馈 + 多条切换；
-  6. **精简「狗头快捷中控」**（`Keyboard/WeTypeOverlaysView.swift`）：删除与顶栏重复或易误触的 3 个旧按钮（军师工作台、自动识屏开关、全屏记忆），保留最实用的 5 张宽大卡片（九宫格 / 26键全拼 / 英文键盘 + 剪贴板历史 / 皮肤切换）。
+- **最新已产出成品 v4.0.13**（2026-12-28，[Run #25](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52257818307)，构建提交 `77d2707`，遵循 `+0.0.1` 规范）：
+  - 桌面 `GoutouInput-v4.0.13-unsigned.ipa`（108,528,525 bytes，103.50 MiB）。已核对 GitHub Artifact SHA-256（`ff8c741811e548547317d9d43c8be9b7295613254671d8f0f34d16be8ad7115f`）、IPA CRC（无损）、主 App 与唯一键盘扩展 `GoutouKeyboard.appex` 均为 `4.0.13 (1)`，以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`，Sideloadly/SideStore 可直接读取）。IPA SHA-256 为 `E76CF8D19E71E8233DEF5789C221DD04B71474F1F884741EFADD49B120276833`。
+  - 全量验证通过：Swift 括号配平（110 文件 0 错）、Vision OCR 合成回归、15 项 Foundation 基础逻辑/合约测试（含 `NineKeyCheck`）、Xcode 模拟器全量编译、17 项键盘/打字 UIKit 回归测试（含新增的联合 Lattice 整句解码 + 候选栏第 1 位零背景填充 + 按钮对象池复用测试 `testJointLatticeDecodesSentencesAndTopBarHasNoFirstBackgroundFill`）及 Release 打包均一次全绿。
+  - **配套全彩实战使用说明书 PDF（2026-12-28 更新）**：桌面已同步生成 8 页苹果风图文手册 `狗头军师-v4.0.13-全功能实战使用说明书.pdf`（含键盘 7 按钮图解、军师工作台 5 大页签逐项真实例子、App 全部功能到键盘的自动联动映射表、5 步 30 秒上手与真机防踩坑指南）。
+  1. **输入法内核彻底重构：非重叠单调对数概率联合 Viterbi Lattice 解码器（`Keyboard/GoutouPinyinTable.swift`）**：
+     - 彻底废弃旧版会导致「重叠双字重复计分」和「单字被冷门 2 字词劫持」的 Beam 切分 + 二次拼接管线，改用九宫格（`decodeNineKeyLattice`）与 26 键全拼（`decodeFullPinyinLattice`）统一的**联合非重叠单调对数概率 Viterbi Lattice**；
+     - 严格执行 `word.count == syllables.count` 校验，在多音节切分中禁用 `m/n/ng/hm/hng/fiao/den/kei/nou/nun/tei` 等伪音节，彻底解决九宫格 `969426478` / 全拼 `woxiangqu` 打不出「我想去」、以及「我想去吃饭 / 你在干嘛 / 我很想你 / 我是 / 我有点饿了」等日常长句错拆问题（60 句真实微信对话基准测试九宫格 Top-1 准确率 93.3%、Top-3 98.3%）；
+     - 扩充并预建 `O(1)` 索引的高频日常口语词表（335 组键 / 342 条高频口语词），支持连续长句部分上屏（如 `我想去` 选 `我想` 后精准剩余 `78 → 去`）与 `xi'an` / `xian` 精确区分；`leadingSyllableOptions` 改为纯 `O(1)` 查表，彻底消除长串数字时的指数级 DFS 爆栈卡顿；
+  2. **候选栏第 1 位去背景填充 + 零抖动视图对象池（`Keyboard/WeTypeTopBarView.swift`、`Keyboard/NineKeyKeyboardView.swift`）**：
+     - 候选栏第 1 项彻底去除背景色块填充（`backgroundColor = .clear`），改为清晰干净的品牌色加粗字重，视觉贴近原生微信输入法；
+     - 候选栏与九宫格左侧音节栏全部改为可复用 `UIButton` / 分割线对象池 + 常驻 `associationTagLabel`，快打时零视图销毁与重建；`GoutouHaptics` 新增 `22ms` 触感微节流，避免连击掉帧；
+  3. **全链路零卡顿优化（快打/长句不卡）**：
+     - `Keyboard/NineKeyInputEngine.swift` 新增 `weTypeState` 结果缓存（按 `(digits, locked, boundaries, limit)` 命中），消除每次按键/选词的 2–4× 重复解码；
+     - `Shared/GoutouLexiconPro.swift` 将 `lowerBound` 二分查找改为零堆分配 `compareKeyAt` 字节对比 + `NSLock` 保护的 `exactCache (512)` 与 `bigramCache (256)` 内存缓存；
+     - `Shared/GoutouUserFrequencyStore.swift` 保持内存选 1 次即生效的同时，将 `JSONEncoder` + `UserDefaults` 持久化移至串行后台队列每 6 次批量落盘；
+     - `Keyboard/KeyboardViewController.swift` 移除冗余 6× `GoutouLexiconPro` 二次重查，统一复用 `weTypeState(limit: 28)` 缓存，并给 `textDidChange` 的 `syncFromSmartBridge` 加上打字中跳过 + `1.5s` `CACurrentMediaTime()` 节流（无 `Timer`）。
 - **历史版本**：
+  - **`v4.0.12`**（2026-12-28，[Run #24](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52250509670)，构建提交 `93b7c58`，`103.49 MiB` / `108,512,529` bytes，SHA-256 `ED1A19639F5D86545FEE01060B450136036753CF57197B49CC54EE3CF6EE6F5F`）：九宫格 53 组单音节抢词治理 + 163 组高频单字置顶、顶栏三态恒定 `38pt` 零跳动、军师工作台重塑、`Set<Unicode.Scalar>` 彻底根治「某人 A」幽灵档案、亲密度指纹防抖锁与完整「行程跟进」卡片。
   - **`v4.0.11`**（2026-12-28，[Run #21](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52237695696)，构建提交 `ac877ff`，`103.43 MiB` / `108,454,035` bytes，SHA-256 `063C979A08F6029C820B49FE39386F069FFCC5F21CDD4CBCA5410856A1496C4C`）：工作台聚焦两条首选回复与按需展开、按联系人 0° 起算亲密度并移除全局分数与滑块、九宫格自适应列宽。
   - **`v4.0.10`（Run `#20` 一次全绿通过，`GoutouInput-v4.0.10-unsigned.ipa`，`103.42 MB` / `108,442,704` bytes，SHA-256 `53C83C95CE16D733833DBAEC636A5DE1A64F6C94B085A92ADE996878E8843E9B`，主 App 与键盘均验证为 `4.0.10 build 1`，已下载至桌面验证完毕）**：打通 iOS 26 后台无感识屏「最后一公里」回传键盘！
     1. **彻底穿透 iOS 18/26 后台禁止 App 写剪贴板 (`PBErrorDomain Code=10`) 限制**：`AnalyzeScreenChatIntent` 升级为 `ReturnsValue<String>` 直接输出精简 `GTB1:<base64>` 桥接载荷；配合快捷指令末尾第 5 步系统内置 **`拷贝至剪贴板`**（系统级权限 100% 写入成功），键盘 `GoutouSmartBridgeWatcher` 0.1 秒自动解码，瞬间在顶栏弹出该联系人的 6 条回复 + 实时亲密度徽章 + 恋爱战略面板，且自动屏蔽 `GTB1:` 不污染剪贴板历史；
@@ -129,10 +133,10 @@
     3. **键盘实时呈现**：键盘顶栏左侧新增紧凑实时 AI 亲密度微胶囊（如 `🔥68° 暧昧` / `🛑止损 22°`），点一下直达键盘内新增的第 1 标签页 **`💘 战略`（恋爱高手关系总控台）**，支持键盘内一键调大模型实时重算！
   - **`v4.0.7`（Run `#17`）**：ARM64e PAC 安全 `⚡` 识屏 + 九宫格/26 键 Viterbi DP 长句多字连打 + Tone DNA 无限随机大模型出题 + 全功能大模型优先思考。
   - **`v4.0.6`（Run `#16` 全绿，`GoutouInput-v4.0.6-unsigned.ipa`，`103.22 MB`）** 与 **`v4.0.5`（Run `#15` 全绿，`GoutouInput-v4.0.5-unsigned.ipa`，`103.22 MB`）**。
-  - **图文使用说明书 PDF**：`狗头军师-v4.0.5-使用说明书.pdf`（9 页全彩苹果风图文手册，已输出至桌面）。
+  - **历史图文使用说明书 PDF**：`狗头军师-v4.0.5-使用说明书.pdf`（9 页）。
 - **协议与隐私保护（2026-12-28 完成）**：
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 在真机用 Sideloadly 或 SideStore 安装验收 `GoutouInput-v4.0.12-unsigned.ipa`（重点实测九宫格/26键日常常见字一步直出、打字零跳动、重塑版军师工作台与「某人 A」幽灵档案自动合并）；
-  2. 后续版本继续严格遵守 `+0.0.1` 规则，下一版本为 `v4.0.13`。
+  1. 在真机用 Sideloadly 或 SideStore 安装验收 `GoutouInput-v4.0.13-unsigned.ipa`（重点实测九宫格 `969426478` 与 26 键 `woxiangqu` 稳出「我想去」及日常长句连续盲打、候选栏第 1 位去背景填充视觉效果、高速长句连打是否丝滑零卡顿）；
+  2. 后续版本继续严格遵守 `+0.0.1` 规则，下一版本为 `v4.0.14`（届时可顺手将 `App/ContentView.swift` 与 `App/SettingsView.swift` 中两处旧的硬编码版本号改为动态读取 `Bundle.main.infoDictionary?["CFBundleShortVersionString"]`）。
