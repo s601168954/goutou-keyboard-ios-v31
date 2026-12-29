@@ -131,7 +131,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.1")")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.2")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -143,10 +143,10 @@ private struct HomeDashboardView: View {
                 Spacer(minLength: 36)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("狗头军师 · AI Agent 键盘 5.0")
+                    Text("狗头军师 · 全面智能体键盘 5.0.2")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("视觉直读截屏 · 活体副驾驶耳语 · 键盘私密问军师 · 1 秒调教自进化")
+                    Text("语义边界防误判 · 0.3s SSE 流式首句 · 同音回溯改字 · 跨天委托与零密钥安全桥")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.86))
                 }

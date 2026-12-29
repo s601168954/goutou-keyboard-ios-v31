@@ -40,17 +40,20 @@ struct AnalyzeScreenChatIntent: AppIntent {
             let effectiveLines = cropped.lines.isEmpty ? ocrResult.lines : cropped.lines
             let parsed = ChatLayoutParser.analyze(lines: effectiveLines)
 
-            // 1. 保留标准聊天消息数组（兼容存档与跨屏差分）
+            // 1. 保留标准聊天消息数组（v5.0.2 G05-08：绝不把 `.unknown` 说话人强行归为 `.other`，防止误触发记忆/计分/对方语义！）
             let chatMessages = parsed.messages
                 .filter { $0.kind.isChat && $0.isKept }
-                .map { msg -> GoutouChatClipboardMessage in
-                    let role: GoutouChatRole
+                .compactMap { msg -> GoutouChatClipboardMessage? in
                     switch msg.role {
-                    case .me: role = .me
-                    case .other, .unknown: role = .other
+                    case .me:
+                        return GoutouChatClipboardMessage(role: .me, text: msg.text)
+                    case .other:
+                        return GoutouChatClipboardMessage(role: .other, text: msg.text)
+                    case .unknown:
+                        return nil
                     }
-                    return GoutouChatClipboardMessage(role: role, text: msg.text)
                 }
+            let hasReliableTextIncoming = chatMessages.contains { $0.role == .other }
 
             // 2. 保留微信时间戳（`14:51` / `昨天 22:30`）、系统提示（撤回/拍一拍）与通话记录，供智能体精确感知回复时差与氛围！
             var capturedTimestamps: [String] = []
@@ -80,11 +83,14 @@ struct AnalyzeScreenChatIntent: AppIntent {
             let visionJPEG = ChatOCRService.makeVisionJPEGData(from: image, keepTopFraction: keepFraction)
 
             let effectiveMessages: [GoutouChatClipboardMessage]
+            let isPlaceholderOnly: Bool
             if !chatMessages.isEmpty {
                 effectiveMessages = chatMessages
+                isPlaceholderOnly = false
             } else if visionJPEG != nil && (GoutouConfig.load()?.visionEnabled ?? true) {
-                // 对方刚发了一张纯照片/自拍/表情包没有任何文字时，依然允许视觉直读！
-                effectiveMessages = [GoutouChatClipboardMessage(role: .other, text: "[对方发送了图片/表情包，请直接查看截图画面]")]
+                // 纯图片/表情包画面允许视觉直读，但标记为占位文本，不单独驱动文本计分或记忆写入（G05-08）
+                effectiveMessages = [GoutouChatClipboardMessage(role: .other, text: "[画面含图片/表情包，请仅依据截图画面判断]")]
+                isPlaceholderOnly = true
             } else {
                 return .result(
                     value: "",
@@ -97,6 +103,7 @@ struct AnalyzeScreenChatIntent: AppIntent {
                 ? personHint
                 : detectedHeader
 
+            let shotID = UUID()
             let useFastLane = GoutouMemoryVault.shared.keyboardPrefs.fastScanModeEnabled
             let outcome: SmartAnalysisOutcome
             if useFastLane {
@@ -106,7 +113,9 @@ struct AnalyzeScreenChatIntent: AppIntent {
                     temporaryIfUnnamed: true,
                     visionJPEGData: visionJPEG,
                     timelineTranscript: timelineTranscript.isEmpty ? nil : timelineTranscript,
-                    capturedTimestamps: capturedTimestamps
+                    capturedTimestamps: capturedTimestamps,
+                    sourceShotID: shotID,
+                    hasReliableIncomingSpeaker: hasReliableTextIncoming && !isPlaceholderOnly
                 )
             } else {
                 outcome = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(
@@ -115,7 +124,9 @@ struct AnalyzeScreenChatIntent: AppIntent {
                     temporaryIfUnnamed: true,
                     visionJPEGData: visionJPEG,
                     timelineTranscript: timelineTranscript.isEmpty ? nil : timelineTranscript,
-                    capturedTimestamps: capturedTimestamps
+                    capturedTimestamps: capturedTimestamps,
+                    sourceShotID: shotID,
+                    hasReliableIncomingSpeaker: hasReliableTextIncoming && !isPlaceholderOnly
                 )
             }
 

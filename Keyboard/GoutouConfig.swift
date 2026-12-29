@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Security)
+import Security
+#endif
 
 /// v4.0.16：大模型思考强度（Reasoning Effort）跨厂商统一控制档位。
 /// - `auto`：不注入额外参数，完全跟随模型默认行为（兼容任意旧接口）；
@@ -233,20 +236,98 @@ struct GoutouConfig: Codable, Equatable {
         return config.isReady ? config : nil
     }
 
-    // MARK: - 存取
+    // MARK: - 存取（v5.0.2：真机默认走本进程 Keychain 保护 API Key，确认回读后再清理 UserDefaults 明文）
+
+    private static let keychainService = "com.example.goutouinput.credentials.v2"
+    private static let keychainAccount = "goutou.ai.apiKey"
 
     static func load(from defaults: UserDefaults = .standard) -> GoutouConfig? {
-        guard let data = defaults.data(forKey: storageKey) else { return nil }
-        return try? JSONDecoder().decode(GoutouConfig.self, from: data)
+        guard let data = defaults.data(forKey: storageKey),
+              var cfg = try? JSONDecoder().decode(GoutouConfig.self, from: data) else {
+            return nil
+        }
+        // 仅使用 .standard 时启用进程级 Keychain 凭据保护与原地迁移（测试用独立 suiteName 保持隔离纯内存行为）
+        if defaults === UserDefaults.standard {
+            if !cfg.apiKey.isEmpty {
+                // 原地迁移：写入 Keychain 并验证回读成功后，再清除 UserDefaults 中的明文 Key
+                if saveKeychainSecret(cfg.apiKey), readKeychainSecret() == cfg.apiKey {
+                    var scrubbed = cfg
+                    scrubbed.apiKey = ""
+                    if let scrubbedData = try? JSONEncoder().encode(scrubbed) {
+                        defaults.set(scrubbedData, forKey: storageKey)
+                    }
+                }
+            } else if let protectedKey = readKeychainSecret(), !protectedKey.isEmpty {
+                cfg.apiKey = protectedKey
+            }
+        }
+        return cfg
     }
 
     func save(to defaults: UserDefaults = .standard) {
-        guard let data = try? JSONEncoder().encode(self) else { return }
+        var toPersist = self
+        if defaults === UserDefaults.standard && !apiKey.isEmpty {
+            if Self.saveKeychainSecret(apiKey), Self.readKeychainSecret() == apiKey {
+                toPersist.apiKey = ""
+            }
+        }
+        guard let data = try? JSONEncoder().encode(toPersist) else { return }
         defaults.set(data, forKey: Self.storageKey)
     }
 
     static func clear(from defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: storageKey)
+        if defaults === UserDefaults.standard {
+            deleteKeychainSecret()
+        }
+    }
+
+    private static func saveKeychainSecret(_ secret: String) -> Bool {
+        #if canImport(Security)
+        guard let data = secret.data(using: .utf8) else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        return status == errSecSuccess
+        #else
+        return false
+        #endif
+    }
+
+    private static func readKeychainSecret() -> String? {
+        #if canImport(Security)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+        #else
+        return nil
+        #endif
+    }
+
+    private static func deleteKeychainSecret() {
+        #if canImport(Security)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+        #endif
     }
 }
 

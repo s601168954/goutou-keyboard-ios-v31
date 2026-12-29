@@ -218,9 +218,13 @@ struct GoutouTasteMemory: Codable, Equatable {
         updatedAt = (try? c.decode(Date.self, forKey: .updatedAt)) ?? Date()
     }
 
-    mutating func recordFeedback(_ steer: GoutouVibeSteer) {
+    /// v5.0.2 (B3)：单次点按调教默认仅记临时微调次数，绝不直接锁死为永久铁律！
+    /// 需显式调用 `addRule`（用户手动设定或跨 3 独立回合确认）才晋升长期规则。
+    mutating func recordFeedback(_ steer: GoutouVibeSteer, promoteImmediately: Bool = false) {
         steerCounts[steer.rawValue, default: 0] += 1
-        addRule(steer.permanentTasteRule)
+        if promoteImmediately {
+            addRule(steer.permanentTasteRule)
+        }
         updatedAt = Date()
     }
 
@@ -400,6 +404,8 @@ struct GoutouTurnDiffReport: Codable, Equatable {
     var timeGapHint: String?
     var signal: ReactionSignal
     var summaryLine: String
+    /// v5.0.2 (B1)：附带独立语义言语行为评估，彻底取代字数/问号启发式升温/偏冷误判！
+    var semanticEvaluation: GoutouSemanticEvaluation? = nil
 
     func promptBlock() -> String {
         guard !userActualSent.isEmpty else { return "" }
@@ -408,17 +414,23 @@ struct GoutouTurnDiffReport: Codable, Equatable {
         if let matched = matchedPreviousSuggestion {
             adoptNote = "（用户采纳了上次军师推荐「\(matched)」）"
         } else if userEditedOrImprovised {
-            adoptNote = "（用户没有照抄推荐，而是按自己口吻发了这句——若对方升温请重点学习用户的真实风格！）"
+            adoptNote = "（用户未原样采用推荐，注意核实是否仅做表达调整）"
         } else {
             adoptNote = ""
         }
         let replyStr = otherActualReplies.isEmpty ? "（对方暂未回复）" : otherActualReplies.joined(separator: " / ")
         let gapStr = (timeGapHint?.isEmpty == false) ? "（时间间隔提示：\(timeGapHint!)）" : ""
+        let actNote: String
+        if let sem = semanticEvaluation, sem.act != .unknown {
+            actNote = "（语义动作：\(sem.act.rawValue) / 作用域：\(sem.scope.rawValue)）"
+        } else {
+            actNote = ""
+        }
         return """
-        【上一轮真实战果闭环（跨屏自动差分，非猜测！）】
+        【上一轮事实差分（跨屏对齐，语义与温度分开记录）】
         - 用户实际发出：\(sentStr)\(adoptNote)
-        - 对方真实反应\(gapStr)：\(replyStr)
-        - 因果信号判读：\(signal.rawValue) — \(summaryLine)
+        - 对方回应\(gapStr)：\(replyStr)
+        - 语义判读\(actNote)：\(signal.rawValue) — \(summaryLine)
         """
     }
 }
@@ -480,25 +492,30 @@ enum GoutouTurnDiffEngine {
         let gapHint = summarizeTimeGap(from: timestamps)
         let signal: GoutouTurnDiffReport.ReactionSignal
         let summaryLine: String
+        var semEval: GoutouSemanticEvaluation? = nil
         if otherAfterUser.isEmpty {
             signal = .awaitingReply
-            summaryLine = "你刚发完对方还没回，此刻注意克制不要连环追发。"
+            summaryLine = "对方暂未回复，先保持克制不要连环追发。"
         } else {
-            let replyChars = otherAfterUser.reduce(0) { $0 + $1.count }
-            let dryWords: Set<String> = ["嗯", "嗯嗯", "哦", "哦哦", "好", "好的", "行", "哈哈", "呵呵", "ok", "OK", "1"]
-            let allDry = otherAfterUser.allSatisfy { dryWords.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            let hasQuestionOrLaughter = otherAfterUser.contains {
-                $0.contains("?") || $0.contains("？") || $0.contains("吗") || $0.contains("呢") || $0.contains("哈哈") || $0.contains("哈哈哈哈")
-            }
-            if allDry && replyChars <= 4 {
-                signal = .cooledDown
-                summaryLine = "对方回复偏短偏敷衍（\(replyChars)字），上轮打法刺激不足或窗口偏冷，建议降频或换轻松切角。"
-            } else if otherAfterUser.count >= 2 || replyChars >= 14 || hasQuestionOrLaughter {
-                signal = .warmedUp
-                summaryLine = "对方连回 \(otherAfterUser.count) 条（共 \(replyChars) 字），情绪明显打开，上轮方向有效！"
-            } else {
-                signal = .neutral
-                summaryLine = "对方平稳接住话题（\(replyChars)字），可继续保持松弛并顺势埋钩。"
+            // v5.0.2 (B1)：彻底废除字数 >= 14 / 问号 = 升温、短「好」= 偏冷的弱智启发式！
+            // 语义言语行为与温度严格分离，默认保持 .neutral，交由语义规则与后续上下文核实。
+            let combinedReply = otherAfterUser.joined(separator: " ")
+            let priorLine = userSent.last
+            let evaluated = GoutouSemanticEvaluator.evaluate(priorMessage: priorLine, incomingMessage: combinedReply)
+            semEval = evaluated
+            signal = .neutral
+            switch evaluated.act {
+            case .stop where evaluated.scope == .contact:
+                summaryLine = "对方已明确要求停止联系（不计升温/偏冷，优先执行停手边界）。"
+            case .confirm where evaluated.scope == .plan:
+                summaryLine = "对方已明确确认该约定（不凭字数判冷淡，简短收口即可）。"
+            case .decline where evaluated.scope == .place:
+                summaryLine = "对方仅拒绝该地点，原定时间证据仍保留。"
+            case .reschedule:
+                let hint = evaluated.proposedTimeHint ?? "其他时间"
+                summaryLine = "对方提出改期至\(hint)（尚未最终确认，保持中性）。"
+            default:
+                summaryLine = "对方已回复 \(otherAfterUser.count) 条（保持中性语义记录，不凭字数/问号硬判升降温）。"
             }
         }
 
@@ -509,7 +526,8 @@ enum GoutouTurnDiffEngine {
             otherActualReplies: otherAfterUser,
             timeGapHint: gapHint,
             signal: signal,
-            summaryLine: summaryLine
+            summaryLine: summaryLine,
+            semanticEvaluation: semEval
         )
     }
 

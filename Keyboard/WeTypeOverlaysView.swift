@@ -556,6 +556,7 @@ enum WeTypeClipboardHistory {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, clean.count <= 600 else { return }
         guard !clean.hasPrefix(GoutouConfig.marker) else { return }
+        guard !GoutouSmartBridge.isTextTransfer(clean) else { return }
         var items = load()
         items.removeAll { $0 == clean }
         items.insert(clean, at: 0)

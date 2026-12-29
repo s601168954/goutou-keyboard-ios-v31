@@ -27,6 +27,9 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapAcceptBackCorrection(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidDismissBackCorrection(_ bar: WeTypeTopBarView)
 }
 
 extension WeTypeTopBarDelegate {
@@ -34,6 +37,9 @@ extension WeTypeTopBarDelegate {
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapAcceptBackCorrection(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidDismissBackCorrection(_ bar: WeTypeTopBarView) {}
 }
 
 final class WeTypeTopBarView: UIView {
@@ -54,6 +60,10 @@ final class WeTypeTopBarView: UIView {
         case whisper(badge: String, isRisk: Bool, accentHex: UInt32)
         /// v5.0.0：键盘内「私密问军师」输入条（打字绝不进入微信输入框，按发送直问智能体）
         case privateAgentInput(query: String)
+        /// v5.0.2 (P2)：本地 <5ms 后文同音回溯改字极轻胶囊（点击原地修正，支持一步撤销，恒定 44pt 零跳动）
+        case backCorrection(from: String, to: String, canUndo: Bool)
+        /// v5.0.2 (P1)：键盘直连真 SSE 流式候选（首句到达即刻可点，右侧柔和呼吸态等待后续候选）
+        case streamingReplies(personName: String?, items: [String], isStillStreaming: Bool, isRewrite: Bool)
     }
 
     /// 统一恒定 44pt 苹果/微信标准顶栏高度：空闲 / 拼字 / 联想 / 耳语 / 私密问答切换全程零跳动，同时彻底告别 23pt 矮小候选误触！
@@ -649,6 +659,110 @@ final class WeTypeTopBarView: UIView {
             sendBtn.addTarget(self, action: #selector(didTapSubmitPrivateAgent), for: .touchUpInside)
             smartStack.addArrangedSubview(sendBtn)
             smartScroll.setContentOffset(.zero, animated: false)
+
+        case .backCorrection(let fromText, let toText, let canUndo):
+            heightConstraint?.constant = Self.fixedHeight
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            smartMentorButton.isHidden = true
+            clearSmartStack()
+
+            let pill = NineKeyButton(type: .system)
+            if canUndo {
+                pill.setTitle("↩︎ 撤销改回「\(fromText)」", for: .normal)
+                pill.applyStyle(
+                    background: GoutouTheme.panelControl,
+                    cornerRadius: 13,
+                    foreground: GoutouTheme.text
+                )
+                pill.addTarget(self, action: #selector(didTapUndoBackCorrection), for: .touchUpInside)
+            } else {
+                pill.setTitle("✏️ \(fromText) → \(toText)", for: .normal)
+                pill.applyStyle(
+                    background: GoutouTheme.brand.withAlphaComponent(0.16),
+                    cornerRadius: 13,
+                    foreground: GoutouTheme.brand
+                )
+                pill.layer.borderWidth = 0.8
+                pill.layer.borderColor = GoutouTheme.brand.withAlphaComponent(0.45).cgColor
+                pill.addTarget(self, action: #selector(didTapAcceptBackCorrection), for: .touchUpInside)
+            }
+            pill.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+            pill.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
+            pill.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            pill.alpha = 0.65
+            smartStack.addArrangedSubview(pill)
+            UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.4, options: [.allowUserInteraction]) {
+                pill.transform = .identity
+                pill.alpha = 1.0
+            }
+
+            let hint = UILabel()
+            hint.text = canUndo ? "已替换" : "点一下原地修正"
+            hint.font = .systemFont(ofSize: 11.5, weight: .medium)
+            hint.textColor = GoutouTheme.secondary
+            smartStack.addArrangedSubview(hint)
+
+            let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissBackCorrection))
+            close.accessibilityLabel = "保持原字"
+            smartStack.addArrangedSubview(close)
+            smartScroll.setContentOffset(.zero, animated: false)
+
+        case .streamingReplies(let personName, let items, let isStillStreaming, let isRewrite):
+            heightConstraint?.constant = Self.fixedHeight
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            smartMentorButton.isHidden = false
+            currentReplies = items
+            currentIsRewrite = isRewrite
+            clearSmartStack()
+
+            let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissReplies))
+            smartStack.addArrangedSubview(close)
+
+            if let personName, !personName.isEmpty {
+                let badge = UILabel()
+                badge.text = isRewrite ? "润色" : personName
+                badge.font = .systemFont(ofSize: 11, weight: .semibold)
+                badge.textColor = GoutouTheme.brand
+                smartStack.addArrangedSubview(badge)
+            }
+
+            for (idx, text) in items.prefix(4).enumerated() {
+                let btn = NineKeyButton(type: .system)
+                let cleanedDisplay = text
+                    .replacingOccurrences(of: "||", with: " · ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let short = cleanedDisplay.count > 26 ? String(cleanedDisplay.prefix(25)) + "…" : cleanedDisplay
+                btn.setTitle(short, for: .normal)
+                btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+                btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+                btn.applyStyle(
+                    background: idx == 0 ? GoutouTheme.candidatePrimary : GoutouTheme.card,
+                    cornerRadius: 13,
+                    foreground: idx == 0 ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+                )
+                btn.layer.borderWidth = 0.5
+                btn.layer.borderColor = (idx == 0 ? GoutouTheme.brand.withAlphaComponent(0.32) : GoutouTheme.divider.withAlphaComponent(0.22)).cgColor
+                btn.tag = idx
+                btn.addTarget(self, action: #selector(didTapSmartReply(_:)), for: .touchUpInside)
+                smartStack.addArrangedSubview(btn)
+            }
+
+            if isStillStreaming {
+                let spinner = UIActivityIndicatorView(style: .medium)
+                spinner.transform = CGAffineTransform(scaleX: 0.62, y: 0.62)
+                spinner.color = GoutouTheme.brand
+                spinner.startAnimating()
+                smartStack.addArrangedSubview(spinner)
+            } else {
+                let regen = makePill(title: "↻", accent: false, action: #selector(didTapQuickNext))
+                smartStack.addArrangedSubview(regen)
+            }
+            smartScroll.setContentOffset(.zero, animated: false)
         }
     }
 
@@ -832,5 +946,20 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapCancelPrivateAgent() {
         GoutouHaptics.light()
         delegate?.weTypeTopBarDidCancelPrivateAgentInput(self)
+    }
+
+    @objc private func didTapAcceptBackCorrection() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidTapAcceptBackCorrection(self)
+    }
+
+    @objc private func didTapUndoBackCorrection() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidTapUndoBackCorrection(self)
+    }
+
+    @objc private func didTapDismissBackCorrection() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidDismissBackCorrection(self)
     }
 }

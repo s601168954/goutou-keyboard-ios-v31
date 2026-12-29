@@ -1183,9 +1183,12 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(loadedSelf.city, "上海")
         XCTAssertTrue(loadedSelf.promptBlock().contains("手冲咖啡"))
 
+        // v5.0.2 (G03)：单次点按只记临时微调计数，绝不自动写入永久规则；显式 addRule 与合并仍正常生效
         var taste = GoutouTasteMemory()
         taste.recordFeedback(.lessCheesy)
         taste.recordFeedback(.shorter)
+        XCTAssertTrue(taste.rules.isEmpty, "单次快捷调教不得自动写死永久规则")
+        taste.addRule(GoutouVibeSteer.lessCheesy.permanentTasteRule)
         taste.save(to: defaults)
         var taste2 = GoutouTasteMemory.load(from: defaults)
         XCTAssertEqual(taste2.steerCounts[GoutouVibeSteer.lessCheesy.rawValue], 1)
@@ -1216,11 +1219,12 @@ final class PanelTests: XCTestCase {
             currentMessages: curWarmed,
             timestamps: ["18:05", "18:12"]
         ))
-        XCTAssertEqual(diffWarm.signal, .warmedUp)
+        // v5.0.2 (G01)：跨屏差分严格保留锚点/建议匹配/时间戳，并废除字数与问号硬猜升温/偏冷（默认 .neutral）
+        XCTAssertEqual(diffWarm.signal, .neutral)
         XCTAssertEqual(diffWarm.matchedPreviousSuggestion, "今晚放过自己，去吃顿好的")
         XCTAssertFalse(diffWarm.userEditedOrImprovised)
         XCTAssertTrue((diffWarm.timeGapHint ?? "").contains("18:05 → 18:12"))
-        XCTAssertTrue(diffWarm.promptBlock().contains("升温积极"))
+        XCTAssertTrue(diffWarm.promptBlock().contains("平稳接话"))
 
         let curCooled = [
             GoutouChatClipboardMessage(role: .other, text: "今天加班好累啊"),
@@ -1232,7 +1236,7 @@ final class PanelTests: XCTestCase {
             previousSuggestedReplies: ["今晚放过自己，去吃顿好的"],
             currentMessages: curCooled
         ))
-        XCTAssertEqual(diffCold.signal, .cooledDown)
+        XCTAssertEqual(diffCold.signal, .neutral)
         XCTAssertNil(diffCold.matchedPreviousSuggestion)
         XCTAssertTrue(diffCold.userEditedOrImprovised)
 
@@ -1480,6 +1484,54 @@ final class PanelTests: XCTestCase {
         try tap("只看单字", in: grid)
         let gridButtons = descendants(grid).compactMap { ($0 as? NineKeyButton)?.payload }.filter { !$0.isEmpty }
         XCTAssertEqual(gridButtons, ["我", "握", "窝"])
+    }
+
+    /// v5.0.2：验证 11 合 1 全面智能体 UIKit 顶栏恒高（回溯改字 + 撤销 + SSE 流式首句）、安全桥接与仲裁器。
+    @MainActor
+    func testV502UnifiedAgentOSUIKitTopBarStreamingBackCorrectionAndBridge() throws {
+        let bar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: WeTypeTopBarView.fixedHeight))
+        bar.layoutIfNeeded()
+
+        // 1. 回溯改字（想 → 像）与撤销态均严格保持 44pt 零跳动
+        bar.render(.backCorrection(from: "想", to: "像", canUndo: false))
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
+        XCTAssertTrue(descendants(bar).compactMap { ($0 as? UIButton)?.title(for: .normal) }.contains { $0.contains("想 → 像") })
+
+        bar.render(.backCorrection(from: "想", to: "像", canUndo: true))
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
+        XCTAssertTrue(descendants(bar).compactMap { ($0 as? UIButton)?.title(for: .normal) }.contains { $0.contains("撤销") })
+
+        // 2. SSE 流式首句状态：第一条到达即可点选且顶栏恒定 44pt
+        bar.render(.streamingReplies(personName: "小夏", items: ["行，那周六见"], isStillStreaming: true, isRewrite: false))
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
+        XCTAssertTrue(descendants(bar).compactMap { ($0 as? UIButton)?.title(for: .normal) }.contains("行，那周六见"))
+
+        // 3. 通用剪贴板安全胶囊绝不外泄 API Key 或私密字段，且 8193B 自动拒收
+        let now = Date()
+        let unsafePayload = GoutouBridgePayload(
+            updatedAt: now,
+            smartReply: GoutouSmartReplyPacket(personName: "小夏", analysis: "已应约", tone: "自然", replies: ["好嘞，周六见"], messages: [], generatedAt: now, fingerprint: "f"),
+            prefs: nil,
+            config: GoutouBridgeConfigSnapshot(baseURL: "https://api.example.com/v1", model: "m", apiKey: "SECRET_TOKEN_XYZ"),
+            activePersonName: "小夏",
+            activePersonMemories: ["私密原因"],
+            selfProfile: GoutouSelfProfile(nickname: "私密档案")
+        )
+        let gtb = try XCTUnwrap(GoutouSmartBridge.encodeTextTransfer(unsafePayload, now: now))
+        XCTAssertFalse(gtb.contains("SECRET_TOKEN_XYZ"))
+        let decoded = try XCTUnwrap(GoutouSmartBridge.decodeTextTransfer(gtb, now: now))
+        XCTAssertNil(decoded.config)
+        XCTAssertNil(decoded.selfProfile)
+        XCTAssertEqual(decoded.smartReply?.replies, ["好嘞，周六见"])
+
+        // 4. 剪贴板历史屏蔽 GTB1 与 GOUTOU-AI/1
+        WeTypeClipboardHistory.clear()
+        WeTypeClipboardHistory.record(gtb)
+        WeTypeClipboardHistory.record("\(GoutouConfig.marker)\nbase=https://x\nmodel=m\nkey=k")
+        XCTAssertTrue(WeTypeClipboardHistory.load().isEmpty)
     }
 
     @MainActor

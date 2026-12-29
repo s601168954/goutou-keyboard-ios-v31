@@ -193,6 +193,13 @@ final class KeyboardViewController: UIInputViewController {
         activeStrategicIntentInstruction = nil
         pendingBurstQueue = []
         draftLengthBeforeRewrite = 0
+        activeStreamHandle?.cancel()
+        activeStreamHandle = nil
+        draftPartLedger.clearAllSuggestionsAndQueue()
+        backCorrectionEngine.resetSession()
+        isContactBlockedByStopBoundary = false
+        turnContext = GoutouTurnContext(personID: id, sessionID: UUID(), turnID: UUID(), requestID: UUID(), draftRev: 0, evidenceRev: turnContext.evidenceRev + 1, mode: isPrivateAgentInputActive ? .privateAgent : .normalTyping)
+        scopedFeedback.beginNewTurn(turnContext.turnID.uuidString)
         recognizedChat = RecognizedChatSession()
         activeLovePlaybook = nil
         if let owner = scoreOwner, let score = GoutouContactScores.read(for: owner) {
@@ -210,6 +217,20 @@ final class KeyboardViewController: UIInputViewController {
     private var deluxeLoading: Bool = false
     private var deluxeBanner: String?
     private var smartStripTask: URLSessionTask?
+    private var activeStreamHandle: GoutouCancellableHandle?
+    private var turnContext = GoutouTurnContext()
+    private var draftPartLedger = GoutouDraftPartLedger()
+    private var scopedFeedback = GoutouScopedFeedbackEngine.load()
+    private var backCorrectionEngine = GoutouBackCorrectionEngine()
+    private var topBarArbiter = GoutouTopBarArbiter()
+    private var delegationStore = GoutouDelegationStore.load()
+    private var activePublicSnapshot: String?
+    private var activeDelegationSummary: String?
+    private var isContactBlockedByStopBoundary = false
+    private var isStreamingCandidates = false
+    private var showingBackCorrectionUndo = false
+    private var stallWorkItem: DispatchWorkItem?
+    private var backCorrectionExpireWorkItem: DispatchWorkItem?
     private var draftLengthBeforeRewrite: Int = 0
     private var hasUnreadSmartReply = false
     /// 微信输入法同款「选词后即时上下文联想」（上屏一个词后顶栏自动浮出后续高概率词，点一下连打成句）
@@ -913,6 +934,15 @@ final class KeyboardViewController: UIInputViewController {
         guard nineKeyEngine.digits.isEmpty,
               fullPinyinEngine.isEmpty,
               !hasMarkedComposingText else { return }
+        // 光标移动或宿主内容变更：立即使待确认的回溯改字失效并递增草稿修订号（G10-04 / G05-07）
+        if let prop = backCorrectionEngine.pendingProposal {
+            let curBefore = String((textDocumentProxy.documentContextBeforeInput ?? "").suffix(32))
+            let curAfter = textDocumentProxy.documentContextAfterInput ?? ""
+            if curBefore != prop.expectedTailSnapshot || !curAfter.isEmpty {
+                backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
+                turnContext.draftRev &+= 1
+            }
+        }
         if mode == .englishQWERTY && activeOverlay == .none && !isPanelVisible && !isPrivateAgentInputActive {
             applySmartEnglishAutoShift()
         }
@@ -1470,7 +1500,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// 统一键盘输出路由器：若正处于「私密问军师」模式，所有打字只写入私密提问框，绝不泄露进微信输入框！
-    private func emitTypedText(_ text: String) {
+    private func emitTypedText(_ text: String, explicitlyPicked: Bool = false) {
         if isPrivateAgentInputActive {
             privateAgentQuery += text
             refreshTopBarAndComposing()
@@ -1478,6 +1508,15 @@ final class KeyboardViewController: UIInputViewController {
             // 苹果 UITextInput 原子规范：带 markedText 时调用 insertText 会一次性把高亮拼音替换为最终汉字并自动 unmark
             hasMarkedComposingText = false
             textDocumentProxy.insertText(text)
+            turnContext.draftRev &+= 1
+            showingBackCorrectionUndo = false
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                backCorrectionEngine.isEnabled = keyboardPrefs.localBackCorrectionEnabled
+                backCorrectionEngine.recordPickedWord(text, explicitlyPicked: explicitlyPicked, nowMs: nowMs)
+                evaluateBackCorrectionIfEligible(nowMs: nowMs)
+            }
+            scheduleIdleStallEvaluation()
         }
     }
 
@@ -1490,7 +1529,44 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             clearInlineMarkedText()
             textDocumentProxy.deleteBackward()
+            turnContext.draftRev &+= 1
+            showingBackCorrectionUndo = false
+            backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
+            scheduleIdleStallEvaluation()
         }
+    }
+
+    private func evaluateBackCorrectionIfEligible(nowMs: Int64) {
+        guard keyboardPrefs.localBackCorrectionEnabled,
+              !isPrivateAgentInputActive,
+              textDocumentProxy.isSecureTextEntry != true else {
+            return
+        }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let after = textDocumentProxy.documentContextAfterInput ?? ""
+        let mode: GoutouInputMode = isPrivateAgentInputActive ? .privateAgent : .normalTyping
+        if backCorrectionEngine.evaluate(beforeCursor: before, afterCursor: after, inputMode: mode, nowMs: nowMs) != nil {
+            backCorrectionExpireWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
+                self.refreshTopBarAndComposing()
+            }
+            backCorrectionExpireWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
+            refreshTopBarAndComposing()
+        }
+    }
+
+    /// 停顿门槛仲裁（900ms P3 / 1200ms P4），仅使用可取消 `DispatchWorkItem`（绝不使用 Timer！）。
+    private func scheduleIdleStallEvaluation() {
+        stallWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentComposingInfo() == nil, !self.isPrivateAgentInputActive else { return }
+            self.refreshTopBarAndComposing()
+        }
+        stallWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.95, execute: work)
     }
 
     /// 把正在拼的拼音按首候选上屏，并顺手学习个人用字习惯。
@@ -1987,12 +2063,35 @@ extension KeyboardViewController {
             return
         }
 
+        // P2：纯本地 <5ms 后文同音回溯改字或一步撤销提示（不占 AI 打扰预算，优先级高于 P3/P4）
+        if keyboardPrefs.localBackCorrectionEnabled {
+            if showingBackCorrectionUndo, let undo = backCorrectionEngine.lastUndo {
+                let fromCh = String(undo.originalTail.suffix(1))
+                updateKeyboardHeight(for: weTypeIdleHeight)
+                weTypeTopBar?.render(.backCorrection(from: fromCh, to: "", canUndo: true))
+                return
+            }
+            if let prop = backCorrectionEngine.pendingProposal {
+                updateKeyboardHeight(for: weTypeIdleHeight)
+                weTypeTopBar?.render(.backCorrection(from: prop.originalChar, to: prop.replacementChar, canUndo: false))
+                return
+            }
+        }
+
         if !pendingBurstQueue.isEmpty {
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
                 personName: "再发下句(\(pendingBurstQueue.count))",
                 items: pendingBurstQueue,
                 isRewrite: false
+            ))
+        } else if isStreamingCandidates && !activeSmartReplies.isEmpty {
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.streamingReplies(
+                personName: currentPersonName,
+                items: activeSmartReplies,
+                isStillStreaming: true,
+                isRewrite: draftLengthBeforeRewrite > 0
             ))
         } else if !activeSmartReplies.isEmpty && !keyboardPrefs.autoOpenRepliesAfterScan {
             updateKeyboardHeight(for: weTypeSmartHeight)
@@ -2196,34 +2295,47 @@ extension KeyboardViewController {
         hub.render(snap)
     }
 
-    /// 键盘静默本地口癖自学习（仅在非密码框且用户开启 autoLearnFromKeyboard 时，纯端侧记录真实中文发送句）。
+    /// v5.0.2 (B2/B4)：回车/清空输入框绝不自动把未经实发核实的草稿写进 Tone DNA 语料！
+    /// 仅保留纯本地常用字频优化（不记作实发证据，防止回音室污染）。
     private func captureOutgoingSentenceIfEligible() {
         guard toneDNA.autoLearnFromKeyboard else { return }
         if textDocumentProxy.isSecureTextEntry == true { return }
         guard let raw = textDocumentProxy.documentContextBeforeInput?.trimmingCharacters(in: .whitespacesAndNewlines),
               raw.count >= 4, raw.count <= 60 else { return }
-        // 排除纯数字/验证码/网址
         if raw.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
         if raw.lowercased().contains("http") || raw.contains("@") { return }
         GoutouUserFrequencyStore.shared.recordSentText(raw)
-        let added = toneDNA.ingest([GoutouToneDNASample(
-            scenario: "微信实发",
-            incoming: "",
-            userReply: raw,
-            source: .keyboardAuto
-        )])
-        if added > 0 {
-            toneDNA.save()
-        }
+        // 回车/换行后使本轮过期候选和待发草稿自动失效，绝不假定微信已发（G02-01）
+        backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
+        showingBackCorrectionUndo = false
     }
 
-    /// 插入带短句拆条连发能力的智能回复：发第 1 泡，余下泡自动挂顶栏一键连发！
+    /// v5.0.2 (B2)：插入拆条首段仅把实插的第 1 泡标为 `.drafted`，绝不把未发出的后续泡提前写入 `.me` 实发历史！
     private func insertSmartBurstReply(_ rawReply: String) {
+        activeStreamHandle?.cancel()
+        activeStreamHandle = nil
+        isStreamingCandidates = false
         let bubbles = GoutouToneDNA.splitIntoBubbles(rawReply, enabled: keyboardPrefs.multiBubbleEnabled)
         guard let first = bubbles.first else { return }
+        draftPartLedger.stageSuggestions(bubbles)
+        _ = draftPartLedger.markInserted(first)
         textDocumentProxy.insertText(first)
-        segments.append(GoutouSegment(speaker: .me, text: rawReply.replacingOccurrences(of: "||", with: " ")))
-        GoutouSegmentStore.save(segments)
+        // 若当前处于临时调教回合，按 `(personID, steerKey, turnID)` 记录一次采用（同一回合多次仍只计 1 次，G03-01）
+        if let steerKey = scopedFeedback.activeEphemeralSteer,
+           let steer = GoutouVibeSteer(rawValue: steerKey) {
+            let eligible = scopedFeedback.recordAdoptedSteer(
+                steerKey: steer.rawValue,
+                ruleText: steer.permanentTasteRule,
+                personID: bridgePersonID,
+                turnID: turnContext.turnID.uuidString,
+                hasAccess: hasFullAccess,
+                succeeded: true
+            )
+            scopedFeedback.save()
+            if eligible {
+                deluxeBanner = "常改\(steer.chipTitle)，可点此记为该对象长期习惯"
+            }
+        }
         if bubbles.count >= 2 {
             pendingBurstQueue = Array(bubbles.dropFirst())
         } else {
@@ -2259,6 +2371,15 @@ extension KeyboardViewController {
             runQuickNextSentence()
 
         case .triggerOfflineFallback:
+            guard !isContactBlockedByStopBoundary else {
+                activeSmartReplies = []
+                activeReplyOptions = []
+                pendingBurstQueue = []
+                deluxeBanner = "对方已明确拒绝联系，已停止离线兜底。"
+                refreshDeluxeHub()
+                refreshTopBarAndComposing()
+                return
+            }
             let source = latestAvailableContext().text
             let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: source)
             activeSmartHeadline = offline.headline
@@ -2279,6 +2400,9 @@ extension KeyboardViewController {
             showMentorPanel()
 
         case .insertText(let text, let replaceDraft):
+            activeStreamHandle?.cancel()
+            activeStreamHandle = nil
+            isStreamingCandidates = false
             if replaceDraft && !activeRewriteDraft.isEmpty {
                 let count = min(activeRewriteDraft.count, 120)
                 for _ in 0..<count {
@@ -2286,9 +2410,8 @@ extension KeyboardViewController {
                 }
                 activeRewriteDraft = ""
             }
+            _ = draftPartLedger.markInserted(text)
             textDocumentProxy.insertText(text)
-            segments.append(GoutouSegment(speaker: .me, text: text))
-            GoutouSegmentStore.save(segments)
             setOverlay(.none)
 
         case .insertSmartReply(let rawReply):
@@ -2449,7 +2572,7 @@ extension KeyboardViewController {
 
     private func commitExpandedCandidate(_ word: String) {
         WeTypeSoundPlayer.shared.play(.space)
-        emitTypedText(word)
+        emitTypedText(word, explicitlyPicked: true)
         let committedPinyin: String
         let extraDigitKey: String?
         switch mode {
@@ -2547,16 +2670,22 @@ extension KeyboardViewController {
         }
     }
 
-    /// 静默同步来自 App / 背面轻点 AppIntent 的桥接载荷（皮肤、配置、记忆、下一句回复）。
+    /// v5.0.2 安全加固版静默桥接同步：
+    /// 1. 严格经 `shouldAccept` 校验 8 KiB / 300s TTL / 修订号 / 跨通道 eventID 幂等去重；
+    /// 2. 通用剪贴板来源按不可信处理，绝不覆盖本机模型配置、个人档案、记忆或任务（G07-02）；
+    /// 3. 收到 `.hold` 决策时立刻清空旧候选、排队段与预演，绝不保留过时建议（G01-03 / G08-07）。
     private func syncFromSmartBridge(allowPasteboard: Bool) {
         guard let payload = GoutouSmartBridge.readLatest(allowPasteboard: allowPasteboard) else { return }
-        guard GoutouSmartBridge.isNewer(payload) else { return }
-        GoutouSmartBridge.markConsumed(payload)
+        guard GoutouSmartBridge.shouldAccept(payload) else { return }
+        GoutouSmartBridge.recordAccepted(payload)
 
-        if let prefs = payload.prefs {
+        let trustedContainer = (payload.fromUntrustedPasteboard != true)
+
+        if trustedContainer, let prefs = payload.prefs {
             applyKeyboardPrefs(prefs, rebuildIfSkinChanged: true)
         }
-        if let cfgSnap = payload.config {
+        // 安全红线（G07-02）：绝不从通用剪贴板覆写 API Key 或 Base URL！
+        if trustedContainer, let cfgSnap = payload.config {
             let effort = cfgSnap.reasoningEffort.flatMap(GoutouReasoningEffort.init(rawValue:)) ?? .auto
             let newCfg = GoutouConfig(
                 baseURL: cfgSnap.baseURL,
@@ -2577,61 +2706,89 @@ extension KeyboardViewController {
             if activeSmartPersonName != personName || bridgePersonID != payload.activePersonID {
                 switchSmartContact(name: personName, id: payload.activePersonID)
             }
-            bridgeMemories = payload.activePersonMemories ?? []
+            if trustedContainer {
+                bridgeMemories = payload.activePersonMemories ?? []
+            }
         }
-        if let syncedDNA = payload.toneDNA {
-            // 合并主 App 训练的语料与键盘自己日常采集的语料，绝不互相覆盖！
+        if let snap = payload.publicSnapshot {
+            activePublicSnapshot = snap
+        }
+        if let delSummary = payload.activeDelegationSummary {
+            activeDelegationSummary = delSummary
+        }
+        if trustedContainer, let syncedDNA = payload.toneDNA {
             var merged = syncedDNA
             _ = merged.ingest(toneDNA.corpus)
             toneDNA = merged
             toneDNA.save()
         }
-        if let syncedReminders = payload.reminders {
+        if trustedContainer, let syncedReminders = payload.reminders {
             activeReminders = syncedReminders
         }
         if let invBadge = payload.investmentBadge, !invBadge.isEmpty {
             activeInvestmentBadge = invBadge
         }
-        if let invCal = payload.investmentCalibration {
+        if trustedContainer, let invCal = payload.investmentCalibration {
             activeInvestmentCalibration = invCal
         }
-        if let syncedSkills = payload.customSkills, !syncedSkills.isEmpty {
+        if trustedContainer, let syncedSkills = payload.customSkills, !syncedSkills.isEmpty {
             customSkills = syncedSkills
             GoutouSkillStudioStore.save(syncedSkills)
         }
-        if let syncedMissions = payload.agentMissions {
+        if trustedContainer, let syncedMissions = payload.agentMissions {
             activeAgentMissions = syncedMissions
             GoutouAgentMissionStore.save(syncedMissions)
         }
-        if let syncedSelf = payload.selfProfile {
+        if trustedContainer, let syncedSelf = payload.selfProfile {
             selfProfile = syncedSelf
             syncedSelf.save()
         }
-        if let syncedTaste = payload.tasteMemory {
+        if trustedContainer, let syncedTaste = payload.tasteMemory {
             tasteMemory.merge(with: syncedTaste)
             tasteMemory.save()
         }
-        if let syncedStoryline = payload.storyline {
+        if trustedContainer, let syncedStoryline = payload.storyline {
             activeStoryline = syncedStoryline
         }
-        if let syncedDiff = payload.lastTurnDiff {
+        if trustedContainer, let syncedDiff = payload.lastTurnDiff {
             activeTurnDiff = syncedDiff
         }
-        if payload.smartReply != nil || payload.lovePlaybook != nil {
+        if payload.smartReply != nil || payload.lovePlaybook != nil || payload.decision == .hold {
             smartRequestID = UUID()
             smartStripTask?.cancel()
+            activeStreamHandle?.cancel()
+            activeStreamHandle = nil
+            isStreamingCandidates = false
             deluxeLoading = false
             deluxeBanner = nil
         }
-        if var syncedPB = payload.lovePlaybook {
+        if trustedContainer, var syncedPB = payload.lovePlaybook {
             let cleanedPBName = GoutouContactNameSanitizer.clean(syncedPB.personName)
             if !cleanedPBName.isEmpty { syncedPB.personName = cleanedPBName }
             if syncedPB.personName == personName {
                 applyPlaybook(syncedPB)
             }
         }
+
+        // 明确 hold 决策（如对方明确拒绝联系 / 身份未明）：立刻清空旧候选与排队段，不打开工作台（G01-03 / G05-02）
+        if payload.decision == .hold {
+            isContactBlockedByStopBoundary = true
+            pendingBurstQueue = []
+            draftPartLedger.clearAllSuggestionsAndQueue()
+            activeSmartReplies = []
+            activeReplyOptions = []
+            activeTwoStepPreview = nil
+            activeSmartHeadline = payload.smartReply?.analysis ?? "已暂停对外推荐"
+            activePitfallWarning = payload.smartReply?.pitfallWarning
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            refreshTopBarAndComposing()
+            return
+        }
+
+        isContactBlockedByStopBoundary = false
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             pendingBurstQueue = []
+            draftPartLedger.clearAllSuggestionsAndQueue()
             activeTwoStepPreview = nil
             activeSmartHeadline = packet.analysis
             activeSmartSubtext = packet.subtext ?? packet.tone
@@ -2644,24 +2801,26 @@ extension KeyboardViewController {
                 forIncoming: packet.messages.last?.text ?? ""
             )
             let cleanedReplies = sanitizeSmartReplies(packet.replies)
-            activeSmartReplies = cleanedReplies.isEmpty ? packet.replies : cleanedReplies
+            activeSmartReplies = cleanedReplies
             if let opts = packet.replyOptions, !opts.isEmpty {
                 let cleanedOpts = opts.compactMap { opt -> GoutouAgentReplyOption? in
                     let cleanArr = sanitizeSmartReplies([opt.text])
                     guard let cleanText = cleanArr.first else { return nil }
                     return GoutouAgentReplyOption(tag: opt.tag, text: cleanText, expectedReaction: opt.expectedReaction)
                 }
-                activeReplyOptions = cleanedOpts.isEmpty ? opts : cleanedOpts
+                activeReplyOptions = cleanedOpts
             } else {
                 activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: activeSmartReplies)
             }
             draftLengthBeforeRewrite = 0
             hasUnreadSmartReply = false
-            let snapshot = SharedChatSnapshot(messages: packet.messages, updatedAt: packet.generatedAt)
-            recognizedChat.adoptActive(snapshot)
-            knownSharedChatFingerprint = packet.fingerprint
-            // 识屏完成后自动弹出多行全宽回复页，彻底告别顶栏横滑候选词！
-            if keyboardPrefs.autoOpenRepliesAfterScan && !isPanelVisible && nineKeyEngine.digits.isEmpty && fullPinyinEngine.isEmpty {
+            if !packet.messages.isEmpty {
+                let snapshot = SharedChatSnapshot(messages: packet.messages, updatedAt: packet.generatedAt)
+                recognizedChat.adoptActive(snapshot)
+                knownSharedChatFingerprint = packet.fingerprint
+            }
+            // P0 保护（G09-01）：拼字/私密输入期间绝不自动弹出工作台抢焦点！
+            if keyboardPrefs.autoOpenRepliesAfterScan && !isPanelVisible && !isPrivateAgentInputActive && nineKeyEngine.digits.isEmpty && fullPinyinEngine.isEmpty {
                 openDeluxeHub(tab: .strategy)
                 return
             }
@@ -2785,14 +2944,9 @@ extension KeyboardViewController {
             let text = recent.map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
             return (text, recent.contains { $0.role == .other && !$0.text.trimmed.isEmpty })
         }
-        if let clip, clip.count <= 800 {
+        if let clip, clip.count <= 800, !GoutouSmartBridge.isTextTransfer(clip), !clip.hasPrefix(GoutouConfig.marker) {
             WeTypeClipboardHistory.record(clip)
             return ("对方刚发来：\(clip)", true)
-        }
-        if activeSmartPersonName == nil && !segments.isEmpty {
-            let recent = segments.suffix(6)
-            let text = recent.map { "\($0.speaker.promptLabel)：\($0.text)" }.joined(separator: "\n")
-            return (text, recent.contains { $0.speaker == .opponent && !$0.text.trimmed.isEmpty })
         }
         if let draft = textDocumentProxy.documentContextBeforeInput?.trimmed, !draft.isEmpty {
             return ("我正在输入：\(draft)", false)
@@ -2851,10 +3005,18 @@ extension KeyboardViewController {
         if !skipDraftDirectives,
            overrideText == nil,
            let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
-           GoutouSmartBridge.isNewer(payload),
-           let packet = payload.smartReply,
-           !packet.replies.isEmpty {
+           GoutouSmartBridge.shouldAccept(payload) {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
+            return
+        }
+        if isContactBlockedByStopBoundary && overrideText == nil {
+            activeSmartReplies = []
+            activeReplyOptions = []
+            pendingBurstQueue = []
+            draftPartLedger.clearAllSuggestionsAndQueue()
+            deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            weTypeTopBar?.render(.notice("对方已明确拒绝联系，建议停手别再发。"))
             return
         }
 
@@ -3151,36 +3313,154 @@ extension KeyboardViewController {
         draftLengthBeforeRewrite = (overrideDraft == nil) ? targetDraft.count : 0
         activeRewriteDraft = targetDraft
         let tone = overrideTone ?? keyboardPrefs.defaultTone
+        // v5.0.2 (G01-03)：若对方已明确要求停止联系，润色同样执行 hold，不继续生成对外骚扰候选！
+        if isContactBlockedByStopBoundary {
+            deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
+            activeRewriteReplies = []
+            activeSmartReplies = []
+            pendingBurstQueue = []
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            weTypeTopBar?.render(.notice("对方已明确拒绝联系，建议停手别再发。"))
+            return
+        }
 
-        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: targetDraft, maxDocs: 1)
-        let dnaBlock = toneDNA.promptInjectionBlock(forContext: targetDraft, multiBubbleEnabled: false)
-        let personaInst = GoutouMicroPersonaCatalog.instruction(for: tone)
-        let guardInfo = GoutouPreSendGuard.inspect(
-            draft: targetDraft,
-            memories: memory.map(\.content),
-            intimacy: currentScore
+        // v5.0.2：键盘直连润色优先走真 SSE 候选行协议（首句 0.3–0.6s 立即点选，绝不传入私密原文！G08-01..12）
+        let prompts = GoutouAIClient.buildCandidateStreamPrompts(
+            scopedVisibleEvidence: activePublicSnapshot ?? latestAvailableContext().text,
+            verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
+            approvedAbstractBounds: "润色目标风格：\(tone)",
+            ephemeralTweak: scopedFeedback.activeEphemeralSteer ?? "",
+            requestedDraft: targetDraft,
+            requestMode: "user_requested"
         )
-        let guardHint = guardInfo.flags.isEmpty
-            ? ""
-            : "【发前体检发现的雷点，改写时务必规避】：\(guardInfo.flags.map { "\($0.badge)(\($0.reason))" }.joined(separator: "；"))"
-
-        let systemPrompt = """
-        你是狗头军师高情商排雷润色大师。
-        【目标微人设】\(personaInst)
-        【当前亲密度】\(GoutouIntimacyScale.instruction(for: currentScore))
-        \(guardHint)
-        \(dnaBlock)
-        \(routed.promptBlock)
-        把用户准备发送的草稿改写成 3 条更高情商、零AI味、完全像用户本人平时说话的版本，原意不变但更松弛体面。
-        只返回严格 JSON：{"replies": ["版本1", "版本2", "版本3"]}
-        """
-        requestInlineReplies(
+        runDirectCandidateStream(
             config: cfg,
-            system: systemPrompt,
-            user: targetDraft,
-            loadingText: "正在按「\(tone)」润色草稿…",
+            systemPrompt: prompts.system,
+            userMessage: prompts.user,
+            loadingText: "正在按「\(tone)」流式润色…",
             isRewrite: true,
-            fallbackSourceText: targetDraft
+            preserveOriginalFirst: targetDraft
+        )
+    }
+
+    /// v5.0.2 统一键盘直连 SSE 候选流通道（供润色、1秒临时微调与换批复用）：
+    /// 第一条完整闭合候选到达立即上顶栏/工作台可点选；遇 REPLY_NONE / 协议违规清零候选绝不兜底！
+    private func runDirectCandidateStream(
+        config: GoutouConfig,
+        systemPrompt: String,
+        userMessage: String,
+        loadingText: String,
+        isRewrite: Bool,
+        preserveOriginalFirst: String? = nil
+    ) {
+        let reqID = UUID()
+        smartRequestID = reqID
+        turnContext.requestID = reqID
+        let boundContext = turnContext
+        smartStripTask?.cancel()
+        activeStreamHandle?.cancel()
+        activeStreamHandle = nil
+        deluxeLoading = true
+        isStreamingCandidates = true
+        deluxeBanner = loadingText
+        if isRewrite {
+            activeRewriteReplies = preserveOriginalFirst.map { [$0] } ?? []
+        } else {
+            activeSmartReplies = []
+            activeReplyOptions = []
+        }
+        if activeOverlay == .deluxeHub {
+            refreshDeluxeHub()
+        } else {
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.loading(loadingText))
+        }
+
+        activeStreamHandle = GoutouAIClient.streamCandidates(
+            config: config,
+            systemPrompt: systemPrompt,
+            userMessage: userMessage,
+            sseEnabled: keyboardPrefs.sseStreamingEnabled,
+            onCandidate: { [weak self] _, all in
+                DispatchQueue.main.async {
+                    guard let self,
+                          self.smartRequestID == reqID,
+                          boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: false) else { return }
+                    if isRewrite {
+                        var list = preserveOriginalFirst.map { [$0] } ?? []
+                        for c in all where !list.contains(c) { list.append(c) }
+                        self.activeRewriteReplies = Array(list.prefix(3))
+                        self.activeSmartReplies = self.activeRewriteReplies
+                    } else {
+                        self.activeSmartReplies = Array(all.prefix(4))
+                        self.activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: self.activeSmartReplies)
+                    }
+                    if self.activeOverlay == .deluxeHub {
+                        self.refreshDeluxeHub()
+                    } else if self.currentComposingInfo() == nil && !self.isPrivateAgentInputActive {
+                        self.weTypeTopBar?.render(.streamingReplies(
+                            personName: isRewrite ? "润色" : self.currentPersonName,
+                            items: self.activeSmartReplies,
+                            isStillStreaming: true,
+                            isRewrite: isRewrite
+                        ))
+                    }
+                }
+            },
+            onComplete: { [weak self] finalState, finalCandidates, errMsg in
+                DispatchQueue.main.async {
+                    guard let self,
+                          self.smartRequestID == reqID,
+                          boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: false) else { return }
+                    self.deluxeLoading = false
+                    self.isStreamingCandidates = false
+                    self.activeStreamHandle = nil
+
+                    switch finalState {
+                    case .held:
+                        // 合法空结果（REPLY_NONE 或隐私守卫）：清空旧候选与队列，严禁走离线兜底！（G08-06 / G08-07）
+                        self.pendingBurstQueue = []
+                        self.draftPartLedger.clearAllSuggestionsAndQueue()
+                        self.activeSmartReplies = []
+                        self.activeReplyOptions = []
+                        self.activeRewriteReplies = []
+                        self.deluxeBanner = "当前不建议继续发送对外候选。"
+                        if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
+                        self.refreshTopBarAndComposing()
+
+                    case .cancelled:
+                        break
+
+                    case .finished, .usable:
+                        self.deluxeBanner = nil
+                        if isRewrite {
+                            var list = preserveOriginalFirst.map { [$0] } ?? []
+                            for c in finalCandidates where !list.contains(c) { list.append(c) }
+                            self.activeRewriteReplies = Array(list.prefix(3))
+                            self.activeSmartReplies = self.activeRewriteReplies
+                        } else {
+                            self.activeSmartReplies = Array(finalCandidates.prefix(4))
+                            self.activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: self.activeSmartReplies)
+                        }
+                        if self.activeOverlay == .deluxeHub {
+                            self.refreshDeluxeHub()
+                        } else if self.currentComposingInfo() == nil && !self.isPrivateAgentInputActive {
+                            self.weTypeTopBar?.render(.smartReplies(
+                                personName: isRewrite ? "润色" : self.currentPersonName,
+                                items: self.activeSmartReplies,
+                                isRewrite: isRewrite,
+                                intimacyScore: isRewrite ? nil : self.currentScore
+                            ))
+                        }
+
+                    default:
+                        let msg = errMsg ?? "生成未完成，可点重试"
+                        self.deluxeBanner = msg
+                        if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
+                        self.weTypeTopBar?.render(.notice(msg))
+                    }
+                }
+            }
         )
     }
 
@@ -3393,11 +3673,9 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             runSlashCommand(slash)
             return
         }
-        // 若刚通过背面轻点/快捷指令传回了最新识屏结果，立刻上屏展示
+        // 若刚通过背面轻点/快捷指令传回了最新识屏结果，立刻上屏展示（含 hold 清空决策）
         if let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
-           GoutouSmartBridge.isNewer(payload),
-           let packet = payload.smartReply,
-           !packet.replies.isEmpty {
+           GoutouSmartBridge.shouldAccept(payload) {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
             return
         }
@@ -3481,6 +3759,16 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {
         let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         dismissedWhisperDraft = rawDraft
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        let shouldOfferMute = topBarArbiter.recordExplicitClose(
+            category: "whisper",
+            semanticID: "\(currentPersonName)::\(rawDraft.prefix(24))",
+            scopeKey: currentPersonName,
+            nowSec: nowSec
+        )
+        if shouldOfferMute {
+            deluxeBanner = "少弹这类提醒？可在工作台或设置中静音"
+        }
         if case .pendingCapsule = activeWhisperCue {
             activePendingCapsule = nil
             GoutouPendingDraftCapsule.clear()
@@ -3513,77 +3801,38 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         runKeyboardAgentChat(query: q)
     }
 
-    // MARK: - v5.0.0 键盘原生 AI Agent 引擎（1秒调教飞轮 / 两步自博弈预演 / 顺着续写 / 想法变原话 / 私密问军师+联网）
+    // MARK: - v5.0.2 键盘原生 AI Agent 引擎（B3 本轮临时微调 + SSE 流式首句 + 两步自博弈预演 + 私密问军师）
 
     private func runVibeSteer(_ steer: GoutouVibeSteer) {
-        tasteMemory.recordFeedback(steer)
-        tasteMemory.save()
-        guard hasFullAccess, let cfg = config, cfg.isReady else {
-            deluxeBanner = "已记住你的品味偏好「\(steer.permanentTasteRule)」，连网后立即重写"
+        // v5.0.2 (B3)：单次点按仅写入本轮 ephemeral_tweak，绝不直接改写永久品味规则！
+        scopedFeedback.triggerEphemeralSteer(steer.rawValue, turnID: turnContext.turnID.uuidString)
+        guard !isContactBlockedByStopBoundary else {
+            deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
             refreshDeluxeHub()
             return
         }
-        let ctx = latestAvailableContext().text
-        let prevReplies = activeSmartReplies.joined(separator: " / ")
-        let system = """
-        你是「狗头军师 AI Agent」——用户刚刚点击了 1 秒调教【\(steer.chipTitle)】：\(steer.steeringDirective)
-        \(tasteMemory.promptBlock())
-        \(selfProfile.promptBlock())
-        \(toneDNA.promptInjectionBlock(forContext: ctx, multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled))
-        只返回严格 JSON（不要解释和 Markdown 围栏），给 4 条彻底按用户要求重塑的零 AI 味微信原话：
-        {"reply_options":[{"tag":"调整版1","text":"微信原话","expected_reaction":"≤14字预期反应"},{"tag":"调整版2","text":"...","expected_reaction":"..."},{"tag":"调整版3","text":"...","expected_reaction":"..."},{"tag":"调整版4","text":"...","expected_reaction":"..."}]}
-        """
-        let user = """
-        对象：\(currentPersonName)
-        聊天上下文：\(ctx.isEmpty ? "（无）" : ctx)
-        刚才那组回复（用户不满意，按要求重做）：\(prevReplies)
-        """
-        let requestID = UUID()
-        smartRequestID = requestID
-        smartStripTask?.cancel()
-        deluxeLoading = true
-        deluxeBanner = "🎛️ 按「\(steer.chipTitle)」1 秒重写中（已永久记入品味）…"
-        activeTwoStepPreview = nil
-        refreshDeluxeHub()
-
-        smartStripTask = GoutouAIClient.performRaw(
-            config: cfg,
-            systemPrompt: system,
-            userMessage: user,
-            temperature: 0.52,
-            timeoutSeconds: 25
-        ) { [weak self] data, _, err in
-            DispatchQueue.main.async {
-                guard let self, self.smartRequestID == requestID else { return }
-                self.deluxeLoading = false
-                if let err {
-                    self.deluxeBanner = "调教重写失败：\(err.localizedDescription)"
-                    self.refreshDeluxeHub()
-                    return
-                }
-                guard let data,
-                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let choices = root["choices"] as? [[String: Any]],
-                      let msg = choices.first?["message"] as? [String: Any] else {
-                    self.deluxeBanner = "模型返回异常，请重试"
-                    self.refreshDeluxeHub()
-                    return
-                }
-                let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
-                if let dict = GoutouAIClient.decodePayload(rawText) {
-                    let opts = GoutouLovePlaybookEngine.parseReplyOptions(from: dict)
-                    if !opts.isEmpty {
-                        self.activeReplyOptions = Array(opts.prefix(4))
-                        self.activeSmartReplies = self.activeReplyOptions.map(\.text)
-                        self.deluxeBanner = "✅ 已按「\(steer.chipTitle)」重塑并永久记住你的品味"
-                        self.refreshDeluxeHub()
-                        return
-                    }
-                }
-                self.deluxeBanner = "解析失败，请重试"
-                self.refreshDeluxeHub()
-            }
+        guard hasFullAccess, let cfg = config, cfg.isReady else {
+            deluxeBanner = "仅本轮生效，未改默认习惯（请先配好本机模型并开启完全访问）"
+            refreshDeluxeHub()
+            return
         }
+        let ctx = activePublicSnapshot ?? latestAvailableContext().text
+        let prompts = GoutouAIClient.buildCandidateStreamPrompts(
+            scopedVisibleEvidence: ctx,
+            verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
+            approvedAbstractBounds: steer.steeringDirective,
+            ephemeralTweak: steer.chipTitle,
+            requestedDraft: activeSmartReplies.first ?? "",
+            requestMode: "user_requested"
+        )
+        activeTwoStepPreview = nil
+        runDirectCandidateStream(
+            config: cfg,
+            systemPrompt: prompts.system,
+            userMessage: prompts.user,
+            loadingText: "仅本轮生效，未改默认习惯 · 正在\(steer.chipTitle)…",
+            isRewrite: false
+        )
     }
 
     private func runTwoStepPreview(candidate: String) {
@@ -4064,8 +4313,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool) {
+        activeStreamHandle?.cancel()
+        activeStreamHandle = nil
+        isStreamingCandidates = false
         if !pendingBurstQueue.isEmpty {
-            // 正在连发队列中：发出被选中的那一泡，并从剩余队列移除！
+            // 正在连发队列中：仅把实插这一泡推进到 .drafted，不提前标 .verifiedSent！（G02-02）
+            _ = draftPartLedger.markInserted(text)
             textDocumentProxy.insertText(text)
             if let idx = pendingBurstQueue.firstIndex(of: text) {
                 pendingBurstQueue.remove(at: idx)
@@ -4080,9 +4333,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 textDocumentProxy.deleteBackward()
             }
             draftLengthBeforeRewrite = 0
+            _ = draftPartLedger.markInserted(text)
             textDocumentProxy.insertText(text)
-            segments.append(GoutouSegment(speaker: .me, text: text))
-            GoutouSegmentStore.save(segments)
             activeSmartReplies = []
             refreshTopBarAndComposing()
             return
@@ -4093,9 +4345,63 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidDismissSmartReplies(_ bar: WeTypeTopBarView) {
         smartStripTask?.cancel()
         smartStripTask = nil
+        activeStreamHandle?.cancel()
+        activeStreamHandle = nil
+        isStreamingCandidates = false
         pendingBurstQueue = []
+        draftPartLedger.dismissPendingQueue()
         activeSmartReplies = []
         draftLengthBeforeRewrite = 0
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidTapAcceptBackCorrection(_ bar: WeTypeTopBarView) {
+        backCorrectionExpireWorkItem?.cancel()
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let after = textDocumentProxy.documentContextAfterInput ?? ""
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let ok = backCorrectionEngine.acceptPending(
+            currentBeforeCursor: before,
+            currentAfterCursor: after,
+            inputMode: isPrivateAgentInputActive ? .privateAgent : .normalTyping,
+            nowMs: nowMs
+        ) { [weak self] deleteCount, insertText in
+            guard let self else { return }
+            for _ in 0..<deleteCount {
+                self.textDocumentProxy.deleteBackward()
+            }
+            self.textDocumentProxy.insertText(insertText)
+        }
+        showingBackCorrectionUndo = ok
+        if ok {
+            let undoExpire = DispatchWorkItem { [weak self] in
+                self?.showingBackCorrectionUndo = false
+                self?.refreshTopBarAndComposing()
+            }
+            backCorrectionExpireWorkItem = undoExpire
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: undoExpire)
+        }
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView) {
+        backCorrectionExpireWorkItem?.cancel()
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        _ = backCorrectionEngine.undoLastAcceptance(currentBeforeCursor: before) { [weak self] deleteCount, restoreText in
+            guard let self else { return }
+            for _ in 0..<deleteCount {
+                self.textDocumentProxy.deleteBackward()
+            }
+            self.textDocumentProxy.insertText(restoreText)
+        }
+        showingBackCorrectionUndo = false
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidDismissBackCorrection(_ bar: WeTypeTopBarView) {
+        backCorrectionExpireWorkItem?.cancel()
+        backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
+        showingBackCorrectionUndo = false
         refreshTopBarAndComposing()
     }
 }

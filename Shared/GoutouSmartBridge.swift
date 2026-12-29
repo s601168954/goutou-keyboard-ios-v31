@@ -66,6 +66,12 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var multiBubbleEnabled: Bool = true
     var activeMicroPersona: String = "松弛高情商"
     var activeTargetMBTI: String = "未知"
+    /// v5.0.2：可独立关闭的键盘直连 SSE 流式开关（关闭后回退至已审非流式路径）
+    var sseStreamingEnabled: Bool = true
+    /// v5.0.2：可独立关闭的本地 <5ms 后文同音回溯改字开关
+    var localBackCorrectionEnabled: Bool = true
+    /// v5.0.2：是否允许经通用剪贴板回传白名单候选胶囊（关闭后不写通用剪贴板）
+    var clipboardBridgeTransferEnabled: Bool = true
 
     static let storageKey = "goutou.keyboard.prefs.v3"
 
@@ -86,7 +92,10 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         fastScanModeEnabled: Bool = true,
         multiBubbleEnabled: Bool = true,
         activeMicroPersona: String = "松弛高情商",
-        activeTargetMBTI: String = "未知"
+        activeTargetMBTI: String = "未知",
+        sseStreamingEnabled: Bool = true,
+        localBackCorrectionEnabled: Bool = true,
+        clipboardBridgeTransferEnabled: Bool = true
     ) {
         self.skin = skin
         self.hapticsEnabled = hapticsEnabled
@@ -105,6 +114,9 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.multiBubbleEnabled = multiBubbleEnabled
         self.activeMicroPersona = activeMicroPersona
         self.activeTargetMBTI = activeTargetMBTI
+        self.sseStreamingEnabled = sseStreamingEnabled
+        self.localBackCorrectionEnabled = localBackCorrectionEnabled
+        self.clipboardBridgeTransferEnabled = clipboardBridgeTransferEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -126,6 +138,9 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         multiBubbleEnabled = (try? c.decode(Bool.self, forKey: .multiBubbleEnabled)) ?? true
         activeMicroPersona = (try? c.decode(String.self, forKey: .activeMicroPersona)) ?? "松弛高情商"
         activeTargetMBTI = (try? c.decode(String.self, forKey: .activeTargetMBTI)) ?? "未知"
+        sseStreamingEnabled = (try? c.decode(Bool.self, forKey: .sseStreamingEnabled)) ?? true
+        localBackCorrectionEnabled = (try? c.decode(Bool.self, forKey: .localBackCorrectionEnabled)) ?? true
+        clipboardBridgeTransferEnabled = (try? c.decode(Bool.self, forKey: .clipboardBridgeTransferEnabled)) ?? true
     }
 
     private static let v409AutoScanMigratedKey = "goutou.keyboard.prefs.v409.autoscan.migrated"
@@ -208,20 +223,94 @@ struct GoutouBridgePayload: Codable, Equatable {
     var storyline: GoutouRollingStoryline? = nil
     /// v5.0.0：最近一次跨屏自动差分得出的真实因果战果
     var lastTurnDiff: GoutouTurnDiffReport? = nil
+    /// v5.0.2：白名单安全传输元数据（版本、唯一事件 ID、有效期、修订号、决策码）
+    var version: Int? = 2
+    var eventID: UUID? = nil
+    var issuedAt: Date? = nil
+    var expiresAt: Date? = nil
+    var sessionRef: UUID? = nil
+    var revision: UInt64? = nil
+    var decision: GoutouActionDecision? = nil
+    var publicSnapshot: String? = nil
+    var activeDelegationSummary: String? = nil
+    /// 标记是否来源于不受信任的通用剪贴板（键盘接收端据此严格禁止覆盖配置/档案/记忆/任务）
+    var fromUntrustedPasteboard: Bool? = nil
+
+    /// 生成严格遵循白名单的通用剪贴板安全胶囊（绝不带出 apiKey/baseURL/model/selfProfile/toneDNA/memories/tasks/私密原文！G07-01）
+    func sanitizedForUntrustedPasteboard(now: Date = Date()) -> GoutouBridgePayload {
+        let evID = eventID ?? UUID()
+        let issued = issuedAt ?? now
+        let exp = min(expiresAt ?? issued.addingTimeInterval(300), issued.addingTimeInterval(300))
+        let safeReply: GoutouSmartReplyPacket? = smartReply.map { sr in
+            let isHold = (decision == .hold)
+            return GoutouSmartReplyPacket(
+                personName: sr.personName,
+                analysis: String(sr.analysis.prefix(80)),
+                tone: String(sr.tone.prefix(24)),
+                replies: isHold ? [] : sr.replies,
+                messages: [], // 通用剪贴板不暴露全量聊天历史（G07-01）
+                generatedAt: sr.generatedAt,
+                fingerprint: sr.fingerprint,
+                matchedGuides: nil,
+                subtext: sr.subtext.map { String($0.prefix(60)) },
+                followUps: nil,
+                replyOptions: isHold ? [] : sr.replyOptions,
+                visualCue: sr.visualCue.map { String($0.prefix(60)) },
+                pitfallWarning: sr.pitfallWarning.map { String($0.prefix(60)) },
+                worldContextNote: nil
+            )
+        }
+        return GoutouBridgePayload(
+            updatedAt: issued,
+            smartReply: safeReply,
+            prefs: nil,           // 不从通用剪贴板修改偏好/权限
+            config: nil,          // 绝对禁止带出模型地址或 API Key！
+            activePersonName: activePersonName,
+            activePersonMemories: nil, // 禁止经通用剪贴板暴露私人记忆！
+            toneDNA: nil,
+            reminders: nil,
+            investmentCalibration: nil,
+            investmentBadge: investmentBadge,
+            customSkills: nil,
+            lovePlaybook: nil,
+            activePersonID: activePersonID,
+            agentMissions: nil,   // 禁止经通用剪贴板暴露任务列表！
+            selfProfile: nil,     // 禁止经通用剪贴板暴露个人档案！
+            tasteMemory: nil,
+            storyline: nil,
+            lastTurnDiff: nil,
+            version: 2,
+            eventID: evID,
+            issuedAt: issued,
+            expiresAt: exp,
+            sessionRef: sessionRef,
+            revision: revision ?? 1,
+            decision: decision ?? ((safeReply?.replies.isEmpty == false) ? .offer : .hold),
+            publicSnapshot: publicSnapshot.map { String($0.prefix(450)) },
+            activeDelegationSummary: activeDelegationSummary.map { String($0.prefix(60)) },
+            fromUntrustedPasteboard: true
+        )
+    }
 }
 
-/// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。
+/// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥（v5.0.2 安全加固版）。
 ///
-/// 1. 优先尝试写入 App Group 共享目录（付费签名/带组权限时 100% 静默）；
-/// 2. 同时将自定义 UTI (`com.goutou.smart-bridge.v1`) 写入系统剪贴板，并**原样保留用户原有的纯文本剪贴板内容**，
-///    确保免费 Apple ID + SideStore 侧载环境下无需 App Group 也能秒传下一句、配置与皮肤。
+/// 1. App Group 共享目录（仅受保护容器可用时）可写受控内部同步；
+/// 2. 通用剪贴板（`com.goutou.smart-bridge.v1` 与 `GTB1:`）严格实行**白名单零密钥胶囊**：
+///    绝不序列化 `apiKey` / `baseURL` / `selfProfile` / 私人记忆 / 任务清单；
+///    最终编码硬限 `≤ 8192` 字节、签发有效期 `≤ 300` 秒、跨通道按 `eventID` 幂等去重、拒绝旧 `revision` 回放！
 enum GoutouSmartBridge {
 
     static let customPasteboardType = "com.goutou.smart-bridge.v1"
     static let textTransferPrefix = "GTB1:"
     static let bridgeDirectory = "com.example.goutouinput.bridge"
     static let bridgeFilename = "smart_bridge_v3.json"
+    static let maxPasteboardCapsuleBytes = 8192
+    static let maxPasteboardTTLSeconds: TimeInterval = 300
+    static let maxFutureClockSkewSeconds: TimeInterval = 30
     private static let lastConsumedKey = "goutou.smartbridge.lastUpdatedAt"
+    private static let consumedEventIDsKey = "goutou.smartbridge.consumedEventIDs.v2"
+    private static let lastAppliedRevisionKey = "goutou.smartbridge.lastAppliedRev.v2"
 
     private static var encoder: JSONEncoder {
         let e = JSONEncoder()
@@ -244,66 +333,181 @@ enum GoutouSmartBridge {
             .appendingPathComponent(bridgeFilename)
     }
 
-    /// 宿主 App / AppIntent 调用：写入最新桥接数据（前台时自动保留剪贴板中原有的纯文本，后台 AppIntent 跳过读取以防权限拦截）。
-    static func publish(_ payload: GoutouBridgePayload, preservePlainText: Bool = true) {
-        guard let data = try? encoder.encode(payload) else { return }
-
-        // 通道 1：App Group（有权限就写）
-        if let url = appGroupFileURL() {
-            let dir = url.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+    /// 裁剪通用剪贴板安全胶囊，确保 Data 或最终 `GTB1:<b64>` UTF-8 字节数严格 ≤ 8192 字节：
+    /// 先逐条删去尾部完整候选；若仍超限则只保留状态（不截断半条候选！）。
+    static func fitPasteboardCapsule(
+        _ payload: GoutouBridgePayload,
+        asTextTransfer: Bool,
+        now: Date = Date()
+    ) -> (capsule: GoutouBridgePayload, encodedData: Data, textTransfer: String?)? {
+        var safe = payload.sanitizedForUntrustedPasteboard(now: now)
+        func measure(_ p: GoutouBridgePayload) -> (Data, String?, Int)? {
+            guard let data = try? encoder.encode(p) else { return nil }
+            if asTextTransfer {
+                let text = textTransferPrefix + data.base64EncodedString()
+                return (data, text, text.utf8.count)
+            }
+            return (data, nil, data.count)
         }
 
-        // 通道 2：自定义 UTI 剪贴板通道（免费 Apple ID 必通）
+        guard var current = measure(safe) else { return nil }
+        while current.2 > maxPasteboardCapsuleBytes {
+            if var sr = safe.smartReply, !sr.replies.isEmpty {
+                sr.replies.removeLast()
+                if var opts = sr.replyOptions, !opts.isEmpty {
+                    opts.removeLast()
+                    sr.replyOptions = opts
+                }
+                safe.smartReply = sr
+            } else if safe.publicSnapshot != nil {
+                safe.publicSnapshot = nil
+            } else if safe.smartReply != nil {
+                safe.smartReply = nil
+            } else {
+                break
+            }
+            guard let next = measure(safe) else { return nil }
+            current = next
+        }
+        guard current.2 <= maxPasteboardCapsuleBytes else { return nil }
+        return (safe, current.0, current.1)
+    }
+
+    /// 宿主 App / AppIntent 调用：App Group 写完整受控载荷，通用剪贴板强制仅写白名单零密钥安全胶囊！
+    static func publish(_ payload: GoutouBridgePayload, preservePlainText: Bool = true, allowGeneralPasteboard: Bool = true) {
+        // 通道 1：App Group（受保护共享容器可用时写完整非明文密钥数据）
+        if let url = appGroupFileURL() {
+            var groupSafe = payload
+            groupSafe.config = nil // 凭据不经 JSON 桥包同步
+            if let data = try? encoder.encode(groupSafe) {
+                let dir = url.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+
+        // 通道 2：自定义 UTI 剪贴板通道（严格白名单零密钥胶囊 ≤ 8 KiB）
+        guard allowGeneralPasteboard else { return }
+        guard let fitted = fitPasteboardCapsule(payload, asTextTransfer: false) else { return }
         #if canImport(UIKit)
         let pasteboard = UIPasteboard.general
-        var item: [String: Any] = [customPasteboardType: data]
-        if preservePlainText, let existingString = pasteboard.string, !existingString.isEmpty {
+        var item: [String: Any] = [customPasteboardType: fitted.encodedData]
+        if preservePlainText, let existingString = pasteboard.string, !existingString.isEmpty,
+           !isTextTransfer(existingString), !existingString.hasPrefix("GOUTOU-AI/1") {
             item["public.utf8-plain-text"] = existingString
         }
         pasteboard.setItems([item], options: [
-            .expirationDate: Date().addingTimeInterval(60 * 60 * 24)
+            .expirationDate: Date().addingTimeInterval(maxPasteboardTTLSeconds)
         ])
         #endif
     }
 
-    /// 把桥接载荷编码为紧凑的 `GTB1:<base64>` 文本（供 iOS 快捷指令内置「拷贝至剪贴板」回传键盘，100% 绕过 iOS 18/26 后台禁止 App 写剪贴板限制！）
-    static func encodeTextTransfer(_ payload: GoutouBridgePayload) -> String? {
-        guard let data = try? encoder.encode(payload) else { return nil }
-        return textTransferPrefix + data.base64EncodedString()
+    /// 把白名单零密钥安全胶囊编码为紧凑的 `GTB1:<base64>` 文本（硬限 ≤ 8192 UTF-8 字节，绝不含 apiKey/个人档案/记忆/任务！G07-01）。
+    static func encodeTextTransfer(_ payload: GoutouBridgePayload, now: Date = Date()) -> String? {
+        fitPasteboardCapsule(payload, asTextTransfer: true, now: now)?.textTransfer
     }
 
-    static func decodeTextTransfer(_ text: String) -> GoutouBridgePayload? {
+    /// 解码并按不可信输入严格校验通用剪贴板载荷（大小 ≤ 8192 字节、未过期 ≤ 300s、无未来伪造时间，且剥离一切敏感配置/档案字段！G07-02/G07-06/G07-07）。
+    static func decodeTextTransfer(_ text: String, now: Date = Date()) -> GoutouBridgePayload? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.count <= maxPasteboardCapsuleBytes else { return nil }
         guard trimmed.hasPrefix(textTransferPrefix) else { return nil }
         let b64 = String(trimmed.dropFirst(textTransferPrefix.count))
         guard let data = Data(base64Encoded: b64) else { return nil }
-        return try? decoder.decode(GoutouBridgePayload.self, from: data)
+        return decodeUntrustedPasteboardData(data, now: now)
+    }
+
+    static func decodeUntrustedPasteboardData(_ data: Data, now: Date = Date()) -> GoutouBridgePayload? {
+        guard data.count <= maxPasteboardCapsuleBytes else { return nil }
+        guard let raw = try? decoder.decode(GoutouBridgePayload.self, from: data) else { return nil }
+        let issued = raw.issuedAt ?? raw.updatedAt
+        let age = now.timeIntervalSince(issued)
+        if age > maxPasteboardTTLSeconds || age < -maxFutureClockSkewSeconds {
+            return nil
+        }
+        if let exp = raw.expiresAt, now > exp {
+            return nil
+        }
+        // 强制按不可信来源剥离所有配置/档案/历史/任务，即使收到旧版剪贴板包也绝不越权！（G07-02）
+        var safe = raw.sanitizedForUntrustedPasteboard(now: issued)
+        safe.fromUntrustedPasteboard = true
+        return safe
     }
 
     static func isTextTransfer(_ text: String) -> Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(textTransferPrefix)
     }
 
-    /// 键盘调用：同时兼容 App Group、自定义 UTI 剪贴板、以及快捷指令「拷贝至剪贴板」传回的 `GTB1:` 载荷。
-    static func readLatest(allowPasteboard: Bool = true) -> GoutouBridgePayload? {
+    /// 跨通道（group / uti / GTB1）幂等与版本校验门禁：
+    /// 同一 eventID 即使跨重启也只应用一次（G07-04）；旧 revision 禁止覆盖新版本（G07-05）。
+    static func shouldAccept(
+        _ payload: GoutouBridgePayload,
+        defaults: UserDefaults = .standard,
+        now: Date = Date()
+    ) -> Bool {
+        if payload.fromUntrustedPasteboard == true {
+            let issued = payload.issuedAt ?? payload.updatedAt
+            let age = now.timeIntervalSince(issued)
+            if age > maxPasteboardTTLSeconds || age < -maxFutureClockSkewSeconds { return false }
+            if let exp = payload.expiresAt, now > exp { return false }
+        }
+        if let incomingRev = payload.revision {
+            let currentRev = UInt64(max(0, defaults.integer(forKey: lastAppliedRevisionKey)))
+            if currentRev > 0 && incomingRev < currentRev {
+                return false
+            }
+        }
+        if let evID = payload.eventID {
+            let consumed = loadConsumedEvents(from: defaults, now: now)
+            if consumed[evID.uuidString] != nil {
+                return false
+            }
+            return true
+        }
+        return isNewer(payload, defaults: defaults)
+    }
+
+    static func recordAccepted(_ payload: GoutouBridgePayload, defaults: UserDefaults = .standard, now: Date = Date()) {
+        markConsumed(payload, defaults: defaults)
+        if let incomingRev = payload.revision {
+            let currentRev = UInt64(max(0, defaults.integer(forKey: lastAppliedRevisionKey)))
+            if incomingRev >= currentRev {
+                defaults.set(Int(incomingRev), forKey: lastAppliedRevisionKey)
+            }
+        }
+        if let evID = payload.eventID {
+            var consumed = loadConsumedEvents(from: defaults, now: now)
+            consumed[evID.uuidString] = now.timeIntervalSince1970
+            defaults.set(consumed, forKey: consumedEventIDsKey)
+        }
+    }
+
+    private static func loadConsumedEvents(from defaults: UserDefaults, now: Date) -> [String: Double] {
+        let raw = (defaults.dictionary(forKey: consumedEventIDsKey) as? [String: Double]) ?? [:]
+        // 保留超过 24 小时的记录自动清理，确保覆盖 300s 有效期且支持跨重启防重放
+        let cutoff = now.timeIntervalSince1970 - 86400
+        return raw.filter { $0.value >= cutoff }
+    }
+
+    /// 键盘调用：同时兼容 App Group、自定义 UTI 剪贴板、以及快捷指令「拷贝至剪贴板」传回的 `GTB1:` 安全胶囊。
+    static func readLatest(allowPasteboard: Bool = true, now: Date = Date()) -> GoutouBridgePayload? {
         var candidates: [GoutouBridgePayload] = []
 
         if let url = appGroupFileURL(),
            let data = try? Data(contentsOf: url),
-           let decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
+           var decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
+            decoded.fromUntrustedPasteboard = false
             candidates.append(decoded)
         }
 
         #if canImport(UIKit)
         if allowPasteboard {
             if let data = UIPasteboard.general.data(forPasteboardType: customPasteboardType),
-               let decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
+               let decoded = decodeUntrustedPasteboardData(data, now: now) {
                 candidates.append(decoded)
             }
             if let rawText = UIPasteboard.general.string,
-               let decoded = decodeTextTransfer(rawText) {
+               let decoded = decodeTextTransfer(rawText, now: now) {
                 candidates.append(decoded)
             }
         }

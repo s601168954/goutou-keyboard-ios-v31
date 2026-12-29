@@ -157,6 +157,30 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Toggle(isOn: $vault.keyboardPrefs.sseStreamingEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("🌊 键盘直连 SSE 流式首句优先")
+                            Text("第一条完整候选通过校验即刻可选；关闭后走审定非流式路径")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $vault.keyboardPrefs.localBackCorrectionEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("✏️ 本地后文同音回溯改字（<5ms）")
+                            Text("续打后发现前字误选（如 想→像）轻提示一次，点击可改并支持撤销")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $vault.keyboardPrefs.clipboardBridgeTransferEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("🛡️ 白名单安全剪贴板胶囊同步")
+                            Text("仅传输当前已放行候选（≤8KB/5分钟有效，绝不含 API 密钥与私人资料）")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle(isOn: $vault.keyboardPrefs.keepKeyboardOpenOnScan) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("识屏时保持键盘焦点（识屏完自动弹出）")
@@ -309,7 +333,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.1")
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.2")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

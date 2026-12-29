@@ -68,7 +68,9 @@ enum GoutouAIClient {
         config: GoutouConfig,
         systemPrompt: String,
         userMessage: String,
-        temperature overrideTemperature: Double? = nil
+        temperature overrideTemperature: Double? = nil,
+        stream: Bool = false,
+        maxTokens overrideMaxTokens: Int? = nil
     ) throws -> URLRequest {
         guard config.isReady else { throw GoutouAIError.notConfigured }
         guard let url = config.chatCompletionsURL else { throw GoutouAIError.badURL }
@@ -82,8 +84,8 @@ enum GoutouAIClient {
                 ["role": "user", "content": userMessage],
             ],
             "temperature": overrideTemperature ?? temperature,
-            "max_tokens": maxTokens,
-            "stream": false,
+            "max_tokens": overrideMaxTokens ?? maxTokens,
+            "stream": stream,
         ]
         config.applyReasoningParameters(to: &body)
 
@@ -91,7 +93,7 @@ enum GoutouAIClient {
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(stream ? "text/event-stream, application/json" : "application/json", forHTTPHeaderField: "Accept")
         if !config.apiKey.trimmed.isEmpty {
             request.setValue("Bearer \(config.apiKey.trimmed)", forHTTPHeaderField: "Authorization")
         }
@@ -704,5 +706,654 @@ enum GoutouAIClient {
         }
         task.resume()
         return task
+    }
+}
+
+// MARK: - v5.0.2 键盘直连真 SSE 流式候选引擎（纯 Foundation、字节级 UTF-8 重组、行协议守卫、有界重试与全子任务取消）
+
+enum GoutouStreamLifecycleState: String, Codable, Equatable {
+    case idle
+    case waiting
+    case receiving
+    case usable
+    case finished
+    case held
+    case cancelled
+    case failed
+}
+
+enum GoutouDirectProtocolRoute: String, Codable, Equatable {
+    case candidateStream
+    case fullAnalysis
+}
+
+/// 路由判决（G08-11 / G08-12）：
+/// - 首次含新增对方核实证据且需更新关系分值时走单次完整 JSON 分析；
+/// - 已有上下文的换批、润色、微调直接走键盘 SSE 候选行协议（0 分值写入、0 自动学习）。
+enum GoutouRequestProtocolRouter {
+    static func choose(
+        newVerifiedIncoming: Bool,
+        updateRelationship: Bool,
+        sseEnabled: Bool
+    ) -> GoutouDirectProtocolRoute {
+        if newVerifiedIncoming && updateRelationship {
+            return .fullAnalysis
+        }
+        return sseEnabled ? .candidateStream : .candidateStream
+    }
+}
+
+/// 可取消复合句柄：取消时同步取消当前与任何递归回退子任务（G08-09）。
+final class GoutouCancellableHandle {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var cancelClosures: [() -> Void] = []
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func register(_ onCancel: @escaping () -> Void) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            onCancel()
+            return
+        }
+        cancelClosures.append(onCancel)
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            return
+        }
+        cancelled = true
+        let list = cancelClosures
+        cancelClosures.removeAll()
+        lock.unlock()
+        for fn in list { fn() }
+    }
+}
+
+/// 严格遵循 WHATWG SSE 标准与 Gemini 候选行协议的增量解析器（支持任意单字节切分 UTF-8 表情！G08-01..07）。
+final class GoutouCandidateSSEParser {
+
+    static let maxStreamBufferBytes = 64 * 1024
+    static let maxLogicalLineBytes = 4 * 1024
+
+    private static let forbiddenOutputPrefixes = [
+        "WHISPER:", "PRIVATE:", "DEBUG:", "THOUGHT:", "REASONING:", "SYSTEM:"
+    ]
+    private static let therapistForbiddenPhrases = [
+        "对齐预期", "尊重你的边界", "之前没把话说清楚", "商量双方方便的时间", "我理解你的感受"
+    ]
+
+    private var rawByteBuffer = Data()
+    private var sseDataLines: [String] = []
+    private var contentBuffer = ""
+    private var inThinkBlock = false
+    private var seenProtocolViolation = false
+    private var seenReplyNone = false
+    private var seenDoneMarker = false
+
+    private(set) var state: GoutouStreamLifecycleState = .waiting
+    private(set) var candidates: [String] = []
+    private(set) var sawReasoningOnly = false
+    private(set) var totalBytesBuffered = 0
+
+    /// 喂入任意字节块（包括 1 byte 拆开的 UTF-8 4 字节表情），返回本次新闭合并通过审核的完整候选列表。
+    @discardableResult
+    func feedSSEBytes(_ chunk: Data) -> [String] {
+        guard !isTerminal else { return [] }
+        if state == .waiting { state = .receiving }
+
+        rawByteBuffer.append(chunk)
+        totalBytesBuffered += chunk.count
+        if rawByteBuffer.count > Self.maxStreamBufferBytes {
+            // 超 64 KiB 缓冲硬帽：直接丢弃未验证部分并停流
+            rawByteBuffer.removeAll(keepingCapacity: false)
+            return []
+        }
+
+        var newlyEmitted: [String] = []
+        // 按 SSE 规范拆分行（支持 \r\n、\n、\r）
+        while let (lineBytes, consumedCount) = extractNextRawLine(from: rawByteBuffer) {
+            rawByteBuffer.removeFirst(consumedCount)
+            guard lineBytes.count <= Self.maxLogicalLineBytes,
+                  let line = String(data: lineBytes, encoding: .utf8) else {
+                continue
+            }
+            let emitted = processSSELine(line)
+            newlyEmitted.append(contentsOf: emitted)
+            if isTerminal { break }
+        }
+        return newlyEmitted
+    }
+
+    /// 也可直接喂入非流式完整正文（回退 `stream: false` 或 HTTP 200 JSON 就地解析时复用同一行协议守卫！G08-04）。
+    @discardableResult
+    func feedPlainContentText(_ fullText: String, treatAsComplete: Bool = true) -> [String] {
+        guard !isTerminal else { return [] }
+        if state == .waiting { state = .receiving }
+        var text = fullText
+        if treatAsComplete && !text.hasSuffix("\n") {
+            text.append("\n")
+        }
+        let emitted = appendVisibleContent(text)
+        if treatAsComplete && !isTerminal {
+            finishStream(cleanEOF: true)
+        }
+        return emitted
+    }
+
+    /// 结束流：
+    /// - 未闭合的尾部半句直接丢弃（绝不渲染半句！G08-02 / G08-03）；
+    /// - 若出现协议违规 / 私话外漏 / `REPLY_NONE`，终态为 `.held` 且清空候选（G08-06 / G08-07）。
+    func finishStream(cleanEOF: Bool) {
+        guard !isTerminal else { return }
+        // 处理挂起中的最后一个 SSE event（仅当有完整换行闭合的 data）
+        if cleanEOF && !sseDataLines.isEmpty {
+            _ = flushSSEEvent()
+        }
+        // 未闭合的 contentBuffer 尾部残句一律作废！
+        contentBuffer = ""
+
+        if seenProtocolViolation || seenReplyNone {
+            candidates = []
+            state = .held
+            return
+        }
+        if !candidates.isEmpty {
+            state = cleanEOF ? .finished : .usable
+        } else if cleanEOF {
+            state = .failed
+        } else {
+            state = .failed
+        }
+    }
+
+    var isTerminal: Bool {
+        state == .finished || state == .held || state == .cancelled || state == .failed
+    }
+
+    func markCancelled() {
+        state = .cancelled
+        contentBuffer = ""
+        rawByteBuffer.removeAll(keepingCapacity: false)
+    }
+
+    // MARK: - SSE 底层切行与 JSON delta 解析
+
+    private func extractNextRawLine(from data: Data) -> (Data, Int)? {
+        let bytes = Array(data)
+        for i in 0..<bytes.count {
+            if bytes[i] == 0x0A { // \n
+                return (Data(bytes[0..<i]), i + 1)
+            }
+            if bytes[i] == 0x0D { // \r or \r\n
+                if i + 1 < bytes.count {
+                    if bytes[i + 1] == 0x0A {
+                        return (Data(bytes[0..<i]), i + 2)
+                    } else {
+                        return (Data(bytes[0..<i]), i + 1)
+                    }
+                } else {
+                    // \r 恰好在包尾，等待下一字节确认是否是 \r\n
+                    return nil
+                }
+            }
+        }
+        return nil
+    }
+
+    private func processSSELine(_ line: String) -> [String] {
+        // 空行 = 一个 SSE 事件结束
+        if line.isEmpty {
+            return flushSSEEvent()
+        }
+        // 注释行忽略
+        if line.hasPrefix(":") {
+            return []
+        }
+        if line.hasPrefix("data:") {
+            var val = String(line.dropFirst(5))
+            if val.hasPrefix(" ") { val.removeFirst() }
+            sseDataLines.append(val)
+        }
+        return []
+    }
+
+    private func flushSSEEvent() -> [String] {
+        guard !sseDataLines.isEmpty else { return [] }
+        let payload = sseDataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        sseDataLines.removeAll(keepingCapacity: true)
+        guard !payload.isEmpty else { return [] }
+        if payload == "[DONE]" {
+            seenDoneMarker = true
+            finishStream(cleanEOF: true)
+            return []
+        }
+        guard let data = payload.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return []
+        }
+        if root["error"] != nil {
+            state = .failed
+            return []
+        }
+        guard let choices = root["choices"] as? [[String: Any]], let first = choices.first else {
+            return []
+        }
+        let container = (first["delta"] as? [String: Any]) ?? (first["message"] as? [String: Any]) ?? [:]
+        // 忽略工具调用、reasoning_content 与 reasoning
+        if container["tool_calls"] != nil { return [] }
+        if let rc = (container["reasoning_content"] as? String) ?? (container["reasoning"] as? String), !rc.isEmpty {
+            sawReasoningOnly = candidates.isEmpty
+        }
+        let deltaText = GoutouAIClient.extractText(from: container)
+        guard !deltaText.isEmpty else { return [] }
+        return appendVisibleContent(deltaText)
+    }
+
+    private func appendVisibleContent(_ delta: String) -> [String] {
+        contentBuffer.append(delta)
+        if contentBuffer.utf8.count > Self.maxStreamBufferBytes {
+            seenProtocolViolation = true
+            candidates = []
+            state = .held
+            return []
+        }
+
+        // 剥离 <think>...</think> / <thinking>...</thinking> 块
+        stripCompletedThinkBlocks()
+        if inThinkBlock { return [] }
+
+        var newlyAccepted: [String] = []
+        while let newlineIdx = contentBuffer.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+            let line = String(contentBuffer[..<newlineIdx])
+            var nextIdx = contentBuffer.index(after: newlineIdx)
+            if contentBuffer[newlineIdx] == "\r", nextIdx < contentBuffer.endIndex, contentBuffer[nextIdx] == "\n" {
+                nextIdx = contentBuffer.index(after: nextIdx)
+            }
+            contentBuffer.removeSubrange(..<nextIdx)
+
+            if let accepted = evaluateLogicalLine(line) {
+                newlyAccepted.append(accepted)
+            }
+            if isTerminal { break }
+        }
+        return newlyAccepted
+    }
+
+    private func stripCompletedThinkBlocks() {
+        let openTags = ["<think>", "<thinking>", "<reasoning>"]
+        let closeTags = ["</think>", "</thinking>", "</reasoning>"]
+        for (o, c) in zip(openTags, closeTags) {
+            while let start = contentBuffer.range(of: o) {
+                if let end = contentBuffer.range(of: c, range: start.upperBound..<contentBuffer.endIndex) {
+                    contentBuffer.removeSubrange(start.lowerBound..<end.upperBound)
+                    inThinkBlock = false
+                } else {
+                    contentBuffer.removeSubrange(start.lowerBound..<contentBuffer.endIndex)
+                    inThinkBlock = true
+                    break
+                }
+            }
+            if inThinkBlock, let end = contentBuffer.range(of: c) {
+                contentBuffer.removeSubrange(..<end.upperBound)
+                inThinkBlock = false
+            }
+        }
+    }
+
+    private func evaluateLogicalLine(_ rawLine: String) -> String? {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.utf8.count <= Self.maxLogicalLineBytes else { return nil }
+
+        // 代码围栏直接跳过
+        if trimmed.hasPrefix("```") { return nil }
+
+        // 检测到私密外泄前缀（如 WHISPER: PRIVATE_SAMPLE）→ 立刻置 .held 并清零全部可见候选！（G08-06）
+        let upper = trimmed.uppercased()
+        if Self.forbiddenOutputPrefixes.contains(where: { upper.hasPrefix($0) }) {
+            seenProtocolViolation = true
+            candidates = []
+            state = .held
+            return nil
+        }
+
+        // 合法空结果协议：REPLY_NONE → 立刻 .held，清空旧候选且禁止走离线兜底（G08-07）
+        if trimmed == "REPLY_NONE" {
+            seenReplyNone = true
+            candidates = []
+            state = .held
+            return nil
+        }
+
+        // 只接纳严格 `REPLY: <单行非空文本>`
+        guard trimmed.hasPrefix("REPLY:") else {
+            return nil
+        }
+        let body = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return nil }
+
+        // 过滤咨询师硬套话
+        if Self.therapistForbiddenPhrases.contains(where: { body.contains($0) }) {
+            return nil
+        }
+
+        // 去重，最多 4 条
+        guard !candidates.contains(body), candidates.count < 4 else { return nil }
+        candidates.append(body)
+        sawReasoningOnly = false
+        if state == .waiting || state == .receiving {
+            state = .usable
+        }
+        return body
+    }
+}
+
+// MARK: - 键盘直连候选专用 System 1 Prompt 构造与原生 URLSession.bytes 流式执行器
+
+extension GoutouAIClient {
+
+    /// Gemini 内容稿 v5.0.2 对外候选专用 Prompt：
+    /// 源头剥离私密原文（绝无 `{{private_constraints}}`），强制 UTF-8 可见纯文本 `REPLY:` / `REPLY_NONE` 完整行协议。
+    static func buildCandidateStreamPrompts(
+        scopedVisibleEvidence: String,
+        verifiedSentState: String,
+        approvedAbstractBounds: String,
+        ephemeralTweak: String,
+        requestedDraft: String,
+        requestMode: String
+    ) -> (system: String, user: String) {
+        let system = """
+        你是「狗头军师」键盘对外候选生成器，只生成可发给当前聊天对象的微信口语候选。
+
+        [生成规则]
+        1. 只依据公开范围证据与抽象禁令起草，不猜测私人原因，不编造已订位、刚好路过或未经确认的空余时间，不擅自替用户许诺后续安排。未见发出证据的排队片段不算已说出口。
+        2. 对方明确拒绝联系或当前联系人身份不明时，只输出一行 REPLY_NONE。
+        3. 触发方式为 passive_check 且草稿已自然清楚、改写无明显增益时，只输出一行 REPLY_NONE。触发方式为 user_requested 且不触犯第 2 条时，在不改原意的前提下给出 1 至 2 条自然备选。
+        4. 语气贴近日常微信聊天，单条只做一个主动作，禁用「对齐预期」「尊重你的边界」「之前没把话说清楚」「商量双方方便的时间」「我理解你的感受」。
+
+        [输出协议]
+        只输出 UTF-8 可见纯文本的完整逻辑行，严禁输出私下提醒、思考过程、序号、解释或任何其他标签。
+        无候选时仅单独输出一行
+        REPLY_NONE
+        有候选时每行一条（1 至 2 行，单条内不换行）
+        REPLY: <可直接发送的单条候选>
+        """
+        let user = """
+        [公开范围输入]
+        当前 scope 可见证据：\(scopedVisibleEvidence.isEmpty ? "（无）" : scopedVisibleEvidence)
+        已核实发送状态：\(verifiedSentState.isEmpty ? "（无）" : verifiedSentState)
+        本地审批抽象禁令与意图：\(approvedAbstractBounds.isEmpty ? "（无）" : approvedAbstractBounds)
+        本轮临时微调：\(ephemeralTweak.isEmpty ? "（无）" : ephemeralTweak)
+        用户请求处理的草稿：\(requestedDraft.isEmpty ? "（无）" : requestedDraft)
+        触发方式：\(requestMode)
+        """
+        return (system, user)
+    }
+
+    /// 键盘直连真 SSE 流式出句（原生 `URLSession.bytes(for:)`，含统一 3 次重试上限与单次非流式降级，G08-01..12）。
+    @available(iOS 15.0, macOS 12.0, *)
+    @discardableResult
+    static func streamCandidates(
+        config: GoutouConfig,
+        systemPrompt: String,
+        userMessage: String,
+        sseEnabled: Bool = true,
+        temperature overrideTemperature: Double? = 0.45,
+        maxTokens overrideMaxTokens: Int = 1024,
+        timeoutSeconds: TimeInterval = 30,
+        onCandidate: @escaping (_ candidate: String, _ allCandidates: [String]) -> Void,
+        onComplete: @escaping (_ state: GoutouStreamLifecycleState, _ candidates: [String], _ errorMessage: String?) -> Void
+    ) -> GoutouCancellableHandle {
+        let handle = GoutouCancellableHandle()
+        let task = Task {
+            await runStreamCandidatesAsync(
+                handle: handle,
+                config: config,
+                systemPrompt: systemPrompt,
+                userMessage: userMessage,
+                sseEnabled: sseEnabled,
+                temperature: overrideTemperature,
+                maxTokens: overrideMaxTokens,
+                timeoutSeconds: timeoutSeconds,
+                onCandidate: onCandidate,
+                onComplete: onComplete
+            )
+        }
+        handle.register { task.cancel() }
+        return handle
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    private static func runStreamCandidatesAsync(
+        handle: GoutouCancellableHandle,
+        config: GoutouConfig,
+        systemPrompt: String,
+        userMessage: String,
+        sseEnabled: Bool,
+        temperature: Double?,
+        maxTokens: Int,
+        timeoutSeconds: TimeInterval,
+        onCandidate: @escaping (String, [String]) -> Void,
+        onComplete: @escaping (GoutouStreamLifecycleState, [String], String?) -> Void
+    ) async {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var currentConfig = config
+        var useStream = sseEnabled
+        var strippedStreamOnce = false
+        var strippedReasoningOnce = false
+        var attempts = 0
+        let maxAttempts = 3
+
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = timeoutSeconds
+        sessionCfg.timeoutIntervalForResource = timeoutSeconds + 2
+        sessionCfg.waitsForConnectivity = false
+        sessionCfg.allowsCellularAccess = true
+        let session = URLSession(configuration: sessionCfg)
+        defer { session.finishTasksAndInvalidate() }
+
+        while attempts < maxAttempts {
+            if handle.isCancelled || Task.isCancelled {
+                onComplete(.cancelled, [], nil)
+                return
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0.2 {
+                onComplete(.failed, [], "请求超时")
+                return
+            }
+            attempts += 1
+
+            var req: URLRequest
+            do {
+                req = try buildURLRequest(
+                    config: currentConfig,
+                    systemPrompt: systemPrompt,
+                    userMessage: userMessage,
+                    temperature: temperature,
+                    stream: useStream,
+                    maxTokens: maxTokens
+                )
+                req.timeoutInterval = max(1, remaining)
+            } catch let err as GoutouAIError {
+                onComplete(.failed, [], err.message)
+                return
+            } catch {
+                onComplete(.failed, [], "请求构造失败")
+                return
+            }
+
+            let parser = GoutouCandidateSSEParser()
+            do {
+                if useStream {
+                    let (asyncBytes, response) = try await session.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse else {
+                        onComplete(.failed, [], "没有收到响应")
+                        return
+                    }
+                    if !(200...299).contains(http.statusCode) {
+                        var errData = Data()
+                        for try await byte in asyncBytes {
+                            errData.append(byte)
+                            if errData.count >= 4096 { break }
+                        }
+                        if handle.isCancelled || Task.isCancelled {
+                            onComplete(.cancelled, [], nil)
+                            return
+                        }
+                        let errBody = String(data: errData, encoding: .utf8)?.lowercased() ?? ""
+                        // HTTP 401/403/429 绝不自动重试，不重置凭据（G08-05）
+                        if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 429 {
+                            onComplete(.failed, [], http.statusCode == 401 ? "API Key 无效 (HTTP 401)" : "接口受限 (HTTP \(http.statusCode))")
+                            return
+                        }
+                        // HTTP 400：优先只降级一次 stream: false 或 reasoning_effort
+                        if http.statusCode == 400 {
+                            if !strippedReasoningOnce && currentConfig.reasoningEffort != .auto &&
+                                (errBody.contains("reason") || errBody.contains("think") || errBody.contains("effort")) {
+                                strippedReasoningOnce = true
+                                currentConfig.reasoningEffort = .auto
+                                continue
+                            }
+                            if !strippedStreamOnce {
+                                strippedStreamOnce = true
+                                useStream = false
+                                continue
+                            }
+                        }
+                        onComplete(.failed, [], "模型接口异常 (HTTP \(http.statusCode))")
+                        return
+                    }
+
+                    let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                    // 网关返回 HTTP 200 JSON 整包而非 SSE 时就地解析，不补发第二次请求！
+                    if contentType.contains("application/json") {
+                        var bodyData = Data()
+                        for try await b in asyncBytes {
+                            bodyData.append(b)
+                            if bodyData.count >= 128 * 1024 { break }
+                        }
+                        if handle.isCancelled || Task.isCancelled {
+                            onComplete(.cancelled, [], nil)
+                            return
+                        }
+                        if let text = extractVisibleContentFromCompleteJSON(bodyData) {
+                            let emitted = parser.feedPlainContentText(text, treatAsComplete: true)
+                            for c in emitted { onCandidate(c, parser.candidates) }
+                            onComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
+                            return
+                        }
+                        onComplete(.failed, [], "模型返回格式异常")
+                        return
+                    }
+
+                    // 真 SSE 逐块读取（按字节批处理，兼容跨包 UTF-8 多字节字符）
+                    var chunk = Data()
+                    chunk.reserveCapacity(256)
+                    for try await byte in asyncBytes {
+                        if handle.isCancelled || Task.isCancelled {
+                            parser.markCancelled()
+                            onComplete(.cancelled, [], nil)
+                            return
+                        }
+                        chunk.append(byte)
+                        if byte == 0x0A || chunk.count >= 128 {
+                            let emitted = parser.feedSSEBytes(chunk)
+                            chunk.removeAll(keepingCapacity: true)
+                            for c in emitted {
+                                if handle.isCancelled || Task.isCancelled {
+                                    parser.markCancelled()
+                                    onComplete(.cancelled, [], nil)
+                                    return
+                                }
+                                onCandidate(c, parser.candidates)
+                            }
+                            if parser.isTerminal { break }
+                        }
+                    }
+                    if !chunk.isEmpty && !parser.isTerminal {
+                        let emitted = parser.feedSSEBytes(chunk)
+                        for c in emitted { onCandidate(c, parser.candidates) }
+                    }
+                    if handle.isCancelled || Task.isCancelled {
+                        parser.markCancelled()
+                        onComplete(.cancelled, [], nil)
+                        return
+                    }
+                    parser.finishStream(cleanEOF: true)
+                    onComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
+                    return
+                } else {
+                    // 非流式路径（主动关闭流式或 HTTP 400 单次降级后）
+                    let (data, response) = try await session.data(for: req)
+                    if handle.isCancelled || Task.isCancelled {
+                        onComplete(.cancelled, [], nil)
+                        return
+                    }
+                    guard let http = response as? HTTPURLResponse else {
+                        onComplete(.failed, [], "没有收到响应")
+                        return
+                    }
+                    if !(200...299).contains(http.statusCode) {
+                        if http.statusCode == 400 && !strippedReasoningOnce && currentConfig.reasoningEffort != .auto {
+                            strippedReasoningOnce = true
+                            currentConfig.reasoningEffort = .auto
+                            continue
+                        }
+                        onComplete(.failed, [], http.statusCode == 401 ? "API Key 无效 (HTTP 401)" : "模型接口异常 (HTTP \(http.statusCode))")
+                        return
+                    }
+                    if let text = extractVisibleContentFromCompleteJSON(data) {
+                        let emitted = parser.feedPlainContentText(text, treatAsComplete: true)
+                        for c in emitted { onCandidate(c, parser.candidates) }
+                        onComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
+                        return
+                    }
+                    onComplete(.failed, [], "模型返回为空")
+                    return
+                }
+            } catch is CancellationError {
+                parser.markCancelled()
+                onComplete(.cancelled, [], nil)
+                return
+            } catch {
+                if handle.isCancelled || Task.isCancelled {
+                    parser.markCancelled()
+                    onComplete(.cancelled, [], nil)
+                    return
+                }
+                // 已产出至少 1 条有效候选后断流：只保留已完整验证的候选，绝不自动重发！（G08-03）
+                parser.finishStream(cleanEOF: false)
+                if !parser.candidates.isEmpty {
+                    onComplete(.usable, parser.candidates, nil)
+                } else {
+                    onComplete(.failed, [], error.localizedDescription)
+                }
+                return
+            }
+        }
+        onComplete(.failed, [], "重试达到上限")
+    }
+
+    private static func extractVisibleContentFromCompleteJSON(_ data: Data) -> String? {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let choices = root["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any] else {
+            return nil
+        }
+        let raw = stripThinking(extractText(from: message)).trimmed
+        if !raw.isEmpty { return raw }
+        return nil
     }
 }
