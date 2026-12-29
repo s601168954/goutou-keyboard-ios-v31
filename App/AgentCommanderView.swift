@@ -1,8 +1,9 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
-/// 🐶 狗头军师 · 超级智能体总参谋指挥部（v4.0.15）
-/// - 对话总参谋（ReAct 多步自主调用 8 项本地工具：调档 / 写记忆 / 改方针 / 对抗预演 / 推键盘 / 定闹钟 / 查43篇典籍）
+/// 🐶 狗头军师 · 超级智能体总参谋指挥部（v5.0.0：支持多模态看图 + 9 项 ReAct 工具含联网检索）
+/// - 对话总参谋（ReAct 多步自主调用 9 项工具：调档 / 写记忆 / 改方针 / 对抗预演 / 推键盘 / 定闹钟 / 查典籍 / 联网查现实 / 直接看截图照片）
 /// - 全盘关系主动巡检 & 定时战术任务中心
 struct AgentCommanderView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
@@ -24,6 +25,9 @@ struct AgentCommanderView: View {
     @State private var inputText: String = ""
     @State private var selectedPersonID: UUID? = nil
     @State private var toastMessage: String? = nil
+    @State private var pickedPhotoItem: PhotosPickerItem? = nil
+    @State private var attachedImageJPEG: Data? = nil
+    @State private var attachedPreviewImage: UIImage? = nil
 
     private let quickCommands: [(label: String, prompt: String)] = [
         ("🛰️ 今晚联系谁", "帮我全盘扫描所有重点联系人，告诉我今晚最该联系谁、几点发、发哪句最合适，哪些人应该刻意忍住不回？"),
@@ -195,9 +199,70 @@ struct AgentCommanderView: View {
                 .padding(.vertical, 6)
             }
 
-            // 底部自然语言指令输入框
+            // 若已附带聊天/朋友圈图片，在输入框上方展示可清除缩略图条
+            if let preview = attachedPreviewImage {
+                HStack(spacing: 10) {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("👁️ 已附带视觉直读图片")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color(hex: 0x07C160))
+                        Text("发送指令后智能体将直接看图分析情绪、细节与表情包")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        attachedImageJPEG = nil
+                        attachedPreviewImage = nil
+                        pickedPhotoItem = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 14)
+                .padding(.bottom, 4)
+            }
+
+            // 底部自然语言指令输入框（支持附带截图/朋友圈照片给多模态视觉大模型直读）
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("下指令：帮我模拟 / 改方针 / 推回复到键盘 / 定时提醒…", text: $inputText, axis: .vertical)
+                PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
+                    Image(systemName: attachedPreviewImage == nil ? "photo.badge.plus" : "photo.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(attachedPreviewImage == nil ? Color.secondary : Color(hex: 0x07C160))
+                        .frame(width: 34, height: 34)
+                        .background(Color.goutouCard)
+                        .clipShape(Circle())
+                }
+                .disabled(commander.isThinking)
+                .onChange(of: pickedPhotoItem) { newItem in
+                    guard let newItem else { return }
+                    Task {
+                        if let rawData = try? await newItem.loadTransferable(type: Data.self),
+                           let uiImg = UIImage(data: rawData) {
+                            let jpeg = ChatOCRService.makeVisionJPEGData(from: uiImg, keepTopFraction: 1.0, maxWidth: 960, compressionQuality: 0.78)
+                            await MainActor.run {
+                                attachedImageJPEG = jpeg
+                                attachedPreviewImage = uiImg
+                                AppHaptics.light()
+                            }
+                        }
+                    }
+                }
+
+                TextField("下指令或传截图：帮我看图 / 模拟 / 联网查去处 / 推键盘…", text: $inputText, axis: .vertical)
                     .lineLimit(1...4)
                     .font(.subheadline)
                     .padding(.horizontal, 12)
@@ -205,21 +270,22 @@ struct AgentCommanderView: View {
                     .background(Color.goutouCard)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+                let canSend = (!inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachedImageJPEG != nil) && !commander.isThinking
                 Button {
                     AppHaptics.medium()
                     let text = inputText
+                    let jpeg = attachedImageJPEG
                     inputText = ""
-                    submitCommand(text)
+                    attachedImageJPEG = nil
+                    attachedPreviewImage = nil
+                    pickedPhotoItem = nil
+                    submitCommand(text, imageJPEG: jpeg)
                 } label: {
                     Image(systemName: commander.isThinking ? "hourglass" : "arrow.up.circle.fill")
                         .font(.system(size: 32, weight: .semibold))
-                        .foregroundStyle(
-                            inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || commander.isThinking
-                                ? Color.secondary.opacity(0.45)
-                                : Color(hex: 0x07C160)
-                        )
+                        .foregroundStyle(canSend ? Color(hex: 0x07C160) : Color.secondary.opacity(0.45))
                 }
-                .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || commander.isThinking)
+                .disabled(!canSend)
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
@@ -594,10 +660,10 @@ struct AgentCommanderView: View {
         .buttonStyle(.plain)
     }
 
-    private func submitCommand(_ text: String) {
+    private func submitCommand(_ text: String, imageJPEG: Data? = nil) {
         let targetID = selectedPersonID
         Task {
-            await commander.sendCommand(text, focusedPersonID: targetID)
+            await commander.sendCommand(text, focusedPersonID: targetID, attachedImageJPEG: imageJPEG)
         }
     }
 

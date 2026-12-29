@@ -54,6 +54,10 @@ struct GoutouConfig: Codable, Equatable {
     var model: String
     var apiKey: String
     var reasoningEffort: GoutouReasoningEffort = .auto
+    /// v5.0.0：多模态视觉直读截屏（看懂照片/表情包/语音条；纯文本模型 400 自动无感降级纯 OCR）
+    var visionEnabled: Bool = true
+    /// v5.0.0：现实世界联网检索（聊到餐厅/电影/天气/热点时自动查真实世界，2s 超时不阻塞）
+    var liveWebSearchEnabled: Bool = true
 
     static let storageKey = "goutou.ai.config"
     /// 导出文本的第一行，导入时用它认领剪贴板里的内容，避免误吃别的文本。
@@ -65,12 +69,16 @@ struct GoutouConfig: Codable, Equatable {
         baseURL: String,
         model: String,
         apiKey: String,
-        reasoningEffort: GoutouReasoningEffort = .auto
+        reasoningEffort: GoutouReasoningEffort = .auto,
+        visionEnabled: Bool = true,
+        liveWebSearchEnabled: Bool = true
     ) {
         self.baseURL = baseURL
         self.model = model
         self.apiKey = apiKey
         self.reasoningEffort = reasoningEffort
+        self.visionEnabled = visionEnabled
+        self.liveWebSearchEnabled = liveWebSearchEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -79,6 +87,8 @@ struct GoutouConfig: Codable, Equatable {
         model = (try? c.decode(String.self, forKey: .model)) ?? ""
         apiKey = (try? c.decode(String.self, forKey: .apiKey)) ?? ""
         reasoningEffort = (try? c.decode(GoutouReasoningEffort.self, forKey: .reasoningEffort)) ?? .auto
+        visionEnabled = (try? c.decode(Bool.self, forKey: .visionEnabled)) ?? true
+        liveWebSearchEnabled = (try? c.decode(Bool.self, forKey: .liveWebSearchEnabled)) ?? true
     }
 
     var isReady: Bool {
@@ -190,6 +200,12 @@ struct GoutouConfig: Codable, Equatable {
         if reasoningEffort != .auto {
             lines.append("effort=\(reasoningEffort.rawValue)")
         }
+        if !visionEnabled {
+            lines.append("vision=0")
+        }
+        if !liveWebSearchEnabled {
+            lines.append("web=0")
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -209,6 +225,8 @@ struct GoutouConfig: Codable, Equatable {
             case "model": config.model = value
             case "key": config.apiKey = value
             case "effort": config.reasoningEffort = GoutouReasoningEffort(rawValue: value) ?? .auto
+            case "vision": config.visionEnabled = (value != "0" && value.lowercased() != "false")
+            case "web": config.liveWebSearchEnabled = (value != "0" && value.lowercased() != "false")
             default: break
             }
         }

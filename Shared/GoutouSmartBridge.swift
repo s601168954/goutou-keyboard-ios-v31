@@ -167,6 +167,12 @@ struct GoutouSmartReplyPacket: Codable, Equatable {
     var followUps: [String]? = nil
     /// v4.0.14：大模型生成的逐行结构化回复（策略标签 + 零AI味原话 + 发出后预期反应）
     var replyOptions: [GoutouAgentReplyOption]? = nil
+    /// v5.0.0：多模态视觉+时间差洞察（看清照片/表情包/语音条/回复时差）
+    var visualCue: String? = nil
+    /// v5.0.0：此刻最易踩的 1 个翻车雷区警示
+    var pitfallWarning: String? = nil
+    /// v5.0.0：现实世界联网检索命中的真实店名/电影/天气/热点上下文
+    var worldContextNote: String? = nil
 }
 
 struct GoutouBridgeConfigSnapshot: Codable, Equatable {
@@ -174,6 +180,8 @@ struct GoutouBridgeConfigSnapshot: Codable, Equatable {
     var model: String
     var apiKey: String
     var reasoningEffort: String? = nil
+    var visionEnabled: Bool? = nil
+    var liveWebSearchEnabled: Bool? = nil
 }
 
 struct GoutouBridgePayload: Codable, Equatable {
@@ -192,6 +200,14 @@ struct GoutouBridgePayload: Codable, Equatable {
     var activePersonID: UUID? = nil
     /// v4.0.15：狗头超级智能体定时战术任务（App 与键盘双向实时感知节奏倒计时）
     var agentMissions: [GoutouAgentMission]? = nil
+    /// v5.0.0：用户本人真实档案（Self OS）
+    var selfProfile: GoutouSelfProfile? = nil
+    /// v5.0.0：键盘 1 秒调教沉淀的永久品味规则
+    var tasteMemory: GoutouTasteMemory? = nil
+    /// v5.0.0：当前联系人的跨天连续剧情时间线
+    var storyline: GoutouRollingStoryline? = nil
+    /// v5.0.0：最近一次跨屏自动差分得出的真实因果战果
+    var lastTurnDiff: GoutouTurnDiffReport? = nil
 }
 
 /// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥。

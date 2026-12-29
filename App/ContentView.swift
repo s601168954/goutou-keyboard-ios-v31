@@ -1,16 +1,15 @@
 import SwiftUI
 import UIKit
 
-/// 狗头军师 v4.0 Pro 五标签旗舰主界面（军师 / 实战 / 人物 / 灵感 / 设置）。
+/// 狗头军师 v5.0 AI Agent OS 极简三标签旗舰界面（大脑 / 关系 / 我的）。
+/// 所有智能体验 95% 原地落在微信键盘内，主 App 极致清爽聚焦。
 struct ContentView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
     @State private var selectedTab: Tab = .home
 
     enum Tab: Hashable {
         case home
-        case dojo
         case people
-        case inspiration
         case settings
     }
 
@@ -18,31 +17,19 @@ struct ContentView: View {
         TabView(selection: $selectedTab) {
             HomeDashboardView(selectedTab: $selectedTab)
                 .tabItem {
-                    Label("军师", systemImage: "sparkles")
+                    Label("军师", systemImage: "brain.head.profile")
                 }
                 .tag(Tab.home)
 
-            MentorDojoView()
-                .tabItem {
-                    Label("实战", systemImage: "waveform.path.ecg")
-                }
-                .tag(Tab.dojo)
-
             PeopleVaultView()
                 .tabItem {
-                    Label("人物", systemImage: "person.2.fill")
+                    Label("关系", systemImage: "person.2.fill")
                 }
                 .tag(Tab.people)
 
-            InspirationHubView()
-                .tabItem {
-                    Label("灵感", systemImage: "wand.and.stars")
-                }
-                .tag(Tab.inspiration)
-
             SettingsView()
                 .tabItem {
-                    Label("设置", systemImage: "gearshape.fill")
+                    Label("我的", systemImage: "person.crop.circle.fill")
                 }
                 .tag(Tab.settings)
         }
@@ -144,7 +131,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.16")")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.0")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -156,10 +143,10 @@ private struct HomeDashboardView: View {
                 Spacer(minLength: 36)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("狗头军师 · 恋爱操盘智能体")
+                    Text("狗头军师 · AI Agent 键盘 5.0")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("无感识屏自学复盘 · 潜台词与节奏控场 · 键盘自动弹出多行原声回复")
+                    Text("视觉直读截屏 · 活体副驾驶耳语 · 键盘私密问军师 · 1 秒调教自进化")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.86))
                 }
@@ -219,7 +206,7 @@ private struct HomeDashboardView: View {
                             Text("🐶 狗头超级智能体 · 总参谋")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.primary)
-                            Text("ReAct 8工具")
+                            Text("ReAct 9工具+识图")
                                 .font(.caption2.weight(.bold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -464,7 +451,7 @@ private struct HomeDashboardView: View {
                             .foregroundStyle(Color.goutouAmber)
                             .clipShape(Capsule())
                     }
-                    Text("保留静音键 + 微信内按直接识屏 · 零切屏、2 秒原地弹出 6 行回复")
+                    Text("保留静音键 + 微信内按直接视觉识屏 · 零切屏、2 秒原地弹出 4 行高杀伤原话")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)

@@ -104,6 +104,22 @@ final class KeyboardViewController: UIInputViewController {
     private var activeRewriteReplies: [String] = []
     private var activeSimulationReport: GoutouAdversarialSimulation?
     private var activeAgentMissions: [GoutouAgentMission] = GoutouAgentMissionStore.load()
+    /// v5.0.0：键盘即智能体核心状态（视觉/避坑/实景情报 + 目标模式 + 两步预演 + 待发胶囊 + 跨天剧情 + 跨屏差分 + 品味记忆 + 活体耳语 + 私密问军师）
+    private var activeVisualCue: String?
+    private var activePitfallWarning: String?
+    private var activeWorldContextNote: String?
+    private var activeGoalMode: GoutouGoalMode = .auto
+    private var activeTwoStepPreview: GoutouTwoStepPreview?
+    private var activePendingCapsule: GoutouPendingDraftCapsule? = GoutouPendingDraftCapsule.load()
+    private var activeStoryline: GoutouRollingStoryline?
+    private var activeTurnDiff: GoutouTurnDiffReport?
+    private var selfProfile: GoutouSelfProfile = GoutouSelfProfile.load()
+    private var tasteMemory: GoutouTasteMemory = GoutouTasteMemory.load()
+    private var activeAgentChatMessages: [GoutouKeyboardAgentMessage] = []
+    private var activeWhisperCue: GoutouWhisperCue = .silent
+    private var dismissedWhisperDraft: String?
+    private var isPrivateAgentInputActive: Bool = false
+    private var privateAgentQuery: String = ""
     private var activeTimingAdvice: String = ""
     private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     private var activeReminders: [GoutouMemoryReminder] = []
@@ -159,6 +175,13 @@ final class KeyboardViewController: UIInputViewController {
         activeSmartFollowUps = []
         activeRewriteReplies = []
         activeSimulationReport = nil
+        activeVisualCue = nil
+        activePitfallWarning = nil
+        activeWorldContextNote = nil
+        activeTwoStepPreview = nil
+        activeStoryline = nil
+        activeTurnDiff = nil
+        activeGoalMode = .auto
         activeReminders = []
         activeInvestmentBadge = nil
         activeInvestmentCalibration = ""
@@ -584,7 +607,7 @@ final class KeyboardViewController: UIInputViewController {
 
     @objc private func handleLetter(_ sender: UIButton) {
         guard let text = sender.title(for: .normal) else { return }
-        textDocumentProxy.insertText(text)
+        emitTypedText(text)
         if shiftOn {
             // 和系统键盘一样：大写只作用一个字母
             shiftOn = false
@@ -595,7 +618,7 @@ final class KeyboardViewController: UIInputViewController {
     /// 数字页 / 符号页的字符键：按下就上屏。
     @objc private func handleLiteral(_ sender: UIButton) {
         guard let text = sender.title(for: .normal) else { return }
-        textDocumentProxy.insertText(text)
+        emitTypedText(text)
     }
 
     @objc private func handleShift() {
@@ -616,15 +639,19 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func handleSpace() {
-        textDocumentProxy.insertText(" ")
+        emitTypedText(" ")
     }
 
     @objc private func handleDelete() {
-        textDocumentProxy.deleteBackward()
+        emitTypedBackspace()
     }
 
     @objc private func handleReturn() {
-        textDocumentProxy.insertText("\n")
+        if isPrivateAgentInputActive {
+            submitPrivateAgentInput()
+        } else {
+            textDocumentProxy.insertText("\n")
+        }
     }
 
     @objc private func handleNextKeyboard() {
@@ -687,10 +714,10 @@ final class KeyboardViewController: UIInputViewController {
         let symPanel = WeTypeSymbolPanelView()
         symPanel.isHidden = true
         symPanel.onInsert = { [weak self] text in
-            self?.textDocumentProxy.insertText(text)
+            self?.emitTypedText(text)
         }
         symPanel.onDelete = { [weak self] in
-            self?.textDocumentProxy.deleteBackward()
+            self?.emitTypedBackspace()
         }
         symPanel.onClose = { [weak self] in
             self?.setOverlay(.none)
@@ -702,13 +729,18 @@ final class KeyboardViewController: UIInputViewController {
         let numPad = WeTypeNumberPadView()
         numPad.isHidden = true
         numPad.onInsert = { [weak self] text in
-            self?.textDocumentProxy.insertText(text)
+            self?.emitTypedText(text)
         }
         numPad.onDelete = { [weak self] in
-            self?.textDocumentProxy.deleteBackward()
+            self?.emitTypedBackspace()
         }
         numPad.onReturn = { [weak self] in
-            self?.textDocumentProxy.insertText("\n")
+            guard let self else { return }
+            if self.isPrivateAgentInputActive {
+                self.submitPrivateAgentInput()
+            } else {
+                self.textDocumentProxy.insertText("\n")
+            }
         }
         numPad.onClose = { [weak self] in
             self?.setOverlay(.none)
@@ -871,9 +903,12 @@ final class KeyboardViewController: UIInputViewController {
         super.textDidChange(textInput)
         updateReturnKeyTitle()
         // 打字过程中绝不在主线程频繁扫 App Group 磁盘 JSON，节流 1.5s 保持 120Hz 流畅
-        guard keyboardPrefs.smartBarAutoDetect,
-              nineKeyEngine.digits.isEmpty,
+        guard nineKeyEngine.digits.isEmpty,
               fullPinyinEngine.isEmpty else { return }
+        if activeOverlay == .none && !isPanelVisible && !isPrivateAgentInputActive {
+            refreshTopBarAndComposing()
+        }
+        guard keyboardPrefs.smartBarAutoDetect else { return }
         let now = CACurrentMediaTime()
         guard now - lastTextChangeSyncTime >= 1.5 else { return }
         lastTextChangeSyncTime = now
@@ -1381,6 +1416,27 @@ final class KeyboardViewController: UIInputViewController {
         refreshTopBarAndComposing()
     }
 
+    /// 统一键盘输出路由器：若正处于「私密问军师」模式，所有打字只写入私密提问框，绝不泄露进微信输入框！
+    private func emitTypedText(_ text: String) {
+        if isPrivateAgentInputActive {
+            privateAgentQuery += text
+            refreshTopBarAndComposing()
+        } else {
+            textDocumentProxy.insertText(text)
+        }
+    }
+
+    private func emitTypedBackspace() {
+        if isPrivateAgentInputActive {
+            if !privateAgentQuery.isEmpty {
+                privateAgentQuery.removeLast()
+            }
+            refreshTopBarAndComposing()
+        } else {
+            textDocumentProxy.deleteBackward()
+        }
+    }
+
     /// 把正在拼的拼音按首候选上屏，并顺手学习个人用字习惯。
     private func flushComposing() {
         let digitsBefore = nineKeyEngine.digits
@@ -1389,7 +1445,7 @@ final class KeyboardViewController: UIInputViewController {
             if !digitsBefore.isEmpty {
                 GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text, extraKey: "d:\(digitsBefore)")
             }
-            textDocumentProxy.insertText(text)
+            emitTypedText(text)
         }
         refreshNineKeyView()
     }
@@ -1415,7 +1471,7 @@ final class KeyboardViewController: UIInputViewController {
         case .zero, .space:
             activeAssociations = []
             if nineKeyEngine.digits.isEmpty {
-                textDocumentProxy.insertText(" ")
+                emitTypedText(" ")
             } else {
                 flushComposing()
             }
@@ -1423,7 +1479,7 @@ final class KeyboardViewController: UIInputViewController {
         case .literal(let text):
             activeAssociations = []
             flushComposing()
-            textDocumentProxy.insertText(text)
+            emitTypedText(text)
 
         case .candidate(let word):
             commitExpandedCandidate(word)
@@ -1431,7 +1487,7 @@ final class KeyboardViewController: UIInputViewController {
         case .delete:
             activeAssociations = []
             if !nineKeyEngine.deleteBackward() {
-                textDocumentProxy.deleteBackward()
+                emitTypedBackspace()
             }
             refreshNineKeyView()
 
@@ -1463,12 +1519,20 @@ final class KeyboardViewController: UIInputViewController {
         case .newline:
             activeAssociations = []
             flushComposing()
-            textDocumentProxy.insertText("\n")
+            if isPrivateAgentInputActive {
+                submitPrivateAgentInput()
+            } else {
+                textDocumentProxy.insertText("\n")
+            }
 
         case .returnKey:
             flushComposing()
-            captureOutgoingSentenceIfEligible()
-            textDocumentProxy.insertText("\n")
+            if isPrivateAgentInputActive {
+                submitPrivateAgentInput()
+            } else {
+                captureOutgoingSentenceIfEligible()
+                textDocumentProxy.insertText("\n")
+            }
 
         case .nextKeyboard:
             advanceToNextInputMode()
@@ -1843,6 +1907,12 @@ extension KeyboardViewController {
             setOverlay(.none)
         }
 
+        if isPrivateAgentInputActive {
+            updateKeyboardHeight(for: weTypeIdleHeight)
+            weTypeTopBar?.render(.privateAgentInput(query: privateAgentQuery))
+            return
+        }
+
         if !pendingBurstQueue.isEmpty {
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
@@ -1870,6 +1940,32 @@ extension KeyboardViewController {
             let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
             let pb = currentLivePlaybook(forName: name ?? "默认对象")
             let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let lastIncomingLen = recognizedChat.active?.messages.last(where: { $0.role == .other })?.text.count ?? 20
+            let cue = GoutouLiveCopilotGuard.inspect(
+                draft: rawDraft,
+                intimacyScore: pb.intimacyScore,
+                lastOtherReplyLength: lastIncomingLen,
+                pendingCapsule: activePendingCapsule
+            )
+            activeWhisperCue = cue
+            if cue != .silent && dismissedWhisperDraft != rawDraft {
+                switch cue {
+                case .riskAlert(let badge, _, _):
+                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: true, accentHex: 0xEF4444))
+                    return
+                case .intentTransform(let badge, _):
+                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0x6366F1))
+                    return
+                case .ghostContinue(let badge, _):
+                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0x07C160))
+                    return
+                case .pendingCapsule(let badge, _):
+                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0xF59E0B))
+                    return
+                case .silent:
+                    break
+                }
+            }
             let isTypingSlash = rawDraft.hasPrefix("/") || rawDraft.hasPrefix("／")
             let directURL: URL? = (keyboardPrefs.shortcutScanEnabled && hasFullAccess && !isTypingSlash)
                 ? KeyboardSwiftUILinkHost.shortcutURL(named: keyboardPrefs.shortcutScanName)
@@ -2011,7 +2107,17 @@ extension KeyboardViewController {
             isLoading: deluxeLoading,
             statusBanner: deluxeBanner,
             shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled && hasFullAccess,
-            shortcutScanName: keyboardPrefs.shortcutScanName
+            shortcutScanName: keyboardPrefs.shortcutScanName,
+            visualCue: activeVisualCue,
+            pitfallWarning: activePitfallWarning,
+            worldContextNote: activeWorldContextNote,
+            activeGoalMode: activeGoalMode,
+            twoStepPreview: activeTwoStepPreview,
+            pendingCapsule: activePendingCapsule,
+            storyline: activeStoryline,
+            lastTurnDiff: activeTurnDiff,
+            tasteRules: tasteMemory.rules,
+            agentChatMessages: activeAgentChatMessages
         )
         hub.render(snap)
     }
@@ -2191,6 +2297,79 @@ extension KeyboardViewController {
             applyKeyboardPrefs(next, rebuildIfSkinChanged: false)
             deluxeBanner = nil
             refreshDeluxeHub()
+
+        case .steerVibe(let steer):
+            runVibeSteer(steer)
+
+        case .selectGoalMode(let goalMode):
+            activeGoalMode = goalMode
+            activeStrategicIntentTitle = goalMode == .auto ? nil : goalMode.title
+            activeStrategicIntentInstruction = goalMode == .auto ? nil : goalMode.instruction
+            activeTwoStepPreview = nil
+            runQuickNextSentence(skipDraftDirectives: true)
+
+        case .previewTwoSteps(let candidate):
+            runTwoStepPreview(candidate: candidate)
+
+        case .pinPendingCapsule(let text, let minutes):
+            let cap = GoutouPendingDraftCapsule(
+                personName: currentPersonName,
+                text: text,
+                reason: "防秒回掉价 · 到点在顶栏一键发出",
+                readyAt: Date().addingTimeInterval(TimeInterval(max(1, minutes) * 60))
+            )
+            activePendingCapsule = cap
+            cap.save()
+            dismissedWhisperDraft = nil
+            deluxeBanner = "📌 已存为待发胶囊（\(minutes) 分钟后顶栏提醒一键发出）"
+            refreshDeluxeHub()
+            refreshTopBarAndComposing()
+
+        case .clearPendingCapsule:
+            activePendingCapsule = nil
+            GoutouPendingDraftCapsule.clear()
+            deluxeBanner = nil
+            refreshDeluxeHub()
+            refreshTopBarAndComposing()
+
+        case .ghostContinueDraft:
+            let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !draft.isEmpty { activeRewriteDraft = draft }
+            guard !activeRewriteDraft.isEmpty else {
+                deluxeBanner = "先在微信输入框打前半句，再点「顺着续写」"
+                refreshDeluxeHub()
+                return
+            }
+            runGhostContinue(partialDraft: activeRewriteDraft)
+
+        case .transformIntentDraft:
+            let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !draft.isEmpty { activeRewriteDraft = draft }
+            guard !activeRewriteDraft.isEmpty else {
+                deluxeBanner = "先在微信输入框写下你的大白话想法，再点「想法变原话」"
+                refreshDeluxeHub()
+                return
+            }
+            runIntentTransform(rawIntent: activeRewriteDraft)
+
+        case .openPrivateAgentInput:
+            isPrivateAgentInputActive = true
+            privateAgentQuery = ""
+            setOverlay(.none)
+            refreshTopBarAndComposing()
+
+        case .askKeyboardAgent(let question):
+            runKeyboardAgentChat(query: question)
+
+        case .clearKeyboardAgentChat:
+            activeAgentChatMessages = []
+            deluxeBanner = nil
+            refreshDeluxeHub()
+
+        case .removeTasteRule(let rule):
+            tasteMemory.removeRule(rule)
+            tasteMemory.save()
+            refreshDeluxeHub()
         }
     }
 
@@ -2209,7 +2388,7 @@ extension KeyboardViewController {
             extraDigitKey = nil
         }
         GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word, extraKey: extraDigitKey)
-        textDocumentProxy.insertText(word)
+        emitTypedText(word)
         let wasComposing: Bool
         switch mode {
         case .chineseNineKey:
@@ -2310,7 +2489,9 @@ extension KeyboardViewController {
                 baseURL: cfgSnap.baseURL,
                 model: cfgSnap.model,
                 apiKey: cfgSnap.apiKey,
-                reasoningEffort: effort
+                reasoningEffort: effort,
+                visionEnabled: cfgSnap.visionEnabled ?? true,
+                liveWebSearchEnabled: cfgSnap.liveWebSearchEnabled ?? true
             )
             if newCfg.isReady && newCfg != config {
                 newCfg.save()
@@ -2349,6 +2530,20 @@ extension KeyboardViewController {
             activeAgentMissions = syncedMissions
             GoutouAgentMissionStore.save(syncedMissions)
         }
+        if let syncedSelf = payload.selfProfile {
+            selfProfile = syncedSelf
+            syncedSelf.save()
+        }
+        if let syncedTaste = payload.tasteMemory {
+            tasteMemory.merge(with: syncedTaste)
+            tasteMemory.save()
+        }
+        if let syncedStoryline = payload.storyline {
+            activeStoryline = syncedStoryline
+        }
+        if let syncedDiff = payload.lastTurnDiff {
+            activeTurnDiff = syncedDiff
+        }
         if payload.smartReply != nil || payload.lovePlaybook != nil {
             smartRequestID = UUID()
             smartStripTask?.cancel()
@@ -2364,10 +2559,14 @@ extension KeyboardViewController {
         }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             pendingBurstQueue = []
+            activeTwoStepPreview = nil
             activeSmartHeadline = packet.analysis
             activeSmartSubtext = packet.subtext ?? packet.tone
             activeSmartGuides = packet.matchedGuides ?? []
             activeSmartFollowUps = packet.followUps ?? []
+            activeVisualCue = packet.visualCue
+            activePitfallWarning = packet.pitfallWarning
+            activeWorldContextNote = packet.worldContextNote
             activeTimingAdvice = GoutouPreSendGuard.timingAdvice(
                 forIncoming: packet.messages.last?.text ?? ""
             )
@@ -2408,7 +2607,7 @@ extension KeyboardViewController {
             if !pyBefore.isEmpty {
                 GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text)
             }
-            textDocumentProxy.insertText(text)
+            emitTypedText(text)
         }
         refreshTopBarAndComposing()
     }
@@ -2661,33 +2860,35 @@ extension KeyboardViewController {
             return ""
         }()
         let systemPrompt = """
-        你是「狗头军师智能体（Goutou Autonomous Dating Agent）」，全面由大模型智能思考与操盘。
+        你是「狗头军师 AI Agent」——情商 200 的实战私人军师，不是背心理学名词的填表机器！
         \(GoutouAgentCouncilProtocol.internalVettingInstruction)
         【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
         \(intentBlock)
         \(pluginHeader)
         \(activeInvestmentCalibration)
+        \(selfProfile.promptBlock())
+        \(tasteMemory.promptBlock())
+        \(activeStoryline?.promptBlock() ?? "")
+        \(activeTurnDiff?.promptBlock() ?? "")
         \(liveVoiceBlock)
         \(dnaBlock)
         \(routed.promptBlock)
         \(grandmasterBlock)
         请结合聊天内容（务必紧扣最底端对方最新发的消息，绝不回旧句），输出严格合法 JSON（不要 Markdown 围栏）：
         {
-          "headline": "20字以内局势判断",
+          "headline": "24字以内一针见血局势真诊断",
           "subtext": "40字以内对方真实内心潜台词",
           "reply_options": [
-            {"tag": "推拉接梗", "text": "零AI味真人微信短句", "expected_reaction": "预期她怎么回(<=18字)"},
+            {"tag": "最稳杀招", "text": "零AI味真人微信短句", "expected_reaction": "预期她怎么回(<=18字)"},
+            {"tag": "轻推拉", "text": "...", "expected_reaction": "..."},
             {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
-            {"tag": "松弛共情", "text": "...", "expected_reaction": "..."},
-            {"tag": "埋钩引探", "text": "...", "expected_reaction": "..."},
-            {"tag": "轻撩升温", "text": "...", "expected_reaction": "..."},
-            {"tag": "冷静留白", "text": "...", "expected_reaction": "..."}
+            {"tag": "进退留白", "text": "...", "expected_reaction": "..."}
           ],
-          "replies": ["回复1", "回复2", "回复3", "回复4", "回复5", "回复6"],
+          "replies": ["回复1", "回复2", "回复3", "回复4"],
           "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],
           "playbook": { ...完整智能体操盘结构... }
         }
-        要求：reply_options 给 5~6 条可直接发微信的零 AI 味口语成品，不带序号，高度贴合本人原声。
+        要求：宁缺毋滥，reply_options 给 4 条可直接发微信、角度拉开、零 AI 味的真人口语成品，不带序号，高度贴合本人原声与真实档案。
         """
         let userPrompt: String = {
             var parts: [String] = []
@@ -3165,7 +3366,440 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         if activeOverlay == .deluxeHub {
             setOverlay(.none)
         } else {
-            openDeluxeHub(tab: .tactics)
+            openDeluxeHub(tab: .askAgent)
+        }
+    }
+
+    func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView) {
+        let cue = activeWhisperCue
+        switch cue {
+        case .riskAlert(let badge, _, let hint):
+            let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !draft.isEmpty else { return }
+            activeRewriteDraft = draft
+            openDeluxeHub(tab: .rewrite)
+            deluxeBanner = "\(badge) · 正在秒改高情商版…"
+            refreshDeluxeHub()
+            runInlineDraftRewrite(overrideDraft: draft, overrideTone: hint)
+
+        case .intentTransform(_, let rawIntent):
+            activeRewriteDraft = rawIntent
+            openDeluxeHub(tab: .rewrite)
+            runIntentTransform(rawIntent: rawIntent)
+
+        case .ghostContinue(_, let partial):
+            activeRewriteDraft = partial
+            openDeluxeHub(tab: .rewrite)
+            runGhostContinue(partialDraft: partial)
+
+        case .pendingCapsule(_, let capsule):
+            insertSmartBurstReply(capsule.text)
+            activePendingCapsule = nil
+            GoutouPendingDraftCapsule.clear()
+            refreshTopBarAndComposing()
+
+        case .silent:
+            break
+        }
+    }
+
+    func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {
+        let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        dismissedWhisperDraft = rawDraft
+        if case .pendingCapsule = activeWhisperCue {
+            activePendingCapsule = nil
+            GoutouPendingDraftCapsule.clear()
+        }
+        activeWhisperCue = .silent
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView) {
+        submitPrivateAgentInput()
+    }
+
+    func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView) {
+        isPrivateAgentInputActive = false
+        privateAgentQuery = ""
+        refreshTopBarAndComposing()
+    }
+
+    private func submitPrivateAgentInput() {
+        flushComposing()
+        flushFullPinyin()
+        let q = privateAgentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        isPrivateAgentInputActive = false
+        privateAgentQuery = ""
+        guard !q.isEmpty else {
+            refreshTopBarAndComposing()
+            return
+        }
+        openDeluxeHub(tab: .askAgent)
+        runKeyboardAgentChat(query: q)
+    }
+
+    // MARK: - v5.0.0 键盘原生 AI Agent 引擎（1秒调教飞轮 / 两步自博弈预演 / 顺着续写 / 想法变原话 / 私密问军师+联网）
+
+    private func runVibeSteer(_ steer: GoutouVibeSteer) {
+        tasteMemory.recordFeedback(steer)
+        tasteMemory.save()
+        guard hasFullAccess, let cfg = config, cfg.isReady else {
+            deluxeBanner = "已记住你的品味偏好「\(steer.permanentTasteRule)」，连网后立即重写"
+            refreshDeluxeHub()
+            return
+        }
+        let ctx = latestAvailableContext().text
+        let prevReplies = activeSmartReplies.joined(separator: " / ")
+        let system = """
+        你是「狗头军师 AI Agent」——用户刚刚点击了 1 秒调教【\(steer.chipTitle)】：\(steer.steeringDirective)
+        \(tasteMemory.promptBlock())
+        \(selfProfile.promptBlock())
+        \(toneDNA.promptInjectionBlock(forContext: ctx, multiBubbleEnabled: keyboardPrefs.multiBubbleEnabled))
+        只返回严格 JSON（不要解释和 Markdown 围栏），给 4 条彻底按用户要求重塑的零 AI 味微信原话：
+        {"reply_options":[{"tag":"调整版1","text":"微信原话","expected_reaction":"≤14字预期反应"},{"tag":"调整版2","text":"...","expected_reaction":"..."},{"tag":"调整版3","text":"...","expected_reaction":"..."},{"tag":"调整版4","text":"...","expected_reaction":"..."}]}
+        """
+        let user = """
+        对象：\(currentPersonName)
+        聊天上下文：\(ctx.isEmpty ? "（无）" : ctx)
+        刚才那组回复（用户不满意，按要求重做）：\(prevReplies)
+        """
+        let requestID = UUID()
+        smartRequestID = requestID
+        smartStripTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = "🎛️ 按「\(steer.chipTitle)」1 秒重写中（已永久记入品味）…"
+        activeTwoStepPreview = nil
+        refreshDeluxeHub()
+
+        smartStripTask = GoutouAIClient.performRaw(
+            config: cfg,
+            systemPrompt: system,
+            userMessage: user,
+            temperature: 0.52,
+            timeoutSeconds: 25
+        ) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self, self.smartRequestID == requestID else { return }
+                self.deluxeLoading = false
+                if let err {
+                    self.deluxeBanner = "调教重写失败：\(err.localizedDescription)"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                guard let data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choices = root["choices"] as? [[String: Any]],
+                      let msg = choices.first?["message"] as? [String: Any] else {
+                    self.deluxeBanner = "模型返回异常，请重试"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                if let dict = GoutouAIClient.decodePayload(rawText) {
+                    let opts = GoutouLovePlaybookEngine.parseReplyOptions(from: dict)
+                    if !opts.isEmpty {
+                        self.activeReplyOptions = Array(opts.prefix(4))
+                        self.activeSmartReplies = self.activeReplyOptions.map(\.text)
+                        self.deluxeBanner = "✅ 已按「\(steer.chipTitle)」重塑并永久记住你的品味"
+                        self.refreshDeluxeHub()
+                        return
+                    }
+                }
+                self.deluxeBanner = "解析失败，请重试"
+                self.refreshDeluxeHub()
+            }
+        }
+    }
+
+    private func runTwoStepPreview(candidate: String) {
+        guard hasFullAccess, let cfg = config, cfg.isReady else {
+            deluxeBanner = "请先配置大模型接口并开启完全访问"
+            refreshDeluxeHub()
+            return
+        }
+        let ctx = latestAvailableContext().text
+        let system = """
+        你是「狗头军师 · 两步自博弈推演引擎」。
+        请先 1:1 真实扮演对方「\(currentPersonName)」看到候选句后的第一反应，再站在顶级军师视角给出：如果她这样回，第二步你应该怎么接（以及如果原候选句不够狠，给出更好的精修版）。
+        \(selfProfile.promptBlock())
+        \(tasteMemory.promptBlock())
+        只返回严格 JSON：
+        {"predicted_reply":"她最可能发的微信原话","inner_monologue":"≤30字她内心真实OS","attraction_delta":整数(-5到+5),"verdict":"🟢高胜率推荐|🟡稳健可用|🔴易掉价建议换精修版","your_next_move":"她回完后你的下一步杀招原话","upgraded_reply":"若原句可更强则给精修版，否则留空"}
+        """
+        let user = """
+        对象：\(currentPersonName)（当前亲密度 \(currentScore)°）
+        记忆：\(currentMemories.prefix(8).joined(separator: "；"))
+        聊天上下文：\(ctx)
+        准备发出的候选句：「\(candidate)」
+        """
+        let requestID = UUID()
+        smartRequestID = requestID
+        smartStripTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = "⚔️ 正在自博弈预演她看到这句的真实反应与第二步连招…"
+        refreshDeluxeHub()
+
+        smartStripTask = GoutouAIClient.performRaw(
+            config: cfg,
+            systemPrompt: system,
+            userMessage: user,
+            temperature: 0.45,
+            timeoutSeconds: 28
+        ) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self, self.smartRequestID == requestID else { return }
+                self.deluxeLoading = false
+                if let err {
+                    self.deluxeBanner = "两步预演失败：\(err.localizedDescription)"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                guard let data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choices = root["choices"] as? [[String: Any]],
+                      let msg = choices.first?["message"] as? [String: Any] else {
+                    self.deluxeBanner = "未能解析预演结果"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                if let dict = GoutouAIClient.decodePayload(rawText),
+                   let preview = GoutouTwoStepPreview.parse(from: dict, candidate: candidate) {
+                    self.activeTwoStepPreview = preview
+                    self.deluxeBanner = nil
+                } else {
+                    self.deluxeBanner = "未能解析预演 JSON，请重试"
+                }
+                self.refreshDeluxeHub()
+            }
+        }
+    }
+
+    private func runGhostContinue(partialDraft: String) {
+        guard hasFullAccess, let cfg = config, cfg.isReady else {
+            deluxeBanner = "请先配置大模型接口并开启完全访问"
+            refreshDeluxeHub()
+            return
+        }
+        let ctx = latestAvailableContext().text
+        let system = """
+        你是「狗头军师 · 半句无缝续写助手」。用户已经在微信输入框打了前半句，请**保留并顺着用户的前半句**无缝补完后半句，自然埋钩或制造幽默/暧昧张力，输出 3 个完整成句版本（零 AI 味，短口语）。
+        \(selfProfile.promptBlock())
+        \(tasteMemory.promptBlock())
+        只返回严格 JSON：{"replies":["完整句1","完整句2","完整句3"]}
+        """
+        let user = "对象：\(currentPersonName)\n聊天背景：\(ctx)\n用户已打的前半句：「\(partialDraft)」"
+        let requestID = UUID()
+        smartRequestID = requestID
+        smartStripTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = "✨ 正在顺着「\(String(partialDraft.prefix(12)))…」无缝续写…"
+        refreshDeluxeHub()
+        smartStripTask = GoutouAIClient.performRaw(config: cfg, systemPrompt: system, userMessage: user, temperature: 0.55, timeoutSeconds: 25) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self, self.smartRequestID == requestID else { return }
+                self.deluxeLoading = false
+                if let err {
+                    self.deluxeBanner = "续写失败：\(err.localizedDescription)"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                if let data,
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let choices = root["choices"] as? [[String: Any]],
+                   let msg = choices.first?["message"] as? [String: Any] {
+                    let raw = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                    if let dict = GoutouAIClient.decodePayload(raw), let arr = dict["replies"] as? [String] {
+                        self.activeRewriteReplies = Array(self.sanitizeSmartReplies(arr).prefix(3))
+                        self.deluxeBanner = self.activeRewriteReplies.isEmpty ? "未能生成续写" : "✨ 点一下直接替换成完整句"
+                        self.refreshDeluxeHub()
+                        return
+                    }
+                }
+                self.deluxeBanner = "续写解析失败，请重试"
+                self.refreshDeluxeHub()
+            }
+        }
+    }
+
+    private func runIntentTransform(rawIntent: String) {
+        guard hasFullAccess, let cfg = config, cfg.isReady else {
+            deluxeBanner = "请先配置大模型接口并开启完全访问"
+            refreshDeluxeHub()
+            return
+        }
+        let ctx = latestAvailableContext().text
+        let system = """
+        你是「狗头军师 · 想法直变微信原话引擎」。用户在输入框写的是他的【真实内心想法/大白话诉求】（不能直接发给对方！）。
+        请直接替他转化成 3 条完全像真人随口发微信、零 AI 味、自然得体的成品原话。
+        \(selfProfile.promptBlock())
+        \(tasteMemory.promptBlock())
+        \(toneDNA.promptInjectionBlock(forContext: rawIntent, multiBubbleEnabled: false))
+        只返回严格 JSON：{"replies":["成品微信1","成品微信2","成品微信3"]}
+        """
+        let user = "对象：\(currentPersonName)（\(currentScore)°）\n聊天上下文：\(ctx)\n用户的真实想法：「\(rawIntent)」"
+        let requestID = UUID()
+        smartRequestID = requestID
+        smartStripTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = "🧠 正在把你的想法变成 3 条微信原话…"
+        refreshDeluxeHub()
+        smartStripTask = GoutouAIClient.performRaw(config: cfg, systemPrompt: system, userMessage: user, temperature: 0.5, timeoutSeconds: 25) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self, self.smartRequestID == requestID else { return }
+                self.deluxeLoading = false
+                if let err {
+                    self.deluxeBanner = "转化失败：\(err.localizedDescription)"
+                    self.refreshDeluxeHub()
+                    return
+                }
+                if let data,
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let choices = root["choices"] as? [[String: Any]],
+                   let msg = choices.first?["message"] as? [String: Any] {
+                    let raw = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                    if let dict = GoutouAIClient.decodePayload(raw), let arr = dict["replies"] as? [String] {
+                        self.activeRewriteReplies = Array(self.sanitizeSmartReplies(arr).prefix(3))
+                        self.deluxeBanner = self.activeRewriteReplies.isEmpty ? "未能转化" : "🧠 点一下直接替换掉输入框想法"
+                        self.refreshDeluxeHub()
+                        return
+                    }
+                }
+                self.deluxeBanner = "转化解析失败，请重试"
+                self.refreshDeluxeHub()
+            }
+        }
+    }
+
+    private func runKeyboardAgentChat(query rawQuery: String) {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        activeAgentChatMessages.append(GoutouKeyboardAgentMessage(isUser: true, text: query))
+        if activeAgentChatMessages.count > 16 {
+            activeAgentChatMessages = Array(activeAgentChatMessages.suffix(16))
+        }
+
+        // 支持直接在键盘说「记住…」即时写入本地记忆或品味规则，0 延迟生效！
+        if query.hasPrefix("记住") || query.hasPrefix("记一下") {
+            let content = query
+                .replacingOccurrences(of: "记一下", with: "")
+                .replacingOccurrences(of: "记住", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ：:，,。"))
+            if content.count >= 2 {
+                if content.hasPrefix("我") {
+                    selfProfile.recentLifeStatus = selfProfile.recentLifeStatus.isEmpty ? content : "\(selfProfile.recentLifeStatus)；\(content)"
+                    selfProfile.save()
+                } else {
+                    _ = try? GoutouMemoryRepository.addMemory(content: content, personID: activeProfileID, sourceType: .manual)
+                    memory = GoutouMemoryRepository.getMemories(personID: activeProfileID)
+                }
+                activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                    isUser: false,
+                    text: "✅ 已立刻记进档案：「\(content)」，接下来所有回复都会自动避坑并活用这条情报！"
+                ))
+                deluxeBanner = nil
+                refreshDeluxeHub()
+                return
+            }
+        }
+
+        guard hasFullAccess, let cfg = config, cfg.isReady else {
+            activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                isUser: false,
+                text: "请先在主 App「设置 → AI 模型接口」配置模型并开启「允许完全访问」。"
+            ))
+            refreshDeluxeHub()
+            return
+        }
+
+        let requestID = UUID()
+        smartRequestID = requestID
+        smartStripTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = "🧠 军师正在思考（含记忆与现实联网检索）…"
+        refreshDeluxeHub()
+
+        let ctx = latestAvailableContext().text
+        let city = selfProfile.city
+        let enableWeb = cfg.liveWebSearchEnabled
+        let searchQuery = enableWeb ? GoutouAgentWebTools.extractSearchQuery(from: query + " " + ctx, city: city) : nil
+        let realTime = GoutouAgentWebTools.currentRealTimeContext(city: city)
+        let recentHistory = activeAgentChatMessages.suffix(6).map { ($0.isUser ? "用户：" : "军师：") + $0.text }.joined(separator: "\n")
+
+        Task { [weak self] in
+            var liveWorld: String? = nil
+            if let q = searchQuery {
+                liveWorld = await GoutouAgentWebTools.fetchLiveSnippet(query: q, timeoutSeconds: 2.0)
+            }
+            await MainActor.run {
+                guard let self, self.smartRequestID == requestID else { return }
+                let system = """
+                你是「狗头军师 · 微信键盘内常驻私人 AI Agent」。你就在用户微信聊天框里陪他实战，回答必须一针见血、像情商 200 的铁哥们（≤90字），同时如果适合直接给对方发消息，给出 2~3 条零 AI 味微信原话。
+                \(self.selfProfile.promptBlock())
+                \(self.tasteMemory.promptBlock())
+                \(self.activeStoryline?.promptBlock() ?? "")
+                \(self.activeTurnDiff?.promptBlock() ?? "")
+                只返回严格 JSON：{"answer":"一针见血的建议或解读","suggested_lines":["可直接发的微信原话1","原话2"]}
+                """
+                let user = """
+                当前对象：\(self.currentPersonName)（\(self.currentScore)°）
+                \(realTime)
+                已知记忆：\(self.currentMemories.prefix(10).joined(separator: "；"))
+                \(self.activeVisualCue.map { "最新看图洞察：\($0)" } ?? "")
+                \(liveWorld.map { "🌐 现实世界实时检索情报：\($0)" } ?? "")
+                当前微信上下文：\(ctx.isEmpty ? "（暂无）" : ctx)
+                最近对话：
+                \(recentHistory)
+                用户此刻提问：\(query)
+                """
+                self.smartStripTask = GoutouAIClient.performRaw(
+                    config: cfg,
+                    systemPrompt: system,
+                    userMessage: user,
+                    temperature: 0.48,
+                    timeoutSeconds: 30
+                ) { [weak self] data, _, err in
+                    DispatchQueue.main.async {
+                        guard let self, self.smartRequestID == requestID else { return }
+                        self.deluxeLoading = false
+                        self.deluxeBanner = nil
+                        if let err {
+                            self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(isUser: false, text: "请求失败：\(err.localizedDescription)"))
+                            self.refreshDeluxeHub()
+                            return
+                        }
+                        if let data,
+                           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                           let choices = root["choices"] as? [[String: Any]],
+                           let msg = choices.first?["message"] as? [String: Any] {
+                            let raw = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
+                            if let dict = GoutouAIClient.decodePayload(raw) {
+                                let ans = (dict["answer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? raw
+                                let lines = self.sanitizeSmartReplies((dict["suggested_lines"] as? [String]) ?? [])
+                                self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                                    isUser: false,
+                                    text: ans,
+                                    suggestedLines: Array(lines.prefix(3)),
+                                    worldContextNote: liveWorld
+                                ))
+                                self.refreshDeluxeHub()
+                                return
+                            }
+                            if !raw.isEmpty {
+                                self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                                    isUser: false,
+                                    text: String(raw.prefix(160)),
+                                    worldContextNote: liveWorld
+                                ))
+                                self.refreshDeluxeHub()
+                                return
+                            }
+                        }
+                        self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(isUser: false, text: "未能解析返回，请再问一次"))
+                        self.refreshDeluxeHub()
+                    }
+                }
+            }
         }
     }
 
@@ -3402,7 +4036,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
                 fullPinyinEngine.appendLetter(ch)
                 refreshTopBarAndComposing()
             } else {
-                textDocumentProxy.insertText(String(ch))
+                emitTypedText(String(ch))
                 if shiftOn {
                     shiftOn = false
                     view.setShift(false)
@@ -3412,7 +4046,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
         case .literal(let text):
             activeAssociations = []
             flushFullPinyin()
-            textDocumentProxy.insertText(text)
+            emitTypedText(text)
 
         case .candidate(let word):
             commitExpandedCandidate(word)
@@ -3422,7 +4056,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
                 flushFullPinyin()
             } else {
-                textDocumentProxy.insertText(" ")
+                emitTypedText(" ")
             }
 
         case .delete:
@@ -3430,7 +4064,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             if mode == .chineseFullPinyin && fullPinyinEngine.deleteBackward() {
                 refreshTopBarAndComposing()
             } else {
-                textDocumentProxy.deleteBackward()
+                emitTypedBackspace()
             }
 
         case .shift:
@@ -3439,8 +4073,12 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
         case .returnKey:
             flushFullPinyin()
-            captureOutgoingSentenceIfEligible()
-            textDocumentProxy.insertText("\n")
+            if isPrivateAgentInputActive {
+                submitPrivateAgentInput()
+            } else {
+                captureOutgoingSentenceIfEligible()
+                textDocumentProxy.insertText("\n")
+            }
 
         case .toggleMode:
             flushFullPinyin()
@@ -3484,11 +4122,11 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
 extension KeyboardViewController: EmojiPickerViewDelegate {
     func emojiPicker(_ view: EmojiPickerView, didSelect emoji: String) {
-        textDocumentProxy.insertText(emoji)
+        emitTypedText(emoji)
     }
 
     func emojiPickerDidTapBackspace(_ view: EmojiPickerView) {
-        textDocumentProxy.deleteBackward()
+        emitTypedBackspace()
     }
 
     func emojiPickerDidTapBack(_ view: EmojiPickerView) {

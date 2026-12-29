@@ -14,6 +14,27 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                // 0. 我的真实档案（Self OS）与品味铁律
+                Section {
+                    NavigationLink {
+                        SelfProfileView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("person.text.rectangle.fill", color: Color(hex: 0x07C160))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("🪪 我的真实档案（Self OS）& 品味")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(vault.selfProfile.completionSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("我是谁 & 调教品味")
+                }
+
                 // 1. 模型接口 & Pro 词库引擎
                 Section {
                     NavigationLink {
@@ -230,8 +251,47 @@ struct SettingsView: View {
                     Text("人物档案、记忆与模型 API Key 均仅保存在你的手机本地，不上传任何第三方中转服务器。")
                 }
 
-                // 5. 实验室与关于
+                // 5. 实验室、经典工具箱与关于
                 Section {
+                    NavigationLink {
+                        SuperHubView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("square.grid.2x2.fill", color: Color(hex: 0x6366F1))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("经典工具箱（17 合 1 兵器库）")
+                                Text("星图、博弈树、危机急救、Boss 道场与技能工坊")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    NavigationLink {
+                        MentorDojoView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("waveform.path.ecg", color: Color(hex: 0xF59E0B))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("聊天截图复盘 & 实时润色台")
+                                Text("导入长截图复盘或手动润色")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    NavigationLink {
+                        InspirationHubView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("wand.and.stars", color: Color(hex: 0xEC4899))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("灵感库 & 狗头斗图")
+                                Text("高清表情包与话术灵感")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     NavigationLink {
                         LabsDiagnosticView()
                     } label: {
@@ -249,7 +309,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.0.16")
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.0")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

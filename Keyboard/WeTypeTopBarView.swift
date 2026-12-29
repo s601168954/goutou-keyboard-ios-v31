@@ -23,6 +23,17 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapExpandCandidates(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool)
     func weTypeTopBarDidDismissSmartReplies(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView)
+}
+
+extension WeTypeTopBarDelegate {
+    func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView) {}
 }
 
 final class WeTypeTopBarView: UIView {
@@ -39,6 +50,10 @@ final class WeTypeTopBarView: UIView {
         case loading(String)
         case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil)
         case notice(String)
+        /// v5.0.0：活体副驾驶「军师耳语条」（严格恒定 38pt 零跳动，踩坑/大白话想法/续写/待发胶囊时静默浮现）
+        case whisper(badge: String, isRisk: Bool, accentHex: UInt32)
+        /// v5.0.0：键盘内「私密问军师」输入条（打字绝不进入微信输入框，按发送直问智能体）
+        case privateAgentInput(query: String)
     }
 
     /// 统一恒定 38pt 顶栏高度：空闲 / 拼字 / 联想 / 智能回复切换全程零跳动！
@@ -471,6 +486,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
+            smartMentorButton.isHidden = false
             clearSmartStack()
 
             let spinner = UIActivityIndicatorView(style: .medium)
@@ -490,6 +506,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
+            smartMentorButton.isHidden = false
             currentReplies = items
             currentIsRewrite = isRewrite
             clearSmartStack()
@@ -542,6 +559,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
+            smartMentorButton.isHidden = false
             clearSmartStack()
 
             let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissReplies))
@@ -552,6 +570,81 @@ final class WeTypeTopBarView: UIView {
             label.font = .systemFont(ofSize: 12, weight: .medium)
             label.textColor = GoutouTheme.warning
             smartStack.addArrangedSubview(label)
+
+        case .whisper(let badge, let isRisk, let accentHex):
+            heightConstraint?.constant = Self.fixedHeight
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            smartMentorButton.isHidden = true
+            clearSmartStack()
+
+            let accent = UIColor(goutouHex: accentHex)
+            let brand = NineKeyButton(type: .system)
+            brand.setTitle("🐶", for: .normal)
+            brand.titleLabel?.font = .systemFont(ofSize: 14)
+            brand.contentEdgeInsets = UIEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
+            brand.applyStyle(background: accent.withAlphaComponent(0.16), cornerRadius: 12)
+            brand.addTarget(self, action: #selector(didTapOpenMentor), for: .touchUpInside)
+            smartStack.addArrangedSubview(brand)
+
+            let cueBtn = NineKeyButton(type: .system)
+            cueBtn.setTitle(badge, for: .normal)
+            cueBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .bold)
+            cueBtn.titleLabel?.lineBreakMode = .byTruncatingTail
+            cueBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+            cueBtn.applyStyle(
+                background: isRisk ? accent : accent.withAlphaComponent(0.15),
+                cornerRadius: 13,
+                foreground: isRisk ? .white : accent
+            )
+            cueBtn.layer.borderWidth = isRisk ? 0 : 0.8
+            cueBtn.layer.borderColor = accent.withAlphaComponent(0.45).cgColor
+            cueBtn.accessibilityLabel = badge
+            cueBtn.addTarget(self, action: #selector(didTapWhisperAction), for: .touchUpInside)
+            smartStack.addArrangedSubview(cueBtn)
+
+            let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissWhisper))
+            close.accessibilityLabel = "忽略当前提示"
+            smartStack.addArrangedSubview(close)
+            smartScroll.setContentOffset(.zero, animated: false)
+
+        case .privateAgentInput(let query):
+            heightConstraint?.constant = Self.fixedHeight
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            smartMentorButton.isHidden = true
+            clearSmartStack()
+
+            let cancelBtn = makePill(title: "←", accent: false, action: #selector(didTapCancelPrivateAgent))
+            cancelBtn.accessibilityLabel = "退出私密问军师"
+            smartStack.addArrangedSubview(cancelBtn)
+
+            let promptLabel = UILabel()
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            promptLabel.text = trimmed.isEmpty
+                ? "🐶 私密问军师（不进微信框）：打字后点发送…"
+                : "🐶 问军师：\(query)▏"
+            promptLabel.font = .systemFont(ofSize: 12.5, weight: trimmed.isEmpty ? .medium : .semibold)
+            promptLabel.textColor = trimmed.isEmpty ? GoutouTheme.secondary : GoutouTheme.text
+            promptLabel.lineBreakMode = .byTruncatingHead
+            promptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            smartStack.addArrangedSubview(promptLabel)
+
+            let sendBtn = NineKeyButton(type: .system)
+            sendBtn.setTitle("问军师", for: .normal)
+            sendBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+            sendBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+            sendBtn.applyStyle(
+                background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand,
+                cornerRadius: 12,
+                foreground: trimmed.isEmpty ? GoutouTheme.secondary : .white
+            )
+            sendBtn.isEnabled = !trimmed.isEmpty
+            sendBtn.addTarget(self, action: #selector(didTapSubmitPrivateAgent), for: .touchUpInside)
+            smartStack.addArrangedSubview(sendBtn)
+            smartScroll.setContentOffset(.zero, animated: false)
         }
     }
 
@@ -716,5 +809,25 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapDismissReplies() {
         GoutouHaptics.light()
         delegate?.weTypeTopBarDidDismissSmartReplies(self)
+    }
+
+    @objc private func didTapWhisperAction() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidTapWhisperAction(self)
+    }
+
+    @objc private func didTapDismissWhisper() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidDismissWhisper(self)
+    }
+
+    @objc private func didTapSubmitPrivateAgent() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidSubmitPrivateAgentQuery(self)
+    }
+
+    @objc private func didTapCancelPrivateAgent() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidCancelPrivateAgentInput(self)
     }
 }

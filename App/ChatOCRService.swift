@@ -212,6 +212,36 @@ enum ChatOCRService {
             }
         }
     }
+
+    /// v5.0.0：为多模态视觉大模型准备超轻高清聊天截图（可选裁掉底部键盘区、缩放至 ≤768px、压缩为 ~65KB JPEG）。
+    static func makeVisionJPEGData(
+        from image: UIImage,
+        keepTopFraction: Double = 1.0,
+        maxWidth: CGFloat = 768,
+        compressionQuality: CGFloat = 0.72
+    ) -> Data? {
+        let clampedFraction = min(1.0, max(0.35, keepTopFraction))
+        let srcW = max(1, image.size.width)
+        let srcH = max(1, image.size.height)
+        let visibleH = srcH * clampedFraction
+        let scale = min(1.0, maxWidth / srcW)
+        let targetSize = CGSize(
+            width: max(1, (srcW * scale).rounded()),
+            height: max(1, (visibleH * scale).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { ctx in
+            ctx.cgContext.interpolationQuality = .medium
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: targetSize))
+            let drawHeight = (srcH * scale).rounded()
+            image.draw(in: CGRect(x: 0, y: 0, width: targetSize.width, height: drawHeight))
+        }
+        return rendered.jpegData(compressionQuality: compressionQuality)
+    }
 #endif
 
     /// 已经摆正的位图入口。CI 上的真实 Vision 合成测试走这里，

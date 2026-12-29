@@ -261,6 +261,12 @@ struct PersonDetailView: View {
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        if let story = person.storyline, (!story.episodes.isEmpty || !story.activeGoal.isEmpty) {
+                            storylineCard(story)
+                        }
+                        if let diff = person.lastTurnDiff, !diff.userActualSent.isEmpty {
+                            turnDiffCard(diff)
+                        }
                         preferencesCard(person)
                         memoriesSection(person)
                         if !person.sessions.isEmpty {
@@ -558,6 +564,79 @@ struct PersonDetailView: View {
                     .buttonStyle(.plain)
                 }
             }
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func storylineCard(_ story: GoutouRollingStoryline) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("🎬 跨天连续剧情时间线")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                if !story.activeGoal.isEmpty {
+                    Text("推进 \(story.goalProgress)%")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(hex: 0x07C160).opacity(0.15))
+                        .foregroundStyle(Color(hex: 0x07C160))
+                        .clipShape(Capsule())
+                }
+            }
+            if !story.activeGoal.isEmpty {
+                Text("🎯 当前主线：\(story.activeGoal)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            ForEach(story.episodes.prefix(4)) { ep in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(ep.dateLabel) · \(ep.summary)")
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                    if !ep.openHook.isEmpty {
+                        Text("🪝 未完钩子：\(ep.openHook)")
+                            .font(.caption2)
+                            .foregroundStyle(Color.goutouAmber)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.goutouGroupedBg)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func turnDiffCard(_ diff: GoutouTurnDiffReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("🔄 上轮跨屏自动差分战果")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                Text(diff.signal.rawValue)
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.14))
+                    .foregroundStyle(Color.accentColor)
+                    .clipShape(Capsule())
+            }
+            Text("你实际发了：「\(diff.userActualSent.joined(separator: " / "))」")
+                .font(.caption.weight(.medium))
+            if !diff.otherActualReplies.isEmpty {
+                Text("对方后续回：「\(diff.otherActualReplies.joined(separator: " / "))」")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text(diff.summaryLine)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
         .padding(14)
         .background(Color.goutouCard)

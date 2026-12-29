@@ -10,6 +10,8 @@ struct APIConfigView: View {
     @State private var apiKey = ""
     @State private var model = ""
     @State private var reasoningEffort: GoutouReasoningEffort = .auto
+    @State private var visionEnabled: Bool = true
+    @State private var liveWebSearchEnabled: Bool = true
     @State private var revealKey = false
 
     @State private var fetchedModels: [String] = []
@@ -20,7 +22,14 @@ struct APIConfigView: View {
     @State private var copied = false
 
     private var currentConfig: GoutouConfig {
-        GoutouConfig(baseURL: baseURL, model: model, apiKey: apiKey, reasoningEffort: reasoningEffort)
+        GoutouConfig(
+            baseURL: baseURL,
+            model: model,
+            apiKey: apiKey,
+            reasoningEffort: reasoningEffort,
+            visionEnabled: visionEnabled,
+            liveWebSearchEnabled: liveWebSearchEnabled
+        )
     }
 
     private var canFetchModels: Bool {
@@ -43,6 +52,16 @@ struct APIConfigView: View {
         .onChange(of: apiKey) { _ in copied = false }
         .onChange(of: model) { _ in copied = false }
         .onChange(of: reasoningEffort) { _ in
+            copied = false
+            persistConfig()
+            GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
+        }
+        .onChange(of: visionEnabled) { _ in
+            copied = false
+            persistConfig()
+            GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
+        }
+        .onChange(of: liveWebSearchEnabled) { _ in
             copied = false
             persistConfig()
             GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
@@ -246,8 +265,26 @@ struct APIConfigView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 2)
+
+            Toggle(isOn: $visionEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("👁️ 多模态视觉直读截图（推荐）")
+                    Text("看懂她发的自拍/表情包/美食/语音条；若模型仅支持纯文本将自动无感降级为 OCR")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle(isOn: $liveWebSearchEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("🌐 现实世界实时联网检索")
+                    Text("聊到餐厅/电影/天气/热点时 2 秒内检索真实世界细节，告别编空气套话")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
         } header: {
-            Text("思考强度（提速 / 深度自由调节）")
+            Text("智能体大脑能力（视觉 / 联网 / 思考强度）")
         } footer: {
             Text("自动适配 OpenAI / Gemini / DeepSeek / 通义千问(enable_thinking) / 豆包方舟(thinking) / 智谱及常见中转站；若中转站不支持该参数会自动降级重试，绝不报错卡死。")
         }
@@ -291,6 +328,8 @@ struct APIConfigView: View {
             model = config.model
             apiKey = config.apiKey
             reasoningEffort = config.reasoningEffort
+            visionEnabled = config.visionEnabled
+            liveWebSearchEnabled = config.liveWebSearchEnabled
         }
     }
 

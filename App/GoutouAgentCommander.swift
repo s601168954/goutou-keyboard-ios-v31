@@ -212,9 +212,12 @@ final class GoutouAgentCommander: ObservableObject {
         }
         """
 
+        let selfBlock = vault.selfProfile.promptBlock()
+        let tasteBlock = vault.tasteMemory.promptBlock()
+        let realTimeCtx = GoutouAgentWebTools.currentRealTimeContext(city: vault.selfProfile.city)
         let user = """
-        【当前时间】\(Self.formattedNow())
-        【全部联系人实时情报汇总】
+        【实时时空】\(realTimeCtx)（精确时间：\(Self.formattedNow())）
+        \(selfBlock.isEmpty ? "" : "\(selfBlock)\n")\(tasteBlock.isEmpty ? "" : "\(tasteBlock)\n")【全部联系人实时情报汇总】
         \(rosterJSON)
         【当前进行中的定时战术任务】
         \(activeMissions.isEmpty ? "（暂无）" : activeMissions)
@@ -259,11 +262,12 @@ final class GoutouAgentCommander: ObservableObject {
         }
     }
 
-    // MARK: - 2. 真正的 ReAct 自主工具调用智能体对话循环（最多 4 轮 思考→调工具→观察→精修）
+    // MARK: - 2. 真正的 ReAct 自主工具调用智能体对话循环（最多 4 轮 思考→调工具→观察→精修，支持多模态图片输入 + 联网搜索）
 
-    func sendCommand(_ rawInput: String, focusedPersonID: UUID? = nil) async {
+    func sendCommand(_ rawInput: String, focusedPersonID: UUID? = nil, attachedImageJPEG: Data? = nil) async {
         let instruction = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !instruction.isEmpty, !isThinking else { return }
+        guard (!instruction.isEmpty || attachedImageJPEG != nil), !isThinking else { return }
+        let finalInstruction = instruction.isEmpty ? "结合我附带的这张图片和人物档案，帮我拆解隐藏细节并给出最稳的实战回复方案。" : instruction
         guard let cfg = GoutouConfig.load(), cfg.isReady else {
             errorMessage = "请先在「设置 → AI 模型接口」配置大模型后再和智能体对话"
             return
@@ -271,12 +275,13 @@ final class GoutouAgentCommander: ObservableObject {
 
         let vault = GoutouMemoryVault.shared
         errorMessage = nil
-        messages.append(GoutouAgentChatMessage(role: .user, content: instruction))
+        let displayUserText = attachedImageJPEG != nil ? "📷 [附带图片]\n\(finalInstruction)" : finalInstruction
+        messages.append(GoutouAgentChatMessage(role: .user, content: displayUserText))
         save()
 
         isThinking = true
         liveTraces = []
-        liveStatusText = "🧠 狗头超级智能体正在分析局势与规划工具链…"
+        liveStatusText = attachedImageJPEG != nil ? "👁️ 狗头超级智能体正在看图并规划工具链…" : "🧠 狗头超级智能体正在分析局势与规划工具链…"
         defer {
             isThinking = false
             liveStatusText = ""
@@ -288,18 +293,19 @@ final class GoutouAgentCommander: ObservableObject {
         }.joined(separator: "\n")
 
         let systemPrompt = """
-        你是「狗头军师超级智能体（Goutou Autonomous Super-Agent）」——拥有真实本地读写权限、对抗模拟沙盘、键盘直推与定时任务调度能力的顶级恋爱操盘总参谋。
-        你不是普通问答机器人！你可以自主决定调用下列本地工具（每轮最多调 1 个工具，最多连续执行 4 轮），掌握完整事实、做完对抗预演或落盘动作后再给出最终终极操盘答复！
+        你是「狗头军师超级智能体 5.0（Goutou Autonomous Super-Agent）」——拥有多模态直读看图、真实本地读写、联网查现实梗/地点、对抗模拟沙盘、键盘直推与定时任务调度能力的顶级恋爱操盘总参谋。
+        你不是普通问答机器人！你可以自主决定调用下列本地与联网工具（每轮最多调 1 个工具，最多连续执行 4 轮），掌握完整事实、做完对抗预演或落盘动作后再给出最终终极操盘答复！
 
-        【你拥有的 8 项真实可执行工具】
+        【你拥有的 9 项真实可执行工具】
         1. `inspect_all_contacts` — 参数 `{}`：扫描全部联系人的阶段、亲密度、沉默时长、框架主导权与止损风险。
-        2. `get_contact_dossier` — 参数 `{"person_name": "姓名"}`：深度调阅某人的全部记忆、最新聊天记录、自学有效招数/雷区黑名单与操盘方案。
+        2. `get_contact_dossier` — 参数 `{"person_name": "姓名"}`：深度调阅某人的全部记忆、跨天剧情时间线、跨屏差分战果、最新聊天记录、自学有效招数/雷区黑名单与操盘方案。
         3. `save_memory` — 参数 `{"person_name": "姓名", "content": "具体事实/偏好/雷区", "category": "事实|偏好|关系|沟通|事件|近况", "importance": 1到5}`：真实写入该人物的本地长期记忆库。
         4. `update_operating_strategy` — 参数 `{"person_name": "姓名", "operating_thesis": "长期操盘总方针", "effective_tactic": "有效招数(可选)", "failed_tactic": "雷区打法(可选)", "emotional_hook": "情绪钩子(可选)", "frame_status": "我方主导牵引|势均力敌拉扯|我方追赶失衡·需回撤"}`：直接更新该人物的持续自学操盘大脑并同步键盘。
         5. `run_adversarial_simulation` — 参数 `{"person_name": "姓名", "draft_reply": "准备测试的微信原话"}`：启动第二大模型 1:1 克隆对方，模拟她的真实回复、内心 OS、心动/防备变化并给出必杀精修版！
         6. `push_replies_to_keyboard` — 参数 `{"person_name": "姓名", "replies": ["原话1", "原话2", "原话3"], "timing_action": "立刻回|延迟回|先晾着不回", "timing_window": "如晾20分钟再回", "subtext": "潜台词总结"}`：直接把最终成品回复推送到用户的微信键盘（用户切微信立刻多行弹出点选）！
         7. `create_timed_mission` — 参数 `{"person_name": "姓名", "title": "任务标题", "action_type": "延迟回复|朋友圈狙击|黄金破冰|邀约落地|战略冷冻", "delay_minutes": 整数分钟, "script": "到点直接发送的原话或文案", "reason": "为什么此时出手"}`：创建真实定时任务并注册 iOS 本地推送提醒，同步到键盘倒计时！
         8. `search_skill_kb` — 参数 `{"query": "心理或场景关键词"}`：检索内置 43 篇 `goutoujunshi` 心理学与高情商实战知识库。
+        9. `search_live_world` — 参数 `{"query": "要查的电影/餐厅/地标/热梗/节日/展览关键词"}`：实时联网查询现实世界百科/地点/热点，避免胡编乱造，让约会建议与接梗真实接地气！
 
         【输出协议（严格合法 JSON，绝不加 Markdown 代码块）】
         - 当你需要调用工具时，返回：
@@ -309,13 +315,18 @@ final class GoutouAgentCommander: ObservableObject {
 
         【智能体黄金准则】
         - 提到某位具体人物或要给回复/改策略时，优先先调用 `get_contact_dossier` 或 `inspect_all_contacts` 拿真实数据，绝不瞎编！
+        - 涉及真实约会去处、电影、展览、品牌、网络热梗时，善用 `search_live_world` 查实后再输出！
         - 如果用户给了想发的话或让你挑最稳的一句，主动调用 `run_adversarial_simulation` 做对抗压力测试！
         - 如果用户说「帮我推到键盘 / 记下来 / 提醒我几点发 / 改方针」，必须真正调用对应写入/推送/定时工具执行！
-        - 所有输出给对方的微信原话严格零 AI 味、短口语、不带客服腔与油腻词！
+        - 所有输出给对方的微信原话严格零 AI 味、短口语、贴合用户的「我方人设」和「品味铁律」、绝不带客服腔与油腻词！
         """
 
         var scratchpad: [String] = []
-        scratchpad.append("【当前时间】\(Self.formattedNow())")
+        scratchpad.append("【实时时空】\(GoutouAgentWebTools.currentRealTimeContext(city: vault.selfProfile.city))（\(Self.formattedNow())）")
+        let selfBlock = vault.selfProfile.promptBlock()
+        if !selfBlock.isEmpty { scratchpad.append(selfBlock) }
+        let tasteBlock = vault.tasteMemory.promptBlock()
+        if !tasteBlock.isEmpty { scratchpad.append(tasteBlock) }
         if let fp = focusedPerson {
             scratchpad.append("【当前焦点人物】\(fp.name)（关系：\(fp.relationship.rawValue)，亲密度 \(fp.latestWarmthScore)°，记忆 \(fp.activeMemories.count) 条）")
         }
@@ -323,7 +334,7 @@ final class GoutouAgentCommander: ObservableObject {
         if !recentHistory.isEmpty {
             scratchpad.append("【近期对话上下文】\n\(recentHistory)")
         }
-        scratchpad.append("【用户本次指令】\n\(instruction)")
+        scratchpad.append("【用户本次指令】\n\(finalInstruction)")
 
         var traces: [GoutouAgentToolTrace] = []
         var createdMissionID: UUID? = nil
@@ -337,7 +348,8 @@ final class GoutouAgentCommander: ObservableObject {
                         ? "\n\n【系统提示】这是最后一轮推理，请直接返回 `{\"mode\": \"final\", ...}` 给出完整终极操盘答复。"
                         : ""
                 )
-                let raw = try await vault.rawQuickChat(config: cfg, system: systemPrompt, user: stepPrompt, temperature: 0.35)
+                let stepImage: Data? = (step == 1 && cfg.visionEnabled) ? attachedImageJPEG : nil
+                let raw = try await vault.rawQuickChat(config: cfg, system: systemPrompt, user: stepPrompt, temperature: 0.35, imageJPEGData: stepImage)
                 let jsonText = Self.extractJSON(from: raw)
                 guard let data = jsonText.data(using: .utf8),
                       let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -643,6 +655,18 @@ final class GoutouAgentCommander: ObservableObject {
             )
             return (trace, routed.promptBlock.isEmpty ? "未命中特定专题，可结合通用两性心理框架推理。" : routed.promptBlock, nil)
 
+        case "search_live_world":
+            let query = str("query")
+            let snippet = await GoutouAgentWebTools.fetchLiveSnippet(query: query, timeoutSeconds: 2.5)
+            let trace = GoutouAgentToolTrace(
+                toolName: name,
+                displayTitle: "🌐 实时联网查询现实世界情报",
+                inputSummary: query,
+                outputSummary: snippet == nil ? "暂未查到精确条目（将结合常识作答）" : String(snippet!.prefix(55)),
+                icon: "globe.asia.australia.fill"
+            )
+            return (trace, snippet ?? "未查到直接百科结果，请结合用户城市与现实常识自然建议，不要编造假店名。", nil)
+
         default:
             return (
                 GoutouAgentToolTrace(toolName: name, displayTitle: "未知工具", inputSummary: name, outputSummary: "已忽略", icon: "questionmark.circle"),
@@ -737,6 +761,12 @@ final class GoutouAgentCommander: ObservableObject {
         if let sl = p.lovePlaybook?.agentPlan?.selfLearning {
             lines.append("自学运营大脑：框架=\(sl.frameStatus) | 总方针=\(sl.operatingThesis) | 上轮复盘=\(sl.lastTurnReview) | 有效招数=\(sl.effectiveTactics.joined(separator: "、")) | 雷区打法=\(sl.failedTactics.joined(separator: "、")) | 情绪钩子=\(sl.emotionalHooks.joined(separator: "、"))")
         }
+        if let story = p.storyline?.promptBlock(), !story.isEmpty {
+            lines.append(story)
+        }
+        if let diff = p.lastTurnDiff?.promptBlock(), !diff.isEmpty {
+            lines.append(diff)
+        }
         if let latest = p.latestChatSession {
             let transcript = latest.messages.suffix(12).map { "\($0.role == .me ? "我" : "对方"): \($0.text)" }.joined(separator: "\n")
             lines.append("最近一次聊天（按时间从旧到新）：\n\(transcript)")
@@ -754,6 +784,7 @@ final class GoutouAgentCommander: ObservableObject {
         case "push_replies_to_keyboard": return "⌨️ 正在把精修回复直推到微信键盘…"
         case "create_timed_mission": return "⏰ 正在设定节奏倒计时与系统出手提醒…"
         case "search_skill_kb": return "📚 正在检索 43 篇狗头心理学典籍…"
+        case "search_live_world": return "🌐 正在实时联网检索现实世界地点与热梗…"
         default: return thought.isEmpty ? "🧠 智能体正在深度推理…" : "🧠 \(String(thought.prefix(24)))…"
         }
     }

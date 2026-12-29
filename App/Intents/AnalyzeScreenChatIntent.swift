@@ -34,12 +34,13 @@ struct AnalyzeScreenChatIntent: AppIntent {
 
         let startedAt = Date()
         do {
-            // v4.0.16：单屏实时识屏走极速 1440px OCR 通道（~0.25s），异形/长图自动回退全精度
+            // v5.0.0：单屏极速 OCR 提取联系人名、气泡与微信时间戳，同时裁剪压缩出多模态视觉截图（看懂照片/表情包/语音条）
             let ocrResult = try await ChatOCRService.recognizeFastSingleScreen(image: image)
-            // 自动裁剪键盘及底部输入栏区域：哪怕键盘弹出状态直接识屏，也绝不把键盘按键误识别成聊天内容
             let cropped = ChatScreenCropper.filterOutsideKeyboard(lines: ocrResult.lines)
             let effectiveLines = cropped.lines.isEmpty ? ocrResult.lines : cropped.lines
             let parsed = ChatLayoutParser.analyze(lines: effectiveLines)
+
+            // 1. 保留标准聊天消息数组（兼容存档与跨屏差分）
             let chatMessages = parsed.messages
                 .filter { $0.kind.isChat && $0.isKept }
                 .map { msg -> GoutouChatClipboardMessage in
@@ -51,7 +52,33 @@ struct AnalyzeScreenChatIntent: AppIntent {
                     return GoutouChatClipboardMessage(role: role, text: msg.text)
                 }
 
-            guard !chatMessages.isEmpty else {
+            // 2. 保留微信时间戳（`14:51` / `昨天 22:30` / `星期二`）供智能体精确感知回复时差！
+            var capturedTimestamps: [String] = []
+            var timelineLines: [String] = []
+            for msg in parsed.messages {
+                let clean = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                if msg.kind == .timestamp {
+                    capturedTimestamps.append(clean)
+                    timelineLines.append("--- [微信时间] \(clean) ---")
+                } else if msg.kind.isChat && msg.isKept {
+                    let who = (msg.role == .me) ? "我" : "TA"
+                    timelineLines.append("\(who): \(clean)")
+                }
+            }
+            let timelineTranscript = timelineLines.joined(separator: "\n")
+
+            // 3. 准备裁掉键盘区的高清小图给多模态视觉模型直读（即使全屏全是图片/表情包也能看懂！）
+            let keepFraction = cropped.keyboardTopY ?? 0.90
+            let visionJPEG = ChatOCRService.makeVisionJPEGData(from: image, keepTopFraction: keepFraction)
+
+            let effectiveMessages: [GoutouChatClipboardMessage]
+            if !chatMessages.isEmpty {
+                effectiveMessages = chatMessages
+            } else if visionJPEG != nil && (GoutouConfig.load()?.visionEnabled ?? true) {
+                // 对方刚发了一张纯照片/自拍/表情包没有任何文字时，依然允许视觉直读！
+                effectiveMessages = [GoutouChatClipboardMessage(role: .other, text: "[对方发送了图片/表情包，请直接查看截图画面]")]
+            } else {
                 return .result(
                     value: "",
                     dialog: IntentDialog("当前屏幕键盘以外区域未检测到聊天气泡，请在聊天界面再试。")
@@ -67,15 +94,21 @@ struct AnalyzeScreenChatIntent: AppIntent {
             let outcome: SmartAnalysisOutcome
             if useFastLane {
                 outcome = try await GoutouMemoryVault.shared.analyzeChatFastLane(
-                    messages: chatMessages,
+                    messages: effectiveMessages,
                     headerTitle: targetName,
-                    temporaryIfUnnamed: true
+                    temporaryIfUnnamed: true,
+                    visionJPEGData: visionJPEG,
+                    timelineTranscript: timelineTranscript.isEmpty ? nil : timelineTranscript,
+                    capturedTimestamps: capturedTimestamps
                 )
             } else {
                 outcome = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(
-                    messages: chatMessages,
+                    messages: effectiveMessages,
                     headerTitle: targetName,
-                    temporaryIfUnnamed: true
+                    temporaryIfUnnamed: true,
+                    visionJPEGData: visionJPEG,
+                    timelineTranscript: timelineTranscript.isEmpty ? nil : timelineTranscript,
+                    capturedTimestamps: capturedTimestamps
                 )
             }
 
@@ -89,11 +122,11 @@ struct AnalyzeScreenChatIntent: AppIntent {
             }()
             let memNote = outcome.addedMemories.isEmpty
                 ? ""
-                : "，已沉淀 \(outcome.addedMemories.count) 条记忆"
-            let modePrefix = useFastLane ? "⚡ \(elapsed) 极速识屏" : "🧠 \(elapsed) 深度识屏"
+                : "，沉淀 \(outcome.addedMemories.count) 条记忆"
+            let modePrefix = useFastLane ? "👁️⚡ \(elapsed) 智能识屏" : "👁️🧠 \(elapsed) 深度识屏"
             return .result(
                 value: transferText,
-                dialog: IntentDialog("\(modePrefix) · 已为「\(outcome.person.name)」弹出 \(outcome.replies.count) 行回复\(timingNote)\(memNote)。")
+                dialog: IntentDialog("\(modePrefix) · 已为「\(outcome.person.name)」出 \(outcome.replies.count) 条精句\(timingNote)\(memNote)。")
             )
         } catch {
             return .result(

@@ -1167,6 +1167,209 @@ final class PanelTests: XCTestCase {
         assertBounded(panel)
     }
 
+    /// v5.0.0：验证狗头 AI Agent OS 5.0 完整核心链路：
+    /// Self OS / TasteMemory 自学习 / RollingStoryline / 跨屏自动差分 TurnDiffEngine /
+    /// Live Copilot 零延迟耳语哨兵 / 两步自博弈预演 / 现实世界检索词提取 / 顶栏恒高耳语&私密问答 / 4标签工作台交互。
+    @MainActor
+    func testAgentOS5CoreVisionCopilotSteeringAndInKeyboardChat() throws {
+        // 1. Self OS + TasteMemory 持久化与合并
+        let suite = "test.agentos5.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let selfProf = GoutouSelfProfile(city: "上海", occupation: "产品经理", hobbiesAndLifestyle: "看展、手冲咖啡")
+        selfProf.save(to: defaults)
+        let loadedSelf = GoutouSelfProfile.load(from: defaults)
+        XCTAssertEqual(loadedSelf.city, "上海")
+        XCTAssertTrue(loadedSelf.promptBlock().contains("手冲咖啡"))
+
+        var taste = GoutouTasteMemory()
+        taste.recordFeedback(.lessCheesy)
+        taste.recordFeedback(.shorter)
+        taste.save(to: defaults)
+        var taste2 = GoutouTasteMemory.load(from: defaults)
+        XCTAssertEqual(taste2.steerCounts[GoutouVibeSteer.lessCheesy.rawValue], 1)
+        XCTAssertTrue(taste2.promptBlock().contains("绝对禁止油腻"))
+        let incomingTaste = GoutouTasteMemory(rules: ["绝不用感叹号"], steerCounts: [GoutouVibeSteer.shorter.rawValue: 3])
+        taste2.merge(with: incomingTaste)
+        XCTAssertTrue(taste2.rules.contains("绝不用感叹号"))
+        XCTAssertEqual(taste2.steerCounts[GoutouVibeSteer.shorter.rawValue], 3)
+
+        // 2. 跨天连续剧情时间线
+        var story = GoutouRollingStoryline()
+        story.appendEpisode(summary: "她提到周末想去静安看展", openHook: "约周六下午顺路喝咖啡", goal: "自然落地首次见面", progress: 55)
+        XCTAssertEqual(story.episodes.count, 1)
+        XCTAssertEqual(story.goalProgress, 55)
+        XCTAssertTrue(story.promptBlock().contains("静安看展"))
+
+        // 3. 跨屏自动差分真因果闭环（无需 App Group，靠前屏+新屏自动验证战果）
+        let prevMsgs = [GoutouChatClipboardMessage(role: .other, text: "今天加班好累啊")]
+        let curWarmed = [
+            GoutouChatClipboardMessage(role: .other, text: "今天加班好累啊"),
+            GoutouChatClipboardMessage(role: .me, text: "今晚放过自己，去吃顿好的"),
+            GoutouChatClipboardMessage(role: .other, text: "哈哈哈你太懂我了！刚点完寿喜烧"),
+            GoutouChatClipboardMessage(role: .other, text: "你晚上吃啥呀？"),
+        ]
+        let diffWarm = try XCTUnwrap(GoutouTurnDiffEngine.compute(
+            previousMessages: prevMsgs,
+            previousSuggestedReplies: ["今晚放过自己，去吃顿好的", "辛苦啦早点歇"],
+            currentMessages: curWarmed,
+            timestamps: ["18:05", "18:12"]
+        ))
+        XCTAssertEqual(diffWarm.signal, .warmedUp)
+        XCTAssertEqual(diffWarm.matchedPreviousSuggestion, "今晚放过自己，去吃顿好的")
+        XCTAssertFalse(diffWarm.userEditedOrImprovised)
+        XCTAssertTrue((diffWarm.timeGapHint ?? "").contains("18:05 → 18:12"))
+        XCTAssertTrue(diffWarm.promptBlock().contains("升温积极"))
+
+        let curCooled = [
+            GoutouChatClipboardMessage(role: .other, text: "今天加班好累啊"),
+            GoutouChatClipboardMessage(role: .me, text: "在干嘛呢"),
+            GoutouChatClipboardMessage(role: .other, text: "嗯"),
+        ]
+        let diffCold = try XCTUnwrap(GoutouTurnDiffEngine.compute(
+            previousMessages: prevMsgs,
+            previousSuggestedReplies: ["今晚放过自己，去吃顿好的"],
+            currentMessages: curCooled
+        ))
+        XCTAssertEqual(diffCold.signal, .cooledDown)
+        XCTAssertNil(diffCold.matchedPreviousSuggestion)
+        XCTAssertTrue(diffCold.userEditedOrImprovised)
+
+        // 4. 活体副驾驶耳语哨兵（平时安静，踩坑/想法/半句/待发胶囊精确触发）
+        XCTAssertEqual(GoutouLiveCopilotGuard.inspect(draft: ""), .silent)
+        XCTAssertEqual(GoutouLiveCopilotGuard.inspect(draft: "今晚七点见。"), .silent)
+        XCTAssertEqual(GoutouLiveCopilotGuard.inspect(draft: "//帮我约她吃饭"), .silent)
+
+        let capsule = GoutouPendingDraftCapsule(personName: "小夏", text: "刚忙完，你到家没", reason: "晾20分钟防秒回", readyAt: Date().addingTimeInterval(600))
+        if case .pendingCapsule(let badge, let c) = GoutouLiveCopilotGuard.inspect(draft: "", pendingCapsule: capsule) {
+            XCTAssertTrue(badge.contains("晾"))
+            XCTAssertEqual(c.text, capsule.text)
+        } else {
+            XCTFail("空输入框存在待发胶囊时应触发 .pendingCapsule")
+        }
+
+        if case .riskAlert(let badge, _, _) = GoutouLiveCopilotGuard.inspect(draft: "你怎么不回我呀") {
+            XCTAssertTrue(badge.contains("追问"))
+        } else {
+            XCTFail("追问草稿应触发 .riskAlert")
+        }
+
+        if case .riskAlert(let badge, _, _) = GoutouLiveCopilotGuard.inspect(draft: "做我女朋友吧", intimacyScore: 28) {
+            XCTAssertTrue(badge.contains("表白"))
+        } else {
+            XCTFail("低亲密度强行表白应触发 .riskAlert")
+        }
+
+        let longWall = String(repeating: "我今天想了很久关于我们的事", count: 4)
+        if case .riskAlert(let badge, _, _) = GoutouLiveCopilotGuard.inspect(draft: longWall, lastOtherReplyLength: 3) {
+            XCTAssertTrue(badge.contains("字数过多"))
+        } else {
+            XCTFail("对方回3字我打小作文应触发 .riskAlert")
+        }
+
+        if case .intentTransform(let badge, let raw) = GoutouLiveCopilotGuard.inspect(draft: "想约她周六看展但不想显得太急") {
+            XCTAssertTrue(badge.contains("想法变原话"))
+            XCTAssertEqual(raw, "想约她周六看展但不想显得太急")
+        } else {
+            XCTFail("大白话内心意图应触发 .intentTransform")
+        }
+
+        if case .ghostContinue(let badge, _) = GoutouLiveCopilotGuard.inspect(draft: "刚路过静安那家咖啡店突然想到") {
+            XCTAssertTrue(badge.contains("续写"))
+        } else {
+            XCTFail("未写完半句应触发 .ghostContinue")
+        }
+
+        // 5. GoutouConfig v5.0.0 视觉/联网开关兼容 + 两步预演解析 + 现实搜索词提取
+        let legacyCfg = try JSONDecoder().decode(GoutouConfig.self, from: #"{"baseURL":"https://api.openai.com/v1","model":"gpt-4o","apiKey":"sk-x"}"#.data(using: .utf8)!)
+        XCTAssertTrue(legacyCfg.visionEnabled)
+        XCTAssertTrue(legacyCfg.liveWebSearchEnabled)
+        let customCfg = GoutouConfig(baseURL: "https://api.openai.com/v1", model: "gpt-4o", apiKey: "sk-x", visionEnabled: false, liveWebSearchEnabled: false)
+        let parsedCfg = try XCTUnwrap(GoutouConfig.parse(importText: customCfg.exportText))
+        XCTAssertFalse(parsedCfg.visionEnabled)
+        XCTAssertFalse(parsedCfg.liveWebSearchEnabled)
+
+        let twoStep = try XCTUnwrap(GoutouTwoStepPreview.parse(from: [
+            "predicted_reply": "哈哈行啊，周六几点",
+            "inner_monologue": "感觉很自然没压力，可以见一面",
+            "attraction_delta": 3,
+            "verdict": "🟢 高胜率推荐",
+            "your_next_move": "下午三点正好，看完顺便带你喝那家特调",
+            "upgraded_reply": "周六顺路去看个展，缺个拍照审美在线的搭子"
+        ], candidate: "周六去看展吗"))
+        XCTAssertEqual(twoStep.attractionDelta, 3)
+        XCTAssertEqual(twoStep.yourNextMove, "下午三点正好，看完顺便带你喝那家特调")
+
+        XCTAssertEqual(GoutouAgentWebTools.extractSearchQuery(from: "周末去吃火锅", city: "上海"), "上海 周末去吃火锅")
+        XCTAssertNil(GoutouAgentWebTools.extractSearchQuery(from: "晚安", city: "上海"))
+
+        // 6. 顶栏耳语态 & 私密问军师态恒定 38pt 高度，绝不跳动
+        let topBar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: WeTypeTopBarView.fixedHeight))
+        topBar.render(.whisper(badge: "⚠️ 追问掉价 · 点此秒改", isRisk: true, accentHex: 0xEF4444))
+        topBar.layoutIfNeeded()
+        XCTAssertEqual(topBar.bounds.height, 38, accuracy: 0.5)
+        XCTAssertTrue(descendants(topBar).compactMap { ($0 as? UIButton)?.currentTitle }.contains { $0.contains("追问掉价") })
+
+        topBar.render(.privateAgentInput(query: "她发个狗头啥意思"))
+        topBar.layoutIfNeeded()
+        XCTAssertEqual(topBar.bounds.height, 38, accuracy: 0.5)
+        XCTAssertTrue(descendants(topBar).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains("她发个狗头啥意思") })
+
+        // 7. 键盘 4 标签超级智能体工作台全交互（⚡出句 调教飞轮+两步预演 / 🧠问军师 / 🎯局势 剧情线+差分+品味）
+        let hub = GoutouDeluxeHubView(frame: CGRect(x: 0, y: 0, width: 390, height: 332))
+        var steered: GoutouVibeSteer?
+        var previewedCandidate: String?
+        var openedPrivateInput = false
+        hub.onAction = { action in
+            switch action {
+            case .steerVibe(let s): steered = s
+            case .previewTwoSteps(let c): previewedCandidate = c
+            case .openPrivateAgentInput: openedPrivateInput = true
+            default: break
+            }
+        }
+        var snap = hubSnapshot()
+        snap.visualCue = "她发了猫咖自拍，隔了 18 分钟才回"
+        snap.pitfallWarning = "别干夸好看，切猫和光线细节"
+        snap.twoStepPreview = twoStep
+        snap.pendingCapsule = capsule
+        snap.storyline = story
+        snap.lastTurnDiff = diffWarm
+        snap.tasteRules = taste2.rules
+        snap.agentChatMessages = [
+            GoutouKeyboardAgentMessage(isUser: true, text: "她发猫自拍啥意思"),
+            GoutouKeyboardAgentMessage(isUser: false, text: "在主动展示生活且给你留夸奖切口", suggestedLines: ["这只布偶眼神比你还会抢镜"]),
+        ]
+
+        hub.selectTab(.strategy)
+        hub.render(snap)
+        hub.layoutIfNeeded()
+        let strategyLabels = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(strategyLabels.contains { $0.contains("猫咖自拍") })
+        XCTAssertTrue(strategyLabels.contains { $0.contains("哈哈行啊，周六几点") })
+        try tap("⚔️预演", in: hub)
+        XCTAssertEqual(previewedCandidate, snap.replies.first)
+        try tap("🚫别油", in: hub)
+        XCTAssertEqual(steered, .lessCheesy)
+
+        hub.selectTab(.askAgent)
+        hub.render(snap)
+        hub.layoutIfNeeded()
+        let askLabels = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(askLabels.contains { $0.contains("这只布偶眼神比你还会抢镜") })
+        try tap("⌨️ 私密打字问军师", in: hub)
+        XCTAssertTrue(openedPrivateInput)
+
+        hub.selectTab(.playbook)
+        hub.render(snap)
+        hub.layoutIfNeeded()
+        let playbookLabels = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(playbookLabels.contains { $0.contains("静安看展") })
+        XCTAssertTrue(playbookLabels.contains { $0.contains("今晚放过自己") })
+        XCTAssertTrue(playbookLabels.contains { $0.contains("绝不用感叹号") })
+    }
+
     @MainActor
     private func labels(in panel: GoutouPanelView) -> [String] {
         descendants(panel).compactMap { ($0 as? UILabel)?.text }
