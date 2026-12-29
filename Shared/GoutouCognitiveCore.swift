@@ -1168,10 +1168,24 @@ public enum GoutouOriginFilter {
         return max(0.0, 1.0 - Double(dist) / Double(max(m, n)))
     }
 
-    /// 检测否定词、数字/时间或核心语义是否发生翻转（如“我去接你” → “我不去接你”绝不是单纯风格修改！G04-03）。
+    private static let politeSofteners = [
+        "要不要", "要不", "好不好", "行不行", "能不能", "可不可以", "是不是", "有没有", "方不方便"
+    ]
+
+    /// 检测否定词、数字/时间或核心语义是否发生翻转（如“我去接你” → “我不去接你”绝不是单纯风格修改！G04-03；
+    /// 同时剥离“要不要/要不/好不好”等中文委婉商量词，避免把“要不要我去接你”误判为否定翻转！G04-05）。
     public static func didMeaningFlip(from base: String, to actual: String) -> Bool {
-        let negA = negationTokens.reduce(0) { $0 + (base.contains($1) ? 1 : 0) }
-        let negB = negationTokens.reduce(0) { $0 + (actual.contains($1) ? 1 : 0) }
+        func stripSofteners(_ s: String) -> String {
+            var res = s
+            for token in politeSofteners {
+                res = res.replacingOccurrences(of: token, with: "")
+            }
+            return res
+        }
+        let cleanA = stripSofteners(base)
+        let cleanB = stripSofteners(actual)
+        let negA = negationTokens.reduce(0) { $0 + (cleanA.contains($1) ? 1 : 0) }
+        let negB = negationTokens.reduce(0) { $0 + (cleanB.contains($1) ? 1 : 0) }
         if (negA == 0) != (negB == 0) { return true }
         let digitsA = base.filter(\.isNumber)
         let digitsB = actual.filter(\.isNumber)
