@@ -88,6 +88,7 @@ jobs:
             Shared/GoutouLexiconPro.swift \
             Shared/GoutouToneDNA.swift \
             Shared/GoutouMemoryRadar.swift \
+            Shared/GoutouSlashCommands.swift \
             Shared/GoutouSkillStudio.swift \
             Shared/GoutouWeChatSubtextDict.swift \
             Shared/GoutouSubtextXRay.swift \
