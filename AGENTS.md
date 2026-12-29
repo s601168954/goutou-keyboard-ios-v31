@@ -14,7 +14,7 @@
   - 签名方式：免费 Apple ID + **SideStore**（`LiveContainer+SideStore`，配合 `LocalDevVPN` 手机本地续签）或电脑端 **Sideloadly**。
   - **关键约束**：免费 Apple ID 有 **3 个激活 App 上限**与 **10 个 App ID / 周上限**，且不支持付费 App Group 权限。因此：
     1. 严禁把 `GoutouCaptureWidget` 灵动岛扩展重新打包进宿主 App（保留 `GoutouInput.app` + `GoutouKeyboard.appex` 共 2 个 Target）；
-    2. 宿主 App ↔ 键盘扩展跨进程通信必须同时走 **App Group（可选）+ 自定义 UTI 剪贴板通道 `com.goutou.smart-bridge.v1`（免费 Apple ID 必通，且保留用户原纯文本）**，详见 [Shared/GoutouSmartBridge.swift](Shared/GoutouSmartBridge.swift)。
+    2. 宿主 App ↔ 键盘扩展跨进程通信必须同时走 **App Group（可选）+ 自定义 UTI / `GTB1:` 零机密白名单安全胶囊通道 `com.goutou.smart-bridge.v1`（免费 Apple ID 必通，≤8192 字节 / ≤300s TTL，绝不携带 `apiKey`/`baseURL`/私密档案与原话，且保留用户原纯文本）**，详见 [Shared/GoutouSmartBridge.swift](Shared/GoutouSmartBridge.swift)。
 
 ---
 
@@ -44,7 +44,7 @@
 - 主 App 43 篇典籍离线阅读器：[App/SkillLibraryView.swift](App/SkillLibraryView.swift)
 
 ### 3.2 键盘扩展（`Keyboard/`）
-- 顶栏（恒定 `44pt` 零跳动，含空闲/拼字/智能回复/活体副驾驶耳语 `.whisper`/私密问军师输入 `.privateAgentInput` 五态；整机键盘恒定 `260pt` = `44pt` 顶栏 + `216pt` 按键区）：[Keyboard/WeTypeTopBarView.swift](Keyboard/WeTypeTopBarView.swift)
+- 顶栏（恒定 `44pt` 零跳动单槽仲裁 P0–P4，含空闲/拼字/实时流式候选 `.streamingReplies`/本地回看纠错 `.backCorrection` + 1 键撤销/智能回复/活体副驾驶耳语 `.whisper`/私密问军师输入 `.privateAgentInput` 多态；整机键盘恒定 `260pt` = `44pt` 顶栏 + `216pt` 按键区）：[Keyboard/WeTypeTopBarView.swift](Keyboard/WeTypeTopBarView.swift)
   - 最左 `🐶` 中控 + 实时亲密度微胶囊，中间 `⚡` 识屏/下句、`✨` 润色/体检、`📖` 直达 `🧠问军师`、`😊` 表情，最右 `⌄` 收起键盘
 - 拼音词库与全拼/九宫格引擎（线程安全异步预热、2~5 字简拼、`woxni` 混合拼、`niihao`/`woxiqng`/`shwnme` `<0.35ms` 物理邻键纠错、Viterbi 内建模糊音、`ProSpanCache` 10× 提速、英汉混输）：[Keyboard/GoutouPinyinTable.swift](Keyboard/GoutouPinyinTable.swift)、[Keyboard/NineKeyInputEngine.swift](Keyboard/NineKeyInputEngine.swift)、[Keyboard/FullPinyinInputEngine.swift](Keyboard/FullPinyinInputEngine.swift)
 - 习惯词频自学习（严格按消费音节记账 + 字长分层隔离，高频单字绝不抢占长词/整句）：[Shared/GoutouUserFrequencyStore.swift](Shared/GoutouUserFrequencyStore.swift)
@@ -52,14 +52,18 @@
 - 26 键全拼与英文（零死区 `hitTest` + 顶排 `q-p` 气泡零裁切 + Shift 原位零重建 + 3 段加速连删）：[Keyboard/FullPinyinKeyboardView.swift](Keyboard/FullPinyinKeyboardView.swift)
 - 机械键盘低延迟音效播放器（`AudioToolbox` `<1.5ms` 直驱 6 套 `.wav` 音效包）：[Keyboard/WeTypeSoundPlayer.swift](Keyboard/WeTypeSoundPlayer.swift)
 - 键盘原生 AI Agent 4 标签工作台（`⚡出句` / `🧠问军师` / `✍️润色` / `🎯局势`）：[Keyboard/GoutouDeluxeHubView.swift](Keyboard/GoutouDeluxeHubView.swift)
-- 抽屉面板集合（120 字展开候选网格 +「全部/只看单字」快筛 / 符号 / 数字 / 剪贴板 / 2×4 中控）：[Keyboard/WeTypeOverlaysView.swift](Keyboard/WeTypeOverlaysView.swift)
-- 主控制器（原生 `setMarkedText` 框内拼写实时上屏、全输入路由 `emitTypedText`/`emitTypedBackspace`、英文自动首字母大写+双击空格变句号、活体副驾驶耳语、1 秒调教飞轮、两步自博弈预演、半句续写、想法变原话、键盘内私密对话+联网）：[Keyboard/KeyboardViewController.swift](Keyboard/KeyboardViewController.swift)
-- AI 网络客户端（独立 ephemeral `URLSession` + 宽容 JSON 解析 + 跨厂商思考强度）：[Keyboard/GoutouAIClient.swift](Keyboard/GoutouAIClient.swift)
+- 抽屉面板集合（120 字展开候选网格 +「全部/只看单字」快筛 / 符号 / 数字 / 屏蔽 `GTB1:` 与 `GOUTOU-AI/1` 的安全剪贴板 / 2×4 中控）：[Keyboard/WeTypeOverlaysView.swift](Keyboard/WeTypeOverlaysView.swift)
+- 主控制器（原生 `setMarkedText` 框内拼写实时上屏、全输入路由 `emitTypedText`/`emitTypedBackspace`、`<5ms` 本地回看纠错与一键撤销、字节安全 SSE 流式候选消费、光标移动失效清理与显式关闭退避、1 秒调教分级反馈、两步自博弈预演、键盘内私密对话+联网）：[Keyboard/KeyboardViewController.swift](Keyboard/KeyboardViewController.swift)
+- 配置与安全存储（Keychain `apiKey` 自动迁移与明文清理、禁止公共剪贴板覆写配置、3 项独立功能开关 `sseStreamingEnabled` / `localBackCorrectionEnabled` / `clipboardBridgeTransferEnabled`）：[Keyboard/GoutouConfig.swift](Keyboard/GoutouConfig.swift)
+- AI 网络客户端（独立 ephemeral `URLSession` + 字节安全 UTF-8 SSE 流式解析器 `GoutouCandidateSSEParser` + 协议路由与有界重试/非流降级 + 跨厂商思考强度）：[Keyboard/GoutouAIClient.swift](Keyboard/GoutouAIClient.swift)
 - ATS 权限：[Keyboard/Info.plist](Keyboard/Info.plist) 与 [App/Info.plist](App/Info.plist) 均已开启 `NSAllowsArbitraryLoads = true`
 
 ### 3.3 主 App、Agent OS 5.0 运行时与无感识屏（`App/` & `Shared/`）
 - 极简三标签主界面（`🧠军师` / `👥关系` / `🪪我的`）：[App/ContentView.swift](App/ContentView.swift)
-- 狗头 AI Agent OS 5.0 纯 Foundation 核心运行时（`GoutouSelfProfile` / `GoutouTasteMemory` / `GoutouRollingStoryline` / `GoutouTurnDiffEngine` / `GoutouLiveCopilotGuard` / `GoutouPendingDraftCapsule` / `GoutouTwoStepPreview` / `GoutouAgentWebTools`）：[Shared/GoutouAgentOS.swift](Shared/GoutouAgentOS.swift)
+- 统一真相账本与认知核心（纯 Foundation：`GoutouFactLedger` DAG 因果撤销与隐私脱敏快照、B1 中性语义判断、B2 分段发送追踪、B3 分级反馈与旧数据迁移、B4 原话/改写来源与否定翻转守卫、System 0 `<5ms` 本地回看纠错、44pt 单槽仲裁器 `GoutouTopBarArbiter`、草稿意图分类与建议自审）：[Shared/GoutouCognitiveCore.swift](Shared/GoutouCognitiveCore.swift)
+- 跨屏/跨日多代理编排核心（纯 Foundation：5.0.5 跨屏增量合并与共享记忆隔离、5.0.6 跨日委派账本与幂等外部动作、5.0.7 分歧归因与反证撤回、5.0.8 最小冲突集软约束优先求解、5.0.11 多委派 UUID 强隔离仲裁、5.0.12 多模态去重/第三方/模拟沙盒隔离）：[Shared/GoutouAgentOrchestrator.swift](Shared/GoutouAgentOrchestrator.swift)
+- 狗头 AI Agent OS 5.0 基础运行时（`GoutouSelfProfile` / `GoutouTasteMemory` / `GoutouRollingStoryline` / `GoutouTurnDiffEngine` / `GoutouLiveCopilotGuard` / `GoutouPendingDraftCapsule` / `GoutouTwoStepPreview` / `GoutouAgentWebTools`）：[Shared/GoutouAgentOS.swift](Shared/GoutouAgentOS.swift)
+- `v5.0.2` 91 项确定性 CI 验收套件（覆盖 G01–G10 全部 76 条核心用例 + M03–M12 15 条全路线图用例）：[tools/AgentOS502Check/main.swift](tools/AgentOS502Check/main.swift)
 - 我的真实档案（Self OS）与品味铁律管理页：[App/SelfProfileView.swift](App/SelfProfileView.swift)
 - ReAct 9 工具 + 多模态看图超级总参谋：[App/GoutouAgentCommander.swift](App/GoutouAgentCommander.swift) / [App/AgentCommanderView.swift](App/AgentCommanderView.swift)
 - 后台无感视觉直读 + 时间戳/系统提示/通话记录保留 AppIntent：[App/Intents/AnalyzeScreenChatIntent.swift](App/Intents/AnalyzeScreenChatIntent.swift)
@@ -98,26 +102,25 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
-- **最新已产出成品 v5.0.1（系统级打字输入引擎与手感彻底重构）**（2026-12-29，[Run #32](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52508438968)，构建提交 `0bb6e18`）：
-  - 桌面 `GoutouInput-v5.0.1-unsigned.ipa`（109,087,588 bytes，104.03 MiB）。已核对 GitHub Artifact SHA-256（`9c58e22d750977087a263b8d91e63c6a9e3ea719a20ec8501c468a87120f51e4`）、IPA CRC（无损）、主 App 与唯一键盘扩展 `GoutouKeyboard.appex` 均为 `5.0.1 (1)`（含 54 个内置 `.wav` 机械音效资源），以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`，Sideloadly/SideStore 可直接读取）。IPA SHA-256 为 `FD017E74A76FD451DC0D052742F1B157317D14B04AAC841C5B037F18F9245735`。
-  - 全量验证通过：Swift 括号配平（116 文件 0 错）、Vision OCR 合成回归、15 项 Foundation 基础逻辑/合约测试、Xcode 模拟器全量编译、22 项 UIKit 全量测试（含新增 `testTypingEngineV501JianpinMixedTypoFuzzyHabitZeroDeadZoneAndGrid`）及 Release arm64 打包均全绿通关。
-  1. **⚡ 原生 `setMarkedText` 框内实时预览 + `260pt` 黄金人体工学零跳动（`Keyboard/KeyboardViewController.swift`、`Keyboard/WeTypeTopBarView.swift`）**：
-     - 彻底接入 iOS 原生 `textDocumentProxy.setMarkedText` / `unmarkText`，微信/系统输入框内实时跟随显示高亮拼音（与「私密问军师」态严格隔离，退后台自动清理不留残影）；
-     - 键盘恒定总高从偏挤的 `228pt` 升级为微信/原生黄金手感 **`260pt`**（恒定 `44pt` 宽敞顶栏 + `216pt` 舒展按键区），所有状态零跳动；全面关闭 `UIScrollView.delaysContentTouches` 彻底砍掉候选栏/音节栏 150ms 粘滞感。
-  2. **🧠 根治“高频单字劫持整句”的习惯词频毒化 Bug + 异步零卡顿预热（`Shared/GoutouUserFrequencyStore.swift`、`Keyboard/GoutouPinyinTable.swift`）**：
-     - 九宫格与 26 键 `commitCandidate` 现精确返回实际消费的拼音/数字键，不再把整串多音节错误记账到单个汉字头上；`boostCandidates` 强制按字长分层隔离，高频单字（`我/的/你`）绝不再挤掉多字词/整句；
-     - `GoutouPinyinTable` 加入线程安全锁 + `preloadAsync()` 后台异步预热，彻底消除冷切键盘首帧 400ms 主线程冻结。
-  3. **🎯 26 键全拼系统级补齐：2~5 字简拼 + 混合拼 + `<0.35ms` 物理邻键纠错 + Viterbi 模糊音 + 英汉混输（`Keyboard/FullPinyinInputEngine.swift`、`Keyboard/GoutouPinyinTable.swift`）**：
-     - 支持 2~5 字高频简拼（`wm`→我们、`nh`→你好、`zsm`→做什么、`mbw`→没办法）、全拼+首字母混合拼（`woxni`→我想你、`nizaigm`→你在干嘛、`woqchifan`→我去吃饭）、高频英汉混输（`ok/wifi/app/ppt/ai/mbti/emo` + 兜底原英文直出）；
-     - 内置 `<0.35ms` 物理 QWERTY 邻键容错：连点去重（`niihao`→你好）、相邻换位（`nihoa`→你好、`jintain`→今天）、整音节窗口误触替换（`woxiqng`→我想、`shwnme`→什么、`jintiqn`→今天）；
-     - 真正把模糊音（`z/zh`、`c/ch`、`s/sh`、`n/l`、`an/ang`、`en/eng`、`in/ing`）融入 Viterbi 整句网格（`wosi`→我是、`buxin`→不行）。
-  4. **🔢 九宫格 10× 提速 + 上滑真输数字 + 双键盘零死区触控 + 顶排气泡零裁切 + 3 段加速连删（`Keyboard/NineKeyInputEngine.swift`、`Keyboard/NineKeyKeyboardView.swift`、`Keyboard/FullPinyinKeyboardView.swift`）**：
-     - 九宫格 Viterbi 增加 `proSpanCache` 记忆化缓存并扩展 Top-4 音节查 30 万 Pro 词库，解码提速 ~10×；实装九宫格上滑 `2–9` 键直接输入数字并保 0ms `.touchDown` 速度；
-     - 九宫格与 26 键均重写 `hitTest(_:with:)`，按进键缝或中排边缘自动吸附最近有效按键（零死区漏按）；修复 26 键顶排 `q-p` 按键放大气泡被隐藏裁切的 Bug，Shift 大小写切换原位零重建，双键盘均支持 3 段加速长按退格（85ms→45ms）。
-  5. **📚 120 字展开候选网格（全部 / 只看单字快筛）+ 6 套机械键盘音效实装 + 智能英文（`Keyboard/WeTypeOverlaysView.swift`、`Keyboard/WeTypeSoundPlayer.swift`）**：
-     - 打破旧版 28 字上限，支持展开最多 120 个候选并内置「全部 / 只看单字」一键快筛，冷僻同音字秒选；
-     - 实装 `WeTypeSoundPlayer` 零延迟接入 6 套内置 `.wav` 机械音效包（支持设置页切换）；英文键盘补齐句首自动大写与双击空格自动变 `". "`。
+- **最新已产出成品 v5.0.2（11 里程碑全合一自主键盘 Agent OS + 零机密安全桥接重构）**（2026-12-30，[Run #35](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52584563207)，构建提交 `1f87be9`）：
+  - 桌面 `GoutouInput-v5.0.2-unsigned.ipa`（109,560,781 bytes，104.49 MiB）。已核对 GitHub Artifact SHA-256（`1f762becc8b47e5efcdc0bcfaaee9b3ec478a27b29c2d545b6f35bef4f7b997f`）、IPA CRC（`None` 无损）、主 App 与唯一键盘扩展 `GoutouKeyboard.appex` 均为 `5.0.2 (1)`（含 54 个内置 `.wav` 机械音效资源），以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`，Sideloadly/SideStore 可直接读取）。IPA SHA-256 为 `C8B7E182EC2A4E4F707C76865027738EE497FD3273B31D0FBEDDCF034214C832`。
+  - 全量 CI 验证通过：Swift 括号配平（118 文件 0 错）、Vision OCR 合成回归、16 项 Foundation 合约测试（含新增 #16 `AgentOS502Check` **91/91** 确定性断言全绿：覆盖 `G01`–`G10` 76 条核心验收用例 + `M03`–`M12` 15 条全路线图用例）、Xcode 模拟器 Debug 全量编译、23 项 UIKit 全量测试（含新增 `testV502UnifiedAgentOSUIKitTopBarStreamingBackCorrectionAndBridge`）及 Release arm64 IPA 打包全绿通关。
+  1. **🔐 零机密安全跨进程桥接 & Keychain 密钥迁移（`Shared/GoutouSmartBridge.swift`、`Keyboard/GoutouConfig.swift`、`Keyboard/WeTypeOverlaysView.swift`、`App/SettingsView.swift`）**：
+     - 彻底修复 `v5.0.1` 公共剪贴板高危泄露：`com.goutou.smart-bridge.v1` 与 `GTB1:` 仅输出白名单零机密安全胶囊（`≤8192` 字节、`≤300s` TTL），绝对禁止携带 `apiKey`/`baseURL`/`selfProfile`/`memories`/`agentMissions`/历史对话原文；
+     - 新增持久化 `eventID` 跨通道防重放、`revision` 防旧包覆盖、禁止非信任剪贴板覆写本地配置/档案，并屏蔽 `GTB1:`/`GOUTOU-AI/1` 污染剪贴板历史；
+     - `GoutouConfig` 自动把 `apiKey` 迁移进进程本地 Keychain（`kSecClassGenericPassword`）并在回读校验后清除 `UserDefaults` 明文；设置页提供 3 项独立功能开关（流式候选 / 本地回看纠错 / 剪贴板识屏结果传回）。
+  2. **🧠 统一真相账本 DAG + B1–B4 防污染核心 + 不确定即停（`Shared/GoutouCognitiveCore.swift`、`Shared/GoutouAgentOS.swift`、`App/Intents/AnalyzeScreenChatIntent.swift`、`App/GoutouMemoryVault.swift`）**：
+     - `GoutouFactLedger` 实现证据 DAG `supportSets` 级联撤销（撤回上一张截屏同步联动撤销所有派生事实）与 `≤450` 字 / `≤1350` 字节隐私脱敏公开快照；
+     - 保留 `.unknown` 说话人不可靠度、纯表情/图片占位符不参与文本打分、重名联系人（`≥2`）暂停私密检索进入 `.hold`、允许合法空结果 `.hold`；
+     - B1 取消按字数/问号猜冷热改用中性语义判断（引用语不误判，明确止损要求即刻停联，带问号反问入 `.hold`）；B2 分段发送 `suggested/drafted/verifiedSent/executed` 追踪；B3 单次轻点仅当轮微调、3 独立回合达阈值才提议长期铁律并兼容旧数据迁移；B4 原话/改写来源守卫（规范化编辑距离 + 中文正反问软化词剥离后的否定翻转拦截）把关 `toneDNA.ingest` 与 `liveVoiceMirrorBlock`。
+  3. **⚡ 字节安全原生 SSE 流式候选 + System 0 `<5ms` 本地回看纠错 + 44pt 单槽仲裁器（`Keyboard/GoutouAIClient.swift`、`Keyboard/WeTypeTopBarView.swift`、`Keyboard/KeyboardViewController.swift`）**：
+     - 纯 Foundation `GoutouCandidateSSEParser` 支持单字节拆分 4 字节 UTF-8 Emoji、`CR/LF/CRLF`、过滤 `reasoning_content`/`<think>`、`64 KiB` 缓冲与 `4 KiB` 单行上限、仅接受闭合 `REPLY:`/`REPLY_NONE` 并拦截 `WHISPER:` 越权协议；原生 `URLSession.bytes(for:)` 支持 3 次有界重试与单次非流降级；
+     - `<5ms` 离线回看纠错白名单（`想→像`/`在→再`/`以经→已经`/`的地得`）带手动点选保护、光标移动即失效、3000ms 窗口、截断边界与私密字段屏蔽，并带弹簧胶囊 + 一键撤销；
+     - 44pt 恒高零跳动单槽仲裁器（`P0–P4` 优先级、900/1200ms 停顿阈值、600s 滚动 2 次上限、24h/仅工作台隐式退避、72h/永久语义 ID 显式关闭退避），全程无 `Timer` / `while true`。
+  4. **🕸️ 全路线图 5.0.3–5.0.12 多场景/跨日编排引擎（`Shared/GoutouCognitiveCore.swift`、`Shared/GoutouAgentOrchestrator.swift`）**：
+     - 完整集成草稿意图分类（5.0.3）、跨屏增量合并与共享记忆严格隔离（5.0.5）、跨日委派生命周期/停联熔断/改地点重置/幂等外部动作（5.0.6）、分歧四因归因与反证撤回（5.0.7）、最小冲突集软约束优先求解与纯硬冲突止步（5.0.8）、建议结果自审防盲从（5.0.10）、多委派 UUID 强隔离仲裁与迟到响应丢弃（5.0.11）、多模态附件去重/第三方隔离/模拟沙盒隔离/不可用语音拒识（5.0.12）。
 - **历史版本**：
+  - **`v5.0.1`**（2026-12-29，[Run #32](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52508438968)，构建提交 `0bb6e18`，`104.03 MiB` / `109,087,588` bytes，IPA SHA-256 `FD017E74A76FD451DC0D052742F1B157317D14B04AAC841C5B037F18F9245735`）：系统级打字输入引擎与手感重构——原生 `setMarkedText` 框内实时拼音预览、`260pt`（44+216）黄金人体工学零跳动、根治高频单字毒化整句的习惯词频分层记账 + `GoutouPinyinTable` 后台异步预热、26 键 2~5 字简拼/混合拼/`<0.35ms` 物理邻键纠错/Viterbi 模糊音/英汉混输、九宫格 `ProSpanCache` 10× 提速与上滑 `2–9` 输数字、双键盘 `hitTest` 零死区 + 顶排气泡零裁切 + 3 段加速连删、120 字展开候选网格（「全部/只看单字」快筛）与 6 套机械键盘 `.wav` 音效。
   - **`v5.0.0`**（2026-12-29，[Run #30](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52499045822)，构建提交 `7e9fddf`，`104.01 MiB` / `109,063,256` bytes，IPA SHA-256 `1D3506A2D351A0FC76AC5749DAC38B48D657D8C9FFD259B94068F91C00CD85B7`）：用户授权全面重构狗头 AI Agent 键盘 OS 5.0——视觉直读照片/表情包 + 完整时间戳/撤回/通话感知、键盘零延迟活体副驾驶耳语条/想法变原话/半句续写/待发胶囊、键盘内「私密问军师」独立输入态与 4 标签工作台（`⚡出句/🧠问军师/✍️润色/🎯局势`）、1 秒调教飞轮（`GoutouTasteMemory`）+ 单句两步自博弈 `⚔️预演`、跨屏自动差分真因果闭环 + 跨天剧情时间线 + Self OS + 2 秒现实联网。
   - **`v4.0.16`**（2026-12-28，[Run #28](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52294230015)，构建提交 `f4b7eac`，`103.84 MiB` / `108,879,165` bytes，SHA-256 `76F1F934C8506EB5F852A0D614E35A7F2A82015DF1ED9B6793E28C5391E844D5`）：2~3 秒极速双通道识屏 + 1440px 实时 OCR + 0.2s 键盘监听、跨厂商 5 档思考强度调节与 HTTP 400 自动降级重试、操作按钮静音/识屏双合一向导。
   - **`v4.0.15`**（2026-12-28，[Run #27](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52289979749)，构建提交 `fe4e7ed`，`103.80 MiB` / `108,841,956` bytes，SHA-256 `6653D4E6A82BC63F9A53A9BAD790563BE299970508B07164FB990E11D30A709E`）：真·ReAct 8 工具自主总参谋（`GoutouAgentCommander` / `AgentCommanderView`）、跨全盘联系人主动巡检 + 定时战术任务与 iOS 本地提醒、键盘「润色」页双核对抗压测（模拟她看到这句怎么回）、微信输入框 `//自由指令` 直连与三角色内部审稿协议。
@@ -148,5 +151,9 @@
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 在真机安装验收 `GoutouInput-v5.0.1-unsigned.ipa`：重点实测系统级打字手感（微信输入框内原生 `setMarkedText` 实时跟手拼音、260pt 宽敞零跳动手感、九宫格/26 键按进键缝零死区、26 键简拼 `wm/nh/zsm` + 混合拼 `woxni/nizaigm` + 误触纠错 `niihao/woxiqng/shwnme` + 模糊音 `wosi/buxin` + 英汉混输 `ok/wifi`、九宫格上滑 `2–9` 输数字、展开 `⌄` 120 字「全部/只看单字」快筛，以及「设置 → 30万Pro词库」里体验 6 套机械键盘音效）；
-  2. 后续所有增量优化严格遵循 `+0.0.1` 规则（下一版本 `v5.0.2`）。
+  1. 在真机完成 `GoutouInput-v5.0.2-unsigned.ipa` 10 分钟实测验收（CI 仅覆盖 91 项确定性逻辑断言与 23 项 UIKit 模拟器测试，以下真机项需在 iPhone 上确认）：
+     - SideStore/Sideloadly 覆盖安装检查（保留扩展 `GoutouKeyboard.appex`）；
+     - 隐私与桥接核验：主 App 设置完成后打开微信/备忘录粘贴，确认 `GTB1:` 中零 `apiKey`/私密档案泄露，且剪贴板历史无 `GTB1:` 污染（注意：免费 Apple ID 无共享 Keychain 组，若需键盘直连 SSE 流式生成，可在键盘或对应本地配置核验）；
+     - 打字与 44pt 单槽体验：输入高频错别字（如 `我以经到了`/`你觉得他想你吗`）体验 `<5ms` 本地回看纠错胶囊与一键撤销、密码/私密框零触发、关闭「允许完全访问」与断网/低内存环境下打字不闪退；
+     - 设置页 3 项独立开关（流式候选 / 本地回看纠错 / 剪贴板桥接传回）逐一开关验证。
+  2. 后续所有增量优化严格遵循 `+0.0.1` 规则（下一版本 `v5.0.3`）。
