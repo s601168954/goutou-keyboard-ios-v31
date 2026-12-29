@@ -1784,7 +1784,7 @@ final class GoutouPinyinTable {
 
         // 2. 相邻字母换位（双拇指快打最常见：nihoa → nihao、woxaing → woxiang、jintain → jintian、xihuna → xihuan）
         let swapStart = max(0, failPos - 2)
-        let swapEnd = min(n - 2, failPos + 3)
+        let swapEnd = min(n - 2, failPos + 5)
         if swapStart <= swapEnd {
             for i in swapStart...swapEnd where letters[i] != letters[i + 1] {
                 var copy = letters
@@ -1793,7 +1793,6 @@ final class GoutouPinyinTable {
             }
         }
         if failPos > 2 {
-            // 兜底扫末尾相邻换位
             for i in max(0, n - 4)..<(n - 1) where letters[i] != letters[i + 1] {
                 var copy = letters
                 copy.swapAt(i, i + 1)
@@ -1801,30 +1800,36 @@ final class GoutouPinyinTable {
             }
         }
 
-        // 3. 失败边界附近单键 QWERTY 物理邻键替换（woxiqng → woxiang、nihso → nihao、haodw → haode、shwnme → shenme）
-        let subIndices = [failPos, failPos - 1, failPos + 1].filter { $0 >= 0 && $0 < n }
+        // 3. 覆盖整个失败音节窗口（failPos..failPos+5 及 failPos-1）的 QWERTY 物理邻键替换：
+        // 例如 woxiqng(q→a) / shwnme(w→e) / jintiqn(q→a) / nihso(s→a) / haodw(w→e)
+        let subOffsets = [0, 1, 2, 3, -1, 4, 5]
+        let subIndices = subOffsets.map { failPos + $0 }.filter { $0 >= 0 && $0 < n }
         for idx in subIndices {
             let orig = letters[idx]
             for neighbor in Self.qwertyNeighbors[orig] ?? [] {
                 var copy = letters
                 copy[idx] = neighbor
                 enqueue(copy)
-                if candidatesToTry.count >= 22 { break }
+                if candidatesToTry.count >= 40 { break }
             }
-            if candidatesToTry.count >= 22 { break }
+            if candidatesToTry.count >= 40 { break }
         }
 
-        var bestScore = Int.min
-        var bestResults: [String] = []
+        // 第一遍：O(1) 瞬查高频口语整词与内置高分词（零延迟命中绝大多数日常纠错）
         for variant in candidatesToTry {
             let joined = String(variant)
-            // 先查高频口语整词 O(1) 极速命中
             if let spoken = Self.spokenHighFreqWords[joined], !spoken.isEmpty {
                 return Array(spoken.prefix(3))
             }
             if let exact = latticeWordsByPinyin[joined], let top = exact.first, top.bucket >= 4 {
                 return Array(exact.prefix(3).map(\.word))
             }
+        }
+
+        // 第二遍：对多词长句抽样跑轻量 Viterbi 校验（上限 16 个变体，< 0.35ms）
+        var bestScore = Int.min
+        var bestResults: [String] = []
+        for variant in candidatesToTry.prefix(16) {
             let lat = decodeFullPinyinLattice(letters: variant, boundaries: [], beamWidth: 4, allowFuzzy: false)
             if lat.bestPos == variant.count, let top = lat.hypotheses.first, top.score > bestScore {
                 bestScore = top.score

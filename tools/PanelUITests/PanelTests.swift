@@ -1434,9 +1434,11 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "woxni", limit: 10).candidates.first, "我想你")
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "nizaigm", limit: 10).candidates.first, "你在干嘛")
 
-        // 3. QWERTY 物理邻键误触 + 相邻字母换位 + 手抖双按自动纠错
+        // 3. QWERTY 物理邻键误触（含音节内部误触）+ 相邻字母换位 + 手抖双按自动纠错
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "nihoa", limit: 10).candidates.first, "你好")
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "woxiqng", limit: 10).candidates.first, "我想")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "shwnme", limit: 10).candidates.first, "什么")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "jintiqn", limit: 10).candidates.first, "今天")
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "niihao", limit: 10).candidates.first, "你好")
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "jintain", limit: 10).candidates.first, "今天")
 
