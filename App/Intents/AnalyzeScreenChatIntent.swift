@@ -52,18 +52,25 @@ struct AnalyzeScreenChatIntent: AppIntent {
                     return GoutouChatClipboardMessage(role: role, text: msg.text)
                 }
 
-            // 2. 保留微信时间戳（`14:51` / `昨天 22:30` / `星期二`）供智能体精确感知回复时差！
+            // 2. 保留微信时间戳（`14:51` / `昨天 22:30`）、系统提示（撤回/拍一拍）与通话记录，供智能体精确感知回复时差与氛围！
             var capturedTimestamps: [String] = []
             var timelineLines: [String] = []
             for msg in parsed.messages {
                 let clean = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !clean.isEmpty else { continue }
-                if msg.kind == .timestamp {
+                switch msg.kind {
+                case .nonChatCandidate(.dateSeparator):
                     capturedTimestamps.append(clean)
                     timelineLines.append("--- [微信时间] \(clean) ---")
-                } else if msg.kind.isChat && msg.isKept {
+                case .nonChatCandidate(.systemNotice):
+                    timelineLines.append("--- [系统提示] \(clean) ---")
+                case .nonChatCandidate(.callRecord):
+                    timelineLines.append("--- [通话记录] \(clean) ---")
+                case .chat where msg.isKept:
                     let who = (msg.role == .me) ? "我" : "TA"
                     timelineLines.append("\(who): \(clean)")
+                default:
+                    break
                 }
             }
             let timelineTranscript = timelineLines.joined(separator: "\n")
