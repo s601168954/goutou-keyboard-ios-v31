@@ -56,8 +56,8 @@ final class WeTypeTopBarView: UIView {
         case privateAgentInput(query: String)
     }
 
-    /// 统一恒定 38pt 顶栏高度：空闲 / 拼字 / 联想 / 智能回复切换全程零跳动！
-    static let fixedHeight: CGFloat = 38
+    /// 统一恒定 44pt 苹果/微信标准顶栏高度：空闲 / 拼字 / 联想 / 耳语 / 私密问答切换全程零跳动，同时彻底告别 23pt 矮小候选误触！
+    static let fixedHeight: CGFloat = 44
     static let idleHeight: CGFloat = fixedHeight
     static let composingHeight: CGFloat = fixedHeight
     static let smartHeight: CGFloat = fixedHeight
@@ -281,6 +281,9 @@ final class WeTypeTopBarView: UIView {
 
         candidateScroll.showsHorizontalScrollIndicator = false
         candidateScroll.alwaysBounceHorizontal = true
+        // 消除 UIScrollView 默认 150ms 触控延迟，点选候选词 0ms 瞬发上屏！
+        candidateScroll.delaysContentTouches = false
+        candidateScroll.canCancelContentTouches = true
         candidateScroll.translatesAutoresizingMaskIntoConstraints = false
 
         candidateStack.axis = .horizontal
@@ -307,7 +310,7 @@ final class WeTypeTopBarView: UIView {
         composingContainer.addSubview(candidateScroll)
         composingContainer.addSubview(expandButton)
 
-        let pyH = pinyinLabel.heightAnchor.constraint(equalToConstant: 13)
+        let pyH = pinyinLabel.heightAnchor.constraint(equalToConstant: 14)
         let divH = pinyinDivider.heightAnchor.constraint(equalToConstant: 0.5)
         pinyinHeightConstraint = pyH
         pinyinDividerHeightConstraint = divH
@@ -346,6 +349,7 @@ final class WeTypeTopBarView: UIView {
 
         smartScroll.showsHorizontalScrollIndicator = false
         smartScroll.alwaysBounceHorizontal = true
+        smartScroll.delaysContentTouches = false
         smartScroll.translatesAutoresizingMaskIntoConstraints = false
 
         smartStack.axis = .horizontal
@@ -467,7 +471,7 @@ final class WeTypeTopBarView: UIView {
             let isAssociationOnly = (pinyin == "联想")
             pinyinLabel.isHidden = isAssociationOnly
             pinyinDivider.isHidden = isAssociationOnly
-            pinyinHeightConstraint?.constant = isAssociationOnly ? 0 : 13
+            pinyinHeightConstraint?.constant = isAssociationOnly ? 0 : 14
             pinyinDividerHeightConstraint?.constant = isAssociationOnly ? 0 : 0.5
             pinyinLabel.text = isAssociationOnly ? "" : pinyin
             let imgName = isAssociationOnly ? "xmark" : (expanded ? "chevron.up" : "chevron.down")
@@ -675,7 +679,7 @@ final class WeTypeTopBarView: UIView {
             candidateStack.addArrangedSubview(btn)
         }
 
-        let insets = UIEdgeInsets(top: isAssociation ? 5 : 2, left: 12, bottom: isAssociation ? 5 : 2, right: 12)
+        let insets = UIEdgeInsets(top: isAssociation ? 6 : 3, left: 13, bottom: isAssociation ? 6 : 3, right: 13)
         for idx in 0..<candidateButtonsPool.count {
             let btn = candidateButtonsPool[idx]
             let visible = idx < count
@@ -689,11 +693,10 @@ final class WeTypeTopBarView: UIView {
             if btn.payload != word {
                 UIView.performWithoutAnimation {
                     btn.setTitle(word, for: .normal)
-                    btn.layoutIfNeeded()
                 }
                 btn.payload = word
             }
-            btn.titleLabel?.font = .systemFont(ofSize: idx == 0 ? 17 : 16.5, weight: idx == 0 ? .semibold : .regular)
+            btn.titleLabel?.font = .systemFont(ofSize: idx == 0 ? 18 : 17, weight: idx == 0 ? .semibold : .regular)
             btn.contentEdgeInsets = insets
             // 首候选不再带背景填充，仅用品牌主色加粗，清爽利落不突兀
             btn.applyStyle(

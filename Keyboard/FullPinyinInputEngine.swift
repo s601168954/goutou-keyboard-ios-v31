@@ -48,15 +48,30 @@ final class FullPinyinInputEngine {
         bestSegments = []
     }
 
-    /// 逐字/逐词连续上屏：打 `woxiangni` 点「我」只消耗 `wo`，剩下 `xiangni` 继续选！
-    func commitCandidate(_ word: String) {
-        guard !letters.isEmpty else { return }
+    /// 按需展开全量候选（点击 ⌄ 展开网格时返回最多 120 个候选，彻底消灭生僻同音字翻不到的痛点）。
+    func expandedCandidates(limit: Int = 120) -> [String] {
+        guard !letters.isEmpty else { return [] }
+        return table.weTypeFullPinyinState(rawPinyin: letters, limit: limit).candidates
+    }
+
+    /// 逐字/逐词连续上屏：精确返回本词消耗的拼音段（供习惯引擎精准记账，绝不把长句拼音误记给单字！）。
+    @discardableResult
+    func commitCandidate(_ word: String) -> String {
+        guard !letters.isEmpty else { return "" }
+        // 英文原词直接整段上屏清空
+        if word.allSatisfy({ $0.isASCII }) {
+            clear()
+            return ""
+        }
         let count = word.count
         if bestSegments.isEmpty || count >= bestSegments.count {
+            let fullPy = letters.replacingOccurrences(of: "'", with: "")
             clear()
-            return
+            return fullPy
         }
-        let consumedLetters = bestSegments.prefix(count).reduce(0) { $0 + $1.count }
+        let consumedSegs = Array(bestSegments.prefix(count))
+        let consumedPy = consumedSegs.joined()
+        let consumedLetters = consumedSegs.reduce(0) { $0 + $1.count }
         // 按字母计数从 letters 头部扣除对应字母（跳过并清理紧邻的 `'`）
         var remaining = letters
         var dropped = 0
@@ -69,6 +84,7 @@ final class FullPinyinInputEngine {
         }
         letters = remaining
         refresh()
+        return consumedPy
     }
 
     func flushText() -> String? {

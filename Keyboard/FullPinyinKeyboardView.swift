@@ -39,7 +39,12 @@ final class FullPinyinKeyboardView: UIView {
     private let keyPopover = WeTypeKeyPopover()
     private weak var activeTrackingKey: WeTypeSwipeKey?
     private var deleteTimer: Timer?
+    private var deleteTickCount: Int = 0
     private var spaceTrackAccumX: CGFloat = 0
+    /// 缓存全部 26 个字母键与功能键：1) Shift 原地 0ms 刷新绝不销毁重建视图；2) 零死区最近键几何路由！
+    private var swipeKeys: [WeTypeSwipeKey] = []
+    private var hitTargetKeys: [UIControl] = []
+    private weak var shiftButton: NineKeyButton?
 
     /// 微信输入法经典 26 键双层键帽映射（主字符 + 上滑副字符）
     private let row1: [(String, String)] = [
@@ -84,15 +89,27 @@ final class FullPinyinKeyboardView: UIView {
     }
 
     func setShift(_ on: Bool) {
+        guard shiftOn != on || shiftButton != nil else { return }
         shiftOn = on
-        rebuildKeys()
+        // 0ms 原地刷新大小写与 Shift 键外观，彻底告别切换大小写重建 40 个视图导致的卡顿闪烁！
+        if !isChineseMode {
+            for key in swipeKeys {
+                key.setUppercased(on)
+            }
+            if let shiftBtn = shiftButton {
+                shiftBtn.setTitle(on ? "⬆︎" : "⇧", for: .normal)
+                shiftBtn.applyKeycapStyle(background: on ? GoutouTheme.key : GoutouTheme.function, cornerRadius: 6.5)
+            }
+        }
     }
 
     private func setup() {
         backgroundColor = GoutouTheme.background
+        // 允许顶行（q-p）的按键预览气泡像苹果原生键盘一样自然浮出至顶栏区域，不再被裁切或隐藏！
+        clipsToBounds = false
 
         rowsStack.axis = .vertical
-        rowsStack.spacing = 6
+        rowsStack.spacing = 7
         rowsStack.distribution = .fillEqually
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rowsStack)
@@ -103,14 +120,43 @@ final class FullPinyinKeyboardView: UIView {
         NSLayoutConstraint.activate([
             rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
 
         rebuildKeys()
     }
 
+    /// 零死区智能触控路由：手指落在键缝或中排左右 15pt 空白边缘时，自动精准吸附至几何距离最近的按键，彻底消灭漏键！
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha > 0.01, bounds.contains(point) else {
+            return nil
+        }
+        let direct = super.hitTest(point, with: event)
+        if let hit = direct, hit !== self, hit is UIControl {
+            return hit
+        }
+        var bestKey: UIControl?
+        var bestDistSq: CGFloat = 24 * 24
+        for key in hitTargetKeys where !key.isHidden && key.isEnabled && key.alpha > 0.01 {
+            let rect = key.convert(key.bounds, to: self)
+            let clampedX = min(max(point.x, rect.minX), rect.maxX)
+            let clampedY = min(max(point.y, rect.minY), rect.maxY)
+            let dx = point.x - clampedX
+            let dy = point.y - clampedY
+            let distSq = dx * dx + dy * dy
+            if distSq < bestDistSq {
+                bestDistSq = distSq
+                bestKey = key
+            }
+        }
+        return bestKey ?? direct
+    }
+
     private func rebuildKeys() {
+        swipeKeys.removeAll(keepingCapacity: true)
+        hitTargetKeys.removeAll(keepingCapacity: true)
+        shiftButton = nil
         for v in rowsStack.arrangedSubviews {
             rowsStack.removeArrangedSubview(v)
             v.removeFromSuperview()
@@ -159,6 +205,8 @@ final class FullPinyinKeyboardView: UIView {
                 guard let self else { return }
                 self.delegate?.fullKeyboard(self, didTrigger: .literal(sub))
             }
+            swipeKeys.append(key)
+            hitTargetKeys.append(key)
             row.addArrangedSubview(key)
         }
         return row
@@ -194,15 +242,18 @@ final class FullPinyinKeyboardView: UIView {
                 background: shiftOn ? GoutouTheme.key : GoutouTheme.function,
                 action: #selector(didTapShift)
             )
+            shiftButton = leftKey
         }
         leftKey.widthAnchor.constraint(equalToConstant: 40).isActive = true
         row.addArrangedSubview(leftKey)
+        hitTargetKeys.append(leftKey)
 
         row.addArrangedSubview(makeDualRow(specs))
 
         let del = makeDeleteKey()
         del.widthAnchor.constraint(equalToConstant: 40).isActive = true
         row.addArrangedSubview(del)
+        hitTargetKeys.append(del)
         return row
     }
 
@@ -215,15 +266,18 @@ final class FullPinyinKeyboardView: UIView {
         let symBtn = makeFuncKey(title: "符", fontSize: 14, action: #selector(didTapShowSymbols))
         symBtn.widthAnchor.constraint(equalToConstant: 38).isActive = true
         row.addArrangedSubview(symBtn)
+        hitTargetKeys.append(symBtn)
 
         let numBtn = makeFuncKey(title: "123", fontSize: 13.5, action: #selector(didTapShowNumbers))
         numBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
         row.addArrangedSubview(numBtn)
+        hitTargetKeys.append(numBtn)
 
         if showsGlobeKey {
             let globe = makeFuncKey(title: "🌐", fontSize: 15, action: #selector(didTapGlobe))
             globe.widthAnchor.constraint(equalToConstant: 34).isActive = true
             row.addArrangedSubview(globe)
+            hitTargetKeys.append(globe)
         }
 
         let space = NineKeyButton(type: .system)
@@ -234,6 +288,7 @@ final class FullPinyinKeyboardView: UIView {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacePan(_:)))
         space.addGestureRecognizer(pan)
         row.addArrangedSubview(space)
+        hitTargetKeys.append(space)
 
         let modeBtn = NineKeyButton(type: .system)
         modeBtn.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5)
@@ -249,6 +304,7 @@ final class FullPinyinKeyboardView: UIView {
         modeBtn.addTarget(self, action: #selector(didTapToggleMode), for: .touchUpInside)
         modeBtn.widthAnchor.constraint(equalToConstant: 46).isActive = true
         row.addArrangedSubview(modeBtn)
+        hitTargetKeys.append(modeBtn)
 
         returnButton.setTitle(isChineseMode ? "换行" : "return", for: .normal)
         returnButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -257,6 +313,7 @@ final class FullPinyinKeyboardView: UIView {
         returnButton.removeTarget(nil, action: nil, for: .allEvents)
         returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)
         row.addArrangedSubview(returnButton)
+        hitTargetKeys.append(returnButton)
 
         return row
     }
@@ -296,33 +353,49 @@ final class FullPinyinKeyboardView: UIView {
 
     @objc private func didTapDelete() {
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.delete)
         delegate?.fullKeyboard(self, didTrigger: .delete)
     }
 
     @objc private func didSwipeLeftDelete() {
         GoutouHaptics.medium()
+        WeTypeSoundPlayer.shared.play(.delete)
         delegate?.fullKeyboard(self, didTrigger: .clearComposing)
     }
 
+    /// 3 阶加速连续退格（前 5 下每 85ms，第 6 下起自动加速至 45ms，长按轻松删整段）
     @objc private func handleDeleteLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
             deleteTimer?.invalidate()
-            deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                GoutouHaptics.light()
-                self.delegate?.fullKeyboard(self, didTrigger: .delete)
-            }
+            deleteTickCount = 0
+            startDeleteRepeat(interval: 0.085)
         case .ended, .cancelled, .failed:
             deleteTimer?.invalidate()
             deleteTimer = nil
+            deleteTickCount = 0
         default:
             break
         }
     }
 
+    private func startDeleteRepeat(interval: TimeInterval) {
+        deleteTimer?.invalidate()
+        deleteTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.deleteTickCount += 1
+            GoutouHaptics.light()
+            WeTypeSoundPlayer.shared.play(.delete)
+            self.delegate?.fullKeyboard(self, didTrigger: .delete)
+            if self.deleteTickCount == 6 {
+                self.startDeleteRepeat(interval: 0.045)
+            }
+        }
+    }
+
     @objc private func didTapSpace() {
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.space)
         delegate?.fullKeyboard(self, didTrigger: .space)
     }
 
@@ -376,7 +449,7 @@ final class FullPinyinKeyboardView: UIView {
 // MARK: - 微信输入法标志性双层可上滑键帽
 
 private final class WeTypeSwipeKey: UIControl {
-    let mainText: String
+    private(set) var mainText: String
     let subText: String
 
     var onTouchDown: (() -> Void)?
@@ -391,6 +464,13 @@ private final class WeTypeSwipeKey: UIControl {
 
     private let mainLabel = UILabel()
     private let subLabel = UILabel()
+
+    func setUppercased(_ upper: Bool) {
+        let next = upper ? mainText.uppercased() : mainText.lowercased()
+        guard next != mainText else { return }
+        mainText = next
+        mainLabel.text = next
+    }
 
     init(mainText: String, subText: String) {
         self.mainText = mainText
@@ -454,6 +534,7 @@ private final class WeTypeSwipeKey: UIControl {
         onTouchDown?()
         backgroundColor = GoutouTheme.pressed
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.key)
         onPreview?(mainText, self)
         return true
     }
@@ -527,16 +608,12 @@ private final class WeTypeKeyPopover: UIView {
         label.textColor = GoutouTheme.text
         label.text = text
 
-        let width: CGFloat = max(44, keyFrame.width + 12)
-        let height: CGFloat = 46
+        let width: CGFloat = max(46, keyFrame.width + 14)
+        let height: CGFloat = 48
         let rawX = keyFrame.midX - width / 2
-        let x = min(max(4, rawX), max(4, containerBounds.width - width - 4))
-        // 首行按键空间紧凑时不再直接压在指尖下方
-        guard keyFrame.minY >= 20 else {
-            isHidden = true
-            return
-        }
-        let y = max(2, keyFrame.minY - height - 4)
+        let x = min(max(3, rawX), max(3, containerBounds.width - width - 3))
+        // 所有 3 行（含顶行 q-p 与上滑数字 1-0！）均完整浮出在按键上方，复刻苹果原生键盘手感
+        let y = keyFrame.minY - height - 5
         frame = CGRect(x: x, y: y, width: width, height: height)
         isHidden = false
         superview?.bringSubviewToFront(self)

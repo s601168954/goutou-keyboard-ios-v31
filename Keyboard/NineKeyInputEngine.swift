@@ -207,22 +207,28 @@ final class NineKeyInputEngine {
         invalidateCache()
     }
 
-    /// 微信输入法逐词/逐字上屏：若输入多音节（如 54268426 liao'tian）而用户点了单字「聊」，只消耗首音节 5426，保留 8426 与后续已锁音节继续选「天」！
-    func commitCandidate(_ word: String) {
-        guard !digits.isEmpty else { return }
+    /// 微信输入法逐词/逐字上屏：精确返回本词消耗的拼音与九键数字键（供习惯引擎精准记账，绝不把长句拼音误记给单字！）。
+    @discardableResult
+    func commitCandidate(_ word: String) -> (pinyinKey: String, digitKey: String?) {
+        guard !digits.isEmpty else { return ("", nil) }
         let state = weTypeState(limit: 28)
         let segs = state.bestSegments
         let wordCharCount = word.count
 
         // 点选词长度覆盖全部音节（或前缀联想整词）→ 整段清空
         if segs.isEmpty || wordCharCount >= segs.count {
+            let fullPy = state.pinyinDisplay.replacingOccurrences(of: "'", with: "")
+            let fullDig = "d:\(digits)"
             clear()
-            return
+            return (fullPy, fullDig)
         }
 
         // 部分上屏：消耗前 wordCharCount 个音节对应的数字位数，并同步弹出对应数量的已锁音节，保留后续锁定！
-        let consumedDigits = segs.prefix(wordCharCount).reduce(0) { $0 + $1.count }
+        let consumedSegs = Array(segs.prefix(wordCharCount))
+        let consumedPy = consumedSegs.joined()
+        let consumedDigits = consumedSegs.reduce(0) { $0 + $1.count }
         if consumedDigits > 0 && consumedDigits < digits.count {
+            let consumedDigKey = "d:\(digits.prefix(consumedDigits))"
             digits = String(digits.dropFirst(consumedDigits))
             boundaries = Set(boundaries.compactMap { idx in
                 let shifted = idx - consumedDigits
@@ -236,8 +242,12 @@ final class NineKeyInputEngine {
             }
             trimLocksToFitDigits()
             invalidateCache()
+            return (consumedPy, consumedDigKey)
         } else {
+            let fullPy = state.pinyinDisplay.replacingOccurrences(of: "'", with: "")
+            let fullDig = "d:\(digits)"
             clear()
+            return (fullPy, fullDig)
         }
     }
 

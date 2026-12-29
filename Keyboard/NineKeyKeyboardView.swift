@@ -251,6 +251,7 @@ final class NineKeyButton: UIButton {
 
 enum NineKeyAction {
     case digit(Character)
+    case replaceLastDigitWithLiteral(String)
     case boundary
     case zero
     case literal(String)
@@ -306,8 +307,14 @@ final class NineKeyKeyboardView: UIView {
     private let contextRightButton = NineKeyButton(type: .system)
     private let returnButton = NineKeyButton(type: .system)
     private var deleteRepeatTimer: Timer?
+    private var deleteRepeatTickCount: Int = 0
     private var spaceTrackAccumX: CGFloat = 0
     private var isComposingState = false
+    /// 缓存主键盘所有可点击键帽，供零死区最近键路由（O(16) 微秒级几何吸附，彻底消灭键缝漏按）
+    private var hitTargetKeys: [UIControl] = []
+    /// 记录每个 T9 键帽触点起始 Y，支持 0ms 按下即入字 + 上滑 ≥24pt 立即替换成对应数字 2~9！
+    private var t9TouchStartY: [ObjectIdentifier: CGFloat] = [:]
+    private var t9SwipedUp: Set<ObjectIdentifier> = []
 
     private let leftPunctuations = ["，", "。", "？", "！", "、", "：", "；", "…", "～", "「", "」", "（", "）"]
 
@@ -442,6 +449,9 @@ final class NineKeyKeyboardView: UIView {
         mainHStack.addArrangedSubview(centerCol)
         mainHStack.addArrangedSubview(rightCol)
 
+        // 注册全部主键盘键帽到零死区吸附池（触点落入键缝自动路由给距离最近的按键）
+        hitTargetKeys.append(contentsOf: [symbolKey, deleteKey, contextRightButton, returnButton])
+
         // 320pt 时两侧为 52/60pt，390pt 时为 56/64pt。横屏限制上限，余宽由中间三列平分。
         let growth: CGFloat = 4 / 70
         let symbolWidth = leftCol.widthAnchor.constraint(
@@ -454,9 +464,36 @@ final class NineKeyKeyboardView: UIView {
             rightCol.widthAnchor.constraint(equalTo: leftCol.widthAnchor, constant: 8),
             mainHStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: outerPadding),
             mainHStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -outerPadding),
-            mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            mainHStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            mainHStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
+    }
+
+    /// 零死区智能触控路由：手指落入键与键之间的 4.5pt 空白缝隙时，自动吸附给几何距离最近的键帽，彻底消灭盲打漏键！
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha > 0.01, bounds.contains(point) else {
+            return nil
+        }
+        let direct = super.hitTest(point, with: event)
+        if let hit = direct, hit !== self, (hit is UIControl || hit is UIScrollView || hit.superview is UIScrollView) {
+            return hit
+        }
+        // 落入空白键缝：在 18pt 半径内找距离最近的可见按键
+        var bestKey: UIControl?
+        var bestDistSq: CGFloat = 18 * 18
+        for key in hitTargetKeys where !key.isHidden && key.isEnabled && key.alpha > 0.01 {
+            let rect = key.convert(key.bounds, to: self)
+            let clampedX = min(max(point.x, rect.minX), rect.maxX)
+            let clampedY = min(max(point.y, rect.minY), rect.maxY)
+            let dx = point.x - clampedX
+            let dy = point.y - clampedY
+            let distSq = dx * dx + dy * dy
+            if distSq < bestDistSq {
+                bestDistSq = distSq
+                bestKey = key
+            }
+        }
+        return bestKey ?? direct
     }
 
     /// 微信输入法九宫格左列：空闲显示标点，打字瞬间切换为拼音音节选择列！
@@ -467,9 +504,11 @@ final class NineKeyKeyboardView: UIView {
         card.layer.cornerCurve = .continuous
         card.clipsToBounds = true
 
-        // A. 标点滚动条
+        // A. 标点滚动条（关闭 delaysContentTouches 消除 150ms 点按延迟）
         punctuationScroll.showsVerticalScrollIndicator = false
         punctuationScroll.alwaysBounceVertical = true
+        punctuationScroll.delaysContentTouches = false
+        punctuationScroll.canCancelContentTouches = true
         punctuationScroll.translatesAutoresizingMaskIntoConstraints = false
 
         let puncStack = UIStackView()
@@ -496,9 +535,11 @@ final class NineKeyKeyboardView: UIView {
             }
         }
 
-        // B. 拼音音节选择列（打字时自动显现）
+        // B. 拼音音节选择列（打字时自动显现，0ms 瞬响应）
         syllableScroll.showsVerticalScrollIndicator = false
         syllableScroll.alwaysBounceVertical = true
+        syllableScroll.delaysContentTouches = false
+        syllableScroll.canCancelContentTouches = true
         syllableScroll.isHidden = true
         syllableScroll.translatesAutoresizingMaskIntoConstraints = false
 
@@ -580,7 +621,6 @@ final class NineKeyKeyboardView: UIView {
             if btn.payload != row.payload || btn.title(for: .normal) != row.title {
                 UIView.performWithoutAnimation {
                     btn.setTitle(row.title, for: .normal)
-                    btn.layoutIfNeeded()
                 }
                 btn.payload = row.payload
             }
@@ -630,8 +670,12 @@ final class NineKeyKeyboardView: UIView {
             mainLabel.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
         ])
 
-        // 微信输入法级 0ms 零延迟按下即入字 + 双拇指无缝 rollover（彻底消灭抬手延迟与快打丢键！）
-        btn.addTarget(self, action: #selector(didTapDigit(_:)), for: .touchDown)
+        // 微信输入法级 0ms 零延迟按下即入字 + 双拇指无缝 rollover + 上滑 ≥24pt 直出数字 2~9！
+        btn.swipeUpPayload = (digit != "1") ? digit : nil
+        btn.addTarget(self, action: #selector(didTouchDownDigit(_:forEvent:)), for: .touchDown)
+        btn.addTarget(self, action: #selector(didDragDigit(_:forEvent:)), for: [.touchDragInside, .touchDragOutside])
+        btn.addTarget(self, action: #selector(didFinishDigit(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        hitTargetKeys.append(btn)
         return btn
     }
 
@@ -644,11 +688,13 @@ final class NineKeyKeyboardView: UIView {
         let numKey = makeFunctionKey(title: "123", fontSize: 13.5, action: #selector(didTapShowNumbers))
         numKey.widthAnchor.constraint(equalToConstant: 44).isActive = true
         row.addArrangedSubview(numKey)
+        hitTargetKeys.append(numKey)
 
         if showsGlobeKey {
             let globe = makeFunctionKey(title: "🌐", fontSize: 15, action: #selector(didTapNextKeyboard))
             globe.widthAnchor.constraint(equalToConstant: 34).isActive = true
             row.addArrangedSubview(globe)
+            hitTargetKeys.append(globe)
         }
 
         let spaceKey = NineKeyButton(type: .system)
@@ -659,6 +705,7 @@ final class NineKeyKeyboardView: UIView {
         let spacePan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacebarPan(_:)))
         spaceKey.addGestureRecognizer(spacePan)
         row.addArrangedSubview(spaceKey)
+        hitTargetKeys.append(spaceKey)
         // 带地球键的小键盘优先保留空格的点击和滑动区域。
         let minimumSpace = spaceKey.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
         minimumSpace.priority = UILayoutPriority(999)
@@ -678,6 +725,7 @@ final class NineKeyKeyboardView: UIView {
         modeKey.addTarget(self, action: #selector(didTapToggleMode), for: .touchUpInside)
         modeKey.widthAnchor.constraint(equalToConstant: 48).isActive = true
         row.addArrangedSubview(modeKey)
+        hitTargetKeys.append(modeKey)
 
         return row
     }
@@ -705,59 +753,98 @@ final class NineKeyKeyboardView: UIView {
 
     // MARK: - 按键回调
 
-    @objc private func didTapDigit(_ sender: NineKeyButton) {
+    @objc private func didTouchDownDigit(_ sender: NineKeyButton, forEvent event: UIEvent?) {
+        let keyID = ObjectIdentifier(sender)
+        t9SwipedUp.remove(keyID)
+        if let touch = event?.touches(for: sender)?.first {
+            t9TouchStartY[keyID] = touch.location(in: self).y
+        }
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.key)
         guard let payload = sender.payload, let key = payload.first else { return }
         delegate?.nineKeyKeyboardView(self, didTrigger: key == "1" ? .boundary : .digit(key))
     }
 
+    @objc private func didDragDigit(_ sender: NineKeyButton, forEvent event: UIEvent?) {
+        guard let swipeDigit = sender.swipeUpPayload else { return }
+        let keyID = ObjectIdentifier(sender)
+        guard !t9SwipedUp.contains(keyID),
+              let startY = t9TouchStartY[keyID],
+              let touch = event?.touches(for: sender)?.first else { return }
+        let dy = startY - touch.location(in: self).y
+        if dy >= 24 {
+            t9SwipedUp.insert(keyID)
+            GoutouHaptics.medium()
+            WeTypeSoundPlayer.shared.play(.space)
+            delegate?.nineKeyKeyboardView(self, didTrigger: .replaceLastDigitWithLiteral(swipeDigit))
+        }
+    }
+
+    @objc private func didFinishDigit(_ sender: NineKeyButton) {
+        let keyID = ObjectIdentifier(sender)
+        t9TouchStartY.removeValue(forKey: keyID)
+        t9SwipedUp.remove(keyID)
+    }
+
     @objc private func didTapSyllable(_ sender: NineKeyButton) {
         GoutouHaptics.selection()
+        WeTypeSoundPlayer.shared.play(.key)
         guard let syl = sender.payload else { return }
         delegate?.nineKeyKeyboardView(self, didTrigger: .selectSyllable(syl))
     }
 
-    @objc private func didSwipeUpDigit(_ gesture: UISwipeGestureRecognizer) {
-        guard let btn = gesture.view as? NineKeyButton, let digit = btn.swipeUpPayload else { return }
-        GoutouHaptics.medium()
-        delegate?.nineKeyKeyboardView(self, didTrigger: .literal(digit))
-    }
-
     @objc private func didTapLiteral(_ sender: NineKeyButton) {
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.key)
         guard let payload = sender.payload else { return }
         delegate?.nineKeyKeyboardView(self, didTrigger: .literal(payload))
     }
 
     @objc private func didTapDelete() {
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.delete)
         delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
     }
 
     @objc private func didSwipeLeftDelete() {
         GoutouHaptics.medium()
+        WeTypeSoundPlayer.shared.play(.delete)
         delegate?.nineKeyKeyboardView(self, didTrigger: .clear)
     }
 
+    /// 3 阶加速连续退格（前 5 下每 85ms 稳删，第 6 下起自动提速至 45ms，长按轻松删整段）
     @objc private func handleDeleteLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
             deleteRepeatTimer?.invalidate()
-            deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                GoutouHaptics.light()
-                self.delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
-            }
+            deleteRepeatTickCount = 0
+            startDeleteRepeat(interval: 0.085)
         case .ended, .cancelled, .failed:
             deleteRepeatTimer?.invalidate()
             deleteRepeatTimer = nil
+            deleteRepeatTickCount = 0
         default:
             break
         }
     }
 
+    private func startDeleteRepeat(interval: TimeInterval) {
+        deleteRepeatTimer?.invalidate()
+        deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.deleteRepeatTickCount += 1
+            GoutouHaptics.light()
+            WeTypeSoundPlayer.shared.play(.delete)
+            self.delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
+            if self.deleteRepeatTickCount == 6 {
+                self.startDeleteRepeat(interval: 0.045)
+            }
+        }
+    }
+
     @objc private func didTapContextRight() {
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.space)
         if isComposingState {
             delegate?.nineKeyKeyboardView(self, didTrigger: .clear)
         } else {
@@ -767,6 +854,7 @@ final class NineKeyKeyboardView: UIView {
 
     @objc private func didTapSpace() {
         GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.space)
         delegate?.nineKeyKeyboardView(self, didTrigger: .space)
     }
 

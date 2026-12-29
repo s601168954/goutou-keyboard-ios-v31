@@ -123,11 +123,17 @@ final class GoutouUserFrequencyStore {
         let pyRecords = cleanPy.isEmpty ? nil : byPinyin[cleanPy]
         let bgRecords = lastCommittedWord.isEmpty ? nil : bigram[lastCommittedWord]
 
-        // 收集候选池（现有候选 + 用户该拼音下高频自学习词：选过 1 次即可进入候选池）
+        // 收集候选池（现有候选 + 用户该拼音下高频自学习词：仅引入与候选首词长度相容或精确匹配的自学词，绝不拿单字反杀整句！）
+        let leadWordLength = candidates.first?.count ?? 1
         var pool = candidates
         if let pyRecords {
             let learnedExtras = pyRecords
-                .filter { $0.value.count >= 1 }
+                .filter { rec in
+                    guard rec.value.count >= 1 else { return false }
+                    // 多字输入时，绝不把之前误记的 1 字单字插队到整句前面
+                    if leadWordLength >= 2 && rec.key.count == 1 { return false }
+                    return true
+                }
                 .sorted { score($0.value, now: now) > score($1.value, now: now) }
                 .prefix(2)
                 .map(\.key)
@@ -136,20 +142,21 @@ final class GoutouUserFrequencyStore {
             }
         }
 
-        // 计算每个候选词的「个人习惯分」
+        // 计算每个候选词的「个人习惯分」（v5.0.1 严格长度分层保护：单字全局高频只在同一长度组内生效，绝不劫持多字词/整句！）
         var scored: [(idx: Int, word: String, habitScore: Double)] = []
         for (idx, word) in pool.enumerated() {
+            let isShorterSingleHijack = (leadWordLength >= 2 && word.count == 1)
             var s: Double = 0
-            if let rec = pyRecords?[word] {
+            if let rec = pyRecords?[word], !isShorterSingleHijack {
                 s += score(rec, now: now) * 3.2
             }
-            if let bgCount = bgRecords?[word], bgCount > 0 {
+            if let bgCount = bgRecords?[word], bgCount > 0, !isShorterSingleHijack {
                 s += Double(min(bgCount, 20)) * 28.0
             }
-            if let gRec = globalWord[word] {
-                // 单字或词的全局高频习惯：达到 >=2 次即获得显著提升，确保常打字排前 1~2 位
-                let globalWeight: Double = (word.count == 1) ? 1.0 : 1.35
-                if gRec.count >= 2 {
+            if let gRec = globalWord[word], gRec.count >= 2 {
+                // 全局字词频次：仅在长度 >= 主候选长度（或本身就是单字输入）时才参与提权，杜绝打久了「我/的/你」反杀「我想去/你的」
+                if word.count >= leadWordLength {
+                    let globalWeight: Double = (word.count == 1) ? 1.0 : 1.35
                     s += score(gRec, now: now) * globalWeight
                 }
             }
@@ -160,7 +167,7 @@ final class GoutouUserFrequencyStore {
 
         guard !scored.isEmpty else { return pool }
 
-        // 只把得分最高的前 2 个习惯字词稳定置顶到候选第 1、第 2 位，其余保持词库原有精准排序
+        // 只把得分最高的前 2 个同阶习惯词稳定置顶到候选第 1、第 2 位，其余保持词库原有精准排序
         scored.sort {
             if abs($0.habitScore - $1.habitScore) > 0.01 { return $0.habitScore > $1.habitScore }
             return $0.idx < $1.idx

@@ -1304,16 +1304,16 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(GoutouAgentWebTools.extractSearchQuery(from: "周末去吃火锅", city: "上海"), "上海 周末去吃火锅")
         XCTAssertNil(GoutouAgentWebTools.extractSearchQuery(from: "晚安", city: "上海"))
 
-        // 6. 顶栏耳语态 & 私密问军师态恒定 38pt 高度，绝不跳动
+        // 6. 顶栏耳语态 & 私密问军师态恒定 44pt 高度，绝不跳动
         let topBar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: WeTypeTopBarView.fixedHeight))
         topBar.render(.whisper(badge: "⚠️ 追问掉价 · 点此秒改", isRisk: true, accentHex: 0xEF4444))
         topBar.layoutIfNeeded()
-        XCTAssertEqual(topBar.bounds.height, 38, accuracy: 0.5)
+        XCTAssertEqual(topBar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5)
         XCTAssertTrue(descendants(topBar).compactMap { ($0 as? UIButton)?.currentTitle }.contains { $0.contains("追问掉价") })
 
         topBar.render(.privateAgentInput(query: "她发个狗头啥意思"))
         topBar.layoutIfNeeded()
-        XCTAssertEqual(topBar.bounds.height, 38, accuracy: 0.5)
+        XCTAssertEqual(topBar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5)
         XCTAssertTrue(descendants(topBar).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains("她发个狗头啥意思") })
 
         // 7. 键盘 4 标签超级智能体工作台全交互（⚡出句 调教飞轮+两步预演 / 🧠问军师 / 🎯局势 剧情线+差分+品味）
@@ -1368,6 +1368,116 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(playbookLabels.contains { $0.contains("静安看展") })
         XCTAssertTrue(playbookLabels.contains { $0.contains("今晚放过自己") })
         XCTAssertTrue(playbookLabels.contains { $0.contains("绝不用感叹号") })
+    }
+
+    /// v5.0.1：系统级输入体验全栈回归：
+    /// 1) 习惯引擎单字不再劫持整句 + 部分上屏精确按消耗音节记账；
+    /// 2) 纯简拼（wxq/nzgm/bzd/smsh）+ 全拼简拼混打（woxni/nizaigm）；
+    /// 3) QWERTY 邻键误触/相邻换位/手抖双按自动纠错（nihoa/woxiqng/niihao/jintain）；
+    /// 4) Viterbi 音节级模糊音（wosi→我是、buxin→不行）+ 中英混输热词（OK/WiFi/MBTI）；
+    /// 5) 九宫格 & 26 键零死区 hitTest 键缝吸附 + Shift 零重建 + 44pt 顶栏 + 展开网格单字筛选。
+    @MainActor
+    func testTypingEngineV501JianpinMixedTypoFuzzyHabitZeroDeadZoneAndGrid() throws {
+        let table = GoutouPinyinTable()
+        let charsTSV = [
+            "#rank\t的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严喝玩笑找聊睡吧吗呀哇啦哈恩谁掉嗯嘛",
+            "wo\t我握窝卧", "xiang\t想相向像象", "qu\t去取趣区", "ni\t你尼泥拟",
+            "hao\t好号豪", "zai\t在再载", "gan\t干感敢赶", "ma\t吗妈嘛马麻",
+            "bu\t不部步补", "zhi\t知只之直值指", "dao\t到道倒刀", "shen\t什身深神",
+            "me\t么", "shi\t是时事十", "hou\t候后厚猴", "si\t四思死司私",
+            "xing\t行醒星性兴", "xin\t心新信辛", "jin\t今进近金紧", "tian\t天田添甜",
+            "ming\t明名命", "jian\t见件简建间", "chi\t吃迟池持", "fan\t饭烦翻反",
+            "le\t了乐", "shui\t睡水谁税", "jiao\t叫交教脚觉",
+        ].joined(separator: "\n")
+        let wordsTSV = [
+            "nihao\t你好6",
+            "buxing\t不行6",
+            "woshi\t我是6",
+            "jintian\t今天6",
+        ].joined(separator: "\n")
+        table.load(charsText: charsTSV, wordsText: wordsTSV)
+        table.fuzzyPinyinEnabled = true
+
+        // 1. 习惯记忆长度分层保护：即便单字「我」被高频打了 15 次，打 woxiangqu / 969426478 时首选依然稳是「我想去」绝不被单字反杀！
+        let suite = "test.v501.habit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = GoutouUserFrequencyStore(defaults: defaults)
+        for _ in 0..<15 { store.recordCommit(pinyin: "wo", word: "我", extraKey: "d:96") }
+        table.externalUserBoostLookup = { py, cands in
+            store.boostCandidates(forPinyin: py, candidates: cands)
+        }
+        defer { table.externalUserBoostLookup = nil }
+
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "woxiangqu", limit: 12).candidates.first, "我想去")
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "969426478", limit: 12).candidates.first, "我想去")
+
+        // 部分上屏精确返回消耗的拼音与数字键（不再把 969426478 整串污染给单字「我」）
+        let nkEngine = NineKeyInputEngine(table: table)
+        for d in "969426478" { nkEngine.appendDigit(d) }
+        let consumedNK = nkEngine.commitCandidate("我")
+        XCTAssertEqual(consumedNK.pinyinKey, "wo")
+        XCTAssertEqual(consumedNK.digitKey, "d:96")
+        XCTAssertEqual(nkEngine.digits, "9426478")
+
+        let fpEngine = FullPinyinInputEngine(table: table)
+        for c in "woxiangqu" { fpEngine.appendLetter(c) }
+        let consumedFP = fpEngine.commitCandidate("我")
+        XCTAssertEqual(consumedFP, "wo")
+        XCTAssertEqual(fpEngine.letters, "xiangqu")
+
+        // 2. 纯简拼 + 全拼简拼混打直出
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "wxq", limit: 10).candidates.first, "我想去")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "nzgm", limit: 10).candidates.first, "你在干嘛")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "bzd", limit: 10).candidates.first, "不知道")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "smsh", limit: 10).candidates.first, "什么时候")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "woxni", limit: 10).candidates.first, "我想你")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "nizaigm", limit: 10).candidates.first, "你在干嘛")
+
+        // 3. QWERTY 物理邻键误触 + 相邻字母换位 + 手抖双按自动纠错
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "nihoa", limit: 10).candidates.first, "你好")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "woxiqng", limit: 10).candidates.first, "我想")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "niihao", limit: 10).candidates.first, "你好")
+        XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "jintain", limit: 10).candidates.first, "今天")
+
+        // 4. Viterbi 音节级模糊音 + 中英混输热词
+        XCTAssertTrue(table.weTypeFullPinyinState(rawPinyin: "wosi", limit: 10).candidates.prefix(3).contains("我是"))
+        XCTAssertTrue(table.weTypeFullPinyinState(rawPinyin: "buxin", limit: 10).candidates.prefix(3).contains("不行"))
+        XCTAssertTrue(table.weTypeFullPinyinState(rawPinyin: "ok", limit: 10).candidates.contains("OK"))
+        XCTAssertTrue(table.weTypeFullPinyinState(rawPinyin: "wifi", limit: 10).candidates.contains("WiFi"))
+        XCTAssertTrue(table.weTypeFullPinyinState(rawPinyin: "mbti", limit: 10).candidates.contains("MBTI"))
+
+        // 5. 九宫格 & 26 键零死区 hitTest 键缝吸附
+        let nkView = NineKeyKeyboardView(showsGlobeKey: false)
+        nkView.frame = CGRect(x: 0, y: 0, width: 390, height: 216)
+        nkView.layoutIfNeeded()
+        let nkKeys = descendants(nkView).compactMap { $0 as? NineKeyButton }.filter { $0.payload == "2" || $0.payload == "3" }
+        XCTAssertEqual(nkKeys.count, 2)
+        let r2 = nkKeys[0].convert(nkKeys[0].bounds, to: nkView)
+        let r3 = nkKeys[1].convert(nkKeys[1].bounds, to: nkView)
+        let nkGap = CGPoint(x: (r2.maxX + r3.minX) / 2, y: r2.midY)
+        XCTAssertTrue(nkView.hitTest(nkGap, with: nil) is UIControl, "九宫格键缝触点应自动吸附到最近键帽，不得落空")
+
+        let fpView = FullPinyinKeyboardView(isChineseMode: false, showsGlobeKey: false)
+        fpView.frame = CGRect(x: 0, y: 0, width: 390, height: 216)
+        fpView.layoutIfNeeded()
+        let leftEdgeNearA = CGPoint(x: 8, y: 82)
+        XCTAssertTrue(fpView.hitTest(leftEdgeNearA, with: nil) is UIControl, "26 键中排左侧边缘空白处应吸附到 a 键，不得漏键")
+
+        // 英文 Shift 0ms 原地刷新，不销毁重建子控件
+        let controlsBefore = descendants(fpView).compactMap { $0 as? UIControl }.map(ObjectIdentifier.init)
+        fpView.setShift(true)
+        let controlsAfter = descendants(fpView).compactMap { $0 as? UIControl }.map(ObjectIdentifier.init)
+        XCTAssertEqual(controlsBefore, controlsAfter, "切换大小写不得销毁重建全部按键")
+
+        // 6. 顶栏恒定 44pt + 候选网格「只看单字」过滤
+        XCTAssertEqual(WeTypeTopBarView.fixedHeight, 44)
+        let grid = WeTypeCandidateGridView(frame: CGRect(x: 0, y: 0, width: 390, height: 216))
+        grid.render(candidates: ["我想去", "我想", "我", "握", "窝"])
+        grid.layoutIfNeeded()
+        try tap("只看单字", in: grid)
+        let gridButtons = descendants(grid).compactMap { ($0 as? NineKeyButton)?.payload }.filter { !$0.isEmpty }
+        XCTAssertEqual(gridButtons, ["我", "握", "窝"])
     }
 
     @MainActor

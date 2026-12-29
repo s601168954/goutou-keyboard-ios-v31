@@ -6,15 +6,39 @@ final class WeTypeCandidateGridView: UIView {
     var onSelect: ((String) -> Void)?
     var onClose: (() -> Void)?
 
+    private let filterRow = UIStackView()
+    private let allFilterBtn = NineKeyButton(type: .system)
+    private let singleCharFilterBtn = NineKeyButton(type: .system)
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
+
+    private var allCandidates: [String] = []
+    private var singleCharsOnly: Bool = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = GoutouTheme.background
 
+        filterRow.axis = .horizontal
+        filterRow.spacing = 6
+        filterRow.distribution = .fillEqually
+        filterRow.translatesAutoresizingMaskIntoConstraints = false
+
+        allFilterBtn.setTitle("全部候选", for: .normal)
+        allFilterBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        allFilterBtn.addTarget(self, action: #selector(didTapAllFilter), for: .touchUpInside)
+
+        singleCharFilterBtn.setTitle("只看单字", for: .normal)
+        singleCharFilterBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        singleCharFilterBtn.addTarget(self, action: #selector(didTapSingleCharFilter), for: .touchUpInside)
+
+        filterRow.addArrangedSubview(allFilterBtn)
+        filterRow.addArrangedSubview(singleCharFilterBtn)
+
         scrollView.showsVerticalScrollIndicator = true
         scrollView.alwaysBounceVertical = true
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
         stack.axis = .vertical
@@ -29,11 +53,17 @@ final class WeTypeCandidateGridView: UIView {
         backBtn.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
         backBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        addSubview(filterRow)
         addSubview(scrollView)
         addSubview(backBtn)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            filterRow.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            filterRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            filterRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            filterRow.heightAnchor.constraint(equalToConstant: 28),
+
+            scrollView.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: 6),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             scrollView.bottomAnchor.constraint(equalTo: backBtn.topAnchor, constant: -6),
@@ -47,7 +77,7 @@ final class WeTypeCandidateGridView: UIView {
             backBtn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             backBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             backBtn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            backBtn.heightAnchor.constraint(equalToConstant: 34),
+            backBtn.heightAnchor.constraint(equalToConstant: 36),
         ])
     }
 
@@ -55,14 +85,37 @@ final class WeTypeCandidateGridView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func render(candidates: [String]) {
+        allCandidates = candidates
+        singleCharsOnly = false
+        rebuildGrid()
+    }
+
+    private func rebuildGrid() {
         backgroundColor = GoutouTheme.background
+        let singleList = allCandidates.filter { $0.count == 1 }
+        allFilterBtn.setTitle("全部 (\(allCandidates.count))", for: .normal)
+        singleCharFilterBtn.setTitle("只看单字 (\(singleList.count))", for: .normal)
+        allFilterBtn.applyStyle(
+            background: !singleCharsOnly ? GoutouTheme.brand : GoutouTheme.card,
+            cornerRadius: 8,
+            foreground: !singleCharsOnly ? .white : GoutouTheme.text
+        )
+        singleCharFilterBtn.applyStyle(
+            background: singleCharsOnly ? GoutouTheme.brand : GoutouTheme.card,
+            cornerRadius: 8,
+            foreground: singleCharsOnly ? .white : GoutouTheme.text
+        )
+        filterRow.isHidden = singleList.isEmpty || singleList.count == allCandidates.count
+
         for v in stack.arrangedSubviews {
             stack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
-        let cols = 4
+        let displayed = singleCharsOnly ? singleList : allCandidates
+        // 单字/短词 5 列高效扫字，长词自动占 2 格不挤压变形
+        let cols = singleCharsOnly ? 5 : 4
         var rowItems: [String] = []
-        for word in candidates {
+        for word in displayed {
             rowItems.append(word)
             if rowItems.count == cols {
                 stack.addArrangedSubview(makeRow(rowItems))
@@ -74,6 +127,20 @@ final class WeTypeCandidateGridView: UIView {
             stack.addArrangedSubview(makeRow(rowItems))
         }
         scrollView.setContentOffset(.zero, animated: false)
+    }
+
+    @objc private func didTapAllFilter() {
+        guard singleCharsOnly else { return }
+        GoutouHaptics.selection()
+        singleCharsOnly = false
+        rebuildGrid()
+    }
+
+    @objc private func didTapSingleCharFilter() {
+        guard !singleCharsOnly else { return }
+        GoutouHaptics.selection()
+        singleCharsOnly = true
+        rebuildGrid()
     }
 
     private func makeRow(_ items: [String]) -> UIStackView {

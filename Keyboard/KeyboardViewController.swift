@@ -62,15 +62,18 @@ final class KeyboardViewController: UIInputViewController {
 
     private static let modeStorageKey = "goutou.keyboard.mode"
     private static let lastChineseModeKey = "goutou.keyboard.lastChineseMode"
-    /// 恒定低高度零跳动设计（适配 iOS 26 圆角键盘容器）：
-    /// 空闲 / 拼字 / 智能回复统一固定为 38pt 顶栏 + 190pt 键区 = 228pt，打字与选词全程零上下抖动！
-    /// 军师工作台 296pt，经典全屏军师面板保持 302pt 兼容 GoutouPanelTests。
-    private let weTypeIdleHeight: CGFloat = 228
-    private let weTypeComposingHeight: CGFloat = 228
-    private let weTypeSmartHeight: CGFloat = 228
+    /// 恒定苹果/微信标准人体工学零跳动尺寸（v5.0.1）：
+    /// 空闲 / 拼字 / 智能回复 / 耳语 / 私密问答统一固定为 44pt 顶栏 + 216pt 饱满键区 = 260pt，全程零上下跳动且大拇指盲打舒展不局促！
+    /// 军师工作台 332pt，经典全屏军师面板保持 302pt 兼容 GoutouPanelTests。
+    private let weTypeIdleHeight: CGFloat = 260
+    private let weTypeComposingHeight: CGFloat = 260
+    private let weTypeSmartHeight: CGFloat = 260
     private let deluxeHubHeight: CGFloat = 332
     private let mentorPanelHeight: CGFloat = 302
     private var nineKeyHeight: CGFloat { weTypeIdleHeight }
+    /// 原生 iOS 内联拼音高亮（setMarkedText）状态标记 + 英文双击空格句号时间戳
+    private var hasMarkedComposingText: Bool = false
+    private var lastEnglishSpaceTime: CFTimeInterval = 0
 
     private let bridgeWatcher = GoutouSmartBridgeWatcher()
 
@@ -265,8 +268,7 @@ final class KeyboardViewController: UIInputViewController {
             lastChineseMode = mode
         }
         skillText = KeyboardViewController.loadSkillText()
-        // 词库 400KB 左右，提前读进来，别等到第一次按键时卡一下，并挂接 30 万 Pro 词库支持长句多字连打。
-        GoutouPinyinTable.shared.loadIfNeeded()
+        // 词库与网格索引后台高优异步预热，彻底消除键盘冷启动主线程 400ms 卡顿！
         GoutouPinyinTable.shared.externalExactLookup = { GoutouLexiconPro.shared.exactWords(forPinyin: $0) }
         GoutouPinyinTable.shared.externalPrefixLookup = { GoutouLexiconPro.shared.prefixWords(forPinyin: $0, limit: $1) }
         GoutouPinyinTable.shared.externalNextWordLookup = { GoutouLexiconPro.shared.nextWordPredictions(after: $0, limit: $1) }
@@ -276,6 +278,8 @@ final class KeyboardViewController: UIInputViewController {
         GoutouPinyinTable.shared.externalUserBoostLookup = { py, cands in
             GoutouUserFrequencyStore.shared.boostCandidates(forPinyin: py, candidates: cands)
         }
+        GoutouPinyinTable.shared.fuzzyPinyinEnabled = keyboardPrefs.fuzzyPinyinEnabled
+        GoutouPinyinTable.shared.preloadAsync()
         // 上次没清掉的上下文接着用（退出面板、键盘被回收都不会丢）
         refreshProfiles()
         segments = GoutouSegmentStore.load()
@@ -668,6 +672,8 @@ final class KeyboardViewController: UIInputViewController {
 
         let contentArea = UIView()
         contentArea.backgroundColor = GoutouTheme.background
+        // 允许 26 键顶行按键预览气泡自然浮出到顶栏区域，不被裁切
+        contentArea.clipsToBounds = false
         contentArea.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(contentArea)
 
@@ -873,6 +879,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        clearInlineMarkedText()
         bridgeWatcher.stop()
     }
 
@@ -902,9 +909,13 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         updateReturnKeyTitle()
-        // 打字过程中绝不在主线程频繁扫 App Group 磁盘 JSON，节流 1.5s 保持 120Hz 流畅
+        // 正在拼字或刷新原生 markedText 期间绝不触发多余重绘或 App Group 磁盘读取，保持 120Hz 丝滑
         guard nineKeyEngine.digits.isEmpty,
-              fullPinyinEngine.isEmpty else { return }
+              fullPinyinEngine.isEmpty,
+              !hasMarkedComposingText else { return }
+        if mode == .englishQWERTY && activeOverlay == .none && !isPanelVisible && !isPrivateAgentInputActive {
+            applySmartEnglishAutoShift()
+        }
         if activeOverlay == .none && !isPanelVisible && !isPrivateAgentInputActive {
             refreshTopBarAndComposing()
         }
@@ -1416,12 +1427,56 @@ final class KeyboardViewController: UIInputViewController {
         refreshTopBarAndComposing()
     }
 
+    /// 同步原生 iOS 内联拼音高亮（setMarkedText）：微信输入框光标处实时浮现下划线拼音，视线无需下移；私密问军师态严格静默不碰微信框！
+    private func syncInlineMarkedText(_ preview: String?) {
+        if isPrivateAgentInputActive {
+            clearInlineMarkedText()
+            return
+        }
+        if let raw = preview, !raw.isEmpty {
+            let display = raw.replacingOccurrences(of: "'", with: " ")
+            textDocumentProxy.setMarkedText(display, selectedRange: NSRange(location: display.utf16.count, length: 0))
+            hasMarkedComposingText = true
+        } else {
+            clearInlineMarkedText()
+        }
+    }
+
+    private func clearInlineMarkedText() {
+        guard hasMarkedComposingText else { return }
+        hasMarkedComposingText = false
+        textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+        textDocumentProxy.unmarkText()
+    }
+
+    /// 英文模式句首/句末智能首字母自动大写
+    private func applySmartEnglishAutoShift() {
+        guard mode == .englishQWERTY, !isPrivateAgentInputActive else { return }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let trimmed = before.trimmingCharacters(in: .whitespaces)
+        let shouldCap: Bool
+        if trimmed.isEmpty {
+            shouldCap = true
+        } else if let last = trimmed.last, (last == "." || last == "!" || last == "?" || last == "\n"),
+                  before.hasSuffix(" ") || before.hasSuffix("\n") {
+            shouldCap = true
+        } else {
+            shouldCap = false
+        }
+        if shouldCap && !shiftOn {
+            shiftOn = true
+            fullKeyboardView?.setShift(true)
+        }
+    }
+
     /// 统一键盘输出路由器：若正处于「私密问军师」模式，所有打字只写入私密提问框，绝不泄露进微信输入框！
     private func emitTypedText(_ text: String) {
         if isPrivateAgentInputActive {
             privateAgentQuery += text
             refreshTopBarAndComposing()
         } else {
+            // 苹果 UITextInput 原子规范：带 markedText 时调用 insertText 会一次性把高亮拼音替换为最终汉字并自动 unmark
+            hasMarkedComposingText = false
             textDocumentProxy.insertText(text)
         }
     }
@@ -1433,6 +1488,7 @@ final class KeyboardViewController: UIInputViewController {
             }
             refreshTopBarAndComposing()
         } else {
+            clearInlineMarkedText()
             textDocumentProxy.deleteBackward()
         }
     }
@@ -1446,6 +1502,8 @@ final class KeyboardViewController: UIInputViewController {
                 GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text, extraKey: "d:\(digitsBefore)")
             }
             emitTypedText(text)
+        } else {
+            clearInlineMarkedText()
         }
         refreshNineKeyView()
     }
@@ -1457,6 +1515,12 @@ final class KeyboardViewController: UIInputViewController {
             activeAssociations = []
             nineKeyEngine.appendDigit(key)
             refreshNineKeyView()
+
+        case .replaceLastDigitWithLiteral(let digit):
+            activeAssociations = []
+            _ = nineKeyEngine.deleteBackward()
+            flushComposing()
+            emitTypedText(digit)
 
         case .boundary:
             activeAssociations = []
@@ -1544,6 +1608,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func switchToMode(_ newMode: Mode) {
+        clearInlineMarkedText()
         mode = newMode
         UserDefaults.standard.set(newMode.rawValue, forKey: KeyboardViewController.modeStorageKey)
         if newMode != .englishQWERTY {
@@ -1551,6 +1616,9 @@ final class KeyboardViewController: UIInputViewController {
             UserDefaults.standard.set(newMode.rawValue, forKey: KeyboardViewController.lastChineseModeKey)
         }
         rebuildKeyboard()
+        if newMode == .englishQWERTY {
+            applySmartEnglishAutoShift()
+        }
     }
 
     @objc private func handleSwitchToChinese() {
@@ -1835,6 +1903,8 @@ extension KeyboardViewController {
         prefs.save()
         GoutouTheme.activeSkin = prefs.skin
         GoutouHaptics.isEnabled = prefs.hapticsEnabled
+        WeTypeSoundPlayer.shared.activePackID = prefs.soundPackID
+        GoutouPinyinTable.shared.fuzzyPinyinEnabled = prefs.fuzzyPinyinEnabled
         fullKeyboardView?.keyPopupEnabled = prefs.keyPopupEnabled
         if skinChanged && rebuildIfSkinChanged {
             rebuildKeyboard()
@@ -1865,16 +1935,17 @@ extension KeyboardViewController {
         return merged
     }
 
-    private func currentComposingInfo() -> (pinyin: String, candidates: [String])? {
+    private func currentComposingInfo(limit: Int = 28) -> (pinyin: String, candidates: [String])? {
         switch mode {
         case .chineseNineKey:
             guard !nineKeyEngine.digits.isEmpty else { return nil }
-            let state = nineKeyEngine.weTypeState(limit: 28)
+            let state = nineKeyEngine.weTypeState(limit: limit)
             let enriched = enrichWithProLexicon(pinyin: state.pinyinDisplay, baseCandidates: state.candidates)
             return (state.pinyinDisplay, enriched)
         case .chineseFullPinyin:
             guard !fullPinyinEngine.isEmpty else { return nil }
-            let enriched = enrichWithProLexicon(pinyin: fullPinyinEngine.letters, baseCandidates: fullPinyinEngine.candidates)
+            let base = limit > 28 ? fullPinyinEngine.expandedCandidates(limit: limit) : fullPinyinEngine.candidates
+            let enriched = enrichWithProLexicon(pinyin: fullPinyinEngine.letters, baseCandidates: base)
             return (fullPinyinEngine.composingDisplay, enriched)
         case .englishQWERTY:
             return nil
@@ -1890,18 +1961,21 @@ extension KeyboardViewController {
     }
 
     private func refreshTopBarAndComposing() {
-        if let comp = currentComposingInfo() {
+        if let comp = currentComposingInfo(limit: 28) {
             updateKeyboardHeight(for: weTypeComposingHeight)
+            syncInlineMarkedText(comp.pinyin)
             weTypeTopBar?.render(.composing(
                 pinyin: comp.pinyin,
                 candidates: comp.candidates,
                 expanded: activeOverlay == .candidates
             ))
-            if activeOverlay == .candidates {
-                candidateGridView?.render(candidates: comp.candidates)
+            if activeOverlay == .candidates, let fullComp = currentComposingInfo(limit: 120) {
+                candidateGridView?.render(candidates: fullComp.candidates)
             }
             return
         }
+
+        clearInlineMarkedText()
 
         if activeOverlay == .candidates {
             setOverlay(.none)
@@ -2005,7 +2079,7 @@ extension KeyboardViewController {
 
         switch overlay {
         case .candidates:
-            if let comp = currentComposingInfo() {
+            if let comp = currentComposingInfo(limit: 120) {
                 candidateGridView?.render(candidates: comp.candidates)
             }
         case .clipboard:
@@ -2374,27 +2448,22 @@ extension KeyboardViewController {
     }
 
     private func commitExpandedCandidate(_ word: String) {
+        WeTypeSoundPlayer.shared.play(.space)
+        emitTypedText(word)
         let committedPinyin: String
         let extraDigitKey: String?
         switch mode {
         case .chineseNineKey:
-            committedPinyin = nineKeyEngine.weTypeState(limit: 28).pinyinDisplay.replacingOccurrences(of: "'", with: "")
-            extraDigitKey = nineKeyEngine.digits.isEmpty ? nil : "d:\(nineKeyEngine.digits)"
-        case .chineseFullPinyin:
-            committedPinyin = fullPinyinEngine.letters.replacingOccurrences(of: "'", with: "")
-            extraDigitKey = nil
-        case .englishQWERTY:
-            committedPinyin = ""
-            extraDigitKey = nil
-        }
-        GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word, extraKey: extraDigitKey)
-        emitTypedText(word)
-        let wasComposing: Bool
-        switch mode {
-        case .chineseNineKey:
-            wasComposing = !nineKeyEngine.digits.isEmpty
-            if wasComposing {
-                nineKeyEngine.commitCandidate(word)
+            if !nineKeyEngine.digits.isEmpty {
+                let consumed = nineKeyEngine.commitCandidate(word)
+                committedPinyin = consumed.pinyinKey
+                extraDigitKey = consumed.digitKey
+            } else {
+                committedPinyin = ""
+                extraDigitKey = nil
+            }
+            if !committedPinyin.isEmpty || extraDigitKey != nil {
+                GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word, extraKey: extraDigitKey)
             }
             if nineKeyEngine.digits.isEmpty {
                 setOverlay(.none)
@@ -2406,9 +2475,13 @@ extension KeyboardViewController {
             }
             refreshNineKeyView()
         case .chineseFullPinyin:
-            wasComposing = !fullPinyinEngine.isEmpty
-            if wasComposing {
-                fullPinyinEngine.commitCandidate(word)
+            if !fullPinyinEngine.isEmpty {
+                committedPinyin = fullPinyinEngine.commitCandidate(word)
+            } else {
+                committedPinyin = ""
+            }
+            if !committedPinyin.isEmpty {
+                GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word)
             }
             if fullPinyinEngine.isEmpty {
                 setOverlay(.none)
@@ -2608,6 +2681,8 @@ extension KeyboardViewController {
                 GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text)
             }
             emitTypedText(text)
+        } else {
+            clearInlineMarkedText()
         }
         refreshTopBarAndComposing()
     }
@@ -4055,6 +4130,24 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             activeAssociations = []
             if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
                 flushFullPinyin()
+            } else if mode == .englishQWERTY && !isPrivateAgentInputActive {
+                let now = CACurrentMediaTime()
+                let before = textDocumentProxy.documentContextBeforeInput ?? ""
+                if now - lastEnglishSpaceTime <= 0.38,
+                   before.hasSuffix(" "),
+                   before.count >= 2 {
+                    let prevChar = before[before.index(before.endIndex, offsetBy: -2)]
+                    if prevChar.isLetter || prevChar.isNumber {
+                        textDocumentProxy.deleteBackward()
+                        textDocumentProxy.insertText(". ")
+                        lastEnglishSpaceTime = 0
+                        shiftOn = true
+                        view.setShift(true)
+                        return
+                    }
+                }
+                lastEnglishSpaceTime = now
+                emitTypedText(" ")
             } else {
                 emitTypedText(" ")
             }
@@ -4114,7 +4207,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
                 fullPinyinEngine.appendBoundary()
                 refreshTopBarAndComposing()
             } else {
-                textDocumentProxy.insertText("，")
+                emitTypedText("，")
             }
         }
     }
