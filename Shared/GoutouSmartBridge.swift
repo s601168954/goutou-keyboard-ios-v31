@@ -458,6 +458,7 @@ enum GoutouSmartBridge {
                 let dir = url.deletingLastPathComponent()
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 try? data.write(to: url, options: .atomic)
+                GoutouDarwinIPC.post(.liveStateChanged)
             }
         }
 

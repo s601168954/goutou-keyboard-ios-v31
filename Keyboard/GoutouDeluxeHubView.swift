@@ -65,6 +65,11 @@ struct GoutouDeluxeSnapshot {
     /// v5.0.5：3 独立回合调教达标后的可点击长期品味晋升确认卡 + 持久硬约束展示
     var pendingTastePromotion: GTPendingTastePromotion? = nil
     var activePersistentConstraints: [GTPlanConstraintSummary] = []
+    /// v5.0.6：Goutou Code 实时工具流轨迹、档案可撤回快照标记、跨天闭环列表与 App Group 直连状态
+    var liveHarnessTrace: [GoutouHarnessTraceItem] = []
+    var canUndoDossier: Bool = false
+    var workspaceOpenLoops: [GoutouOpenLoopItem] = []
+    var isAppGroupConnected: Bool = false
 }
 
 enum GoutouDeluxeAction {
@@ -109,6 +114,11 @@ enum GoutouDeluxeAction {
     /// v5.0.5 3 回合调教长期品味显式晋升确认
     case confirmTastePromotion
     case dismissTastePromotion
+    /// v5.0.6 Goutou Code 档案一键撤回、跨天闭环操作与草稿数字孪生压测
+    case undoLastDossierPatch
+    case completeOpenLoop(UUID)
+    case useOpenLoopLine(id: UUID, text: String)
+    case runTwinStressTestOnDraft
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -783,9 +793,15 @@ final class GoutouDeluxeHubView: UIView {
         }
     }
 
-    // MARK: - 🧠 问军师（键盘原生私密 Agent 对话舱：全程零切出微信！）
+    // MARK: - 🧠 问军师（v5.0.6 Goutou Code 键盘原生多轮工具终端：全程零切出微信！）
 
     private func buildAskAgentTab(_ snap: GoutouDeluxeSnapshot) {
+        // v5.0.6：Goutou Code 实时状态条（当前联系人 + 硬约束数量 + App Group 直连指示）
+        let hardCount = snap.activePersistentConstraints.filter(\.isHard).count
+        let connBadge = snap.isAppGroupConnected ? "⚡App Group 直连" : "🛡️安全胶囊"
+        let leftMeta = "● \(snap.personName) · 🔒\(hardCount)硬约束"
+        contentStack.addArrangedSubview(makeCompactMetaStrip(left: leftMeta, right: connBadge))
+
         let askBtn = makeActionChip(
             title: "⌨️ 私密打字问军师（绝不发给对方）",
             primary: true,
@@ -804,6 +820,32 @@ final class GoutouDeluxeHubView: UIView {
         topRow.spacing = 6
         clearBtn.widthAnchor.constraint(equalToConstant: 74).isActive = true
         contentStack.addArrangedSubview(topRow)
+
+        // v5.0.6：实时流式工具执行时间线（类似 Claude Code 终端实时展开每一步 Tool / Subagent）
+        if snap.isLoading && !snap.liveHarnessTrace.isEmpty {
+            let liveLines = snap.liveHarnessTrace.suffix(6).map(\.compactLine).joined(separator: "\n")
+            contentStack.addArrangedSubview(makeInfoGroupCard(rows: [
+                ("⚡ 正在执行自主工具链（\(snap.liveHarnessTrace.count) 步）", liveLines)
+            ]))
+        }
+
+        // v5.0.6：档案自主更新可撤回提示条（1 键 git-revert 级撤销）
+        if snap.canUndoDossier && !snap.suppressReplies {
+            let undoBtn = makeActionChip(
+                title: "↩️ 撤回最近一次档案改动",
+                primary: false,
+                symbol: "arrow.uturn.backward.circle.fill",
+                height: 30,
+                action: #selector(didTapUndoLastDossierPatch)
+            )
+            undoBtn.accessibilityLabel = "撤回最近一次档案改动"
+            contentStack.addArrangedSubview(undoBtn)
+        }
+
+        // v5.0.6：跨天未完闭环（Open Loops）到点/待跟进浮窗卡
+        if !snap.suppressReplies, let firstLoop = snap.workspaceOpenLoops.first {
+            contentStack.addArrangedSubview(makeOpenLoopCard(firstLoop))
+        }
 
         // v5.0.3：私密跟进目标区（离线无模型也可用，仅留本地，绝不写入微信）
         if let pendingName = snap.pendingGoalIdentityName, !pendingName.isEmpty {
@@ -830,10 +872,13 @@ final class GoutouDeluxeHubView: UIView {
         }
 
         let quickAsks: [(String, String)] = [
+            ("🎭 孪生压测草稿", "__TWIN_STRESS_DRAFT__"),
             ("🧭 拆下一步", "结合最新局势、时间差、记忆与硬约束，帮我拆解这一轮最稳的下一步该怎么打？"),
             ("🧩 找第三条路", "当前时间/地点/偏好有冲突或撞车，帮我用约束求解找出保住硬条件的第三条路，只给 1 句低压力好问的话。"),
+            ("💼 职场汇报", "开启职场向上管理技能：帮我把当前情况整理成结论先行、带两个可执行选项的高情商微信回复。"),
+            ("🤝 谈判报价", "开启商务谈判技能：守住底线锚点、用条件换条件，给我 2 句体面坚定的微信原话。"),
+            ("🛡️ 高情商拒绝", "开启高情商拒绝技能：不编复杂借口、不留模糊希望，礼貌干净地拒绝当前请求。"),
             ("🪞 复盘有没有聊偏", "复盘一下最近这几轮我有没有聊偏、太冷淡或用力过猛，如果有请直接纠偏。"),
-            ("⚔️ 沙盘推演两步", "帮我做两步沙盘推演：我接下来怎么开局，以及她积极回应和冷淡推脱时分别怎么接？"),
             ("🌐 搜真实去处", "结合我的城市和她的忌口偏好，帮我搜并推荐 2 个真实适合约她的具体去处，并给 2 句自然邀约原话。"),
         ]
         let qScroll = UIScrollView()
@@ -868,8 +913,8 @@ final class GoutouDeluxeHubView: UIView {
             if snap.goalCard == nil && snap.pendingGoalIdentityName == nil {
                 contentStack.addArrangedSubview(makeEmptyCard(
                     symbol: "brain.head.profile",
-                    title: "多步自主 ReAct 军师 · 离线也能推理",
-                    subtitle: "点上方快捷任务或私密打字提问：军师会自动执行「查局势 → 翻记忆 → 求第三条路 → 联网查 → 发前硬约束自审」，打字绝不进微信，没配模型也能本地推理。"
+                    title: "Goutou Code · 多轮工具自主智能体",
+                    subtitle: "点上方快捷指令或私密打字提问：大模型将自主调度 10 大工具（读档/改档/查跨周历史/按需加载全场景技能/数字孪生压测/去AI味克隆/排程闭环），全程不进微信。"
                 ))
             }
         } else {
@@ -887,6 +932,12 @@ final class GoutouDeluxeHubView: UIView {
                         rows.append(("🧠 自主工具思考轨迹（\(trace.count) 步）", traceLines))
                     }
                     rows.append(("🐶 军师结论", msg.text))
+                    if let twin = msg.twinVerdict, !twin.isEmpty {
+                        rows.append(("🎭 1:1 数字孪生压测", twin))
+                    }
+                    if let loopTitle = msg.scheduledLoopTitle, !loopTitle.isEmpty {
+                        rows.append(("⏰ 已排程跨天闭环", loopTitle))
+                    }
                     if let world = msg.worldContextNote, !world.isEmpty {
                         rows.append(("🌐 现实联网参考", String(world.prefix(90))))
                     }
@@ -920,6 +971,66 @@ final class GoutouDeluxeHubView: UIView {
                 }
             }
         }
+    }
+
+    private func makeOpenLoopCard(_ loop: GoutouOpenLoopItem) -> UIView {
+        let isDue = loop.isDue()
+        let accent: UIColor = isDue ? GoutouTheme.brand : UIColor(goutouHex: 0x0EA5E9)
+        let card = makeElevatedCard(cornerRadius: 13)
+        card.layer.borderColor = accent.withAlphaComponent(0.40).cgColor
+        card.layer.borderWidth = 0.8
+
+        let header = UILabel()
+        header.text = "⏰ 跨天闭环 · \(loop.countdownLabel())"
+        header.font = .systemFont(ofSize: 11, weight: .bold)
+        header.textColor = accent
+
+        let title = UILabel()
+        title.text = loop.title
+        title.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        title.textColor = GoutouTheme.text
+        title.numberOfLines = 0
+
+        let btnRow = UIStackView()
+        btnRow.axis = .horizontal
+        btnRow.spacing = 6
+        btnRow.distribution = .fillEqually
+
+        if !loop.suggestedLine.isEmpty {
+            let insertBtn = makeActionChip(
+                title: "填入跟进句",
+                primary: true,
+                symbol: "arrow.up.circle.fill",
+                height: 28,
+                action: #selector(didTapUseOpenLoopLine(_:))
+            )
+            insertBtn.payload = "\(loop.id.uuidString)||\(loop.suggestedLine)"
+            insertBtn.accessibilityLabel = "填入跨天闭环跟进句"
+            btnRow.addArrangedSubview(insertBtn)
+        }
+        let doneBtn = makeActionChip(
+            title: "标为完成",
+            primary: false,
+            symbol: "checkmark",
+            height: 28,
+            action: #selector(didTapCompleteOpenLoop(_:))
+        )
+        doneBtn.payload = loop.id.uuidString
+        doneBtn.accessibilityLabel = "完成跨天闭环"
+        btnRow.addArrangedSubview(doneBtn)
+
+        let stack = UIStackView(arrangedSubviews: [header, title, btnRow])
+        stack.axis = .vertical
+        stack.spacing = 5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+        ])
+        return card
     }
 
     private func makePendingIdentityCard(personName: String) -> UIView {
@@ -2617,7 +2728,32 @@ final class GoutouDeluxeHubView: UIView {
     @objc private func didTapQuickAskAgent(_ sender: NineKeyButton) {
         GoutouHaptics.medium()
         guard let q = sender.payload, !q.isEmpty else { return }
+        if q == "__TWIN_STRESS_DRAFT__" {
+            onAction?(.runTwinStressTestOnDraft)
+            return
+        }
         onAction?(.askKeyboardAgent(q))
+    }
+
+    @objc private func didTapUndoLastDossierPatch() {
+        GoutouHaptics.medium()
+        onAction?(.undoLastDossierPatch)
+    }
+
+    @objc private func didTapCompleteOpenLoop(_ sender: NineKeyButton) {
+        GoutouHaptics.light()
+        guard let raw = sender.payload, let id = UUID(uuidString: raw) else { return }
+        onAction?(.completeOpenLoop(id))
+    }
+
+    @objc private func didTapUseOpenLoopLine(_ sender: NineKeyButton) {
+        GoutouHaptics.medium()
+        guard let raw = sender.payload else { return }
+        let parts = raw.components(separatedBy: "||")
+        guard parts.count >= 2, let id = UUID(uuidString: parts[0]) else { return }
+        let text = parts.dropFirst().joined(separator: "||")
+        guard !text.isEmpty else { return }
+        onAction?(.useOpenLoopLine(id: id, text: text))
     }
 
     private func makeSelfReflectionCard(_ reflection: GTSelfReflectionAlert) -> UIView {

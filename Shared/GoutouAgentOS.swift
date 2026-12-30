@@ -727,6 +727,10 @@ struct GoutouKeyboardAgentMessage: Codable, Equatable, Identifiable {
     var reasoningTrace: [String]? = nil
     var sandboxBranches: [String]? = nil
     var suggestedGoal: String? = nil
+    /// v5.0.6：Goutou Code 自主多轮工具调用结果（孪生压测结论 / 档案变动可撤回标记 / 已排程跨天闭环）
+    var twinVerdict: String? = nil
+    var dossierUpdated: Bool? = nil
+    var scheduledLoopTitle: String? = nil
 
     init(
         id: UUID = UUID(),
@@ -737,7 +741,10 @@ struct GoutouKeyboardAgentMessage: Codable, Equatable, Identifiable {
         timestamp: Date = Date(),
         reasoningTrace: [String]? = nil,
         sandboxBranches: [String]? = nil,
-        suggestedGoal: String? = nil
+        suggestedGoal: String? = nil,
+        twinVerdict: String? = nil,
+        dossierUpdated: Bool? = nil,
+        scheduledLoopTitle: String? = nil
     ) {
         self.id = id
         self.isUser = isUser
@@ -748,6 +755,9 @@ struct GoutouKeyboardAgentMessage: Codable, Equatable, Identifiable {
         self.reasoningTrace = reasoningTrace
         self.sandboxBranches = sandboxBranches
         self.suggestedGoal = suggestedGoal
+        self.twinVerdict = twinVerdict
+        self.dossierUpdated = dossierUpdated
+        self.scheduledLoopTitle = scheduledLoopTitle
     }
 }
 

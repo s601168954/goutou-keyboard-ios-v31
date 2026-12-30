@@ -320,6 +320,7 @@ enum GoutouAppGroupDeltaBridge {
             }
             let encoded = try encoder.encode(list)
             try encoded.write(to: fileURL, options: .atomic)
+            GoutouDarwinIPC.post(.deltaChanged)
             return true
         } catch {
             return false

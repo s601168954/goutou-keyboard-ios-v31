@@ -602,4 +602,127 @@ final class AgentSessionBridgeTests: XCTestCase {
         vc2.resetGoalSession(defaults: defaults, bindTo: personA)
         XCTAssertGreaterThanOrEqual(vc2.currentAgentChatMessagesForTesting.count, 2, "切回联系人 A 应完整恢复其历史对话")
     }
+
+    @MainActor
+    func testV506GoutouCodeLiveToolTimelineDossierUndoAndUniversalSkills() throws {
+        let suite = "test.v506.vc.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("test-v506-ws-\(UUID().uuidString)", isDirectory: true)
+        let ws = GoutouOSWorkspace(customRootURL: tmpDir)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        let personA = UUID()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let vc = KeyboardViewController()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+        vc.setWorkspaceForTesting(ws)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+        let hub = try XCTUnwrap(vc.activeHubViewForTesting)
+        func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
+
+        // 1. 实时工具流轨迹卡片渲染
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        vc.setLiveHarnessTraceForTesting([
+            GoutouHarnessTraceItem(toolName: "read_person_dossier", displayTitle: "Read(DOSSIER)", detail: "林夏 · 1 硬约束", status: .done, hop: 1),
+            GoutouHarnessTraceItem(toolName: "spawn_digital_twin", displayTitle: "Subagent(Twin)", detail: "压测中…", status: .running, hop: 2)
+        ], isLoading: true)
+        hub.layoutIfNeeded()
+        let liveLabels = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
+        XCTAssertTrue(liveLabels.contains("正在执行自主工具链"), "运行中应渲染实时工具时间线卡片")
+        XCTAssertTrue(liveLabels.contains("Read(DOSSIER)"), "应展示具体工具调用名")
+
+        // 2. 结束加载后「记住…」写入 DOSSIER.json + DOSSIER.md，出现一键撤回按钮并可完整回滚
+        vc.setLiveHarnessTraceForTesting([], isLoading: false)
+        vc.askKeyboardAgentForTesting("记住她对花生过敏")
+        XCTAssertTrue(hostInserted.isEmpty, "记住指令绝不写入宿主")
+        XCTAssertTrue(vc.canUndoDossierForTesting, "写入活体档案后应有可撤回快照")
+        XCTAssertTrue(ws.loadDossier(personID: personA).facts.contains("她对花生过敏"), "DOSSIER 应落盘该事实")
+        hub.layoutIfNeeded()
+        let undoBtn = try XCTUnwrap(
+            allViews(in: hub).compactMap { $0 as? UIButton }.first {
+                ($0.currentTitle?.contains("撤回最近一次档案改动") == true) || ($0.accessibilityLabel == "撤回最近一次档案改动")
+            },
+            "应渲染一键撤回档案改动按钮"
+        )
+        undoBtn.sendActions(for: .touchUpInside)
+        hub.layoutIfNeeded()
+        XCTAssertFalse(vc.canUndoDossierForTesting, "点击撤回后应恢复空快照栈")
+        XCTAssertFalse(ws.loadDossier(personID: personA).facts.contains("她对花生过敏"), "撤回后该事实应从活体档案移除")
+
+        // 3. 离线调用全场景通用技能（职场向上管理）→ 产出带 Load(SKILL) + Subagent(Twin) 轨迹与孪生结论的卡片
+        vc.askKeyboardAgentForTesting("老板临时加需求要延期怎么汇报")
+        XCTAssertTrue(hostInserted.isEmpty, "问军师绝不写入宿主")
+        let lastReply = try XCTUnwrap(vc.currentAgentChatMessagesForTesting.last(where: { !$0.isUser }))
+        XCTAssertTrue(lastReply.reasoningTrace?.contains(where: { $0.contains("Load(SKILL)") }) == true, "应记录按需加载职场技能")
+        XCTAssertTrue(lastReply.reasoningTrace?.contains(where: { $0.contains("Subagent(Twin)") }) == true, "应记录数字孪生压测步骤")
+        XCTAssertNotNil(lastReply.twinVerdict, "应附带孪生预演结论")
+    }
+
+    @MainActor
+    func testV506WorkspaceOpenLoopCardActionAndPerPersonIsolation() throws {
+        let suite = "test.v506.loop.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("test-v506-loop-\(UUID().uuidString)", isDirectory: true)
+        let ws = GoutouOSWorkspace(customRootURL: tmpDir)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        let personA = UUID()
+        let personB = UUID()
+        let loop = GoutouOpenLoopItem(
+            personID: personA,
+            personName: "林夏",
+            title: "确认周六看展时间",
+            suggestedLine: "周六下午两点展馆门口见？",
+            triggerAt: Date().addingTimeInterval(-60),
+            reason: "已到黄金确认窗口"
+        )
+        ws.upsertOpenLoop(loop, notify: false)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let vc = KeyboardViewController()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.setWorkspaceForTesting(ws)
+        vc.resetGoalSession(defaults: defaults, bindTo: personB)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+        let hub = try XCTUnwrap(vc.activeHubViewForTesting)
+        func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
+
+        // 联系人 B 绝不能看到联系人 A 的跨天闭环
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        hub.layoutIfNeeded()
+        let labelsB = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
+        XCTAssertFalse(labelsB.contains("确认周六看展时间"), "跨天闭环必须按联系人 UUID 严格隔离")
+
+        // 切回联系人 A → 渲染跨天闭环卡片，点击「填入跟进句」写入宿主并自动标为完成
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+        hub.layoutIfNeeded()
+        let labelsA = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
+        XCTAssertTrue(labelsA.contains("确认周六看展时间"), "联系人 A 应看到自己的跨天闭环卡")
+        let useBtn = try XCTUnwrap(
+            allViews(in: hub).compactMap { $0 as? UIButton }.first {
+                $0.accessibilityLabel == "填入跨天闭环跟进句"
+            },
+            "应渲染跨天闭环一键填入按钮"
+        )
+        useBtn.sendActions(for: .touchUpInside)
+        XCTAssertEqual(hostInserted.last, "周六下午两点展馆门口见？", "点击填入跟进句应精确上屏")
+        XCTAssertTrue(ws.loadOpenLoops(personID: personA).isEmpty, "填入后应自动完成该跨天闭环")
+    }
 }

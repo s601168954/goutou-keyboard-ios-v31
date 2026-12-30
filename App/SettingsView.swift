@@ -17,6 +17,22 @@ struct SettingsView: View {
                 // 0. 我的真实档案（Self OS）与品味铁律
                 Section {
                     NavigationLink {
+                        AgentWorkspaceIDEView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("terminal.fill", color: Color(hex: 0x0EA5E9))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("💻 Goutou Code 智能体大脑 IDE")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("SELF.md · 人物活体 DOSSIER 快照撤销 · 全场景技能 · 时效闭环")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
                         SelfProfileView()
                     } label: {
                         HStack(spacing: 12) {
@@ -333,7 +349,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.5")
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.6")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

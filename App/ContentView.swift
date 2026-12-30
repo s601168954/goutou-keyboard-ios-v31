@@ -56,6 +56,7 @@ private struct HomeDashboardView: View {
                 VStack(spacing: 16) {
                     heroAuroraCard
                     agentCommanderHeroEntry
+                    agentWorkspaceIDEBanner
                     superHubEntryBanner
                     let reminders = vault.todayReminders
                     if !reminders.isEmpty {
@@ -131,7 +132,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.5")")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.6")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -143,10 +144,10 @@ private struct HomeDashboardView: View {
                 Spacer(minLength: 36)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("狗头军师 · 自主智能体键盘")
+                    Text("Goutou Code · 自主智能体键盘 OS")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("多步 ReAct 推理、第三条路求解、发前硬约束体检与自省纠偏")
+                    Text("真正多轮 Tool-Calling、1:1 数字孪生压测、App Group 共享大脑与全场景技能")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.86))
                 }
@@ -265,6 +266,58 @@ private struct HomeDashboardView: View {
             }
             .buttonStyle(PressScaleButtonStyle())
         }
+    }
+
+    // MARK: - 💻 Goutou Code 智能体大脑 IDE（SELF.md / DOSSIER.md 撤销 / 全场景 SKILLS / 时效闭环）
+
+    private var agentWorkspaceIDEBanner: some View {
+        let connected = GoutouOSWorkspace.shared.isUsingAppGroupContainer || SharedConstants.isSharedContainerAvailable
+        return NavigationLink {
+            AgentWorkspaceIDEView()
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(hex: 0x0EA5E9), Color(hex: 0x6366F1)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "terminal.fill")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("💻 Goutou Code · 智能体大脑 IDE")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text(connected ? "直连" : "工作区")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((connected ? Color.green : Color.blue).opacity(0.16))
+                            .foregroundStyle(connected ? Color.green : Color.blue)
+                            .clipShape(Capsule())
+                    }
+                    Text("检视/撤回人物活体 DOSSIER · 编辑 SELF/TASTE · 职场谈判技能 · 时效提醒")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .background(Color.goutouCard)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
     }
 
     // MARK: - 17 合 1 超级兵器库总入口

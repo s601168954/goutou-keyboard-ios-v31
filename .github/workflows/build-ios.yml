@@ -87,6 +87,7 @@ jobs:
             Shared/SharedConstants.swift
             Shared/GoutouChatClipboard.swift
             Shared/GoutouLexiconPro.swift
+            Shared/GoutouSkillRouter.swift
             Shared/GoutouToneDNA.swift
             Shared/GoutouPreSendGuard.swift
             Shared/GoutouMemoryRadar.swift
@@ -102,6 +103,8 @@ jobs:
             Shared/GoutouAgentOS.swift
             Shared/GoutouKeyboardAgentEngine.swift
             Shared/GoutouFullAgentCore.swift
+            Shared/GoutouOSWorkspace.swift
+            Shared/GoutouAgentHarness.swift
             Shared/GoutouSmartBridge.swift
             Keyboard/GoutouConfig.swift
             Keyboard/GoutouPrompt.swift
@@ -119,6 +122,9 @@ jobs:
           swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentFull505Check/main.swift \
             -o "$RUNNER_TEMP/agentfull505check"
           "$RUNNER_TEMP/agentfull505check"
+          swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentCode506Check/main.swift \
+            -o "$RUNNER_TEMP/agentcode506check"
+          "$RUNNER_TEMP/agentcode506check"
 
       # 剪贴板契约（两端共用）+ 版式解析 + 长图分片几何：纯 Foundation，不用模拟器就能验。
       - name: Smoke test chat clipboard codec and layout parser

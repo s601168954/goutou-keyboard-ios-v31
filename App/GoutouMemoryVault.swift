@@ -827,6 +827,44 @@ final class GoutouMemoryVault: ObservableObject {
         let isForeground = UIApplication.shared.applicationState == .active
         let allowPasteboard = keyboardPrefs.clipboardBridgeTransferEnabled
         let hasPasteboardPayload = (finalSmartReply != nil || safeSignal != nil || safeInsight != nil || resolvedDecision == .hold)
+
+        // v5.0.6：同步写入 App Group GoutouOS/ 活体工作区 + <5ms Darwin 跨进程通知（全量历史，突破 8KB 剪贴板瓶颈！）
+        let workspace = GoutouOSWorkspace.shared
+        workspace.syncSelfProfile(selfProfile, toneDNA: toneDNA)
+        workspace.syncTasteMemory(tasteMemory)
+        if let target {
+            _ = workspace.patchDossier(
+                personID: target.id,
+                fallbackName: target.name,
+                reason: "主 App 识屏/关系同步",
+                addFacts: target.activeMemories.map(\.content),
+                addConstraints: safeInsight?.constraints ?? [],
+                addSharedMoments: target.sharedExperiences.map(\.summary),
+                relationshipLabel: target.relationship.rawValue,
+                warmthScore: target.latestWarmthScore,
+                now: now,
+                notify: false
+            )
+            if let msgs = finalSmartReply?.messages, !msgs.isEmpty {
+                _ = workspace.appendSessionMessages(msgs, for: target.id, source: "scan", now: now)
+            }
+            workspace.publishLiveState(GoutouLiveWorkspaceState(
+                updatedAt: now,
+                eventID: payload.eventID ?? UUID(),
+                personID: target.id,
+                personName: target.name,
+                warmthScore: target.latestWarmthScore,
+                headline: finalSmartReply?.analysis ?? "",
+                replies: finalSmartReply?.replies ?? [],
+                replyOptions: finalSmartReply?.replyOptions ?? [],
+                recentMessages: finalSmartReply?.messages ?? [],
+                isStopped: safeSignal?.kind == .stop,
+                agentSignal: safeSignal,
+                agentInsight: safeInsight,
+                source: "vault"
+            ), notify: true)
+        }
+
         GoutouSmartBridge.publish(payload, preservePlainText: isForeground, allowGeneralPasteboard: allowPasteboard)
         guard allowPasteboard, hasPasteboardPayload else { return nil }
         return GoutouSmartBridge.encodeTextTransfer(payload, now: now)
@@ -1162,6 +1200,11 @@ final class GoutouMemoryVault: ObservableObject {
 
         if applied > 0 {
             save()
+        }
+        // v5.0.6：顺带为键盘通过 schedule_open_loop 排定的即将到期闭环补挂系统级 Time-Sensitive 通知
+        let upcomingLoops = GoutouOSWorkspace.shared.loadOpenLoops().filter { $0.timeSensitive && $0.triggerAt > Date() }
+        for loop in upcomingLoops.prefix(3) {
+            GoutouTimeSensitiveNotifier.schedule(loop: loop)
         }
         return applied
     }
