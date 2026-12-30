@@ -31,6 +31,9 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapAcceptBackCorrection(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidDismissBackCorrection(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapAcceptInlineDiff(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapUndoInlineDiff(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidDismissInlineDiff(_ bar: WeTypeTopBarView)
 }
 
 extension WeTypeTopBarDelegate {
@@ -42,6 +45,9 @@ extension WeTypeTopBarDelegate {
     func weTypeTopBarDidTapAcceptBackCorrection(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidDismissBackCorrection(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapAcceptInlineDiff(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapUndoInlineDiff(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidDismissInlineDiff(_ bar: WeTypeTopBarView) {}
 }
 
 final class WeTypeTopBarView: UIView {
@@ -66,6 +72,8 @@ final class WeTypeTopBarView: UIView {
         case backCorrection(from: String, to: String, canUndo: Bool)
         /// v5.0.2 (P1)：键盘直连真 SSE 流式候选（首句到达即刻可点，右侧柔和呼吸态等待后续候选）
         case streamingReplies(personName: String?, items: [String], isStillStreaming: Bool, isRewrite: Bool)
+        /// v5.0.7：Cursor Tab 级 44pt 顶栏原位外科手术 Diff（不弹抽屉，1 点原地只换踩雷词 + 5s 撤回）
+        case inlineDiff(reasonBadge: String, badSpan: String, replacementSpan: String, canUndo: Bool)
     }
 
     /// 统一恒定 44pt 苹果/微信标准顶栏高度：空闲 / 拼字 / 联想 / 耳语 / 私密问答切换全程零跳动，同时彻底告别 23pt 矮小候选误触！
@@ -802,6 +810,51 @@ final class WeTypeTopBarView: UIView {
                 smartStack.addArrangedSubview(regen)
             }
             smartScroll.setContentOffset(.zero, animated: false)
+
+        case .inlineDiff(let reasonBadge, let badSpan, let replacementSpan, let canUndo):
+            heightConstraint?.constant = Self.fixedHeight
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            smartMentorButton.isHidden = true
+            clearSmartStack()
+
+            let pill = NineKeyButton(type: .system)
+            if canUndo {
+                pill.setTitle("↩︎ 撤回改回「\(badSpan)」", for: .normal)
+                pill.accessibilityIdentifier = "topBar.inlineDiff.undo"
+                pill.accessibilityLabel = "撤回原位替换"
+                pill.applyStyle(
+                    background: GoutouTheme.panelControl,
+                    cornerRadius: 13,
+                    foreground: GoutouTheme.text
+                )
+                pill.addTarget(self, action: #selector(didTapUndoInlineDiff), for: .touchUpInside)
+            } else {
+                pill.setTitle("⚡ \(badSpan) → \(replacementSpan)", for: .normal)
+                pill.accessibilityIdentifier = "topBar.inlineDiff.accept"
+                pill.accessibilityLabel = "原位替换为\(replacementSpan)"
+                pill.applyStyle(
+                    background: UIColor(goutouHex: 0x07C160),
+                    cornerRadius: 13,
+                    foreground: .white
+                )
+                pill.addTarget(self, action: #selector(didTapAcceptInlineDiff), for: .touchUpInside)
+            }
+            pill.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .bold)
+            pill.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+            smartStack.addArrangedSubview(pill)
+
+            let hint = UILabel()
+            hint.text = canUndo ? "已原位替换" : "\(reasonBadge) · 点此秒换"
+            hint.font = .systemFont(ofSize: 11, weight: .semibold)
+            hint.textColor = GoutouTheme.secondary
+            smartStack.addArrangedSubview(hint)
+
+            let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissInlineDiff))
+            close.accessibilityLabel = "关闭原位替换建议"
+            smartStack.addArrangedSubview(close)
+            smartScroll.setContentOffset(.zero, animated: false)
         }
     }
 
@@ -1005,5 +1058,20 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapDismissBackCorrection() {
         GoutouHaptics.light()
         delegate?.weTypeTopBarDidDismissBackCorrection(self)
+    }
+
+    @objc private func didTapAcceptInlineDiff() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidTapAcceptInlineDiff(self)
+    }
+
+    @objc private func didTapUndoInlineDiff() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidTapUndoInlineDiff(self)
+    }
+
+    @objc private func didTapDismissInlineDiff() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidDismissInlineDiff(self)
     }
 }

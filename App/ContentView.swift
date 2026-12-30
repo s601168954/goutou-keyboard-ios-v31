@@ -132,7 +132,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.6")")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.7")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -144,10 +144,10 @@ private struct HomeDashboardView: View {
                 Spacer(minLength: 36)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Goutou Code · 自主智能体键盘 OS")
+                    Text("Goutou OS Ultra · 端云终极智能体")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("真正多轮 Tool-Calling、1:1 数字孪生压测、App Group 共享大脑与全场景技能")
+                    Text("顶栏原位 Diff · 三脑并发辩论 · 目标 DAG · 因果自进化 · 私有 MCP 后端")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.86))
                 }

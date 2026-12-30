@@ -725,4 +725,129 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertEqual(hostInserted.last, "周六下午两点展馆门口见？", "点击填入跟进句应精确上屏")
         XCTAssertTrue(ws.loadOpenLoops(personID: personA).isEmpty, "填入后应自动完成该跨天闭环")
     }
+
+    @MainActor
+    func testV507TopBarSurgicalInlineDiffAcceptAndUndoWithoutOpeningDrawer() throws {
+        let suite = "test.v507.diff.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("test-v507-diff-\(UUID().uuidString)", isDirectory: true)
+        let ws = GoutouOSWorkspace(customRootURL: tmpDir)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        let personA = UUID()
+        ws.patchDossier(personID: personA, fallbackName: "林夏", reason: "seed", addFacts: ["乳糖不耐受"], notify: false)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let vc = KeyboardViewController()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.setWorkspaceForTesting(ws)
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+        let topBar = try XCTUnwrap(vc.activeTopBarForTesting)
+        func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
+
+        // 1. 触发原位外科手术 Diff：44pt 顶栏直接出「换」按钮，绝不自动展开大抽屉！
+        let diff = try XCTUnwrap(vc.triggerInlineDiffForTesting(draft: "今晚请你喝芝士奶茶呀"))
+        XCTAssertEqual(diff.badSpan, "芝士奶茶")
+        XCTAssertEqual(diff.replacementSpan, "无乳糖燕麦奶")
+        XCTAssertEqual(diff.deleteBackwardCount, 5)
+        topBar.layoutIfNeeded()
+
+        let acceptBtn = try XCTUnwrap(
+            allViews(in: topBar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "topBar.inlineDiff.accept" },
+            "44pt 顶栏应渲染原位外科替换按钮"
+        )
+        acceptBtn.sendActions(for: .touchUpInside)
+        topBar.layoutIfNeeded()
+
+        XCTAssertEqual(hostInserted.last, "无乳糖燕麦奶呀", "点击原位替换应精确写入替换词与原尾缀")
+        XCTAssertTrue(vc.isShowingInlineDiffUndoForTesting, "替换后应进入 5 秒一键撤回态")
+
+        // 2. 点击顶栏「撤销」→ 原样恢复「芝士奶茶呀」并退出撤回态
+        let undoBtn = try XCTUnwrap(
+            allViews(in: topBar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "topBar.inlineDiff.undo" },
+            "替换后 44pt 顶栏应切换为原位撤销按钮"
+        )
+        undoBtn.sendActions(for: .touchUpInside)
+        topBar.layoutIfNeeded()
+
+        XCTAssertEqual(hostInserted.last, "芝士奶茶呀", "点击原位撤销必须完整还原原始尾部文本")
+        XCTAssertFalse(vc.isShowingInlineDiffUndoForTesting, "撤销后应清空内联 Diff 撤回态")
+    }
+
+    @MainActor
+    func testV507ParallelDebateGoalDAGAndSpeculativePrefetchUI() throws {
+        let suite = "test.v507.ultra.\(UUID().uuidString)"
+        let bridgeSuite = "test.v507.bridge.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let bridgeDefaults = try XCTUnwrap(UserDefaults(suiteName: bridgeSuite))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("test-v507-ultra-\(UUID().uuidString)", isDirectory: true)
+        let ws = GoutouOSWorkspace(customRootURL: tmpDir)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            bridgeDefaults.removePersistentDomain(forName: bridgeSuite)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        let personA = UUID()
+        ws.patchDossier(personID: personA, fallbackName: "林夏", reason: "seed", addFacts: ["不吃辣"], notify: false)
+        _ = GoutouGoalDAGStore.createBlueprint(mission: "本周敲定周六看展晚饭", personID: personA, personName: "林夏", workspace: ws, now: now)
+        _ = GoutouSpeculativePrefetchStore.precomputeAndSave(
+            personID: personA,
+            personName: "林夏",
+            constraints: [GTPlanConstraintSummary(dimension: "diet", label: "不吃辣", isHard: true)],
+            workspace: ws,
+            now: now
+        )
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let vc = KeyboardViewController()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.setWorkspaceForTesting(ws)
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+
+        // 1. 经受信任 App Group 载荷送入对方「排队人太多换一家」→ 零网络秒命中预推演分支
+        let payload = GoutouBridgePayload(
+            updatedAt: now,
+            smartReply: GoutouSmartReplyPacket(
+                personName: "林夏", analysis: "换一家不排队", tone: "轻松",
+                replies: ["时间照旧，我换两家清静小馆发你选"],
+                messages: [.init(role: .other, text: "那家店排队人太多了，换一家吧")],
+                generatedAt: now, fingerprint: "fp507prefetch"
+            ),
+            prefs: nil, config: nil, activePersonName: "林夏", activePersonMemories: ["不吃辣"],
+            activePersonID: personA, eventID: UUID(), issuedAt: now,
+            expiresAt: now.addingTimeInterval(300), sessionRef: personA,
+            revision: 40, decision: .offer
+        )
+        XCTAssertTrue(vc.applyBridgePayload(payload, now: now, bridgeDefaults: bridgeDefaults))
+
+        // 2. 触发 3 专家离线并发对抗辩论 → 产出 4 路专家结论，且绝不泄漏至宿主
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        vc.runParallelDebateForTesting(query: "老板临时加需求要延期怎么汇报")
+        XCTAssertTrue(hostInserted.isEmpty, "3 专家辩论绝不可擅自写入宿主输入框")
+        XCTAssertEqual(vc.liveSpecialistsForTesting.count, 4, "应产生操盘手/共鸣师/孪生/口癖 4 路结论")
+
+        let hub = try XCTUnwrap(vc.activeHubViewForTesting)
+        hub.layoutIfNeeded()
+        func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
+        let labels = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
+        XCTAssertTrue(labels.contains("预推演秒命中"), "应渲染 0.12s 预推演秒命中卡片")
+        XCTAssertTrue(labels.contains("多专家并发对抗"), "应渲染多专家并发对抗卡片")
+        XCTAssertTrue(labels.contains("目标路线图 DAG"), "应渲染多阶段自主目标路线图 DAG 卡片")
+    }
 }

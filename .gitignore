@@ -25,3 +25,5 @@ profile_base64.txt
 .DS_Store
 Thumbs.db
 __pycache__/
+*.pyc
+server/data/

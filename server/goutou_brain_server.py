@@ -1,0 +1,1038 @@
+"""Goutou OS Ultra · Self-Hosted Private Brain Server (v5.0.7).
+
+Zero external pip dependencies — pure Python 3.9+ stdlib:
+- ThreadingHTTPServer + SQLite + human-readable GoutouOS/ Markdown mirror
+- Real concurrent 3-specialist parallel debate (ThreadPoolExecutor: Strategist + Empathy + DigitalTwin)
+- Real MCP JSON-RPC 2.0 tool ecosystem (`mcp.weather`, `mcp.baike_search`, `mcp.amap_poi`, `mcp.web_fetch`, `mcp.calendar_conflict`, + optional stdio MCP servers)
+- Unbypassable deterministic hard-constraint firewall (blocks spicy/dairy/seafood/alcohol/coffee/dynamic violations)
+- Real Server-Sent Events (`POST /v1/agent/stream`) + REST (`POST /v1/agent/debate`) matching iOS `GoutouBrainServerClient`
+- 24/7 Dreaming Memory Compactor + War-Room Radar + PC Web IDE (`GET /`)
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import contextlib
+import datetime as _dt
+import http.server
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
+    from server.mcp_bridge import MCPToolRegistry
+except ImportError:
+    from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
+    from mcp_bridge import MCPToolRegistry
+
+VERSION = "5.0.7"
+
+# Hard-constraint deterministic triggers (matches iOS GoutouKeyboardReActEngine firewall)
+HARD_CONSTRAINT_TRIGGERS: List[Tuple[str, List[str], List[str]]] = [
+    ("不吃辣", ["火锅", "川菜", "湘菜", "麻辣", "红油", "冒菜", "水煮鱼", "辣"], ["不辣", "清汤", "免辣", "无辣"]),
+    ("乳糖", ["奶茶", "芝士", "拿铁", "牛奶", "冰淇淋", "奶油", "奶盖"], ["无乳糖", "燕麦奶", "不含乳", "去奶"]),
+    ("海鲜", ["海鲜", "日料自助", "刺身", "生蚝", "螃蟹", "小龙虾", "大闸蟹"], ["不吃海鲜", "无海鲜", "避开海鲜"]),
+    ("不喝酒", ["酒吧", "清吧", "喝酒", "微醺", "小酌", "精酿"], ["不喝酒", "无酒精", "甜品"]),
+    ("不喝咖啡", ["咖啡", "拿铁", "美式", "手冲", "星巴克"], ["不喝咖啡", "果茶", "无咖啡因"]),
+]
+
+
+def violates_hard_constraints(draft: str, hard_constraints: List[str]) -> Optional[str]:
+    """Deterministic unbypassable hard-constraint check (returns violated label or None)."""
+    clean = draft.strip()
+    if not clean or not hard_constraints:
+        return None
+    for constraint in hard_constraints:
+        c = str(constraint).strip()
+        if not c:
+            continue
+        matched_builtin = False
+        for key, bad_terms, safe_overrides in HARD_CONSTRAINT_TRIGGERS:
+            if key in c:
+                matched_builtin = True
+                if any(ok in clean for ok in safe_overrides):
+                    continue
+                if any(bad in clean for bad in bad_terms):
+                    return c
+        if not matched_builtin:
+            # Dynamic allergen / avoidance rule e.g. "花生过敏" / "对芒果过敏"
+            m = re.search(r"对?([\u4e00-\u9fa5A-Za-z0-9]{1,6})(?:过敏|忌口|不耐受)", c)
+            if m:
+                allergen = m.group(1)
+                if allergen in clean and f"不含{allergen}" not in clean and f"无{allergen}" not in clean:
+                    return c
+    return None
+
+
+def _call_openai_json(
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.45,
+    max_tokens: int = 320,
+    timeout: float = 12.0,
+) -> Optional[Dict[str, Any]]:
+    if not base_url or not model:
+        return None
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = endpoint + "/chat/completions"
+    payload = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+        choices = body.get("choices") or []
+        if not choices:
+            return None
+        content = str(choices[0].get("message", {}).get("content", "")).strip()
+        if not content:
+            return None
+        s = content.find("{")
+        e = content.rfind("}")
+        if s != -1 and e > s:
+            parsed = json.loads(content[s : e + 1])
+            return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+    return None
+
+
+class BrainStore:
+    """Thread-safe SQLite store + human-readable `GoutouOS/` Markdown mirror."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.workspace_dir = self.data_dir / "GoutouOS"
+        (self.workspace_dir / "CONTACTS").mkdir(parents=True, exist_ok=True)
+        self.db_path = self.data_dir / "goutou_brain.db"
+        self._lock = threading.Lock()
+        self._init_db()
+
+    @contextlib.contextmanager
+    def _connect(self):
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS dossiers (
+                    person_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    scene TEXT DEFAULT 'dating',
+                    facts_json TEXT NOT NULL,
+                    hard_constraints_json TEXT NOT NULL,
+                    goal_dag_json TEXT,
+                    snapshots_json TEXT NOT NULL DEFAULT '[]',
+                    prefetch_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS open_loops (
+                    id TEXT PRIMARY KEY,
+                    person_id TEXT,
+                    person_name TEXT,
+                    title TEXT NOT NULL,
+                    suggested_line TEXT DEFAULT '',
+                    trigger_at TEXT DEFAULT '',
+                    reason TEXT DEFAULT '',
+                    completed INTEGER DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS causal_stats (
+                    person_id TEXT NOT NULL,
+                    tactic_tag TEXT NOT NULL,
+                    wins INTEGER DEFAULT 0,
+                    neutrals INTEGER DEFAULT 0,
+                    losses INTEGER DEFAULT 0,
+                    last_evidence TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (person_id, tactic_tag)
+                );
+                CREATE TABLE IF NOT EXISTS kv_meta (
+                    k TEXT PRIMARY KEY,
+                    v TEXT NOT NULL
+                );
+                """
+            )
+
+    def upsert_dossier(self, dossier: Dict[str, Any]) -> Dict[str, Any]:
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        pid = str(dossier.get("person_id") or dossier.get("personID") or "default").strip()
+        name = str(dossier.get("name") or "对方").strip()
+        scene = str(dossier.get("scene") or "dating").strip()
+        facts = [str(f).strip() for f in (dossier.get("facts") or []) if str(f).strip()]
+        hard = [str(c).strip() for c in (dossier.get("hard_constraints") or []) if str(c).strip()]
+        dag = dossier.get("goal_dag")
+        prefetch = build_speculative_prefetch(hard)
+
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT snapshots_json FROM dossiers WHERE person_id = ?", (pid,)).fetchone()
+            snapshots_json = row["snapshots_json"] if row else "[]"
+            conn.execute(
+                """
+                INSERT INTO dossiers (person_id, name, scene, facts_json, hard_constraints_json, goal_dag_json, snapshots_json, prefetch_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(person_id) DO UPDATE SET
+                    name = excluded.name,
+                    scene = excluded.scene,
+                    facts_json = excluded.facts_json,
+                    hard_constraints_json = excluded.hard_constraints_json,
+                    goal_dag_json = COALESCE(excluded.goal_dag_json, dossiers.goal_dag_json),
+                    prefetch_json = excluded.prefetch_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    pid,
+                    name,
+                    scene,
+                    json.dumps(facts, ensure_ascii=False),
+                    json.dumps(hard, ensure_ascii=False),
+                    json.dumps(dag, ensure_ascii=False) if dag is not None else None,
+                    snapshots_json,
+                    json.dumps(prefetch, ensure_ascii=False),
+                    now,
+                ),
+            )
+
+        self._write_dossier_markdown(pid, name, scene, facts, hard, dag)
+        return self.get_dossier(pid) or {}
+
+    def _write_dossier_markdown(
+        self,
+        pid: str,
+        name: str,
+        scene: str,
+        facts: List[str],
+        hard: List[str],
+        dag: Optional[Dict[str, Any]],
+    ) -> None:
+        safe_pid = re.sub(r"[^A-Za-z0-9._-]", "_", pid)[:64] or "default"
+        pdir = self.workspace_dir / "CONTACTS" / safe_pid
+        pdir.mkdir(parents=True, exist_ok=True)
+        lines = [
+            f"# {name} · Goutou Brain 活体档案",
+            f"- 场景：{scene}",
+            "",
+            "## 硬约束（绝不触碰）",
+            *([f"- [硬] {c}" for c in hard] or ["- 暂无"]),
+            "",
+            "## 事实与记忆",
+            *([f"- {f}" for f in facts] or ["- 暂无"]),
+        ]
+        if isinstance(dag, dict):
+            lines += ["", f"## 目标路线图：{dag.get('mission_title', '')}"]
+            for node in dag.get("nodes") or []:
+                lines.append(f"- [{node.get('status', 'pending')}] {node.get('order', '')}. {node.get('title', '')}")
+        (pdir / "DOSSIER.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def get_dossier(self, person_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM dossiers WHERE person_id = ?", (person_id,)).fetchone()
+            return self._row_to_dossier(row) if row else None
+
+    def list_dossiers(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM dossiers ORDER BY updated_at DESC").fetchall()
+            return [self._row_to_dossier(r) for r in rows]
+
+    @staticmethod
+    def _row_to_dossier(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "person_id": row["person_id"],
+            "name": row["name"],
+            "scene": row["scene"],
+            "facts": json.loads(row["facts_json"] or "[]"),
+            "hard_constraints": json.loads(row["hard_constraints_json"] or "[]"),
+            "goal_dag": json.loads(row["goal_dag_json"]) if row["goal_dag_json"] else None,
+            "snapshots": json.loads(row["snapshots_json"] or "[]"),
+            "prefetch": json.loads(row["prefetch_json"] or "[]"),
+            "updated_at": row["updated_at"],
+        }
+
+    def upsert_open_loops(self, loops: List[Dict[str, Any]]) -> None:
+        with self._lock, self._connect() as conn:
+            for item in loops:
+                lid = str(item.get("id") or f"loop-{int(time.time()*1000)}")
+                conn.execute(
+                    """
+                    INSERT INTO open_loops (id, person_id, person_name, title, suggested_line, trigger_at, reason, completed)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        suggested_line = excluded.suggested_line,
+                        trigger_at = excluded.trigger_at,
+                        reason = excluded.reason,
+                        completed = excluded.completed
+                    """,
+                    (
+                        lid,
+                        str(item.get("person_id", "")),
+                        str(item.get("person_name", "")),
+                        str(item.get("title", "跨天跟进")),
+                        str(item.get("suggested_line", "")),
+                        str(item.get("trigger_at", "")),
+                        str(item.get("reason", "")),
+                        1 if item.get("completed") else 0,
+                    ),
+                )
+
+    def list_open_loops(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM open_loops").fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "person_id": r["person_id"],
+                    "person_name": r["person_name"],
+                    "title": r["title"],
+                    "suggested_line": r["suggested_line"],
+                    "trigger_at": r["trigger_at"],
+                    "reason": r["reason"],
+                    "completed": bool(r["completed"]),
+                }
+                for r in rows
+            ]
+
+    def upsert_causal_stats(self, stats: List[Dict[str, Any]]) -> None:
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            for s in stats:
+                pid = str(s.get("person_id", "global"))
+                tag = str(s.get("tactic_tag", "自然短句稳聊"))
+                conn.execute(
+                    """
+                    INSERT INTO causal_stats (person_id, tactic_tag, wins, neutrals, losses, last_evidence, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(person_id, tactic_tag) DO UPDATE SET
+                        wins = excluded.wins,
+                        neutrals = excluded.neutrals,
+                        losses = excluded.losses,
+                        last_evidence = excluded.last_evidence,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        pid,
+                        tag,
+                        int(s.get("wins", 0)),
+                        int(s.get("neutrals", 0)),
+                        int(s.get("losses", 0)),
+                        str(s.get("last_evidence", "")),
+                        now,
+                    ),
+                )
+
+    def list_causal_summary(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT tactic_tag, SUM(wins) AS wins, SUM(neutrals) AS neutrals, SUM(losses) AS losses
+                FROM causal_stats
+                GROUP BY tactic_tag
+                """
+            ).fetchall()
+        out = []
+        for r in rows:
+            total = int(r["wins"]) + int(r["neutrals"]) + int(r["losses"])
+            win_rate = round(int(r["wins"]) / total * 100) if total > 0 else 50
+            out.append(
+                {
+                    "tactic_tag": r["tactic_tag"],
+                    "wins": int(r["wins"]),
+                    "neutrals": int(r["neutrals"]),
+                    "losses": int(r["losses"]),
+                    "total": total,
+                    "win_rate": win_rate,
+                }
+            )
+        out.sort(key=lambda x: (x["win_rate"], x["wins"]), reverse=True)
+        return out
+
+    def set_meta(self, key: str, value: Any) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO kv_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+
+    def get_meta(self, key: str) -> Any:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT v FROM kv_meta WHERE k = ?", (key,)).fetchone()
+            return json.loads(row["v"]) if row else None
+
+    def run_dream_compaction(self, person_id: Optional[str] = None) -> Dict[str, Any]:
+        """Run Dreaming memory compaction with reversible snapshots across one or all contacts."""
+        targets = [self.get_dossier(person_id)] if person_id else self.list_dossiers()
+        reports: List[Dict[str, Any]] = []
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+        for d in targets:
+            if not d:
+                continue
+            res = compact_facts(d["facts"])
+            if res["compacted"]:
+                snaps = list(d.get("snapshots") or [])
+                snaps.insert(0, {"saved_at": now, "reason": "睡眠记忆压缩前备份", "facts": list(d["facts"])})
+                snaps = snaps[:8]
+                with self._lock, self._connect() as conn:
+                    conn.execute(
+                        "UPDATE dossiers SET facts_json = ?, snapshots_json = ?, updated_at = ? WHERE person_id = ?",
+                        (
+                            json.dumps(res["kept_facts"], ensure_ascii=False),
+                            json.dumps(snaps, ensure_ascii=False),
+                            now,
+                            d["person_id"],
+                        ),
+                    )
+                self._write_dossier_markdown(
+                    d["person_id"], d["name"], d["scene"], res["kept_facts"], d["hard_constraints"], d.get("goal_dag")
+                )
+            reports.append(
+                {
+                    "person_id": d["person_id"],
+                    "name": d["name"],
+                    "before_count": res["before_count"],
+                    "after_count": res["after_count"],
+                    "removed_duplicates": res["removed_duplicates"],
+                    "resolved_contradictions": res["resolved_contradictions"],
+                    "compacted": res["compacted"],
+                }
+            )
+
+        radar = build_war_room_radar(self.list_dossiers(), self.list_open_loops())
+        return {
+            "compacted_contacts": sum(1 for r in reports if r["compacted"]),
+            "reports": reports,
+            "radar_count": len(radar),
+            "ran_at": now,
+        }
+
+
+class BrainOrchestrator:
+    """Concurrent 3-specialist debate + MCP enrichment + deterministic firewall."""
+
+    def __init__(
+        self,
+        store: BrainStore,
+        mcp: MCPToolRegistry,
+        llm_base_url: str = "",
+        llm_api_key: str = "",
+        fast_model: str = "",
+        deep_model: str = "",
+        vision_model: str = "",
+    ) -> None:
+        self.store = store
+        self.mcp = mcp
+        self.llm_base_url = llm_base_url
+        self.llm_api_key = llm_api_key
+        self.fast_model = fast_model
+        self.deep_model = deep_model
+        self.vision_model = vision_model
+
+    def configured_models(self) -> List[str]:
+        return [m for m in [self.fast_model, self.deep_model, self.vision_model] if m]
+
+    def run_parallel_debate(self, req: Dict[str, Any], event_cb=None) -> Dict[str, Any]:
+        query = str(req.get("query", "")).strip()
+        person_name = str(req.get("person_name", "对方")).strip() or "对方"
+        scene = str(req.get("scene", "dating")).strip() or "dating"
+        city = str(req.get("city", "上海")).strip() or "上海"
+        public_context = str(req.get("public_context", "")).strip()
+        hard_constraints = [str(c).strip() for c in (req.get("hard_constraints") or []) if str(c).strip()]
+        causal_dir = str(req.get("causal_directive", "")).strip()
+        goal_dir = str(req.get("goal_directive", "")).strip()
+        fast_model = str(req.get("fast_model") or self.fast_model).strip()
+        deep_model = str(req.get("deep_model") or self.deep_model).strip()
+
+        def emit(ev: Dict[str, Any]) -> None:
+            if event_cb:
+                event_cb(ev)
+
+        # 1. Decide & invoke relevant MCP tools concurrently with specialists
+        mcp_evidence: List[Dict[str, str]] = []
+        tool_jobs: List[Tuple[str, Dict[str, Any]]] = []
+        joined_q = f"{query} {public_context}"
+        if any(k in joined_q for k in ["天气", "下雨", "出门", "周末", "见面", "约"]):
+            tool_jobs.append(("mcp.weather", {"city": city}))
+        if any(k in joined_q for k in ["吃", "火锅", "餐厅", "换一家", "咖啡", "清吧", "排队"]):
+            tool_jobs.append(("mcp.amap_poi", {"city": city, "keyword": "安静餐厅", "avoid": hard_constraints}))
+        if any(k in joined_q for k in ["明天", "周六", "周日", "晚上", "时间", "日程"]):
+            tool_jobs.append(("mcp.calendar_conflict", {"period": "晚上"}))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            mcp_futs = {pool.submit(self.mcp.call_tool, tname, targs): tname for tname, targs in tool_jobs}
+            for fut in concurrent.futures.as_completed(mcp_futs):
+                tname = mcp_futs[fut]
+                try:
+                    res = fut.result()
+                    sc = res.get("structuredContent") or {}
+                    summary = str(sc.get("summary") or "")
+                    if summary:
+                        ev_item = {"tool": tname, "summary": summary}
+                        mcp_evidence.append(ev_item)
+                        emit({"type": "mcp", **ev_item})
+                except Exception:
+                    pass
+
+            mcp_context = "\n".join(f"- [{e['tool']}] {e['summary']}" for e in mcp_evidence)
+
+            f_strat = pool.submit(
+                self._specialist_strategist,
+                person_name, scene, query, public_context, hard_constraints, causal_dir, goal_dir, mcp_context, deep_model,
+            )
+            f_emp = pool.submit(
+                self._specialist_empathy,
+                person_name, scene, query, public_context, hard_constraints, mcp_context, fast_model,
+            )
+            strat = f_strat.result()
+            emit({"type": "specialist", **strat})
+            emp = f_emp.result()
+            emit({"type": "specialist", **emp})
+
+            # Concurrent Digital Twin stress test of both specialist drafts
+            f_twin_a = pool.submit(self._digital_twin_eval, person_name, strat["proposed_line"], hard_constraints, fast_model)
+            f_twin_b = pool.submit(self._digital_twin_eval, person_name, emp["proposed_line"], hard_constraints, fast_model)
+            twin_a = f_twin_a.result()
+            twin_b = f_twin_b.result()
+
+        winner = twin_a if twin_a["score_delta"] >= twin_b["score_delta"] else twin_b
+        delta_s = f"+{winner['score_delta']}" if winner["score_delta"] >= 0 else str(winner["score_delta"])
+        twin_spec = {
+            "role": "twinCritic",
+            "badge": f"孪生{person_name[:4]} {delta_s}",
+            "thesis": f"优胜句预计回「{winner['predicted_reply']}」｜内心：{winner['inner_os']}",
+            "proposed_line": winner["draft_tested"],
+            "score_delta": winner["score_delta"],
+        }
+        emit({"type": "specialist", **twin_spec})
+
+        # Unbypassable deterministic hard-constraint firewall
+        candidates = sorted(
+            [
+                ("🏆 辩论胜出 · 操盘" if twin_a["score_delta"] >= twin_b["score_delta"] else "🎯 理性操盘", strat["proposed_line"], twin_a),
+                ("🏆 辩论胜出 · 共鸣" if twin_b["score_delta"] > twin_a["score_delta"] else "🫀 温暖共鸣", emp["proposed_line"], twin_b),
+            ],
+            key=lambda x: x[2]["score_delta"],
+            reverse=True,
+        )
+
+        reply_cards: List[Dict[str, Any]] = []
+        filtered_count = 0
+        for tag, text, twin in candidates:
+            if violates_hard_constraints(text, hard_constraints):
+                filtered_count += 1
+                continue
+            reply_cards.append(
+                {
+                    "tag": tag,
+                    "text": text,
+                    "twin_verdict": twin["verdict"],
+                    "twin_predicted_reply": twin["predicted_reply"],
+                    "score_delta": twin["score_delta"],
+                }
+            )
+
+        # If every draft tripped a hard constraint, synthesize a guaranteed-safe fallback card
+        if not reply_cards:
+            safe_line = self._safe_fallback_line(scene, hard_constraints)
+            reply_cards.append(
+                {
+                    "tag": "🛡️ 防火墙安全兜底",
+                    "text": safe_line,
+                    "twin_verdict": "🟢 已绕开全部硬约束",
+                    "twin_predicted_reply": "好呀，听着挺舒服的",
+                    "score_delta": 1,
+                }
+            )
+
+        voice_spec = {
+            "role": "voiceSynthesizer",
+            "badge": f"拦截{filtered_count}雷" if filtered_count > 0 else "口癖已对齐",
+            "thesis": f"已通过云端硬约束防火墙与口癖校验（{len(reply_cards)} 条）",
+            "proposed_line": reply_cards[0]["text"],
+            "score_delta": reply_cards[0].get("score_delta", 1),
+        }
+        emit({"type": "specialist", **voice_spec})
+
+        mcp_note = f"（融合 {len(mcp_evidence)} 条实时 MCP 外部证据）" if mcp_evidence else ""
+        answer = (
+            f"☁️ 私有大脑并发 3 专家辩论完成{mcp_note}："
+            f"操盘手主张「{strat['thesis'][:24]}」，共鸣师主张「{emp['thesis'][:24]}」，"
+            f"孪生{person_name}预演 {delta_s}。"
+        )
+        result = {
+            "answer": answer,
+            "specialists": [strat, emp, twin_spec, voice_spec],
+            "reply_cards": reply_cards,
+            "sandbox_branches": [
+                "若对方积极接住：直接定下具体时间地点，切忌多句解释",
+                "若对方忙碌或缓一步：体面给台阶收回需求感，留到下次窗口",
+            ],
+            "mcp_evidence": mcp_evidence,
+            "filtered_unsafe_count": filtered_count,
+        }
+        emit({"type": "done", **result})
+        return result
+
+    def _specialist_strategist(
+        self,
+        person_name: str,
+        scene: str,
+        query: str,
+        public_context: str,
+        hard_constraints: List[str],
+        causal_dir: str,
+        goal_dir: str,
+        mcp_context: str,
+        model: str,
+    ) -> Dict[str, Any]:
+        if self.llm_base_url and model:
+            sys_p = (
+                "你是并发辩论中的「🎯 理性操盘手」。专注框架感、低需求感与可执行二选一，严禁触发硬约束。\n"
+                f"硬约束：{hard_constraints}\n{causal_dir}\n{goal_dir}\n外部MCP事实：\n{mcp_context}\n"
+                '只输出严格 JSON：{"thesis":"≤24字策略","line":"1条直接可发的自然微信原话"}'
+            )
+            usr_p = f"对象：{person_name}（场景 {scene}）\n上下文：{public_context}\n诉求：{query}"
+            parsed = _call_openai_json(self.llm_base_url, self.llm_api_key, model, sys_p, usr_p, temperature=0.45)
+            if parsed and str(parsed.get("line", "")).strip():
+                return {
+                    "role": "strategist",
+                    "badge": "操盘手",
+                    "thesis": str(parsed.get("thesis", "低需求感推进核心目标")).strip()[:40],
+                    "proposed_line": str(parsed["line"]).strip(),
+                    "score_delta": None,
+                }
+
+        if scene == "workplace" or any(k in query for k in ["老板", "领导", "汇报", "延期"]):
+            return {
+                "role": "strategist",
+                "badge": "操盘手",
+                "thesis": "结论先行+递两个可执行方案让上级拍板",
+                "proposed_line": "核心进度已稳妥就绪，新增项预计多2天；方案A先按原期上、方案B顺延两天齐发，您看先走哪版？",
+                "score_delta": None,
+            }
+        if scene == "negotiation" or any(k in query for k in ["谈薪", "报价", "合同", "涨薪"]):
+            return {
+                "role": "strategist",
+                "badge": "操盘手",
+                "thesis": "锚定交付价值，让步必换对等条件",
+                "proposed_line": "报价已按标准交付压到很实在，如果能锁定长期合作或聚焦核心模块，我可以帮您争取更优打包价",
+                "score_delta": None,
+            }
+        safe_line = self._safe_fallback_line(scene, hard_constraints)
+        return {
+            "role": "strategist",
+            "badge": "操盘手",
+            "thesis": "保住时间硬条件，给两家避雷清静备选",
+            "proposed_line": safe_line,
+            "score_delta": None,
+        }
+
+    def _specialist_empathy(
+        self,
+        person_name: str,
+        scene: str,
+        query: str,
+        public_context: str,
+        hard_constraints: List[str],
+        mcp_context: str,
+        model: str,
+    ) -> Dict[str, Any]:
+        if self.llm_base_url and model:
+            sys_p = (
+                "你是并发辩论中的「🫀 情绪共鸣师」。读懂潜台词、降低对方压力、用温暖零套话的口吻拉近信任，严禁触发硬约束。\n"
+                f"硬约束：{hard_constraints}\n外部MCP事实：\n{mcp_context}\n"
+                '只输出严格 JSON：{"thesis":"≤24字切入点","line":"1条自然温暖微信原话"}'
+            )
+            usr_p = f"对象：{person_name}（场景 {scene}）\n上下文：{public_context}\n诉求：{query}"
+            parsed = _call_openai_json(self.llm_base_url, self.llm_api_key, model, sys_p, usr_p, temperature=0.5)
+            if parsed and str(parsed.get("line", "")).strip():
+                return {
+                    "role": "empathy",
+                    "badge": "共鸣师",
+                    "thesis": str(parsed.get("thesis", "零压力接住对方情绪")).strip()[:40],
+                    "proposed_line": str(parsed["line"]).strip(),
+                    "score_delta": None,
+                }
+
+        if scene == "workplace" or any(k in query for k in ["老板", "领导", "汇报"]):
+            return {
+                "role": "empathy",
+                "badge": "共鸣师",
+                "thesis": "先体谅节点紧迫感，再稳住交付信心",
+                "proposed_line": "理解这版节奏紧，我今晚先把核心功能稳妥跑通，顺带把折中排期发您确认",
+                "score_delta": None,
+            }
+        return {
+            "role": "empathy",
+            "badge": "共鸣师",
+            "thesis": "替对方省心不施压，留足舒服松弛感",
+            "proposed_line": "别太赶，按你舒服的节奏来，清静合胃口的去处我挑两家发你看就行",
+            "score_delta": None,
+        }
+
+    def _digital_twin_eval(
+        self,
+        person_name: str,
+        draft: str,
+        hard_constraints: List[str],
+        model: str,
+    ) -> Dict[str, Any]:
+        violated = violates_hard_constraints(draft, hard_constraints)
+        if violated:
+            return {
+                "draft_tested": draft,
+                "verdict": f"🔴 踩硬雷：{violated}",
+                "predicted_reply": "我之前说过不行呀，还是算了吧",
+                "inner_os": f"对方完全没记住我的「{violated}」硬条件",
+                "score_delta": -5,
+            }
+        if self.llm_base_url and model:
+            sys_p = (
+                f"你现在是「{person_name}」的数字孪生分身，对用户准备发的句子做真实心理压测。\n"
+                '只输出严格 JSON：{"predicted_reply":"预计回复","inner_os":"内心真实想法","score_delta":-3到3整数,"verdict":"🟢/🟡/🔴一句话结论"}'
+            )
+            parsed = _call_openai_json(self.llm_base_url, self.llm_api_key, model, sys_p, f"准备发：{draft}", temperature=0.3)
+            if parsed and str(parsed.get("predicted_reply", "")).strip():
+                return {
+                    "draft_tested": draft,
+                    "verdict": str(parsed.get("verdict", "🟢 预演自然合规")),
+                    "predicted_reply": str(parsed["predicted_reply"]).strip(),
+                    "inner_os": str(parsed.get("inner_os", "分寸舒服，愿意接话")).strip(),
+                    "score_delta": max(-5, min(5, int(parsed.get("score_delta", 2)))),
+                }
+        return {
+            "draft_tested": draft,
+            "verdict": "🟢 孪生压测通过",
+            "predicted_reply": "好呀，你发我看看选哪家",
+            "inner_os": "既记着我的习惯又不用操心，挺加分",
+            "score_delta": 2,
+        }
+
+    @staticmethod
+    def _safe_fallback_line(scene: str, hard_constraints: List[str]) -> str:
+        joined = " ".join(hard_constraints)
+        if scene == "workplace":
+            return "核心进展已梳理好，整理了A/B两套推进排期发您拍板"
+        if "不吃辣" in joined and "乳糖" in joined:
+            return "时间照旧，我挑两家不辣、不含乳制品又不用排队的清静小馆发你选"
+        if "不吃辣" in joined:
+            return "时间照旧，我另挑两家不辣又不用排队的清静小馆发你选一个就行"
+        if "乳糖" in joined:
+            return "没问题，我另找两家口碑稳且有无乳糖饮品的清静去处发你选"
+        return "时间先不动，我挑两家清静不用排队的备选发你选一个就行"
+
+
+class GoutouBrainServer:
+    """High-level wrapper managing HTTP server, store, MCP bridge, and DreamDaemon."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        data_dir: Optional[Path] = None,
+        auth_token: str = "",
+        llm_base_url: str = "",
+        llm_api_key: str = "",
+        fast_model: str = "",
+        deep_model: str = "",
+        vision_model: str = "",
+        allow_network: bool = True,
+        enable_dream_daemon: bool = False,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.auth_token = auth_token.strip()
+        self.started_at = time.time()
+        self.data_dir = Path(data_dir) if data_dir else (Path(__file__).resolve().parent / "data")
+        self.web_console_path = Path(__file__).resolve().parent / "web_console.html"
+        self.store = BrainStore(self.data_dir)
+        self.mcp = MCPToolRegistry(self.data_dir, allow_network=allow_network)
+        self.orchestrator = BrainOrchestrator(
+            store=self.store,
+            mcp=self.mcp,
+            llm_base_url=llm_base_url,
+            llm_api_key=llm_api_key,
+            fast_model=fast_model,
+            deep_model=deep_model,
+            vision_model=vision_model,
+        )
+        self.dream_daemon = DreamDaemon(self.store.run_dream_compaction, interval_seconds=1800.0)
+        self._enable_dream_daemon = enable_dream_daemon
+        self._httpd: Optional[http.server.ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def _make_handler(self):
+        app = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                # Keep stdout clean during unit tests unless verbose env is set
+                if os.environ.get("GOUTOU_BRAIN_VERBOSE") == "1":
+                    super().log_message(format, *args)
+
+            def _send_cors(self) -> None:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+            def _check_auth(self) -> bool:
+                if not app.auth_token:
+                    return True
+                auth = (self.headers.get("Authorization") or "").strip()
+                if auth == f"Bearer {app.auth_token}":
+                    return True
+                self._send_json(401, {"ok": False, "error": "Unauthorized: invalid or missing Bearer token"})
+                return False
+
+            def _read_json(self) -> Optional[Dict[str, Any]]:
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    length = 0
+                if length <= 0:
+                    return {}
+                raw = self.rfile.read(min(length, 2_000_000))
+                try:
+                    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                    return parsed if isinstance(parsed, dict) else {}
+                except Exception:
+                    return None
+
+            def _send_json(self, status: int, obj: Dict[str, Any]) -> None:
+                data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self._send_cors()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_OPTIONS(self) -> None:
+                self.send_response(204)
+                self._send_cors()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if path in ("/", "/index.html"):
+                    html_bytes = app.web_console_path.read_bytes() if app.web_console_path.exists() else b"<h1>Goutou Brain Server</h1>"
+                    self.send_response(200)
+                    self._send_cors()
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(html_bytes)))
+                    self.end_headers()
+                    self.wfile.write(html_bytes)
+                    return
+
+                if not self._check_auth():
+                    return
+
+                if path == "/v1/health":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "version": VERSION,
+                            "mcp_tool_count": len(app.mcp.list_tools()),
+                            "models": app.orchestrator.configured_models(),
+                            "uptime_seconds": round(time.time() - app.started_at, 2),
+                        },
+                    )
+                    return
+
+                if path == "/v1/sync/pull":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "dossiers": app.store.list_dossiers(),
+                            "open_loops": app.store.list_open_loops(),
+                            "causal_stats": app.store.list_causal_summary(),
+                            "self_profile": app.store.get_meta("self_profile"),
+                            "taste_rules": app.store.get_meta("taste_rules") or [],
+                        },
+                    )
+                    return
+
+                if path == "/v1/warroom/overview":
+                    dossiers = app.store.list_dossiers()
+                    loops = app.store.list_open_loops()
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "version": VERSION,
+                            "radar": build_war_room_radar(dossiers, loops),
+                            "dossiers": dossiers,
+                            "open_loops": loops,
+                            "causal_stats": app.store.list_causal_summary(),
+                            "last_dream_at": app.dream_daemon.last_run_at,
+                        },
+                    )
+                    return
+
+                self._send_json(404, {"ok": False, "error": f"Not found: {path}"})
+
+            def do_POST(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if not self._check_auth():
+                    return
+                body = self._read_json()
+                if body is None:
+                    self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                    return
+
+                if path == "/v1/mcp/rpc":
+                    resp = app.mcp.handle_jsonrpc(body)
+                    self._send_json(200, resp)
+                    return
+
+                if path == "/v1/agent/debate":
+                    res = app.orchestrator.run_parallel_debate(body)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/v1/agent/stream":
+                    self.send_response(200)
+                    self._send_cors()
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+
+                    def push_sse(event: Dict[str, Any]) -> None:
+                        chunk = f"event: {event.get('type', 'message')}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                        self.wfile.write(chunk.encode("utf-8"))
+                        self.wfile.flush()
+
+                    app.orchestrator.run_parallel_debate(body, event_cb=push_sse)
+                    self.close_connection = True
+                    return
+
+                if path == "/v1/sync/push":
+                    synced_dossiers = 0
+                    for d in body.get("dossiers") or []:
+                        if isinstance(d, dict):
+                            app.store.upsert_dossier(d)
+                            synced_dossiers += 1
+                    if isinstance(body.get("open_loops"), list):
+                        app.store.upsert_open_loops(body["open_loops"])
+                    if isinstance(body.get("causal_stats"), list):
+                        app.store.upsert_causal_stats(body["causal_stats"])
+                    if "self_profile" in body:
+                        app.store.set_meta("self_profile", body["self_profile"])
+                    if "taste_rules" in body:
+                        app.store.set_meta("taste_rules", body["taste_rules"])
+                    self._send_json(200, {"ok": True, "synced_dossiers": synced_dossiers})
+                    return
+
+                if path == "/v1/dream/compact":
+                    pid = body.get("person_id")
+                    report = app.store.run_dream_compaction(person_id=str(pid) if pid else None)
+                    self._send_json(200, {"ok": True, **report})
+                    return
+
+                self._send_json(404, {"ok": False, "error": f"Not found: {path}"})
+
+        return Handler
+
+    def start_background(self) -> int:
+        self._httpd = http.server.ThreadingHTTPServer((self.host, self.port), self._make_handler())
+        actual_port = int(self._httpd.server_address[1])
+        self.port = actual_port
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name="goutou-brain-http", daemon=True)
+        self._thread.start()
+        if self._enable_dream_daemon:
+            self.dream_daemon.start()
+        return actual_port
+
+    def serve_forever(self) -> None:
+        self._httpd = http.server.ThreadingHTTPServer((self.host, self.port), self._make_handler())
+        self.port = int(self._httpd.server_address[1])
+        if self._enable_dream_daemon:
+            self.dream_daemon.start()
+        print(f"🐶 Goutou OS Ultra Brain Server v{VERSION} listening on http://{self.host}:{self.port}")
+        print(f"   Web War-Room Console : http://{self.host}:{self.port}/")
+        print(f"   Health Check         : http://{self.host}:{self.port}/v1/health")
+        print(f"   MCP JSON-RPC 2.0     : http://{self.host}:{self.port}/v1/mcp/rpc ({len(self.mcp.list_tools())} tools)")
+        print(f"   Auth Protection      : {'Bearer Token ENABLED' if self.auth_token else 'Open (local dev mode)'}")
+        try:
+            self._httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.stop()
+
+    def stop(self) -> None:
+        self.dream_daemon.stop()
+        if self._httpd:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Goutou OS Ultra Private Brain Server (v5.0.7)")
+    parser.add_argument("--host", default=os.environ.get("GOUTOU_BRAIN_HOST", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("GOUTOU_BRAIN_PORT", "8765")))
+    parser.add_argument("--data-dir", default=os.environ.get("GOUTOU_BRAIN_DATA", ""))
+    parser.add_argument("--token", default=os.environ.get("GOUTOU_BRAIN_TOKEN", ""))
+    args = parser.parse_args()
+
+    srv = GoutouBrainServer(
+        host=args.host,
+        port=args.port,
+        data_dir=Path(args.data_dir) if args.data_dir else None,
+        auth_token=args.token,
+        llm_base_url=os.environ.get("LLM_BASE_URL", ""),
+        llm_api_key=os.environ.get("LLM_API_KEY", ""),
+        fast_model=os.environ.get("FAST_MODEL", ""),
+        deep_model=os.environ.get("DEEP_MODEL", ""),
+        vision_model=os.environ.get("VISION_MODEL", ""),
+        allow_network=True,
+        enable_dream_daemon=True,
+    )
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

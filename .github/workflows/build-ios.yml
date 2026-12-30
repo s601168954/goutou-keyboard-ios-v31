@@ -105,6 +105,8 @@ jobs:
             Shared/GoutouFullAgentCore.swift
             Shared/GoutouOSWorkspace.swift
             Shared/GoutouAgentHarness.swift
+            Shared/GoutouUltraEngine.swift
+            Shared/GoutouEvolutionEngine.swift
             Shared/GoutouSmartBridge.swift
             Keyboard/GoutouConfig.swift
             Keyboard/GoutouPrompt.swift
@@ -125,6 +127,12 @@ jobs:
           swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentCode506Check/main.swift \
             -o "$RUNNER_TEMP/agentcode506check"
           "$RUNNER_TEMP/agentcode506check"
+          swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentUltra507Check/main.swift \
+            -o "$RUNNER_TEMP/agentultra507check"
+          "$RUNNER_TEMP/agentultra507check"
+
+      - name: Brain server & MCP protocol unit tests
+        run: python3 -m unittest discover -s server -p "test_*.py" -v
 
       # 剪贴板契约（两端共用）+ 版式解析 + 长图分片几何：纯 Foundation，不用模拟器就能验。
       - name: Smoke test chat clipboard codec and layout parser

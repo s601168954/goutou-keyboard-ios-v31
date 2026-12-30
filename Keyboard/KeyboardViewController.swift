@@ -157,6 +157,12 @@ final class KeyboardViewController: UIInputViewController {
     private var darwinIPCTokens: [GoutouDarwinIPC.ObserverToken] = []
     private var activeLiveHarnessTrace: [GoutouHarnessTraceItem] = []
     private var activeHarnessTask: Task<Void, Never>?
+    /// v5.0.7：Goutou OS Ultra 顶栏外科手术 Diff + 并发多专家辩论状态 + 0.12s 预推演命中
+    private var activeInlineDiffProposal: GoutouInlineDiffProposal?
+    private var showingInlineDiffUndo: Bool = false
+    private var inlineDiffUndoWorkItem: DispatchWorkItem?
+    private var activeLiveSpecialists: [GoutouSpecialistVerdict] = []
+    private var activePrefetchMatch: GoutouPrefetchMatch?
     private var activeTimingAdvice: String = ""
     private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     private var activeReminders: [GoutouMemoryReminder] = []
@@ -357,6 +363,11 @@ final class KeyboardViewController: UIInputViewController {
         activeAgentInsight = nil
         reflectionAcknowledged = false
         pendingTastePromotion = nil
+        activeInlineDiffProposal = nil
+        showingInlineDiffUndo = false
+        inlineDiffUndoWorkItem?.cancel()
+        activeLiveSpecialists = []
+        activePrefetchMatch = nil
         currentContactLocalMemories = []
         lastRecordedWhisperKey = nil
         contextLexiconBooster.reset()
@@ -1145,6 +1156,7 @@ final class KeyboardViewController: UIInputViewController {
         stallWorkItem?.cancel()
         stallSecondPassWorkItem?.cancel()
         backCorrectionExpireWorkItem?.cancel()
+        inlineDiffUndoWorkItem?.cancel()
         activeHarnessTask?.cancel()
         darwinIPCTokens.forEach { $0.invalidate() }
         darwinIPCTokens.removeAll()
@@ -2359,6 +2371,17 @@ extension KeyboardViewController {
         }
 
         // P2：纯本地 <5ms 后文同音回溯改字或一步撤销提示（不占 AI 打扰预算，优先级高于 P3/P4）
+        if showingInlineDiffUndo, let diff = activeInlineDiffProposal {
+            draftAdvisor.interrupted()
+            updateKeyboardHeight(for: weTypeIdleHeight)
+            weTypeTopBar?.render(.inlineDiff(
+                reasonBadge: diff.reasonBadge,
+                badSpan: diff.badSpan,
+                replacementSpan: diff.replacementSpan,
+                canUndo: true
+            ))
+            return
+        }
         if keyboardPrefs.localBackCorrectionEnabled {
             if showingBackCorrectionUndo, let undo = backCorrectionEngine.lastUndo {
                 draftAdvisor.interrupted()
@@ -2441,6 +2464,22 @@ extension KeyboardViewController {
                     }
                     switch cue {
                     case .riskAlert(let badge, _, _):
+                        let rawFullBefore = textDocumentProxy.documentContextBeforeInput ?? rawDraft
+                        if let diff = GoutouInlineDiffEngine.propose(
+                            draft: rawFullBefore,
+                            constraints: activeMergedHardConstraints(),
+                            hasSelfReflection: activeAgentInsight?.selfReflection != nil && !reflectionAcknowledged
+                        ) {
+                            activeInlineDiffProposal = diff
+                            showingInlineDiffUndo = false
+                            weTypeTopBar?.render(.inlineDiff(
+                                reasonBadge: diff.reasonBadge,
+                                badSpan: diff.badSpan,
+                                replacementSpan: diff.replacementSpan,
+                                canUndo: false
+                            ))
+                            return
+                        }
                         weTypeTopBar?.render(.whisper(badge: badge, isRisk: true, accentHex: 0xEF4444))
                         return
                     case .intentTransform(let badge, _):
@@ -2627,7 +2666,11 @@ extension KeyboardViewController {
             liveHarnessTrace: activeLiveHarnessTrace,
             canUndoDossier: currentEffectivePersonID.map { workspaceForAgent.canRevertDossier(personID: $0) } ?? false,
             workspaceOpenLoops: suppressed ? [] : workspaceForAgent.loadOpenLoops(personID: currentEffectivePersonID),
-            isAppGroupConnected: workspaceForAgent.isUsingAppGroupContainer || SharedConstants.isSharedContainerAvailable
+            isAppGroupConnected: workspaceForAgent.isUsingAppGroupContainer || SharedConstants.isSharedContainerAvailable,
+            liveSpecialistVerdicts: activeLiveSpecialists,
+            activeGoalDAG: suppressed ? nil : currentEffectivePersonID.flatMap { GoutouGoalDAGStore.load(for: $0, workspace: workspaceForAgent) },
+            prefetchMatch: suppressed ? nil : activePrefetchMatch,
+            isBrainServerConnected: config?.hasBrainServer ?? false
         )
         hub.render(snap)
     }
@@ -3029,6 +3072,194 @@ extension KeyboardViewController {
                 return
             }
             runKeyboardAgentChat(query: "派发数字孪生子智能体压测我准备发的这句：「\(targetDraft)」，预演 TA 的真实回复、内心 OS 和胜率，如果有风险请帮我克隆口癖重写 2 条更稳的。")
+
+        case .runParallelExpertDebate:
+            runParallelExpertDebate()
+
+        case .compactActiveDossier:
+            guard let pid = currentEffectivePersonID else {
+                deluxeBanner = "当前未绑定具体联系人档案"
+                refreshDeluxeHub()
+                return
+            }
+            let report = GoutouMemoryCompactor.compactDossier(personID: pid, workspace: workspaceForAgent)
+            if report.compacted {
+                refreshContextLexiconBooster()
+                deluxeBanner = "🌙 睡眠压缩完成：\(report.beforeFactCount)→\(report.afterFactCount) 条（消解 \(report.resolvedContradictions.count) 处矛盾，支持一键撤回）"
+            } else {
+                deluxeBanner = "🌙 当前档案已很精炼，暂无矛盾或冗余"
+            }
+            refreshDeluxeHub()
+
+        case .forgeWinningSkill:
+            guard let pid = currentEffectivePersonID else { return }
+            if let forged = GoutouSkillForger.forgeFromWinningStats(personID: pid, personName: currentPersonName, workspace: workspaceForAgent) {
+                deluxeBanner = "⚒️ 已自动锻造专属技能「\(forged.name)」并存入 SKILLS/"
+            } else {
+                deluxeBanner = "再积累 2 轮实证高胜率战果即可自动锻造专属技能"
+            }
+            refreshDeluxeHub()
+        }
+    }
+
+    private func runParallelExpertDebate(customQuery: String? = nil) {
+        guard !isCurrentContactSuppressed else {
+            deluxeBanner = "当前对象处于停联保护态，已暂停多专家对抗辩论。"
+            refreshDeluxeHub()
+            return
+        }
+        let ctx = latestAvailableContext().text
+        let query = customQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? customQuery!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (ctx.isEmpty ? "结合档案和硬约束，给我 2 条最高胜率且零 AI 味的下一步回复" : "针对当前最新消息，3 专家并发辩论给出最稳高胜率回复")
+
+        let persistedConstraints = activeMergedHardConstraints()
+        let causalDirective = GoutouCausalPlaybookEngine.promptDirectiveBlock(for: currentEffectivePersonID, workspace: workspaceForAgent)
+        let goalDirective = GoutouGoalDAGStore.promptDirectiveBlock(for: currentEffectivePersonID, workspace: workspaceForAgent)
+        let input = GoutouHarnessInput(
+            query: query,
+            personID: currentEffectivePersonID,
+            personName: currentPersonName,
+            isSuppressed: false,
+            currentScore: currentScore,
+            publicContext: ctx,
+            memories: currentMemories,
+            constraints: persistedConstraints,
+            insight: activeAgentInsight,
+            activeSignal: activeAgentSignal,
+            selfProfile: selfProfile,
+            tasteRules: tasteMemory.rules,
+            toneDNA: toneDNA,
+            recentChatTurns: activeAgentChatMessages,
+            enableWebSearch: hasFullAccess && (config?.liveWebSearchEnabled ?? false),
+            workspace: workspaceForAgent
+        )
+
+        // 离线或未配置模型：同步零延迟产出本地 3 专家辩论 + 孪生压测 + 口癖合成（0ms 可用！）
+        guard hasFullAccess, let cfg = config, cfg.isReady || cfg.hasBrainServer else {
+            let dossier = currentEffectivePersonID.map { workspaceForAgent.loadDossier(personID: $0, fallbackName: currentPersonName) }
+            let history = currentEffectivePersonID.map { workspaceForAgent.loadSessionMessages(for: $0, limit: 30) } ?? []
+            let isWP = query.contains("老板") || query.contains("领导") || query.contains("汇报")
+            let lineA = isWP
+                ? "核心进度已就绪，新增项预计多2天；方案A按原期先上、方案B顺延两天齐发，您看先走哪版？"
+                : "时间先不动，我挑两家清静不用排队的备选发你选一个就行"
+            let lineB = isWP
+                ? "理解这版节奏紧，我今晚先把核心模块跑通，顺带把折中排期发您定夺"
+                : "别太赶，按你舒服的节奏来，细节我来挑好发你看就行"
+            let simA = GoutouDigitalTwinSubagent.simulateLocally(draft: lineA, personName: currentPersonName, dossier: dossier, sessionHistory: history, constraints: persistedConstraints)
+            let simB = GoutouDigitalTwinSubagent.simulateLocally(draft: lineB, personName: currentPersonName, dossier: dossier, sessionHistory: history, constraints: persistedConstraints)
+            let winner = simA.scoreDelta >= simB.scoreDelta ? (lineA, simA) : (lineB, simB)
+            let deltaStr = winner.1.scoreDelta >= 0 ? "+\(winner.1.scoreDelta)" : "\(winner.1.scoreDelta)"
+            activeLiveSpecialists = [
+                GoutouSpecialistVerdict(role: .strategist, badge: "操盘手", thesis: "低需求感给二选一推进", proposedLine: lineA),
+                GoutouSpecialistVerdict(role: .empathy, badge: "共鸣师", thesis: "降低对方心理压力稳住松弛感", proposedLine: lineB),
+                GoutouSpecialistVerdict(role: .twinCritic, badge: "孪生\(String(currentPersonName.prefix(4))) \(deltaStr)", thesis: "预计回「\(winner.1.predictedReply)」", proposedLine: winner.0, scoreDelta: winner.1.scoreDelta),
+                GoutouSpecialistVerdict(role: .voiceSynthesizer, badge: "口癖已对齐", thesis: "已过硬约束与去 AI 味合成", proposedLine: winner.0)
+            ]
+            let safeLines = vetKeyboardCandidates([winner.0, simA.scoreDelta >= simB.scoreDelta ? lineB : lineA])
+            activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                isUser: false,
+                text: "⚔️ 本地 3 专家并发对抗完成：操盘手与共鸣师经 1:1 孪生\(currentPersonName)压测（\(deltaStr)），已合成最终合规原话。",
+                suggestedLines: Array(safeLines.prefix(2)),
+                reasoningTrace: activeLiveSpecialists.map { "[\($0.badge)] \($0.thesis)" },
+                twinVerdict: "\(winner.1.verdict)（\(deltaStr)）· 预计回「\(winner.1.predictedReply)」"
+            ))
+            agentChatStore.save(activeAgentChatMessages, for: currentStoragePersonKey())
+            deluxeBanner = nil
+            refreshDeluxeHub()
+            return
+        }
+
+        let requestID = UUID()
+        smartRequestID = requestID
+        activeHarnessTask?.cancel()
+        deluxeLoading = true
+        activeLiveSpecialists = [
+            GoutouSpecialistVerdict(role: .strategist, badge: "操盘手", thesis: "并发推演中…", finished: false),
+            GoutouSpecialistVerdict(role: .empathy, badge: "共鸣师", thesis: "并发读潜台词中…", finished: false),
+            GoutouSpecialistVerdict(role: .twinCritic, badge: "孪生\(String(currentPersonName.prefix(4)))", thesis: "等待草案压测…", finished: false)
+        ]
+        deluxeBanner = cfg.hasBrainServer ? "☁️ 私有大脑并发 3 专家 + MCP 联算中…" : "⚔️ Fast/Deep 三脑并发对抗辩论中…"
+        refreshDeluxeHub()
+
+        let fastCfg = cfg.routed(for: .fast)
+        let deepCfg = cfg.routed(for: .deep)
+
+        activeHarnessTask = Task { [weak self] in
+            var cloudRes: GoutouParallelDebateResult? = nil
+            if cfg.hasBrainServer {
+                cloudRes = await GoutouBrainServerClient.requestCloudDebate(
+                    config: cfg,
+                    input: input,
+                    causalDirective: causalDirective,
+                    goalDirective: goalDirective
+                )
+            }
+            let result: GoutouParallelDebateResult
+            if let cloudRes {
+                result = cloudRes
+            } else {
+                result = await GoutouParallelDebateEngine.runDebate(
+                    input: input,
+                    causalDirective: causalDirective,
+                    goalDirective: goalDirective,
+                    fastTransport: fastCfg.isReady ? { req in
+                        await GoutouHarnessLLMClient.performAgentTurn(
+                            config: fastCfg,
+                            messages: req.messages,
+                            tools: nil,
+                            temperature: req.temperature,
+                            maxTokens: req.maxTokens,
+                            timeoutSeconds: 18
+                        )
+                    } : nil,
+                    deepTransport: deepCfg.isReady ? { req in
+                        await GoutouHarnessLLMClient.performAgentTurn(
+                            config: deepCfg,
+                            messages: req.messages,
+                            tools: nil,
+                            temperature: req.temperature,
+                            maxTokens: req.maxTokens,
+                            timeoutSeconds: 22
+                        )
+                    } : nil,
+                    onSpecialistUpdate: { verdict in
+                        DispatchQueue.main.async {
+                            guard let self, self.smartRequestID == requestID else { return }
+                            if let idx = self.activeLiveSpecialists.firstIndex(where: { $0.role == verdict.role }) {
+                                self.activeLiveSpecialists[idx] = verdict
+                            } else {
+                                self.activeLiveSpecialists.append(verdict)
+                            }
+                            self.refreshDeluxeHub()
+                        }
+                    }
+                )
+            }
+            await MainActor.run {
+                guard let self, self.smartRequestID == requestID else { return }
+                self.deluxeLoading = false
+                self.deluxeBanner = nil
+                self.activeLiveSpecialists = result.specialists
+                let safeLines = self.vetKeyboardCandidates(result.finalCards.map(\.text))
+                let topTwin = result.finalCards.first.flatMap { c -> String? in
+                    guard let v = c.twinVerdict else { return nil }
+                    return c.twinPredictedReply.map { "\(v) · 预计回「\($0)」" } ?? v
+                }
+                self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                    isUser: false,
+                    text: (result.usedBrainServer ? "☁️ " : "") + result.synthesisAnswer,
+                    suggestedLines: Array(safeLines.prefix(3)),
+                    reasoningTrace: result.specialists.map { "[\($0.badge)] \($0.thesis)" },
+                    sandboxBranches: result.sandboxBranches,
+                    twinVerdict: topTwin
+                ))
+                if self.activeAgentChatMessages.count > 12 {
+                    self.activeAgentChatMessages = Array(self.activeAgentChatMessages.suffix(12))
+                }
+                self.agentChatStore.save(self.activeAgentChatMessages, for: self.currentStoragePersonKey())
+                self.refreshDeluxeHub()
+            }
         }
     }
 
@@ -3357,6 +3588,22 @@ extension KeyboardViewController {
         isContactBlockedByStopBoundary = false
         if trustedContainer, let packet = payload.smartReply, let pid = incomingPersonID, !packet.messages.isEmpty {
             _ = workspaceForAgent.appendSessionMessages(packet.messages, for: pid, source: "bridge", now: now)
+            // v5.0.7：先尝试 <1ms 命中上次预推演分支，随后在后台预埋下一轮 3 走势反手！
+            if let lastIncoming = packet.messages.last(where: { $0.role == .other })?.text {
+                activePrefetchMatch = GoutouSpeculativePrefetchStore.matchIncoming(
+                    lastIncoming,
+                    for: pid,
+                    workspace: workspaceForAgent,
+                    now: now
+                )
+            }
+            _ = GoutouSpeculativePrefetchStore.precomputeAndSave(
+                personID: pid,
+                personName: cleanedPersonName ?? currentPersonName,
+                constraints: activeMergedHardConstraints(now: now),
+                workspace: workspaceForAgent,
+                now: now
+            )
         }
         if let packet = payload.smartReply, !packet.replies.isEmpty {
             pendingBurstQueue = []
@@ -5688,6 +5935,47 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         showingBackCorrectionUndo = false
         refreshTopBarAndComposing()
     }
+
+    func weTypeTopBarDidTapAcceptInlineDiff(_ bar: WeTypeTopBarView) {
+        inlineDiffUndoWorkItem?.cancel()
+        guard let diff = activeInlineDiffProposal else { return }
+        draftAdvisor.accepted()
+        GoutouAgentMetricsStore.shared.recordProactiveAccepted()
+        for _ in 0..<diff.deleteBackwardCount {
+            textDocumentProxy.deleteBackward()
+        }
+        insertHostText(diff.insertText)
+        showingInlineDiffUndo = true
+        let expire = DispatchWorkItem { [weak self] in
+            self?.showingInlineDiffUndo = false
+            self?.activeInlineDiffProposal = nil
+            self?.refreshTopBarAndComposing()
+        }
+        inlineDiffUndoWorkItem = expire
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: expire)
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidTapUndoInlineDiff(_ bar: WeTypeTopBarView) {
+        inlineDiffUndoWorkItem?.cancel()
+        guard let diff = activeInlineDiffProposal else { return }
+        for _ in 0..<diff.undoDeleteCount {
+            textDocumentProxy.deleteBackward()
+        }
+        insertHostText(diff.undoRestoreText)
+        showingInlineDiffUndo = false
+        activeInlineDiffProposal = nil
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidDismissInlineDiff(_ bar: WeTypeTopBarView) {
+        inlineDiffUndoWorkItem?.cancel()
+        showingInlineDiffUndo = false
+        activeInlineDiffProposal = nil
+        dismissedWhisperDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        draftAdvisor.dismiss()
+        refreshTopBarAndComposing()
+    }
 }
 
 // MARK: - 26 键全拼 & 英文键盘回调
@@ -5848,6 +6136,30 @@ extension KeyboardViewController {
         activeLiveHarnessTrace = trace
         deluxeLoading = isLoading
         if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+    }
+
+    var activeInlineDiffForTesting: GoutouInlineDiffProposal? { activeInlineDiffProposal }
+    var isShowingInlineDiffUndoForTesting: Bool { showingInlineDiffUndo }
+    var liveSpecialistsForTesting: [GoutouSpecialistVerdict] { activeLiveSpecialists }
+
+    func triggerInlineDiffForTesting(draft: String) -> GoutouInlineDiffProposal? {
+        guard let diff = GoutouInlineDiffEngine.propose(
+            draft: draft,
+            constraints: activeMergedHardConstraints()
+        ) else { return nil }
+        activeInlineDiffProposal = diff
+        showingInlineDiffUndo = false
+        weTypeTopBar?.render(.inlineDiff(
+            reasonBadge: diff.reasonBadge,
+            badSpan: diff.badSpan,
+            replacementSpan: diff.replacementSpan,
+            canUndo: false
+        ))
+        return diff
+    }
+
+    func runParallelDebateForTesting(query: String? = nil) {
+        runParallelExpertDebate(customQuery: query)
     }
 
     func triggerTastePromotionForTesting(steerKey: String, chipTitle: String, ruleText: String) {

@@ -56,25 +56,32 @@ struct AgentWorkspaceIDEView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
 
     enum SectionTab: Int, CaseIterable {
-        case dossiers, selfAndTaste, skills, openLoops
+        case warRoom, dossiers, selfAndTaste, skills, openLoops
 
         var title: String {
             switch self {
-            case .dossiers: return "人物档案"
-            case .selfAndTaste: return "SELF/品味"
-            case .skills: return "全场景技能"
-            case .openLoops: return "跨天闭环"
+            case .warRoom: return "作战雷达"
+            case .dossiers: return "档案"
+            case .selfAndTaste: return "SELF"
+            case .skills: return "技能"
+            case .openLoops: return "闭环"
             }
         }
     }
 
-    @State private var selectedTab: SectionTab = .dossiers
+    @State private var selectedTab: SectionTab = .warRoom
+    @State private var warRoomAlerts: [GoutouWarRoomAlert] = []
     @State private var dossiers: [GoutouPersonDossier] = []
     @State private var selfMarkdown: String = ""
     @State private var tasteMarkdown: String = ""
     @State private var skills: [GoutouWorkspaceSkill] = []
     @State private var openLoops: [GoutouOpenLoopItem] = []
     @State private var toastMessage: String?
+
+    @State private var showingNewDAGSheet = false
+    @State private var newDAGPersonID: UUID?
+    @State private var newDAGMission = ""
+    @State private var newDAGDomain = "dating"
 
     @State private var showingNewSkillSheet = false
     @State private var newSkillName = ""
@@ -105,6 +112,8 @@ struct AgentWorkspaceIDEView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     switch selectedTab {
+                    case .warRoom:
+                        warRoomSection
                     case .dossiers:
                         dossiersSection
                     case .selfAndTaste:
@@ -142,6 +151,142 @@ struct AgentWorkspaceIDEView: View {
         }
         .sheet(isPresented: $showingNewLoopSheet) {
             newOpenLoopSheet
+        }
+        .sheet(isPresented: $showingNewDAGSheet) {
+            newGoalDAGSheet
+        }
+    }
+
+    // MARK: - Tab 0：跨全盘作战雷达 + 目标 DAG + 因果胜率 + 睡眠记忆压缩
+
+    private var warRoomSection: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Button {
+                    newDAGPersonID = vault.activePerson?.id ?? dossiers.first?.personID
+                    newDAGMission = ""
+                    newDAGDomain = "dating"
+                    showingNewDAGSheet = true
+                } label: {
+                    Label("新建多阶段目标 DAG", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.accentColor)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+
+                Button {
+                    var compactedCount = 0
+                    var contradictionCount = 0
+                    for d in dossiers {
+                        let r = GoutouMemoryCompactor.compactDossier(personID: d.personID, workspace: workspace)
+                        if r.compacted {
+                            compactedCount += 1
+                            contradictionCount += r.resolvedContradictions.count
+                        }
+                    }
+                    reloadWorkspace()
+                    AppHaptics.success()
+                    showToast(compactedCount > 0 ? "🌙 已压缩 \(compactedCount) 份档案，消解 \(contradictionCount) 处矛盾" : "🌙 全部档案已精炼，暂无矛盾冗余")
+                } label: {
+                    Label("全局睡眠压缩", systemImage: "moon.stars.fill")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .background(Color.purple.opacity(0.16))
+                        .foregroundStyle(Color.purple)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+            }
+
+            if warRoomAlerts.isEmpty {
+                VStack(spacing: 6) {
+                    Text("🛰️ 全盘关系局势平稳")
+                        .font(.subheadline.weight(.bold))
+                    Text("有到点闭环、多阶段目标 DAG 推进节点或档案矛盾积压时，作战雷达会自动排定最高优先级动作。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(20)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                ForEach(warRoomAlerts) { alert in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(alert.category)
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background((alert.priority == .urgent ? Color.red : (alert.priority == .high ? Color.orange : Color.blue)).opacity(0.16))
+                                .foregroundStyle(alert.priority == .urgent ? Color.red : (alert.priority == .high ? Color.orange : Color.blue))
+                                .clipShape(Capsule())
+                            Spacer()
+                            Text(alert.personName)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(alert.headline)
+                            .font(.subheadline.weight(.bold))
+                        Text(alert.actionHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(13)
+                    .background(Color.goutouCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private var newGoalDAGSheet: some View {
+        NavigationStack {
+            Form {
+                Section("选择对象与目标") {
+                    Picker("目标联系人", selection: $newDAGPersonID) {
+                        ForEach(dossiers) { d in
+                            Text(d.name).tag(Optional(d.personID))
+                        }
+                    }
+                    Picker("目标场景", selection: $newDAGDomain) {
+                        Text("恋爱推进").tag("dating")
+                        Text("职场汇报/推进").tag("workplace")
+                        Text("谈薪/商务谈判").tag("negotiation")
+                    }
+                    TextField("高层目标（如：这周末约她看展并吃饭 / 下周谈薪涨 25%）", text: $newDAGMission)
+                }
+            }
+            .navigationTitle("拆解多阶段目标 DAG")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showingNewDAGSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("生成路线图") {
+                        guard let pid = newDAGPersonID,
+                              let dossier = dossiers.first(where: { $0.personID == pid }),
+                              !newDAGMission.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                        _ = GoutouGoalDAGStore.createBlueprint(
+                            mission: newDAGMission,
+                            personID: pid,
+                            personName: dossier.name,
+                            domainHint: newDAGDomain,
+                            workspace: workspace
+                        )
+                        GoutouDarwinIPC.post(.dossierChanged)
+                        showingNewDAGSheet = false
+                        reloadWorkspace()
+                        showToast("🗺️ 已生成 3 阶段目标 DAG 并同步微信键盘")
+                    }
+                }
+            }
         }
     }
 
@@ -582,6 +727,7 @@ struct AgentWorkspaceIDEView: View {
     }
 
     private func reloadWorkspace() {
+        warRoomAlerts = GoutouWarRoomRadar.scan(workspace: workspace)
         dossiers = workspace.listAllDossiers()
         selfMarkdown = workspace.readSelfMarkdown()
         tasteMarkdown = workspace.readTasteMarkdown()
@@ -608,6 +754,9 @@ private struct DossierMarkdownDetailView: View {
 
     @State private var dossier: GoutouPersonDossier = GoutouPersonDossier(personID: UUID(), name: "")
     @State private var newFactText = ""
+    @State private var semanticQuery = ""
+    @State private var semanticHits: [(text: String, score: Float)] = []
+    @State private var causalStats: [GoutouTacticOutcomeStat] = []
     @State private var toast: String?
 
     private var workspace: GoutouOSWorkspace { GoutouOSWorkspace.shared }
@@ -659,6 +808,68 @@ private struct DossierMarkdownDetailView: View {
                         .foregroundStyle(.green)
                 }
 
+                // v5.0.7：512 维离线语义跨周历史检索（零字面重叠也能挖出旧梗！）
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("🔍 512 维语义跨周历史检索（SESSIONS.jsonl）")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        TextField("搜语义（如：上次情绪低落 / 喜欢的咖啡）", text: $semanticQuery)
+                            .textFieldStyle(.roundedBorder)
+                        Button("检索") {
+                            runSemanticHistorySearch()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    ForEach(Array(semanticHits.enumerated()), id: \.offset) { _, hit in
+                        HStack {
+                            Text(hit.text)
+                                .font(.caption)
+                            Spacer()
+                            Text(String(format: "%.0f%%", hit.score * 100))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(8)
+                        .background(Color.goutouCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+
+                // v5.0.7：实证因果胜率表 + 一键锻造高胜率技能
+                if !causalStats.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("📊 实证因果策略胜率表")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("⚒️ 锻造高胜率技能") {
+                                if let forged = GoutouSkillForger.forgeFromWinningStats(personID: dossierID, personName: dossier.name.isEmpty ? fallbackName : dossier.name, workspace: workspace) {
+                                    toast = "⚒️ 已锻造并保存技能「\(forged.name)」"
+                                    onChanged()
+                                } else {
+                                    toast = "需至少 2 轮且胜率 ≥65% 方可锻造"
+                                }
+                            }
+                            .font(.caption2.weight(.bold))
+                        }
+                        ForEach(causalStats) { stat in
+                            HStack {
+                                Text(stat.tacticTag)
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Text("胜率 \(stat.winRatePercent)%（\(stat.wins)胜/\(stat.totalTrials)次）")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(stat.winRatePercent >= 65 ? .green : (stat.winRatePercent <= 35 ? .red : .secondary))
+                            }
+                            .padding(8)
+                            .background(Color.goutouCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text("DOSSIER.md 实时渲染")
                         .font(.caption.weight(.bold))
@@ -682,5 +893,29 @@ private struct DossierMarkdownDetailView: View {
 
     private func reload() {
         dossier = workspace.loadDossier(personID: dossierID, fallbackName: fallbackName)
+        causalStats = GoutouCausalPlaybookEngine.load(for: dossierID, workspace: workspace).stats
+    }
+
+    private func runSemanticHistorySearch() {
+        let q = semanticQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            semanticHits = []
+            return
+        }
+        let entries = workspace.loadSessionMessages(for: dossierID, limit: 300)
+        if GoutouSemanticEngine.shared.isAvailable {
+            let qVec = GoutouSemanticEngine.shared.embed(q)
+            let ranked = entries.map { entry -> (text: String, score: Float) in
+                let sim = GoutouSemanticEngine.shared.cosine(qVec, GoutouSemanticEngine.shared.embed(entry.text))
+                let bonus: Float = entry.text.localizedCaseInsensitiveContains(q) ? 0.25 : 0
+                return ("\(entry.role == .me ? "我" : "TA"): \(entry.text)", min(1.0, sim + bonus))
+            }
+            .filter { $0.score >= 0.28 }
+            .sorted { $0.score > $1.score }
+            semanticHits = Array(ranked.prefix(5))
+        } else {
+            let lex = workspace.searchSessionHistory(for: dossierID, query: q, limit: 5)
+            semanticHits = lex.map { ("\( $0.role == .me ? "我" : "TA"): \($0.text)", 0.85) }
+        }
     }
 }

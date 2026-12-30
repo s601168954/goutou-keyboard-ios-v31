@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Goutou OS Ultra · 狗头军师私有大脑作战控制台 v5.0.7</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131823;
+      --panel-2: #192030;
+      --border: #263047;
+      --text: #e8edf7;
+      --muted: #8b9bb8;
+      --accent: #f59e0b;
+      --green: #10b981;
+      --blue: #3b82f6;
+      --red: #ef4444;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: linear-gradient(90deg, #111827, #171e2e);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: rgba(245, 158, 11, 0.14); color: var(--accent); border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .pill.ok { background: rgba(16, 185, 129, 0.14); color: var(--green); border-color: rgba(16, 185, 129, 0.35); }
+    .token-bar { display: flex; align-items: center; gap: 8px; }
+    input, textarea, select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none;
+    }
+    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+    button {
+      background: var(--accent); color: #111; border: none; border-radius: 8px;
+      padding: 8px 14px; font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); font-weight: 600; }
+    button:hover { opacity: 0.92; }
+    main {
+      display: grid;
+      grid-template-columns: 320px 1fr 340px;
+      gap: 14px;
+      padding: 16px 20px;
+      max-width: 1580px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1120px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .card h2 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      color: #f8fafc;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+    .item {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+    .terminal {
+      background: #070a0f;
+      border: 1px solid #1f2a40;
+      border-radius: 10px;
+      padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      min-height: 170px;
+      max-height: 280px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .tag { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 6px; margin-right: 6px; font-weight: 600; }
+    .tag.strategist { background: rgba(59,130,246,0.2); color: #93c5fd; }
+    .tag.empathy { background: rgba(16,185,129,0.2); color: #6ee7b7; }
+    .tag.twin { background: rgba(168,85,247,0.2); color: #d8b4fe; }
+    .tag.mcp { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .reply-card {
+      background: linear-gradient(180deg, #161f31, #131a28);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-top: 8px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .bar-bg { height: 7px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 4px; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--green), var(--accent)); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🐶 Goutou OS Ultra · 狗头军师私有大脑控制台</span>
+      <span id="healthPill" class="pill">连接检测中…</span>
+      <span id="mcpPill" class="pill">MCP 0 工具</span>
+    </div>
+    <div class="token-bar">
+      <input id="tokenInput" type="password" placeholder="可选 Bearer Token" style="width: 190px" />
+      <button class="secondary" onclick="saveTokenAndReload()">刷新状态</button>
+      <button onclick="triggerDreamCompact()">🌙 睡眠记忆压缩</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 左栏：作战雷达 + 人物档案与目标 DAG -->
+    <section>
+      <div class="card">
+        <h2><span>📡 全盘主动优先作战雷达</span><span id="radarCount" class="muted">0 项</span></h2>
+        <div id="radarList"><div class="muted">暂无待办告警</div></div>
+      </div>
+      <div class="card">
+        <h2><span>📁 人物活体档案与目标 DAG</span><span id="dossierCount" class="muted">0 人</span></h2>
+        <div id="dossierList"><div class="muted">等待 iPhone 同步或在右侧发起演练</div></div>
+      </div>
+    </section>
+
+    <!-- 中栏：3专家并发对抗 + SSE 实时终端 -->
+    <section>
+      <div class="card">
+        <h2><span>⚔️ 3 专家并发对抗 + MCP 实时沙盘终端（SSE）</span></h2>
+        <div class="row" style="margin-bottom: 8px;">
+          <input id="personName" placeholder="对象称呼（如 林夏）" value="林夏" style="width: 130px" />
+          <select id="sceneSelect">
+            <option value="dating">约会/情感</option>
+            <option value="workplace">职场向上管理</option>
+            <option value="negotiation">商务谈判/谈薪</option>
+            <option value="social">高情商社交</option>
+          </select>
+          <input id="cityInput" placeholder="城市（天气/POI）" value="上海" style="width: 100px" />
+          <input id="constraintsInput" placeholder="硬约束，逗号分隔（如 不吃辣,乳糖不耐受）" value="不吃辣,乳糖不耐受" style="flex: 1; min-width: 180px" />
+        </div>
+        <textarea id="queryInput" rows="3" style="width: 100%; margin-bottom: 8px;" placeholder="输入场景或对方的最新消息，如：她说那家火锅人太多不想排队，帮我查天气并给不踩雷的回法">她说那家火锅人太多不想排队，帮我查上海天气并给两句不踩雷的高情商回法</textarea>
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <span class="muted">并发起飞：🎯 操盘手 + 🫀 共鸣师 + 🎭 孪生挑刺 + 🔌 MCP 真实工具 → 🔒 硬约束防火墙</span>
+          <button onclick="runLiveDebateStream()">⚡ 并发起飞（SSE 直播）</button>
+        </div>
+        <div id="streamLog" class="terminal">等待指令…点击「并发起飞」实时观看专家辩论与 MCP 工具调用流。</div>
+        <div id="replyCards"></div>
+      </div>
+    </section>
+
+    <!-- 右栏：MCP JSON-RPC 2.0 实验室 + 因果胜率榜 -->
+    <section>
+      <div class="card">
+        <h2><span>🔌 MCP JSON-RPC 2.0 工具实验室</span></h2>
+        <div class="row" style="margin-bottom: 8px;">
+          <select id="mcpToolSelect" style="flex: 1"></select>
+          <button class="secondary" onclick="runSelectedMcpTool()">执行</button>
+        </div>
+        <textarea id="mcpArgsInput" rows="3" style="width: 100%; font-family: monospace; margin-bottom: 8px;">{"city": "上海"}</textarea>
+        <div id="mcpOutput" class="terminal" style="min-height: 110px; max-height: 180px;">选择任意 MCP 工具测试实时 JSON-RPC 2.0 调用。</div>
+      </div>
+      <div class="card">
+        <h2><span>📊 因果策略胜率榜（自进化）</span></h2>
+        <div id="causalList"><div class="muted">同步战果后自动统计各策略胜率</div></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const TOKEN_KEY = 'goutou_brain_token';
+    document.getElementById('tokenInput').value = localStorage.getItem(TOKEN_KEY) || '';
+
+    function authHeaders() {
+      const tok = (document.getElementById('tokenInput').value || '').trim();
+      const h = { 'Content-Type': 'application/json' };
+      if (tok) h['Authorization'] = 'Bearer ' + tok;
+      return h;
+    }
+
+    function saveTokenAndReload() {
+      localStorage.setItem(TOKEN_KEY, (document.getElementById('tokenInput').value || '').trim());
+      loadAll();
+    }
+
+    async function loadAll() {
+      try {
+        const res = await fetch('/v1/health', { headers: authHeaders() });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const h = await res.json();
+        const hp = document.getElementById('healthPill');
+        hp.className = 'pill ok';
+        hp.textContent = `在线 v${h.version} · ${Math.round(h.uptime_seconds || 0)}s`;
+        document.getElementById('mcpPill').textContent = `MCP ${h.mcp_tool_count} 工具`;
+      } catch (e) {
+        const hp = document.getElementById('healthPill');
+        hp.className = 'pill';
+        hp.textContent = '鉴权失败或离线：' + e.message;
+        return;
+      }
+      await Promise.all([loadMcpTools(), loadWarRoom()]);
+    }
+
+    async function loadMcpTools() {
+      const res = await fetch('/v1/mcp/rpc', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const tools = (data.result && data.result.tools) || [];
+      const sel = document.getElementById('mcpToolSelect');
+      sel.innerHTML = tools.map(t => `<option value="${t.name}">${t.name} — ${t.description.slice(0, 22)}</option>`).join('');
+    }
+
+    async function runSelectedMcpTool() {
+      const name = document.getElementById('mcpToolSelect').value;
+      const out = document.getElementById('mcpOutput');
+      let args = {};
+      try { args = JSON.parse(document.getElementById('mcpArgsInput').value || '{}'); }
+      catch (e) { out.textContent = '参数 JSON 解析失败: ' + e.message; return; }
+      out.textContent = `→ JSON-RPC tools/call ${name} ...`;
+      const res = await fetch('/v1/mcp/rpc', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } })
+      });
+      const data = await res.json();
+      out.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function loadWarRoom() {
+      const res = await fetch('/v1/warroom/overview', { headers: authHeaders() });
+      if (!res.ok) return;
+      const data = await res.json();
+      const alerts = data.radar || [];
+      document.getElementById('radarCount').textContent = `${alerts.length} 项`;
+      document.getElementById('radarList').innerHTML = alerts.length
+        ? alerts.map(a => `<div class="item"><strong>${a.category}</strong> ${a.headline}<div class="muted">${a.action_hint || ''}</div></div>`).join('')
+        : '<div class="muted">今日全盘平稳，暂无紧迫告警</div>';
+
+      const dossiers = data.dossiers || [];
+      document.getElementById('dossierCount').textContent = `${dossiers.length} 人`;
+      document.getElementById('dossierList').innerHTML = dossiers.length
+        ? dossiers.map(d => {
+            const c = (d.hard_constraints || []).join(' · ') || '无硬约束';
+            const dagTitle = d.goal_dag ? `🎯 ${d.goal_dag.mission_title}` : '未设多阶段 DAG';
+            return `<div class="item"><strong>${d.name}</strong> <span class="muted">(${d.scene || 'dating'})</span><div class="muted">硬约束：${c}</div><div class="muted">事实 ${(d.facts || []).length} 条 · ${dagTitle}</div></div>`;
+          }).join('')
+        : '<div class="muted">尚无同步档案；在 iPhone 端配置本服务地址或调用 /v1/sync/push 即可自动同步</div>';
+
+      const stats = data.causal_stats || [];
+      document.getElementById('causalList').innerHTML = stats.length
+        ? stats.map(s => `<div class="item"><div class="row" style="justify-content:space-between"><strong>${s.tactic_tag}</strong><span>${s.win_rate}% (${s.wins}/${s.total})</span></div><div class="bar-bg"><div class="bar-fill" style="width:${s.win_rate}%"></div></div></div>`).join('')
+        : '<div class="muted">积累实战回复后自动展示策略胜率排行</div>';
+    }
+
+    async function triggerDreamCompact() {
+      const res = await fetch('/v1/dream/compact', { method: 'POST', headers: authHeaders(), body: '{}' });
+      const data = await res.json();
+      document.getElementById('streamLog').textContent = '🌙 睡眠记忆压缩完成：\n' + JSON.stringify(data, null, 2);
+      loadWarRoom();
+    }
+
+    async function runLiveDebateStream() {
+      const log = document.getElementById('streamLog');
+      const cardsBox = document.getElementById('replyCards');
+      log.textContent = '⚡ 正在建立 SSE 流并并发派发 3 专家 + MCP 工具…\n';
+      cardsBox.innerHTML = '';
+      const constraints = (document.getElementById('constraintsInput').value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      const body = {
+        query: document.getElementById('queryInput').value,
+        person_name: document.getElementById('personName').value || '对方',
+        scene: document.getElementById('sceneSelect').value,
+        city: document.getElementById('cityInput').value || '上海',
+        hard_constraints: constraints,
+        public_context: document.getElementById('queryInput').value
+      };
+      const res = await fetch('/v1/agent/stream', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) });
+      if (!res.ok) { log.textContent += `\n❌ HTTP ${res.status}`; return; }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const chunks = buf.split('\n\n');
+        buf = chunks.pop() || '';
+        for (const chunk of chunks) {
+          const dataLine = chunk.split('\n').find(l => l.startsWith('data: '));
+          if (!dataLine) continue;
+          const ev = JSON.parse(dataLine.slice(6));
+          if (ev.type === 'mcp') {
+            log.textContent += `[MCP:${ev.tool}] ${ev.summary}\n`;
+          } else if (ev.type === 'specialist') {
+            log.textContent += `[${ev.badge}] ${ev.thesis}\n   ↳ 草案：${ev.proposed_line}\n`;
+          } else if (ev.type === 'done') {
+            log.textContent += `\n✅ ${ev.answer}\n`;
+            cardsBox.innerHTML = (ev.reply_cards || []).map(c =>
+              `<div class="reply-card"><div class="row" style="justify-content:space-between"><strong>${c.tag}</strong><span class="muted">${c.twin_verdict || ''}</span></div><div style="margin:6px 0;font-size:15px">${c.text}</div><div class="muted">预演对方会回：${c.twin_predicted_reply || '自然接话'}</div></div>`
+            ).join('');
+          }
+          log.scrollTop = log.scrollHeight;
+        }
+      }
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>

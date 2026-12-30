@@ -828,11 +828,18 @@ final class GoutouMemoryVault: ObservableObject {
         let allowPasteboard = keyboardPrefs.clipboardBridgeTransferEnabled
         let hasPasteboardPayload = (finalSmartReply != nil || safeSignal != nil || safeInsight != nil || resolvedDecision == .hold)
 
-        // v5.0.6：同步写入 App Group GoutouOS/ 活体工作区 + <5ms Darwin 跨进程通知（全量历史，突破 8KB 剪贴板瓶颈！）
         let workspace = GoutouOSWorkspace.shared
         workspace.syncSelfProfile(selfProfile, toneDNA: toneDNA)
         workspace.syncTasteMemory(tasteMemory)
         if let target {
+            let inferredScene: String = {
+                switch target.relationship {
+                case .boss, .colleague: return "workplace"
+                case .client: return "negotiation"
+                case .friend, .family: return "friendship"
+                default: return "dating"
+                }
+            }()
             _ = workspace.patchDossier(
                 personID: target.id,
                 fallbackName: target.name,
@@ -840,6 +847,7 @@ final class GoutouMemoryVault: ObservableObject {
                 addFacts: target.activeMemories.map(\.content),
                 addConstraints: safeInsight?.constraints ?? [],
                 addSharedMoments: target.sharedExperiences.map(\.summary),
+                scene: inferredScene,
                 relationshipLabel: target.relationship.rawValue,
                 warmthScore: target.latestWarmthScore,
                 now: now,
@@ -848,12 +856,51 @@ final class GoutouMemoryVault: ObservableObject {
             if let msgs = finalSmartReply?.messages, !msgs.isEmpty {
                 _ = workspace.appendSessionMessages(msgs, for: target.id, source: "scan", now: now)
             }
+            // v5.0.7：闭环因果胜率自学习 + 目标 DAG 自动推进 + 0.12s 预推演分支落盘！
+            if let diff = target.lastTurnDiff, let sentLine = diff.userActualSent.last {
+                let tactic = GoutouCausalPlaybookEngine.inferTacticTag(fromSentText: sentLine)
+                let outcome: GoutouCausalPlaybookEngine.OutcomeSignal = {
+                    switch diff.signal {
+                    case .warmedUp: return .win
+                    case .cooledDown: return .loss
+                    default:
+                        if let sem = diff.semanticEvaluation, sem.act == .confirm { return .win }
+                        if let sem = diff.semanticEvaluation, sem.act == .stop || sem.act == .decline { return .loss }
+                        return .neutral
+                    }
+                }()
+                _ = GoutouCausalPlaybookEngine.recordOutcome(
+                    personID: target.id,
+                    tacticTag: tactic,
+                    outcome: outcome,
+                    evidence: diff.otherActualReplies.first ?? diff.summaryLine,
+                    workspace: workspace,
+                    now: now
+                )
+                if let sem = diff.semanticEvaluation {
+                    _ = GoutouGoalDAGStore.advanceOrReplan(
+                        personID: target.id,
+                        semantic: sem,
+                        latestOtherText: diff.otherActualReplies.last ?? "",
+                        workspace: workspace,
+                        now: now
+                    )
+                }
+            }
+            _ = GoutouSpeculativePrefetchStore.precomputeAndSave(
+                personID: target.id,
+                personName: target.name,
+                constraints: safeInsight?.constraints ?? workspace.loadDossier(personID: target.id).activeConstraints(at: now),
+                workspace: workspace,
+                now: now
+            )
             workspace.publishLiveState(GoutouLiveWorkspaceState(
                 updatedAt: now,
                 eventID: payload.eventID ?? UUID(),
                 personID: target.id,
                 personName: target.name,
                 warmthScore: target.latestWarmthScore,
+                scene: inferredScene,
                 headline: finalSmartReply?.analysis ?? "",
                 replies: finalSmartReply?.replies ?? [],
                 replyOptions: finalSmartReply?.replyOptions ?? [],

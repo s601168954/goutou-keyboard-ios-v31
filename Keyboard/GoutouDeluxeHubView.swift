@@ -70,6 +70,11 @@ struct GoutouDeluxeSnapshot {
     var canUndoDossier: Bool = false
     var workspaceOpenLoops: [GoutouOpenLoopItem] = []
     var isAppGroupConnected: Bool = false
+    /// v5.0.7：Goutou OS Ultra 并发多专家辩论进度、多阶段目标 DAG、0.12s 预推演命中与私有云大脑连线态
+    var liveSpecialistVerdicts: [GoutouSpecialistVerdict] = []
+    var activeGoalDAG: GoutouGoalPlaybookDAG? = nil
+    var prefetchMatch: GoutouPrefetchMatch? = nil
+    var isBrainServerConnected: Bool = false
 }
 
 enum GoutouDeluxeAction {
@@ -119,6 +124,10 @@ enum GoutouDeluxeAction {
     case completeOpenLoop(UUID)
     case useOpenLoopLine(id: UUID, text: String)
     case runTwinStressTestOnDraft
+    /// v5.0.7 Goutou OS Ultra 3 专家并发辩论、记忆睡眠压缩与自主锻造技能
+    case runParallelExpertDebate
+    case compactActiveDossier
+    case forgeWinningSkill
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -796,11 +805,46 @@ final class GoutouDeluxeHubView: UIView {
     // MARK: - 🧠 问军师（v5.0.6 Goutou Code 键盘原生多轮工具终端：全程零切出微信！）
 
     private func buildAskAgentTab(_ snap: GoutouDeluxeSnapshot) {
-        // v5.0.6：Goutou Code 实时状态条（当前联系人 + 硬约束数量 + App Group 直连指示）
+        // v5.0.7：Goutou OS Ultra 实时状态条（当前联系人 + 硬约束数量 + 端云/App Group 直连指示）
         let hardCount = snap.activePersistentConstraints.filter(\.isHard).count
-        let connBadge = snap.isAppGroupConnected ? "⚡App Group 直连" : "🛡️安全胶囊"
+        let connBadge: String = {
+            if snap.isBrainServerConnected { return "☁️ 私有大脑已联" }
+            return snap.isAppGroupConnected ? "⚡App Group 直连" : "🛡️安全胶囊"
+        }()
         let leftMeta = "● \(snap.personName) · 🔒\(hardCount)硬约束"
         contentStack.addArrangedSubview(makeCompactMetaStrip(left: leftMeta, right: connBadge))
+
+        // v5.0.7：0.12s 预推演分支零延迟命中卡（不等大模型直接秒发！）
+        if !snap.suppressReplies, let match = snap.prefetchMatch {
+            contentStack.addArrangedSubview(makeReplyCard(
+                badge: "⚡ 预推演秒命中（\(match.latencyMs)ms · \(match.branch.triggerLabel) · \(match.branch.twinVerdict)）",
+                text: match.branch.counterReply,
+                footnote: "🎯 策略：\(match.branch.strategyNote)",
+                accent: UIColor(goutouHex: 0x0EA5E9),
+                replaceDraft: false,
+                isSmartBurst: true
+            ))
+        }
+
+        // v5.0.7：3 专家并发辩论实时胶囊条（[✓ 操盘手] [✓ 共鸣师] [✓ 孪生] [✓ 口癖]）
+        if !snap.liveSpecialistVerdicts.isEmpty {
+            let summaryLines = snap.liveSpecialistVerdicts.map { v in
+                let icon = v.finished ? "✓" : "⏳"
+                return "\(icon) [\(v.badge)] \(v.thesis)"
+            }.joined(separator: "\n")
+            contentStack.addArrangedSubview(makeInfoGroupCard(rows: [
+                ("⚔️ 多专家并发对抗（\(snap.liveSpecialistVerdicts.count) 路）", summaryLines)
+            ]))
+        }
+
+        // v5.0.7：多阶段自主目标路线图 DAG 卡片
+        if !snap.suppressReplies, let dag = snap.activeGoalDAG, let active = dag.activeNode {
+            let blockSuffix = active.blockedReason.map { "\n⚠️ 阻塞：\($0)" } ?? ""
+            contentStack.addArrangedSubview(makeInfoGroupCard(rows: [
+                ("🗺️ 目标路线图 DAG（\(dag.progressPercent)%）· \(dag.missionTitle)",
+                 "第 \(active.order) 步（\(active.status.badge)）：\(active.title)\n👉 动作：\(active.suggestedMove)\(blockSuffix)")
+            ]))
+        }
 
         let askBtn = makeActionChip(
             title: "⌨️ 私密打字问军师（绝不发给对方）",
@@ -872,12 +916,14 @@ final class GoutouDeluxeHubView: UIView {
         }
 
         let quickAsks: [(String, String)] = [
+            ("⚔️ 3专家并发辩论", "__PARALLEL_DEBATE__"),
             ("🎭 孪生压测草稿", "__TWIN_STRESS_DRAFT__"),
             ("🧭 拆下一步", "结合最新局势、时间差、记忆与硬约束，帮我拆解这一轮最稳的下一步该怎么打？"),
             ("🧩 找第三条路", "当前时间/地点/偏好有冲突或撞车，帮我用约束求解找出保住硬条件的第三条路，只给 1 句低压力好问的话。"),
             ("💼 职场汇报", "开启职场向上管理技能：帮我把当前情况整理成结论先行、带两个可执行选项的高情商微信回复。"),
             ("🤝 谈判报价", "开启商务谈判技能：守住底线锚点、用条件换条件，给我 2 句体面坚定的微信原话。"),
             ("🛡️ 高情商拒绝", "开启高情商拒绝技能：不编复杂借口、不留模糊希望，礼貌干净地拒绝当前请求。"),
+            ("🌙 压缩去重记忆", "__COMPACT_DOSSIER__"),
             ("🪞 复盘有没有聊偏", "复盘一下最近这几轮我有没有聊偏、太冷淡或用力过猛，如果有请直接纠偏。"),
             ("🌐 搜真实去处", "结合我的城市和她的忌口偏好，帮我搜并推荐 2 个真实适合约她的具体去处，并给 2 句自然邀约原话。"),
         ]
@@ -2728,6 +2774,14 @@ final class GoutouDeluxeHubView: UIView {
     @objc private func didTapQuickAskAgent(_ sender: NineKeyButton) {
         GoutouHaptics.medium()
         guard let q = sender.payload, !q.isEmpty else { return }
+        if q == "__PARALLEL_DEBATE__" {
+            onAction?(.runParallelExpertDebate)
+            return
+        }
+        if q == "__COMPACT_DOSSIER__" {
+            onAction?(.compactActiveDossier)
+            return
+        }
         if q == "__TWIN_STRESS_DRAFT__" {
             onAction?(.runTwinStressTestOnDraft)
             return

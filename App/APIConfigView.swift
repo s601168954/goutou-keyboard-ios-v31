@@ -14,6 +14,13 @@ struct APIConfigView: View {
     @State private var liveWebSearchEnabled: Bool = true
     @State private var webSearchProvider: String = "auto"
     @State private var webSearchAPIKey: String = ""
+    @State private var fastModel: String = ""
+    @State private var deepModel: String = ""
+    @State private var visionModel: String = ""
+    @State private var brainServerURL: String = ""
+    @State private var brainServerToken: String = ""
+    @State private var brainHealthMessage: String?
+    @State private var isTestingBrain = false
     @State private var revealKey = false
 
     @State private var fetchedModels: [String] = []
@@ -33,7 +40,12 @@ struct APIConfigView: View {
             visionEnabled: visionEnabled,
             liveWebSearchEnabled: liveWebSearchEnabled,
             webSearchProvider: webSearchProvider,
-            webSearchAPIKey: webSearchAPIKey.trimmed
+            webSearchAPIKey: webSearchAPIKey.trimmed,
+            fastModel: fastModel.trimmed,
+            deepModel: deepModel.trimmed,
+            visionModel: visionModel.trimmed,
+            brainServerURL: brainServerURL.trimmed,
+            brainServerToken: brainServerToken.trimmed
         )
     }
 
@@ -47,6 +59,7 @@ struct APIConfigView: View {
             endpointSection
             modelSection
             reasoningSection
+            ultraRoutingAndCloudBrainSection
             saveSection
         }
         .listStyle(.insetGrouped)
@@ -85,6 +98,14 @@ struct APIConfigView: View {
             saved = false
             saveError = nil
         }
+        .onChange(of: fastModel) { _ in saved = false }
+        .onChange(of: deepModel) { _ in saved = false }
+        .onChange(of: visionModel) { _ in saved = false }
+        .onChange(of: brainServerURL) { _ in
+            saved = false
+            brainHealthMessage = nil
+        }
+        .onChange(of: brainServerToken) { _ in saved = false }
         .sheet(isPresented: $showsModelPicker) {
             ModelPickerSheet(
                 models: fetchedModels,
@@ -326,6 +347,83 @@ struct APIConfigView: View {
         }
     }
 
+    // MARK: - v5.0.7 三脑多模型分流 + 个人私有大脑后端（可选）
+
+    private var ultraRoutingAndCloudBrainSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("⚡ Fast 极速模型（顶栏流式/快速润色，留空复用主模型）")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("如 gemini-2.5-flash / deepseek-chat", text: $fastModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("🧠 Deep 深度模型（3 专家并发辩论/复杂策略，留空复用主模型）")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("如 claude-sonnet-4 / deepseek-reasoner", text: $deepModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("👁️ Vision 视觉模型（读图/朋友圈/表情包，留空复用主模型）")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("如 gpt-4o / qwen-vl-max", text: $visionModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("☁️ 个人私有大脑后端（Goutou Brain Server · 可选）")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("http://你的电脑或VPS地址:8765（留空走纯本机模式）", text: $brainServerURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+            }
+            if !brainServerURL.trimmed.isEmpty {
+                SecureField("私有大脑 Bearer Token（仅存 Keychain）", text: $brainServerToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                Button {
+                    Task {
+                        isTestingBrain = true
+                        let status = await GoutouBrainServerClient.checkHealth(config: currentConfig)
+                        await MainActor.run {
+                            isTestingBrain = false
+                            if let status, status.ok {
+                                brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线"
+                            } else {
+                                brainHealthMessage = "⚠️ 暂未连通（不影响本机离线/直连模式，检查地址或服务是否启动）"
+                            }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Label(isTestingBrain ? "正在探测私有大脑…" : "测试私有大脑连通与 MCP 工具", systemImage: "network")
+                        Spacer()
+                        if isTestingBrain { ProgressView() }
+                    }
+                }
+                .disabled(isTestingBrain)
+            }
+            if let msg = brainHealthMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(msg.hasPrefix("✅") ? .green : .orange)
+            }
+        } header: {
+            Text("Goutou OS Ultra · 三脑分流与私有大脑后端")
+        } footer: {
+            Text("不填后端地址时 100% 纯手机端独立运行；填上自己电脑/VPS 运行的 Goutou Brain Server 后自动解锁服务端并发 MCP 现实工具与 24/7 记忆压缩，断连秒回本机。")
+        }
+    }
+
     // MARK: - 仅保存主 App 本机配置（绝不写剪贴板、不做假同步）
 
     private var saveSection: some View {
@@ -404,6 +502,11 @@ struct APIConfigView: View {
             liveWebSearchEnabled = config.liveWebSearchEnabled
             webSearchProvider = config.webSearchProvider
             webSearchAPIKey = config.webSearchAPIKey
+            fastModel = config.fastModel
+            deepModel = config.deepModel
+            visionModel = config.visionModel
+            brainServerURL = config.brainServerURL
+            brainServerToken = config.brainServerToken
         }
     }
 

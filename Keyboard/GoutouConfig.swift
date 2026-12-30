@@ -65,6 +65,19 @@ struct GoutouConfig: Codable, Equatable {
     var webSearchProvider: String = "auto"
     /// v5.0.5：可选联网检索 API Key（生产环境仅存于系统 Keychain，绝不落明文 UserDefaults 或剪贴板）
     var webSearchAPIKey: String = ""
+    /// v5.0.7：Fast / Deep / Vision 三脑独立模型槽位（留空则自动复用主 `model`）
+    var fastModel: String = ""
+    var deepModel: String = ""
+    var visionModel: String = ""
+    /// v5.0.7：可选个人私有大脑后端（Goutou Brain Server）地址与访问令牌（令牌仅存 Keychain）
+    var brainServerURL: String = ""
+    var brainServerToken: String = ""
+
+    enum ModelSlot: String, Codable, Equatable {
+        case fast
+        case deep
+        case vision
+    }
 
     static let storageKey = "goutou.ai.config"
     private static let updatedAtKey = "goutou.ai.config.updatedAt"
@@ -81,7 +94,12 @@ struct GoutouConfig: Codable, Equatable {
         visionEnabled: Bool = true,
         liveWebSearchEnabled: Bool = true,
         webSearchProvider: String = "auto",
-        webSearchAPIKey: String = ""
+        webSearchAPIKey: String = "",
+        fastModel: String = "",
+        deepModel: String = "",
+        visionModel: String = "",
+        brainServerURL: String = "",
+        brainServerToken: String = ""
     ) {
         self.baseURL = baseURL
         self.model = model
@@ -91,6 +109,11 @@ struct GoutouConfig: Codable, Equatable {
         self.liveWebSearchEnabled = liveWebSearchEnabled
         self.webSearchProvider = webSearchProvider
         self.webSearchAPIKey = webSearchAPIKey
+        self.fastModel = fastModel
+        self.deepModel = deepModel
+        self.visionModel = visionModel
+        self.brainServerURL = brainServerURL
+        self.brainServerToken = brainServerToken
     }
 
     init(from decoder: Decoder) throws {
@@ -103,6 +126,46 @@ struct GoutouConfig: Codable, Equatable {
         liveWebSearchEnabled = (try? c.decode(Bool.self, forKey: .liveWebSearchEnabled)) ?? true
         webSearchProvider = (try? c.decode(String.self, forKey: .webSearchProvider)) ?? "auto"
         webSearchAPIKey = (try? c.decode(String.self, forKey: .webSearchAPIKey)) ?? ""
+        fastModel = (try? c.decode(String.self, forKey: .fastModel)) ?? ""
+        deepModel = (try? c.decode(String.self, forKey: .deepModel)) ?? ""
+        visionModel = (try? c.decode(String.self, forKey: .visionModel)) ?? ""
+        brainServerURL = (try? c.decode(String.self, forKey: .brainServerURL)) ?? ""
+        brainServerToken = (try? c.decode(String.self, forKey: .brainServerToken)) ?? ""
+    }
+
+    /// v5.0.7：按任务复杂度路由 Fast / Deep / Vision 对应配置；未填专用模型时自动回落主 `model`。
+    func routed(for slot: ModelSlot) -> GoutouConfig {
+        var copy = self
+        switch slot {
+        case .fast:
+            let candidate = fastModel.trimmed
+            if !candidate.isEmpty { copy.model = candidate }
+            if copy.reasoningEffort == .high || copy.reasoningEffort == .medium {
+                copy.reasoningEffort = .none
+            }
+        case .deep:
+            let candidate = deepModel.trimmed
+            if !candidate.isEmpty { copy.model = candidate }
+        case .vision:
+            let candidate = visionModel.trimmed
+            if !candidate.isEmpty { copy.model = candidate }
+        }
+        return copy
+    }
+
+    var resolvedBrainServerBaseURL: URL? {
+        var text = brainServerURL.trimmed
+        guard !text.isEmpty else { return nil }
+        while text.hasSuffix("/") { text.removeLast() }
+        guard let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              url.host != nil else { return nil }
+        return url
+    }
+
+    var hasBrainServer: Bool {
+        resolvedBrainServerBaseURL != nil
     }
 
     var isReady: Bool {
@@ -257,6 +320,7 @@ struct GoutouConfig: Codable, Equatable {
     private static let keychainService = "com.example.goutouinput.credentials.v2"
     private static let keychainAccount = "goutou.ai.apiKey"
     private static let webSearchKeychainAccount = "goutou.web.searchKey"
+    private static let brainTokenKeychainAccount = "goutou.brain.serverToken"
 
     struct KeychainBackend {
         var write: (String) -> Bool
@@ -274,11 +338,18 @@ struct GoutouConfig: Codable, Equatable {
             read: { GoutouConfig.defaultReadKeychainSecret(account: GoutouConfig.webSearchKeychainAccount) },
             delete: { GoutouConfig.defaultDeleteKeychainSecret(account: GoutouConfig.webSearchKeychainAccount) }
         )
+
+        static let liveBrainToken = KeychainBackend(
+            write: { GoutouConfig.defaultSaveKeychainSecret($0, account: GoutouConfig.brainTokenKeychainAccount) },
+            read: { GoutouConfig.defaultReadKeychainSecret(account: GoutouConfig.brainTokenKeychainAccount) },
+            delete: { GoutouConfig.defaultDeleteKeychainSecret(account: GoutouConfig.brainTokenKeychainAccount) }
+        )
     }
 
     /// 生产环境默认使用 `.live` 系统 Keychain；仅限测试隔离场景临时替换并在 defer 中恢复 `.live`。
     static var keychainBackend: KeychainBackend = .live
     static var webSearchKeychainBackend: KeychainBackend = .liveWebSearch
+    static var brainTokenKeychainBackend: KeychainBackend = .liveBrainToken
 
     private static func sharedMirrorDefaultsIfAvailable() -> UserDefaults? {
         guard SharedConstants.isSharedContainerAvailable else { return nil }
@@ -312,6 +383,7 @@ struct GoutouConfig: Codable, Equatable {
                     var scrubbed = cfg
                     scrubbed.apiKey = ""
                     scrubbed.webSearchAPIKey = ""
+                    scrubbed.brainServerToken = ""
                     if let scrubbedData = try? JSONEncoder().encode(scrubbed) {
                         defaults.set(scrubbedData, forKey: storageKey)
                     }
@@ -330,6 +402,16 @@ struct GoutouConfig: Codable, Equatable {
                 cfg.webSearchAPIKey = savedSearchKey
             } else {
                 cfg.webSearchAPIKey = ""
+            }
+
+            let legacyBrainToken = cfg.brainServerToken.trimmed
+            if !legacyBrainToken.isEmpty {
+                cfg.brainServerToken = legacyBrainToken
+                _ = brainTokenKeychainBackend.write(legacyBrainToken)
+            } else if let savedBrainToken = brainTokenKeychainBackend.read()?.trimmed, !savedBrainToken.isEmpty {
+                cfg.brainServerToken = savedBrainToken
+            } else {
+                cfg.brainServerToken = ""
             }
         }
         return cfg
@@ -353,13 +435,19 @@ struct GoutouConfig: Codable, Equatable {
 
         let normalizedKey = apiKey.trimmed
         let normalizedSearchKey = webSearchAPIKey.trimmed
+        let normalizedBrainToken = brainServerToken.trimmed
         var toPersist = self
         toPersist.baseURL = baseURL.trimmed
         toPersist.model = model.trimmed
+        toPersist.fastModel = fastModel.trimmed
+        toPersist.deepModel = deepModel.trimmed
+        toPersist.visionModel = visionModel.trimmed
+        toPersist.brainServerURL = brainServerURL.trimmed
         toPersist.webSearchProvider = webSearchProvider.trimmed.isEmpty ? "auto" : webSearchProvider.trimmed.lowercased()
-        // 生产环境 UserDefaults 永远不存明文 apiKey / webSearchAPIKey
+        // 生产环境 UserDefaults 永远不存明文 apiKey / webSearchAPIKey / brainServerToken
         toPersist.apiKey = ""
         toPersist.webSearchAPIKey = ""
+        toPersist.brainServerToken = ""
         guard let data = try? JSONEncoder().encode(toPersist) else { return false }
 
         if !normalizedKey.isEmpty {
@@ -387,6 +475,12 @@ struct GoutouConfig: Codable, Equatable {
             _ = Self.webSearchKeychainBackend.delete()
         }
 
+        if !normalizedBrainToken.isEmpty {
+            _ = Self.brainTokenKeychainBackend.write(normalizedBrainToken)
+        } else {
+            _ = Self.brainTokenKeychainBackend.delete()
+        }
+
         let nowTS = Date().timeIntervalSince1970
         defaults.set(data, forKey: Self.storageKey)
         defaults.set(nowTS, forKey: Self.updatedAtKey)
@@ -402,6 +496,7 @@ struct GoutouConfig: Codable, Equatable {
         if defaults === UserDefaults.standard {
             let deletedKeychain = keychainBackend.delete()
             _ = webSearchKeychainBackend.delete()
+            _ = brainTokenKeychainBackend.delete()
             defaults.removeObject(forKey: storageKey)
             defaults.removeObject(forKey: updatedAtKey)
             if let shared = sharedMirrorDefaultsIfAvailable() {
