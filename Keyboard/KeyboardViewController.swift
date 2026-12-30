@@ -161,6 +161,13 @@ final class KeyboardViewController: UIInputViewController {
     private var activeInlineDiffProposal: GoutouInlineDiffProposal?
     private var showingInlineDiffUndo: Bool = false
     private var inlineDiffUndoWorkItem: DispatchWorkItem?
+    /// v5.0.8：Goutou Sovereign OS 顶栏语义/旧梗幽灵续写 + 异步语义 Tab 防抖
+    private var activeGhostTabProposal: GoutouGhostTabProposal?
+    private var showingGhostTabUndo: Bool = false
+    private var ghostTabUndoWorkItem: DispatchWorkItem?
+    private var semanticTabDebounceWorkItem: DispatchWorkItem?
+    private var semanticTabGeneration: UInt64 = 0
+    private var dismissedGhostTabDraft: String?
     private var activeLiveSpecialists: [GoutouSpecialistVerdict] = []
     private var activePrefetchMatch: GoutouPrefetchMatch?
     private var activeTimingAdvice: String = ""
@@ -366,6 +373,12 @@ final class KeyboardViewController: UIInputViewController {
         activeInlineDiffProposal = nil
         showingInlineDiffUndo = false
         inlineDiffUndoWorkItem?.cancel()
+        activeGhostTabProposal = nil
+        showingGhostTabUndo = false
+        ghostTabUndoWorkItem?.cancel()
+        semanticTabDebounceWorkItem?.cancel()
+        semanticTabGeneration &+= 1
+        dismissedGhostTabDraft = nil
         activeLiveSpecialists = []
         activePrefetchMatch = nil
         currentContactLocalMemories = []
@@ -1157,6 +1170,8 @@ final class KeyboardViewController: UIInputViewController {
         stallSecondPassWorkItem?.cancel()
         backCorrectionExpireWorkItem?.cancel()
         inlineDiffUndoWorkItem?.cancel()
+        ghostTabUndoWorkItem?.cancel()
+        semanticTabDebounceWorkItem?.cancel()
         activeHarnessTask?.cancel()
         darwinIPCTokens.forEach { $0.invalidate() }
         darwinIPCTokens.removeAll()
@@ -2382,6 +2397,16 @@ extension KeyboardViewController {
             ))
             return
         }
+        if showingGhostTabUndo, let ghost = activeGhostTabProposal {
+            draftAdvisor.interrupted()
+            updateKeyboardHeight(for: weTypeIdleHeight)
+            weTypeTopBar?.render(.ghostTab(
+                badge: ghost.badge,
+                previewSuffix: ghost.appendText,
+                canUndo: true
+            ))
+            return
+        }
         if keyboardPrefs.localBackCorrectionEnabled {
             if showingBackCorrectionUndo, let undo = backCorrectionEngine.lastUndo {
                 draftAdvisor.interrupted()
@@ -2495,9 +2520,50 @@ extension KeyboardViewController {
                         break
                     }
                 }
+                // v5.0.8：本地 <2ms 语义外科 Diff（隐性委屈/施压）+ 共享旧梗幽灵补全 + 防抖在线 Cursor-Tab
+                let rawFullBefore = textDocumentProxy.documentContextBeforeInput ?? rawDraft
+                if dismissedWhisperDraft != rawDraft && dismissedGhostTabDraft != rawDraft {
+                    let sharedCallbacks = currentEffectivePersonID.map {
+                        GoutouTrueDreamEngine.loadCallbacks(for: $0, workspace: workspaceForAgent)
+                    } ?? []
+                    let localTab = GoutouSemanticTabEngine.proposeLocally(
+                        draft: rawFullBefore,
+                        constraints: activeMergedHardConstraints(),
+                        callbacks: sharedCallbacks,
+                        hasSelfReflection: activeAgentInsight?.selfReflection != nil && !reflectionAcknowledged
+                    )
+                    switch localTab {
+                    case .diff(let diff):
+                        activeInlineDiffProposal = diff
+                        showingInlineDiffUndo = false
+                        weTypeTopBar?.render(.inlineDiff(
+                            reasonBadge: diff.reasonBadge,
+                            badSpan: diff.badSpan,
+                            replacementSpan: diff.replacementSpan,
+                            canUndo: false
+                        ))
+                        return
+                    case .ghost(let ghost):
+                        activeGhostTabProposal = ghost
+                        showingGhostTabUndo = false
+                        weTypeTopBar?.render(.ghostTab(
+                            badge: ghost.badge,
+                            previewSuffix: ghost.appendText,
+                            canUndo: false
+                        ))
+                        return
+                    case .keep:
+                        scheduleOnlineSemanticTabIfEligible(
+                            rawFullBefore: rawFullBefore,
+                            callbacks: sharedCallbacks
+                        )
+                    }
+                }
             } else {
                 draftAdvisor.interrupted()
                 activeWhisperCue = .silent
+                semanticTabDebounceWorkItem?.cancel()
+                semanticTabGeneration &+= 1
             }
             let isTypingSlash = rawDraft.hasPrefix("/") || rawDraft.hasPrefix("／")
             let directURL: URL? = (!isCurrentContactSuppressed && keyboardPrefs.shortcutScanEnabled && hasFullAccess && !isTypingSlash)
@@ -3099,6 +3165,16 @@ extension KeyboardViewController {
                 deluxeBanner = "再积累 2 轮实证高胜率战果即可自动锻造专属技能"
             }
             refreshDeluxeHub()
+
+        case .runDynamicSwarm:
+            runDynamicSwarmCommand(rawQuery: nil)
+
+        case .runDeepDream:
+            runDeepDreamReview()
+
+        case .runSpokenIntentTransform:
+            let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            runSpokenIntentConvert(rawText: draft.isEmpty ? activeRewriteDraft : draft)
         }
     }
 
@@ -4521,7 +4597,13 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapQuickNext(_ bar: WeTypeTopBarView) {
         hasUnreadSmartReply = false
         setOverlay(.none)
-        // 0. 微信输入框 `//自由指令` 直达超级智能体（如 `//怎么自然约她明晚吃火锅`）
+        // 0. 微信/全 App 输入框 `/超级终端` 指令（/code /forge /research /audit /plan /swarm /dag /dream /voice）
+        if let rawDraft = textDocumentProxy.documentContextBeforeInput,
+           let superCmd = GoutouSuperTerminalParser.parse(rawDraft) {
+            runSuperTerminalCommand(superCmd)
+            return
+        }
+        // 0.5 微信输入框 `//自由指令` 直达超级智能体（如 `//怎么自然约她明晚吃火锅`）
         if let rawDraft = textDocumentProxy.documentContextBeforeInput,
            let freeDirective = GoutouFreeformDirective.parse(rawDraft) {
             runFreeformAgentDirective(freeDirective)
@@ -4555,11 +4637,19 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBarDidTapRewrite(_ bar: WeTypeTopBarView) {
         let rawDraft = textDocumentProxy.documentContextBeforeInput ?? ""
+        if let superCmd = GoutouSuperTerminalParser.parse(rawDraft) {
+            runSuperTerminalCommand(superCmd)
+            return
+        }
         if let freeDirective = GoutouFreeformDirective.parse(rawDraft) {
             runFreeformAgentDirective(freeDirective)
             return
         }
         let draft = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if GoutouSpokenIntentEngine.looksLikeSpokenIntent(draft) {
+            runSpokenIntentConvert(rawText: draft)
+            return
+        }
         if let slash = GoutouSkillStudioStore.matchCustomSlash(draft, in: customSkills) ?? GoutouSlashCommands.parse(draft) {
             setOverlay(.none)
             runSlashCommand(slash)
@@ -4678,6 +4768,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         privateAgentQuery = ""
         guard !q.isEmpty else {
             refreshTopBarAndComposing()
+            return
+        }
+        if let superCmd = GoutouSuperTerminalParser.parse(q) {
+            runSuperTerminalCommand(superCmd)
             return
         }
         if goalMode || isNaturalLanguageGoalProposal(q) {
@@ -5939,6 +6033,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapAcceptInlineDiff(_ bar: WeTypeTopBarView) {
         inlineDiffUndoWorkItem?.cancel()
         guard let diff = activeInlineDiffProposal else { return }
+        // 光标移动安全核验：若用户已移动光标或修改内容，绝不误删文字！
+        let currentBefore = textDocumentProxy.documentContextBeforeInput ?? ""
+        if !currentBefore.isEmpty && !diff.expectedTailSnapshot.isEmpty && !currentBefore.hasSuffix(diff.expectedTailSnapshot) {
+            activeInlineDiffProposal = nil
+            showingInlineDiffUndo = false
+            refreshTopBarAndComposing()
+            return
+        }
         draftAdvisor.accepted()
         GoutouAgentMetricsStore.shared.recordProactiveAccepted()
         for _ in 0..<diff.deleteBackwardCount {
@@ -5975,6 +6077,396 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         dismissedWhisperDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         draftAdvisor.dismiss()
         refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidTapAcceptGhostTab(_ bar: WeTypeTopBarView) {
+        ghostTabUndoWorkItem?.cancel()
+        guard let ghost = activeGhostTabProposal else { return }
+        // 严格核验光标尾部未发生偏移
+        let currentBefore = textDocumentProxy.documentContextBeforeInput ?? ""
+        if !currentBefore.isEmpty && !ghost.expectedTailSnapshot.isEmpty && !currentBefore.hasSuffix(ghost.expectedTailSnapshot) {
+            activeGhostTabProposal = nil
+            showingGhostTabUndo = false
+            refreshTopBarAndComposing()
+            return
+        }
+        draftAdvisor.accepted()
+        GoutouAgentMetricsStore.shared.recordProactiveAccepted()
+        insertHostText(ghost.appendText)
+        showingGhostTabUndo = true
+        let expire = DispatchWorkItem { [weak self] in
+            self?.showingGhostTabUndo = false
+            self?.activeGhostTabProposal = nil
+            self?.refreshTopBarAndComposing()
+        }
+        ghostTabUndoWorkItem = expire
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: expire)
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidTapUndoGhostTab(_ bar: WeTypeTopBarView) {
+        ghostTabUndoWorkItem?.cancel()
+        guard let ghost = activeGhostTabProposal else { return }
+        for _ in 0..<ghost.undoDeleteCount {
+            textDocumentProxy.deleteBackward()
+        }
+        showingGhostTabUndo = false
+        activeGhostTabProposal = nil
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidDismissGhostTab(_ bar: WeTypeTopBarView) {
+        ghostTabUndoWorkItem?.cancel()
+        semanticTabDebounceWorkItem?.cancel()
+        showingGhostTabUndo = false
+        activeGhostTabProposal = nil
+        dismissedGhostTabDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        draftAdvisor.dismiss()
+        refreshTopBarAndComposing()
+    }
+
+    // MARK: - v5.0.8 Goutou Sovereign Agent OS（防抖在线语义 Tab / 超级终端 / 动态蜂群 / 深度做梦 / 嘴替直出）
+
+    private func scheduleOnlineSemanticTabIfEligible(
+        rawFullBefore: String,
+        callbacks: [GoutouSharedCallbackItem]
+    ) {
+        semanticTabDebounceWorkItem?.cancel()
+        let trimmed = rawFullBefore.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 5, trimmed.count <= 85,
+              !trimmed.hasPrefix("/"), !trimmed.hasPrefix("／"),
+              !isCurrentContactSuppressed,
+              hasFullAccess,
+              let cfg = config, cfg.isReady || cfg.hasBrainServer else {
+            return
+        }
+        semanticTabGeneration &+= 1
+        let gen = semanticTabGeneration
+        let expectedTail = String(rawFullBefore.suffix(32))
+        let constraints = activeMergedHardConstraints()
+        let ctx = latestAvailableContext().text
+        let personName = currentPersonName
+        let privacyTerms = GoutouPrivacyTermsStore.load()
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.semanticTabGeneration == gen,
+                  self.currentComposingInfo() == nil,
+                  !self.isPrivateAgentInputActive,
+                  self.activeOverlay == .none else { return }
+            let liveBefore = self.textDocumentProxy.documentContextBeforeInput ?? ""
+            guard liveBefore.hasSuffix(expectedTail) else { return }
+
+            let fastCfg = cfg.routed(for: .fast)
+            let fastTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = fastCfg.isReady
+                ? { req in
+                    await GoutouHarnessLLMClient.performAgentTurn(
+                        config: fastCfg,
+                        messages: req.messages,
+                        tools: req.tools,
+                        temperature: req.temperature,
+                        maxTokens: req.maxTokens,
+                        timeoutSeconds: 2.2
+                    )
+                }
+                : nil
+
+            Task { [weak self] in
+                let decision = await GoutouSemanticTabEngine.proposeOnline(
+                    draft: liveBefore,
+                    personName: personName,
+                    publicContext: ctx,
+                    constraints: constraints,
+                    callbacks: callbacks,
+                    customPrivacyTerms: privacyTerms,
+                    config: cfg,
+                    fastTransport: fastTransport
+                )
+                await MainActor.run {
+                    guard let self, self.semanticTabGeneration == gen,
+                          self.currentComposingInfo() == nil,
+                          !self.isPrivateAgentInputActive,
+                          self.activeOverlay == .none else { return }
+                    let afterBefore = self.textDocumentProxy.documentContextBeforeInput ?? ""
+                    guard afterBefore.hasSuffix(expectedTail) else { return }
+                    switch decision {
+                    case .diff(let diff):
+                        self.activeInlineDiffProposal = diff
+                        self.showingInlineDiffUndo = false
+                        self.weTypeTopBar?.render(.inlineDiff(
+                            reasonBadge: diff.reasonBadge,
+                            badSpan: diff.badSpan,
+                            replacementSpan: diff.replacementSpan,
+                            canUndo: false
+                        ))
+                    case .ghost(let ghost):
+                        self.activeGhostTabProposal = ghost
+                        self.showingGhostTabUndo = false
+                        self.weTypeTopBar?.render(.ghostTab(
+                            badge: ghost.badge,
+                            previewSuffix: ghost.appendText,
+                            canUndo: false
+                        ))
+                    case .keep:
+                        break
+                    }
+                }
+            }
+        }
+        semanticTabDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
+    }
+
+    private func runSuperTerminalCommand(_ cmd: GoutouSuperCommand) {
+        switch cmd.kind {
+        case .dream:
+            openDeluxeHub(tab: .askAgent)
+            runDeepDreamReview()
+        case .voice:
+            let arg = cmd.argument.isEmpty ? activeRewriteDraft : cmd.argument
+            runSpokenIntentConvert(rawText: arg)
+        case .dag:
+            openDeluxeHub(tab: .askAgent)
+            runLiveDAGPlan(mission: cmd.argument.isEmpty ? "推进当前关系/工作核心目标" : cmd.argument)
+        case .code, .forge, .research, .audit, .plan, .swarm:
+            openDeluxeHub(tab: .askAgent)
+            let fullQ = cmd.argument.isEmpty ? "/\(cmd.kind.rawValue)" : "/\(cmd.kind.rawValue) \(cmd.argument)"
+            runDynamicSwarmCommand(rawQuery: fullQ)
+        }
+    }
+
+    private func runDynamicSwarmCommand(rawQuery: String?) {
+        guard !isCurrentContactSuppressed else {
+            deluxeBanner = "当前对象处于停联保护态，已停止多智能体蜂群出句。"
+            refreshDeluxeHub()
+            return
+        }
+        let ctx = latestAvailableContext().text
+        let query = rawQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? rawQuery!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (ctx.isEmpty ? "启动 2 轮工具武装动态蜂群，给我 2 条最高胜率合规原话" : "针对当前最新局势，启动 2 轮交叉辩论给出最稳方案")
+
+        let persistedConstraints = activeMergedHardConstraints()
+        let causalDirective = GoutouCausalPlaybookEngine.promptDirectiveBlock(for: currentEffectivePersonID, workspace: workspaceForAgent)
+        let goalDirective = GoutouGoalDAGStore.promptDirectiveBlock(for: currentEffectivePersonID, workspace: workspaceForAgent)
+        let privacyTerms = GoutouPrivacyTermsStore.load()
+
+        let input = GoutouHarnessInput(
+            query: query,
+            personID: currentEffectivePersonID,
+            personName: currentPersonName,
+            isSuppressed: false,
+            currentScore: currentScore,
+            publicContext: ctx,
+            memories: currentMemories,
+            constraints: persistedConstraints,
+            insight: activeAgentInsight,
+            activeSignal: activeAgentSignal,
+            selfProfile: selfProfile,
+            tasteRules: tasteMemory.rules,
+            toneDNA: toneDNA,
+            recentChatTurns: activeAgentChatMessages,
+            enableWebSearch: hasFullAccess && (config?.liveWebSearchEnabled ?? false),
+            workspace: workspaceForAgent
+        )
+
+        let cfg = hasFullAccess ? config : nil
+        let fastCfg = cfg?.routed(for: .fast)
+        let deepCfg = cfg?.routed(for: .deep)
+        let fastTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = (fastCfg?.isReady == true)
+            ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: fastCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 14) }
+            : nil
+        let deepTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = (deepCfg?.isReady == true)
+            ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: deepCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 18) }
+            : nil
+
+        activeHarnessTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = (cfg?.hasBrainServer == true)
+            ? "🐝 PC 私有大脑动态蜂群 + 沙盒/MCP 2轮辩论中…"
+            : "🐝 动态蜂群 2 轮交叉质询推演中…"
+        refreshDeluxeHub()
+
+        activeHarnessTask = Task { [weak self] in
+            let outcome = await GoutouDynamicSwarmEngine.runSwarm(
+                input: input,
+                config: cfg,
+                causalDirective: causalDirective,
+                goalDirective: goalDirective,
+                customPrivacyTerms: privacyTerms,
+                fastTransport: fastTransport,
+                deepTransport: deepTransport
+            )
+            await MainActor.run {
+                guard let self else { return }
+                self.deluxeLoading = false
+                var traceLines: [String] = []
+                if outcome.privacyRedactedCount > 0 {
+                    traceLines.append("🛡️ 本地 PII 脱敏保护：已遮蔽 \(outcome.privacyRedactedCount) 项敏感信息并本地无痕还原")
+                }
+                if !outcome.spawnedRoleBadges.isEmpty {
+                    traceLines.append("🐝 孵化角色（\(outcome.mode)）：\(outcome.spawnedRoleBadges.joined(separator: " + "))")
+                }
+                for ev in outcome.toolEvidence.prefix(3) {
+                    traceLines.append("🔧 \(ev)")
+                }
+                for reb in outcome.rebuttals.prefix(2) {
+                    traceLines.append("⚔️ \(reb.badge)→\(reb.targetPeer)：\(reb.critique)")
+                }
+                if let sbx = outcome.sandboxSummary {
+                    traceLines.append("💻 \(sbx)")
+                }
+                if let forged = outcome.forgedToolName {
+                    traceLines.append("🛠️ 已热注册新 MCP 工具：\(forged)")
+                }
+                let lines = outcome.replyCards.map(\.text)
+                self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                    isUser: false,
+                    text: outcome.answer,
+                    suggestedLines: Array(lines.prefix(3)),
+                    reasoningTrace: traceLines,
+                    twinVerdict: outcome.replyCards.first?.twinVerdict
+                ))
+                self.agentChatStore.save(self.activeAgentChatMessages, for: self.currentStoragePersonKey())
+                if !lines.isEmpty {
+                    self.activeSmartReplies = lines
+                }
+                self.deluxeBanner = outcome.usedBrainServer ? "☁️ PC 私有大脑动态蜂群已完成" : nil
+                self.refreshDeluxeHub()
+            }
+        }
+    }
+
+    private func runDeepDreamReview() {
+        guard let pid = currentEffectivePersonID else {
+            deluxeBanner = "当前未绑定具体联系人档案"
+            refreshDeluxeHub()
+            return
+        }
+        let history = workspaceForAgent.loadSessionMessages(for: pid, limit: 40).map {
+            GoutouChatClipboardMessage(role: $0.role, text: $0.text)
+        }
+        let fallbackMsgs = recognizedChat.active?.messages ?? []
+        let allMsgs = history.isEmpty ? fallbackMsgs : history
+        let report = GoutouTrueDreamEngine.runDeepDream(
+            personID: pid,
+            personName: currentPersonName,
+            messages: allMsgs,
+            pastSteers: Array(tasteMemory.steerCounts.keys),
+            workspace: workspaceForAgent
+        )
+        refreshContextLexiconBooster()
+        var trace: [String] = [
+            "📊 微指纹基线：样本 \(report.fingerprint.sampleCount) 条｜均值 \(Int(report.fingerprint.avgChars.rounded())) 字｜句号率 \(Int(report.fingerprint.periodEndingRate * 100))%"
+        ]
+        if let anom = report.anomaly {
+            trace.append("\(anom.badge)：\(anom.reason)")
+        }
+        for bs in report.blindSpots {
+            trace.append("🪞 盲区·\(bs.title)：\(bs.detail)")
+        }
+        if !report.callbacks.isEmpty {
+            trace.append("🎯 共享伏笔库：已提炼 \(report.callbacks.count) 条（打字命中关键词自动浮现幽灵补全）")
+        }
+        for er in report.editDiffRules {
+            trace.append("✍️ 改写差分规律（\(er.supportCount)次验证）：\(er.rule)")
+        }
+        let summary = "🌙 深度做梦复盘完成：压缩 \(report.compaction.beforeFactCount)→\(report.compaction.afterFactCount) 条，提炼 \(report.callbacks.count) 条共享伏笔、\(report.blindSpots.count) 条三视角盲区。"
+        activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+            isUser: false,
+            text: summary,
+            suggestedLines: report.anomaly.map { [$0.advice] } ?? [],
+            reasoningTrace: trace
+        ))
+        agentChatStore.save(activeAgentChatMessages, for: currentStoragePersonKey())
+        deluxeBanner = report.anomaly?.badge ?? "🌙 深度做梦完成（共享伏笔与微指纹已更新）"
+        refreshDeluxeHub()
+    }
+
+    private func runSpokenIntentConvert(rawText: String) {
+        let clean = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            openDeluxeHub(tab: .askAgent)
+            deluxeBanner = "先在输入框打一句或用系统听写说一句大白话，再点「🎙️ 嘴替转原话」"
+            refreshDeluxeHub()
+            return
+        }
+        openDeluxeHub(tab: .rewrite)
+        activeRewriteDraft = clean
+        deluxeLoading = true
+        deluxeBanner = "🎙️ 正在把大白话直转为 3 条高情商原话…"
+        refreshDeluxeHub()
+
+        let constraints = activeMergedHardConstraints()
+        let privacyTerms = GoutouPrivacyTermsStore.load()
+        let fastCfg = hasFullAccess ? config?.routed(for: .fast) : nil
+        let fastTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = (fastCfg?.isReady == true)
+            ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: fastCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 10) }
+            : nil
+
+        activeHarnessTask?.cancel()
+        activeHarnessTask = Task { [weak self] in
+            let res = await GoutouSpokenIntentEngine.transform(
+                spokenIntent: clean,
+                personName: self?.currentPersonName ?? "对方",
+                constraints: constraints,
+                customPrivacyTerms: privacyTerms,
+                fastTransport: fastTransport
+            )
+            await MainActor.run {
+                guard let self else { return }
+                self.deluxeLoading = false
+                self.activeRewriteReplies = res.replies
+                self.deluxeBanner = "🎙️ \(res.strategyNote)"
+                self.refreshDeluxeHub()
+            }
+        }
+    }
+
+    private func runLiveDAGPlan(mission: String) {
+        guard let pid = currentEffectivePersonID else {
+            deluxeBanner = "当前未绑定联系人，无法创建动态目标路线图"
+            refreshDeluxeHub()
+            return
+        }
+        let constraints = activeMergedHardConstraints()
+        let dossier = workspaceForAgent.loadDossier(personID: pid, fallbackName: currentPersonName)
+        let cfg = hasFullAccess ? config : nil
+        let deepCfg = cfg?.routed(for: .deep)
+        let deepTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = (deepCfg?.isReady == true)
+            ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: deepCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 14) }
+            : nil
+
+        activeHarnessTask?.cancel()
+        deluxeLoading = true
+        deluxeBanner = "🧩 正在生成专属动态多阶段目标路线图 DAG…"
+        refreshDeluxeHub()
+
+        activeHarnessTask = Task { [weak self] in
+            let dag = await GoutouDynamicDAGPlanner.planLiveDAG(
+                mission: mission,
+                personID: pid,
+                personName: self?.currentPersonName ?? "对方",
+                constraints: constraints,
+                facts: dossier.facts + (self?.currentMemories ?? []),
+                config: cfg,
+                deepTransport: deepTransport,
+                workspace: self?.workspaceForAgent ?? .shared
+            )
+            await MainActor.run {
+                guard let self else { return }
+                self.deluxeLoading = false
+                let trace = dag.nodes.map { "第\($0.order)步[\($0.status.badge)] \($0.title) → \($0.suggestedMove)" }
+                self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+                    isUser: false,
+                    text: "🧩 已为「\(dag.personName)」生成动态活体路线图：\(dag.missionTitle)（共 \(dag.nodes.count) 阶段）",
+                    suggestedLines: dag.activeNode.map { [$0.suggestedMove] } ?? [],
+                    reasoningTrace: trace
+                ))
+                self.agentChatStore.save(self.activeAgentChatMessages, for: self.currentStoragePersonKey())
+                self.deluxeBanner = "🧩 动态路线图 DAG 已写入档案"
+                self.refreshDeluxeHub()
+            }
+        }
     }
 }
 
@@ -6140,7 +6632,43 @@ extension KeyboardViewController {
 
     var activeInlineDiffForTesting: GoutouInlineDiffProposal? { activeInlineDiffProposal }
     var isShowingInlineDiffUndoForTesting: Bool { showingInlineDiffUndo }
+    var activeGhostTabForTesting: GoutouGhostTabProposal? { activeGhostTabProposal }
+    var isShowingGhostTabUndoForTesting: Bool { showingGhostTabUndo }
     var liveSpecialistsForTesting: [GoutouSpecialistVerdict] { activeLiveSpecialists }
+
+    func triggerSemanticTabForTesting(draft: String, callbacks: [GoutouSharedCallbackItem] = []) -> GoutouSemanticTabDecision {
+        let decision = GoutouSemanticTabEngine.proposeLocally(
+            draft: draft,
+            constraints: activeMergedHardConstraints(),
+            callbacks: callbacks
+        )
+        switch decision {
+        case .diff(let diff):
+            activeInlineDiffProposal = diff
+            showingInlineDiffUndo = false
+            weTypeTopBar?.render(.inlineDiff(
+                reasonBadge: diff.reasonBadge,
+                badSpan: diff.badSpan,
+                replacementSpan: diff.replacementSpan,
+                canUndo: false
+            ))
+        case .ghost(let ghost):
+            activeGhostTabProposal = ghost
+            showingGhostTabUndo = false
+            weTypeTopBar?.render(.ghostTab(
+                badge: ghost.badge,
+                previewSuffix: ghost.appendText,
+                canUndo: false
+            ))
+        case .keep:
+            break
+        }
+        return decision
+    }
+
+    func runDeepDreamForTesting() {
+        runDeepDreamReview()
+    }
 
     func triggerInlineDiffForTesting(draft: String) -> GoutouInlineDiffProposal? {
         guard let diff = GoutouInlineDiffEngine.propose(

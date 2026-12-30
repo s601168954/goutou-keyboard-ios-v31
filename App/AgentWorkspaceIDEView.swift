@@ -180,18 +180,31 @@ struct AgentWorkspaceIDEView: View {
                 Button {
                     var compactedCount = 0
                     var contradictionCount = 0
+                    var callbackTotal = 0
+                    var blindSpotTotal = 0
                     for d in dossiers {
-                        let r = GoutouMemoryCompactor.compactDossier(personID: d.personID, workspace: workspace)
-                        if r.compacted {
-                            compactedCount += 1
-                            contradictionCount += r.resolvedContradictions.count
+                        let history = workspace.loadSessionMessages(for: d.personID, limit: 40).map {
+                            GoutouChatClipboardMessage(role: $0.role, text: $0.text)
                         }
+                        let dream = GoutouTrueDreamEngine.runDeepDream(
+                            personID: d.personID,
+                            personName: d.name,
+                            messages: history,
+                            workspace: workspace
+                        )
+                        if dream.compaction.compacted {
+                            compactedCount += 1
+                            contradictionCount += dream.compaction.resolvedContradictions.count
+                        }
+                        callbackTotal += dream.callbacks.count
+                        blindSpotTotal += dream.blindSpots.count
                     }
+                    GoutouDarwinIPC.post(.dossierChanged)
                     reloadWorkspace()
                     AppHaptics.success()
-                    showToast(compactedCount > 0 ? "🌙 已压缩 \(compactedCount) 份档案，消解 \(contradictionCount) 处矛盾" : "🌙 全部档案已精炼，暂无矛盾冗余")
+                    showToast("🌙 深度做梦完成：压缩 \(compactedCount) 份档案（消解 \(contradictionCount) 处矛盾），更新 \(callbackTotal) 条共享伏笔、\(blindSpotTotal) 条盲区")
                 } label: {
-                    Label("全局睡眠压缩", systemImage: "moon.stars.fill")
+                    Label("全局深度做梦", systemImage: "moon.stars.fill")
                         .font(.caption.weight(.bold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 11)
@@ -200,6 +213,33 @@ struct AgentWorkspaceIDEView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
             }
+
+            NavigationLink(destination: VoiceIntentStudioView()) {
+                HStack(spacing: 10) {
+                    Image(systemName: "waveform.and.mic")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Color.indigo)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("🎙️ 语音嘴替提词室 & 🛡️ 本地 PII 隐私脱敏网关")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text("随口说大白话 1 秒转高情商原话 · 配置自定义敏感词绝不发云端")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(11)
+                .background(Color.goutouCard)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
 
             if warRoomAlerts.isEmpty {
                 VStack(spacing: 6) {
@@ -273,17 +313,32 @@ struct AgentWorkspaceIDEView: View {
                         guard let pid = newDAGPersonID,
                               let dossier = dossiers.first(where: { $0.personID == pid }),
                               !newDAGMission.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                        _ = GoutouGoalDAGStore.createBlueprint(
-                            mission: newDAGMission,
-                            personID: pid,
-                            personName: dossier.name,
-                            domainHint: newDAGDomain,
-                            workspace: workspace
-                        )
-                        GoutouDarwinIPC.post(.dossierChanged)
+                        let missionCopy = newDAGMission
+                        let constraints = dossier.activeConstraints()
+                        let facts = dossier.facts
+                        let cfg = GoutouConfig.load()
+                        let deepCfg = cfg?.routed(for: .deep)
+                        let deepTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = (deepCfg?.isReady == true)
+                            ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: deepCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 14) }
+                            : nil
                         showingNewDAGSheet = false
-                        reloadWorkspace()
-                        showToast("🗺️ 已生成 3 阶段目标 DAG 并同步微信键盘")
+                        Task {
+                            _ = await GoutouDynamicDAGPlanner.planLiveDAG(
+                                mission: missionCopy,
+                                personID: pid,
+                                personName: dossier.name,
+                                constraints: constraints,
+                                facts: facts,
+                                config: cfg,
+                                deepTransport: deepTransport,
+                                workspace: workspace
+                            )
+                            await MainActor.run {
+                                GoutouDarwinIPC.post(.dossierChanged)
+                                reloadWorkspace()
+                                showToast("🗺️ 已生成动态活体目标 DAG 并同步微信键盘")
+                            }
+                        }
                     }
                 }
             }

@@ -27,13 +27,29 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
+    from server.code_sandbox import run_python_sandbox
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.mcp_bridge import MCPToolRegistry
+    from server.swarm_engine import (
+        DynamicSwarmOrchestrator,
+        build_dynamic_goal_dag,
+        propose_semantic_inline_tab,
+        run_true_deep_dream,
+    )
+    from server.tool_forge import ToolForgeManager
 except ImportError:
+    from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from mcp_bridge import MCPToolRegistry
+    from swarm_engine import (
+        DynamicSwarmOrchestrator,
+        build_dynamic_goal_dag,
+        propose_semantic_inline_tab,
+        run_true_deep_dream,
+    )
+    from tool_forge import ToolForgeManager
 
-VERSION = "5.0.7"
+VERSION = "5.0.8"
 
 # Hard-constraint deterministic triggers (matches iOS GoutouKeyboardReActEngine firewall)
 HARD_CONSTRAINT_TRIGGERS: List[Tuple[str, List[str], List[str]]] = [
@@ -783,6 +799,8 @@ class GoutouBrainServer:
         self.web_console_path = Path(__file__).resolve().parent / "web_console.html"
         self.store = BrainStore(self.data_dir)
         self.mcp = MCPToolRegistry(self.data_dir, allow_network=allow_network)
+        self.tool_forge = ToolForgeManager(self.data_dir)
+        self.tool_forge.load_into_registry(self.mcp)
         self.orchestrator = BrainOrchestrator(
             store=self.store,
             mcp=self.mcp,
@@ -792,6 +810,20 @@ class GoutouBrainServer:
             deep_model=deep_model,
             vision_model=vision_model,
         )
+        llm_fn = (
+            (lambda s, u, m, t, mt: _call_openai_json(llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt))
+            if llm_base_url
+            else None
+        )
+        self.swarm = DynamicSwarmOrchestrator(
+            mcp_registry=self.mcp,
+            tool_forge=self.tool_forge,
+            violates_fn=violates_hard_constraints,
+            llm_json_fn=llm_fn,
+            fast_model=fast_model,
+            deep_model=deep_model,
+        )
+        self._llm_json_fn = llm_fn
         self.dream_daemon = DreamDaemon(self.store.run_dream_compaction, interval_seconds=1800.0)
         self._enable_dream_daemon = enable_dream_daemon
         self._httpd: Optional[http.server.ThreadingHTTPServer] = None
@@ -873,10 +905,23 @@ class GoutouBrainServer:
                             "ok": True,
                             "version": VERSION,
                             "mcp_tool_count": len(app.mcp.list_tools()),
+                            "forged_tool_count": len(app.tool_forge.list_tools()),
+                            "capabilities": [
+                                "swarm_2round",
+                                "python_sandbox",
+                                "tool_forge",
+                                "true_dream",
+                                "dynamic_dag",
+                                "inline_tab",
+                            ],
                             "models": app.orchestrator.configured_models(),
                             "uptime_seconds": round(time.time() - app.started_at, 2),
                         },
                     )
+                    return
+
+                if path == "/v1/forge/list":
+                    self._send_json(200, {"ok": True, "tools": app.tool_forge.list_tools()})
                     return
 
                 if path == "/v1/sync/pull":
@@ -969,6 +1014,119 @@ class GoutouBrainServer:
                     pid = body.get("person_id")
                     report = app.store.run_dream_compaction(person_id=str(pid) if pid else None)
                     self._send_json(200, {"ok": True, **report})
+                    return
+
+                if path == "/v1/agent/swarm":
+                    res = app.swarm.run_swarm(body)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/v1/agent/swarm/stream":
+                    self.send_response(200)
+                    self._send_cors()
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+
+                    def push_swarm_sse(event: Dict[str, Any]) -> None:
+                        chunk = f"event: {event.get('type', 'message')}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                        self.wfile.write(chunk.encode("utf-8"))
+                        self.wfile.flush()
+
+                    app.swarm.run_swarm(body, event_cb=push_swarm_sse)
+                    self.close_connection = True
+                    return
+
+                if path == "/v1/agent/inline-tab":
+                    res = propose_semantic_inline_tab(
+                        draft=str(body.get("draft", "")),
+                        person_name=str(body.get("person_name", "对方")),
+                        hard_constraints=[str(c) for c in (body.get("hard_constraints") or [])],
+                        callbacks=body.get("callbacks") if isinstance(body.get("callbacks"), list) else [],
+                        public_context=str(body.get("public_context", "")),
+                        violates_fn=violates_hard_constraints,
+                        llm_json_fn=app._llm_json_fn,
+                        fast_model=str(body.get("fast_model") or app.orchestrator.fast_model),
+                    )
+                    self._send_json(200, {"ok": True, **res})
+                    return
+
+                if path == "/v1/sandbox/run":
+                    res = run_python_sandbox(
+                        code=str(body.get("code", "")),
+                        args=body.get("args") if isinstance(body.get("args"), dict) else {},
+                        timeout=float(body.get("timeout", 5.0) or 5.0),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/v1/forge/create":
+                    if body.get("code") and body.get("name"):
+                        res = app.tool_forge.forge_tool(
+                            name=str(body["name"]),
+                            description=str(body.get("description", body["name"])),
+                            code=str(body["code"]),
+                            mcp_registry=app.mcp,
+                            input_schema=body.get("input_schema"),
+                            test_args=body.get("test_args"),
+                        )
+                    else:
+                        llm_wrap = (
+                            (lambda s, u: app._llm_json_fn(s, u, app.orchestrator.deep_model or app.orchestrator.fast_model, 0.25, 900))
+                            if (app._llm_json_fn and (app.orchestrator.deep_model or app.orchestrator.fast_model))
+                            else None
+                        )
+                        res = app.tool_forge.synthesize_from_goal(
+                            goal=str(body.get("goal", "")),
+                            mcp_registry=app.mcp,
+                            llm_json_fn=llm_wrap,
+                        )
+                    self._send_json(200 if res.get("ok") else 400, res)
+                    return
+
+                if path == "/v1/forge/delete":
+                    res = app.tool_forge.delete_tool(str(body.get("name", "")), app.mcp)
+                    self._send_json(200 if res.get("ok") else 400, res)
+                    return
+
+                if path == "/v1/dream/deep":
+                    pid = str(body.get("person_id") or "default").strip()
+                    stored = app.store.get_dossier(pid) or {
+                        "person_id": pid,
+                        "name": str(body.get("person_name", "对方")),
+                        "facts": list(body.get("facts") or []),
+                    }
+                    if body.get("facts") and not stored.get("facts"):
+                        stored["facts"] = list(body["facts"])
+                    safe_pid = re.sub(r"[^A-Za-z0-9._-]", "_", pid)[:64] or "default"
+                    cdir = app.store.workspace_dir / "CONTACTS" / safe_pid
+                    report = run_true_deep_dream(
+                        dossier=stored,
+                        messages=body.get("messages") if isinstance(body.get("messages"), list) else [],
+                        edit_pairs=body.get("edit_pairs") if isinstance(body.get("edit_pairs"), list) else [],
+                        past_steers=[str(s) for s in (body.get("past_steers") or [])],
+                        workspace_contact_dir=cdir,
+                    )
+                    self._send_json(200, {"ok": True, **report})
+                    return
+
+                if path == "/v1/dag/plan":
+                    pid = str(body.get("person_id") or "default").strip()
+                    stored = app.store.get_dossier(pid)
+                    dag = build_dynamic_goal_dag(
+                        mission=str(body.get("mission", "")),
+                        person_id=pid,
+                        person_name=str(body.get("person_name") or (stored or {}).get("name") or "对方"),
+                        hard_constraints=[str(c) for c in (body.get("hard_constraints") or (stored or {}).get("hard_constraints") or [])],
+                        facts=[str(f) for f in (body.get("facts") or (stored or {}).get("facts") or [])],
+                        llm_json_fn=app._llm_json_fn,
+                        deep_model=str(body.get("deep_model") or app.orchestrator.deep_model or app.orchestrator.fast_model),
+                    )
+                    if stored:
+                        stored["goal_dag"] = dag
+                        app.store.upsert_dossier(stored)
+                    self._send_json(200, {"ok": True, "goal_dag": dag})
                     return
 
                 self._send_json(404, {"ok": False, "error": f"Not found: {path}"})

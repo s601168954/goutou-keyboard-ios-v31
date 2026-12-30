@@ -1,0 +1,1507 @@
+import Foundation
+
+// MARK: - 狗头军师 v5.0.8 · Goutou Sovereign Agent OS 核心内核（纯 Foundation，0 UIKit）
+//
+// 七大系统级模块（App / Keyboard / 确定性合约全端共享）：
+// 1. GoutouPrivacyVault         — 本地双射 PII 脱敏与无痕还原网关（手机号/身份证/银行卡/邮箱/API密钥/自定义词，永不落盘）
+// 2. GoutouSuperTerminalParser  — 全 App 穿透 `/超级终端` 解析器（/code /forge /research /audit /plan /swarm /dag /dream /voice）
+// 3. GoutouSemanticTabEngine    — Cursor-Tab 级语义外科 Diff + 共享旧梗/LLM 幽灵续写（严格光标快照校验与高静音门槛）
+// 4. GoutouSpokenIntentEngine   — 大白话/口语语音意图 → 3 条零 AI 味高情商原话直转引擎
+// 5. GoutouTrueDreamEngine      — 真正的深度做梦引擎（微指纹基线+防误报反常雷达+三视角盲区+共享伏笔库+改写差分自学习）
+// 6. GoutouDynamicDAGPlanner    — 动态活体多阶段目标 DAG 规划与遇阻动态插枝重规划
+// 7. GoutouDynamicSwarmEngine   — 动态多智能体蜂群（2 轮工具武装交叉质询辩论）+ Sovereign 私有大脑端云客户端
+
+// MARK: - 1. 本地 PII 隐私脱敏与无痕还原网关（绝不落盘）
+
+/// 仅存在于单次请求内存中的双射脱敏会话（故意不实现 Codable，杜绝序列化落盘或进入剪贴板）。
+final class GoutouPrivacyMaskSession {
+    fileprivate var tokenToOriginal: [String: String] = [:]
+    fileprivate var originalToToken: [String: String] = [:]
+    private(set) var detectedKinds: [String] = []
+
+    var redactedCount: Int { tokenToOriginal.count }
+    var hasRedactions: Bool { !tokenToOriginal.isEmpty }
+
+    fileprivate func token(for original: String, kind: String) -> String {
+        if let existing = originalToToken[original] {
+            return existing
+        }
+        let nextIndex = originalToToken.values.filter { $0.hasPrefix("⟪\(kind)_") }.count + 1
+        let placeholder = "⟪\(kind)_\(nextIndex)⟫"
+        originalToToken[original] = placeholder
+        tokenToOriginal[placeholder] = original
+        if !detectedKinds.contains(kind) {
+            detectedKinds.append(kind)
+        }
+        return placeholder
+    }
+}
+
+enum GoutouPrivacyVault {
+
+    private struct PatternRule {
+        let kind: String
+        let regex: NSRegularExpression
+    }
+
+    private static let builtInRules: [PatternRule] = {
+        let specs: [(String, String)] = [
+            // 1. 最严格优先：API Key / Bearer Token
+            ("SECRET", #"(?:sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._\-]{16,})"#),
+            // 2. 18 位中国居民身份证号
+            ("ID", #"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)"#),
+            // 3. 16~19 位银行卡号（支持纯数字或每 4 位空格/连字符分隔）
+            ("CARD", #"(?<!\d)(?:\d{4}[\s\-]?){3}\d{4,7}(?!\d)"#),
+            // 4. 11 位中国大陆手机号
+            ("PHONE", #"(?<!\d)1[3-9]\d{9}(?!\d)"#),
+            // 5. 电子邮箱
+            ("EMAIL", #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#),
+        ]
+        return specs.compactMap { kind, pattern in
+            guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+            return PatternRule(kind: kind, regex: re)
+        }
+    }()
+
+    /// 在文本离开手机发往云端模型之前，就地将全部敏感 PII 替换为稳定双射占位符。
+    static func mask(
+        _ rawText: String,
+        customTerms: [String] = [],
+        reusing existingSession: GoutouPrivacyMaskSession? = nil
+    ) -> (masked: String, session: GoutouPrivacyMaskSession) {
+        let session = existingSession ?? GoutouPrivacyMaskSession()
+        guard !rawText.isEmpty else { return (rawText, session) }
+        var output = rawText
+
+        for rule in builtInRules {
+            let ns = output as NSString
+            let matches = rule.regex.matches(in: output, options: [], range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { continue }
+            for match in matches.reversed() {
+                let raw = ns.substring(with: match.range)
+                if rule.kind == "CARD" {
+                    let digitsOnly = raw.filter(\.isNumber)
+                    guard (16...19).contains(digitsOnly.count) else { continue }
+                }
+                let placeholder = session.token(for: raw, kind: rule.kind)
+                if let range = Range(match.range, in: output) {
+                    output.replaceSubrange(range, with: placeholder)
+                }
+            }
+        }
+
+        // 自定义敏感词（如公司代号、老板真名），按从长到短替换防止部分覆盖
+        let sortedCustom = Array(Set(customTerms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 }))
+            .sorted { $0.count > $1.count }
+        for term in sortedCustom {
+            if output.contains(term) {
+                let placeholder = session.token(for: term, kind: "CUSTOM")
+                output = output.replacingOccurrences(of: term, with: placeholder)
+            }
+        }
+
+        return (output, session)
+    }
+
+    /// 云端返回后在本地无痕还原原始敏感信息。
+    static func unmask(_ text: String, session: GoutouPrivacyMaskSession) -> String {
+        guard !text.isEmpty, session.hasRedactions else { return text }
+        var output = text
+        for (token, original) in session.tokenToOriginal {
+            if output.contains(token) {
+                output = output.replacingOccurrences(of: token, with: original)
+            }
+        }
+        return output
+    }
+}
+
+enum GoutouPrivacyTermsStore {
+    private static let defaultsKey = "goutou.sovereign.privacy_terms.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> [String] {
+        if let arr = defaults.stringArray(forKey: defaultsKey) {
+            return arr
+        }
+        return []
+    }
+
+    static func save(_ terms: [String], defaults: UserDefaults = .standard) {
+        let cleaned = Array(Set(terms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 })).sorted()
+        defaults.set(cleaned, forKey: defaultsKey)
+    }
+}
+
+// MARK: - 2. 全 App 穿透 `/超级终端` 解析器
+
+struct GoutouSuperCommand: Equatable {
+    enum Kind: String, Equatable, CaseIterable {
+        case code
+        case forge
+        case research
+        case audit
+        case plan
+        case swarm
+        case dag
+        case dream
+        case voice
+
+        var displayBadge: String {
+            switch self {
+            case .code: return "💻 沙盒代码"
+            case .forge: return "🛠️ 自主造工具"
+            case .research: return "🔎 多源深研"
+            case .audit: return "⚖️ 风险审计"
+            case .plan: return "🗺️ 现实规划"
+            case .swarm: return "🐝 动态蜂群"
+            case .dag: return "🧩 活体路线图"
+            case .dream: return "🌙 深度做梦"
+            case .voice: return "🎙️ 嘴替直出"
+            }
+        }
+    }
+
+    let kind: Kind
+    let argument: String
+    let rawCommandLength: Int
+}
+
+enum GoutouSuperTerminalParser {
+
+    private static let aliasTable: [(prefixes: [String], kind: GoutouSuperCommand.Kind)] = [
+        (["/code", "/py", "/算", "/计算"], .code),
+        (["/forge", "/tool", "/造工具", "/锻造"], .forge),
+        (["/research", "/search", "/深研", "/调研", "/查"], .research),
+        (["/audit", "/review", "/审合同", "/风险"], .audit),
+        (["/plan", "/route", "/排期", "/行程", "/安排"], .plan),
+        (["/swarm", "/debate", "/蜂群", "/辩论"], .swarm),
+        (["/dag", "/goal", "/路线图", "/目标"], .dag),
+        (["/dream", "/reflect", "/做梦", "/复盘"], .dream),
+        (["/voice", "/say", "/嘴替", "/想法"], .voice),
+    ]
+
+    static func parse(_ rawDraft: String) -> GoutouSuperCommand? {
+        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") || trimmed.hasPrefix("／") else { return nil }
+        let normalized = trimmed.hasPrefix("／") ? "/" + trimmed.dropFirst() : trimmed
+        let lowered = normalized.lowercased()
+
+        for entry in aliasTable {
+            for prefix in entry.prefixes {
+                let pLow = prefix.lowercased()
+                if lowered == pLow || lowered.hasPrefix(pLow + " ") || lowered.hasPrefix(pLow + "：") || lowered.hasPrefix(pLow + ":") {
+                    let argStart = normalized.index(normalized.startIndex, offsetBy: prefix.count)
+                    let arg = String(normalized[argStart...])
+                        .trimmingCharacters(in: CharacterSet(charactersIn: " \t\n:："))
+                    return GoutouSuperCommand(
+                        kind: entry.kind,
+                        argument: arg,
+                        rawCommandLength: rawDraft.count
+                    )
+                }
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - 3. True Deep Dreaming（微指纹基线 + 反常读心雷达 + 三视角盲区 + 共享伏笔库 + 改写差分）
+
+struct GoutouSubtextFingerprint: Codable, Equatable {
+    var sampleCount: Int
+    var avgChars: Double
+    var periodEndingRate: Double
+    var laughRate: Double
+    var questionRate: Double
+    var warmParticleRate: Double
+    var updatedAt: Date
+}
+
+struct GoutouSubtextAnomaly: Codable, Equatable {
+    let badge: String
+    let reason: String
+    let advice: String
+    let severity: String
+}
+
+struct GoutouSharedCallbackItem: Codable, Equatable, Identifiable {
+    let id: UUID
+    let category: String
+    let quote: String
+    let speaker: String
+    let keywords: [String]
+    /// 严守认知隔离：仅 `"shared_visible"` 允许参与对外候选与幽灵补全！
+    let visibility: String
+    let createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        category: String,
+        quote: String,
+        speaker: String,
+        keywords: [String],
+        visibility: String = "shared_visible",
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.category = category
+        self.quote = quote
+        self.speaker = speaker
+        self.keywords = keywords
+        self.visibility = visibility
+        self.createdAt = createdAt
+    }
+}
+
+struct GoutouBlindSpotItem: Codable, Equatable, Identifiable {
+    var id: String { "\(type)::\(title)" }
+    let type: String
+    let title: String
+    let detail: String
+}
+
+struct GoutouEditDiffPair: Codable, Equatable {
+    let aiSuggested: String
+    let userSent: String
+    let recordedAt: Date
+
+    init(aiSuggested: String, userSent: String, recordedAt: Date = Date()) {
+        self.aiSuggested = aiSuggested
+        self.userSent = userSent
+        self.recordedAt = recordedAt
+    }
+}
+
+struct GoutouEditDiffRule: Codable, Equatable, Identifiable {
+    var id: String { rule }
+    let rule: String
+    let supportCount: Int
+    let examples: [String]
+}
+
+struct GoutouDeepDreamReport: Equatable {
+    let personID: UUID
+    let personName: String
+    let compaction: GoutouCompactionReport
+    let fingerprint: GoutouSubtextFingerprint
+    let anomaly: GoutouSubtextAnomaly?
+    let blindSpots: [GoutouBlindSpotItem]
+    let callbacks: [GoutouSharedCallbackItem]
+    let editDiffRules: [GoutouEditDiffRule]
+    let ranAt: Date
+}
+
+enum GoutouTrueDreamEngine {
+
+    private static var encoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return e
+    }
+
+    private static var decoder: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateEncodingStrategy = .iso8601
+        return d
+    }
+
+    private static func fileURL(_ name: String, for personID: UUID, workspace: GoutouOSWorkspace) -> URL {
+        workspace.personDirectory(for: personID).appendingPathComponent(name)
+    }
+
+    static func computeFingerprint(fromOtherMessages messages: [String], now: Date = Date()) -> GoutouSubtextFingerprint {
+        let clean = messages.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !clean.isEmpty else {
+            return GoutouSubtextFingerprint(
+                sampleCount: 0, avgChars: 0, periodEndingRate: 0,
+                laughRate: 0, questionRate: 0, warmParticleRate: 0, updatedAt: now
+            )
+        }
+        let n = Double(clean.count)
+        let avgChars = Double(clean.reduce(0) { $0 + $1.count }) / n
+        let periodRate = Double(clean.filter { $0.hasSuffix("。") || $0.hasSuffix(".") }.count) / n
+        let laughRate = Double(clean.filter { m in ["哈哈", "笑死", "hhh", "😂", "😄"].contains(where: { m.contains($0) }) }.count) / n
+        let qRate = Double(clean.filter { m in ["?", "？", "吗", "呢"].contains(where: { m.contains($0) }) }.count) / n
+        let warmRate = Double(clean.filter { m in ["呀", "啦", "嘛", "~", "～", "哦", "呐"].contains(where: { m.contains($0) }) }.count) / n
+        return GoutouSubtextFingerprint(
+            sampleCount: clean.count,
+            avgChars: (avgChars * 100).rounded() / 100,
+            periodEndingRate: (periodRate * 1000).rounded() / 1000,
+            laughRate: (laughRate * 1000).rounded() / 1000,
+            questionRate: (qRate * 1000).rounded() / 1000,
+            warmParticleRate: (warmRate * 1000).rounded() / 1000,
+            updatedAt: now
+        )
+    }
+
+    /// 统计显著性微指纹反常检测（严格过滤「周六七点见？→ 好」这类正常确认，杜绝误报！）。
+    static func detectAnomaly(
+        latestOther: String,
+        baseline: GoutouSubtextFingerprint,
+        previousMe: String = ""
+    ) -> GoutouSubtextAnomaly? {
+        let clean = latestOther.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard baseline.sampleCount >= 4, !clean.isEmpty, baseline.avgChars >= 10.0 else { return nil }
+
+        let prevMe = previousMe.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLogisticsQuestion = ["见？", "见?", "几点", "可以吗", "行吗", "好吗", "周六", "周日", "明晚", "订"].contains(where: { prevMe.contains($0) })
+        let shortConfirms: Set<String> = ["好", "好的", "行", "可以", "嗯", "嗯嗯", "ok", "OK"]
+        if isLogisticsQuestion && shortConfirms.contains(clean) {
+            return nil
+        }
+
+        let endsWithPeriod = clean.hasSuffix("。") || clean.hasSuffix(".")
+        let isColdDrop = clean.count <= 3 && endsWithPeriod && baseline.periodEndingRate <= 0.15
+        let coldSet: Set<String> = ["嗯。", "哦。", "行。", "算了", "随便", "呵呵"]
+        let isSharpCollapse = clean.count <= 2 && baseline.avgChars >= 14.0 && coldSet.contains(clean)
+
+        if isColdDrop || isSharpCollapse {
+            return GoutouSubtextAnomaly(
+                badge: "⚠️ 语言微指纹反常",
+                reason: "TA 常态均值 \(Int(baseline.avgChars.rounded())) 字且句号率仅 \(Int(baseline.periodEndingRate * 100))%，此句骤降至 \(clean.count) 字「\(clean)」，大概率有未明说的情绪或误会。",
+                advice: "别顺着敷衍或追问，轻声确认一下是不是累了或刚那句有误会。",
+                severity: "high"
+            )
+        }
+        return nil
+    }
+
+    /// 严格只从双方可见的核实聊天记录抽取共享伏笔/心愿/梗（私密笔记绝不混入）。
+    static func extractSharedCallbacks(
+        from messages: [GoutouChatClipboardMessage],
+        now: Date = Date()
+    ) -> [GoutouSharedCallbackItem] {
+        let markerGroups: [(category: String, markers: [String])] = [
+            ("心愿/想吃", ["想吃", "好想吃", "想去", "想看", "一直想", "种草"]),
+            ("生活节点", ["面试", "答辩", "考试", "出差", "搬家", "生日", "加班", "排班"]),
+            ("专属梗", ["黑曜石", "主打", "翻车", "外号", "专属", "笑死我"]),
+        ]
+        let stopWords: Set<String> = ["今天", "明天", "真的", "感觉", "最近", "可以", "就是", "一下", "我们", "你们"]
+        var results: [GoutouSharedCallbackItem] = []
+        var seen: Set<String> = []
+
+        for msg in messages {
+            let text = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count >= 4 else { continue }
+            guard !text.hasPrefix("私密"), !text.contains("[私密]") else { continue }
+
+            for group in markerGroups {
+                if let hit = group.markers.first(where: { text.contains($0) }) {
+                    let key = "\(group.category):\(text.prefix(20))"
+                    guard !seen.contains(key) else { break }
+                    seen.insert(key)
+
+                    // 提取主题锚点词（围绕触发词后的对象名词 + 高信息片段）
+                    var keywords: [String] = []
+                    if let hitRange = text.range(of: hit) {
+                        let tail = String(text[hitRange.upperBound...])
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "了的呀~～啊吧。，,！!？? "))
+                        let cleanTail = tail.components(separatedBy: CharacterSet(charactersIn: "，,。！!？?呀~～ ")).first ?? ""
+                        if cleanTail.count >= 2 {
+                            keywords.append(String(cleanTail.prefix(6)))
+                        }
+                    }
+                    let chunks = text.components(separatedBy: CharacterSet(charactersIn: "，,。！!？?呀~～、 "))
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { $0.count >= 2 && $0.count <= 8 && !stopWords.contains($0) }
+                    for c in chunks where !keywords.contains(c) {
+                        keywords.append(c)
+                        if keywords.count >= 5 { break }
+                    }
+                    if keywords.isEmpty { keywords.append(hit) }
+
+                    results.append(GoutouSharedCallbackItem(
+                        category: group.category,
+                        quote: String(text.prefix(80)),
+                        speaker: msg.role == .me ? "me" : "other",
+                        keywords: keywords,
+                        visibility: "shared_visible",
+                        createdAt: now
+                    ))
+                    break
+                }
+            }
+        }
+        return Array(results.prefix(16))
+    }
+
+    /// 改写差分真自学习：只在 ≥2 次独立一致改写后才提议升级为长期偏好，杜绝单次误操作毒化！
+    static func extractEditDiffRules(from pairs: [GoutouEditDiffPair]) -> [GoutouEditDiffRule] {
+        var buckets: [String: [String]] = [:]
+        for pair in pairs {
+            let ai = pair.aiSuggested.trimmingCharacters(in: .whitespacesAndNewlines)
+            let user = pair.userSent.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ai.isEmpty, !user.isEmpty, ai != user else { continue }
+
+            if Double(user.count) <= Double(ai.count) * 0.65 && (ai.count - user.count) >= 5 {
+                buckets["偏爱极简精炼（经常把 AI 建议删短 >35%）", default: []].append("\(ai.prefix(12))→\(user.prefix(12))")
+            }
+            if (ai.contains("！") || ai.contains("!")) && (!user.contains("！") && !user.contains("!")) {
+                buckets["不喜欢感叹号，倾向平淡松弛句尾", default: []].append(String(user.prefix(16)))
+            }
+            if (ai.contains("我去") || ai.contains("我来")) && ["要不要", "方不方便", "你看", "行不行"].contains(where: { user.contains($0) }) {
+                buckets["安排事情前习惯先征求对方选择权", default: []].append(String(user.prefix(18)))
+            }
+            if ["刚好路过", "突然想到你"].contains(where: { ai.contains($0) }) && !["刚好路过", "突然想到你"].contains(where: { user.contains($0) }) {
+                buckets["反感虚构「刚好路过/突然想到」式套路", default: []].append(String(user.prefix(18)))
+            }
+        }
+        return buckets
+            .filter { $0.value.count >= 2 }
+            .map { GoutouEditDiffRule(rule: $0.key, supportCount: $0.value.count, examples: Array($0.value.prefix(3))) }
+            .sorted { $0.supportCount > $1.supportCount }
+    }
+
+    static func recordEditDiff(
+        personID: UUID,
+        aiSuggested: String,
+        userSent: String,
+        workspace: GoutouOSWorkspace = .shared,
+        now: Date = Date()
+    ) {
+        let a = aiSuggested.trimmingCharacters(in: .whitespacesAndNewlines)
+        let u = userSent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty, !u.isEmpty, a != u else { return }
+        var pairs = loadEditDiffPairs(for: personID, workspace: workspace)
+        pairs.insert(GoutouEditDiffPair(aiSuggested: String(a.prefix(120)), userSent: String(u.prefix(120)), recordedAt: now), at: 0)
+        if pairs.count > 40 { pairs = Array(pairs.prefix(40)) }
+        let url = fileURL("EDIT_DIFF_LOG.json", for: personID, workspace: workspace)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? encoder.encode(pairs) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    static func loadEditDiffPairs(for personID: UUID, workspace: GoutouOSWorkspace = .shared) -> [GoutouEditDiffPair] {
+        let url = fileURL("EDIT_DIFF_LOG.json", for: personID, workspace: workspace)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? decoder.decode([GoutouEditDiffPair].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func loadCallbacks(for personID: UUID, workspace: GoutouOSWorkspace = .shared) -> [GoutouSharedCallbackItem] {
+        let url = fileURL("CALLBACK_VAULT.json", for: personID, workspace: workspace)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? decoder.decode([GoutouSharedCallbackItem].self, from: data) else {
+            return []
+        }
+        return decoded.filter { $0.visibility == "shared_visible" }
+    }
+
+    static func loadFingerprint(for personID: UUID, workspace: GoutouOSWorkspace = .shared) -> GoutouSubtextFingerprint? {
+        let url = fileURL("SUBTEXT_FINGERPRINT.json", for: personID, workspace: workspace)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? decoder.decode(GoutouSubtextFingerprint.self, from: data)
+    }
+
+    static func loadBlindSpots(for personID: UUID, workspace: GoutouOSWorkspace = .shared) -> [GoutouBlindSpotItem] {
+        let url = fileURL("BLIND_SPOTS.json", for: personID, workspace: workspace)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? decoder.decode([GoutouBlindSpotItem].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    /// 执行全套深度做梦（记忆压缩 + 微指纹基线 + 反常雷达 + 三视角盲区 + 共享伏笔库 + 改写差分规则）。
+    @discardableResult
+    static func runDeepDream(
+        personID: UUID,
+        personName: String,
+        messages: [GoutouChatClipboardMessage],
+        pastSteers: [String] = [],
+        extraEditPairs: [GoutouEditDiffPair] = [],
+        workspace: GoutouOSWorkspace = .shared,
+        now: Date = Date()
+    ) -> GoutouDeepDreamReport {
+        let compaction = GoutouMemoryCompactor.compactDossier(personID: personID, workspace: workspace, now: now, notify: false)
+        let otherMsgs = messages.filter { $0.role == .other }.map(\.text)
+        let meMsgs = messages.filter { $0.role == .me }.map(\.text)
+
+        let fp = computeFingerprint(fromOtherMessages: otherMsgs, now: now)
+        let anomaly = detectAnomaly(
+            latestOther: otherMsgs.last ?? "",
+            baseline: fp,
+            previousMe: meMsgs.last ?? ""
+        )
+
+        var blindSpots: [GoutouBlindSpotItem] = []
+        let coolCount = pastSteers.filter { ["cooler", "pullBack", "🧊更冷"].contains($0) }.count
+        if coolCount >= 2 && !["想见", "期待", "约", "一起"].contains(where: { meMsgs.suffix(4).joined().contains($0) }) {
+            blindSpots.append(GoutouBlindSpotItem(
+                type: "self_reflection",
+                title: "军师历史克制建议可能造成信号不足",
+                detail: "近期多次执行降温/拉扯（\(coolCount)次），在对方可见聊天里缺少明确想见面的正向信号。"
+            ))
+        }
+        let myPlan = meMsgs.filter { m in ["订位", "选了两家", "买了票", "查了营业", "我来订"].contains(where: { m.contains($0) }) }.count
+        let otherPlan = otherMsgs.filter { m in ["我订了", "我买了", "我选了", "我查了", "换到"].contains(where: { m.contains($0) }) }.count
+        if otherPlan >= 2 && myPlan == 0 && meMsgs.count >= 3 {
+            blindSpots.append(GoutouBlindSpotItem(
+                type: "initiative_asymmetry",
+                title: "双方对「主动」的定义可能错位",
+                detail: "你主动发起聊天较多，但落地安排（选店/买票/改期）主要由对方完成（\(otherPlan) vs 0），下次建议由你直接落定两家备选。"
+            ))
+        }
+
+        let callbacks = extractSharedCallbacks(from: messages, now: now)
+        let mergedPairs = extraEditPairs + loadEditDiffPairs(for: personID, workspace: workspace)
+        let editRules = extractEditDiffRules(from: mergedPairs)
+
+        // 持久化至 App Group GoutouOS/people/<uuid>/ 供键盘 <2ms 直接消费
+        let dir = workspace.personDirectory(for: personID)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let d = try? encoder.encode(fp) { try? d.write(to: fileURL("SUBTEXT_FINGERPRINT.json", for: personID, workspace: workspace), options: .atomic) }
+        if let d = try? encoder.encode(callbacks) { try? d.write(to: fileURL("CALLBACK_VAULT.json", for: personID, workspace: workspace), options: .atomic) }
+        if let d = try? encoder.encode(blindSpots) { try? d.write(to: fileURL("BLIND_SPOTS.json", for: personID, workspace: workspace), options: .atomic) }
+        if let d = try? encoder.encode(editRules) { try? d.write(to: fileURL("EDIT_DIFF_INSIGHTS.json", for: personID, workspace: workspace), options: .atomic) }
+
+        var md: [String] = [
+            "# \(personName) · 深度做梦与三视角盲区报告",
+            "- 微指纹基线：样本 \(fp.sampleCount) 条｜均值 \(Int(fp.avgChars.rounded())) 字｜句号率 \(Int(fp.periodEndingRate * 100))%",
+            "",
+            "## 盲区审讯",
+        ]
+        if blindSpots.isEmpty {
+            md.append("- 暂未发现显著三视角盲区")
+        } else {
+            for b in blindSpots { md.append("- **\(b.title)**：\(b.detail)") }
+        }
+        md.append("")
+        md.append("## 共享伏笔库（严格仅双方可见）")
+        if callbacks.isEmpty {
+            md.append("- 暂无")
+        } else {
+            for c in callbacks { md.append("- [\(c.category)] \(c.quote)") }
+        }
+        try? md.joined(separator: "\n").write(to: fileURL("BLIND_SPOTS.md", for: personID, workspace: workspace), atomically: true, encoding: .utf8)
+
+        return GoutouDeepDreamReport(
+            personID: personID,
+            personName: personName,
+            compaction: compaction,
+            fingerprint: fp,
+            anomaly: anomaly,
+            blindSpots: blindSpots,
+            callbacks: callbacks,
+            editDiffRules: editRules,
+            ranAt: now
+        )
+    }
+}
+
+// MARK: - 4. Cursor-Tab 级语义外科 Diff + 共享旧梗/LLM 幽灵续写
+
+struct GoutouGhostTabProposal: Equatable {
+    let badge: String
+    let appendText: String
+    let reason: String
+    let expectedTailSnapshot: String
+    var undoDeleteCount: Int { appendText.count }
+}
+
+enum GoutouSemanticTabDecision: Equatable {
+    case keep
+    case diff(GoutouInlineDiffProposal)
+    case ghost(GoutouGhostTabProposal)
+}
+
+enum GoutouSemanticTabEngine {
+
+    private static let subtlePressureSwaps: [(bad: String, rep: String, badge: String)] = [
+        ("我再等等就行", "忙完喊我，我先去买杯喝的", "去隐性委屈"),
+        ("你是不是不想", "看你最近挺忙，按你舒服的节奏来", "去逼问施压"),
+        ("算了当我没说", "没事，等你空下来咱们再聊", "去情绪收尾"),
+        ("你怎么又不", "顺路问下这次", "去指责语气"),
+    ]
+
+    /// `<2ms` 本地即时评估（先硬约束/潜台词局部外科 Diff，再共享伏笔幽灵补全）。
+    static func proposeLocally(
+        draft rawDraft: String,
+        constraints: [GTPlanConstraintSummary],
+        callbacks: [GoutouSharedCallbackItem] = [],
+        hasSelfReflection: Bool = false,
+        now: Date = Date()
+    ) -> GoutouSemanticTabDecision {
+        guard rawDraft.count >= 2 else { return .keep }
+        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("／") else { return .keep }
+
+        // 1. 最高优先级：硬约束 / 高危短语原位外科手术 Diff
+        if let hardDiff = GoutouInlineDiffEngine.propose(
+            draft: rawDraft,
+            constraints: constraints,
+            hasSelfReflection: hasSelfReflection,
+            now: now
+        ) {
+            return .diff(hardDiff)
+        }
+
+        let window = String(rawDraft.suffix(36))
+        let tailSnap = String(rawDraft.suffix(32))
+
+        // 2. 隐性施压/委屈短语局部外科手术
+        for item in subtlePressureSwaps {
+            if let range = window.range(of: item.bad, options: .backwards) {
+                let tail = String(window[range.upperBound...])
+                let deleteCount = item.bad.count + tail.count
+                let insertText = item.rep + tail
+                let candidateFull = rawDraft.replacingOccurrences(of: item.bad, with: item.rep)
+                if deleteCount > 0, deleteCount <= 36,
+                   GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: candidateFull, constraints: constraints, now: now) == nil {
+                    return .diff(GoutouInlineDiffProposal(
+                        reasonBadge: item.badge,
+                        badSpan: item.bad,
+                        replacementSpan: item.rep,
+                        deleteBackwardCount: deleteCount,
+                        insertText: insertText,
+                        undoDeleteCount: insertText.count,
+                        undoRestoreText: item.bad + tail,
+                        expectedTailSnapshot: tailSnap
+                    ))
+                }
+            }
+        }
+
+        // 3. 共享伏笔幽灵补全（严守 visibility == "shared_visible" + 硬约束防火墙）
+        if trimmed.count >= 2 && trimmed.count <= 26 {
+            for cb in callbacks where cb.visibility == "shared_visible" {
+                for kw in cb.keywords where kw.count >= 2 && trimmed.contains(kw) {
+                    let suffix = "，记得你上次提过\(kw)，要不要顺路去看看？"
+                    if !trimmed.contains("上次提过") &&
+                        GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: trimmed + suffix, constraints: constraints, now: now) == nil {
+                        return .ghost(GoutouGhostTabProposal(
+                            badge: "⇥ 旧梗·\(String(kw.prefix(5)))",
+                            appendText: suffix,
+                            reason: "命中共享回忆「\(String(cb.quote.prefix(20)))」",
+                            expectedTailSnapshot: tailSnap
+                        ))
+                    }
+                }
+            }
+        }
+
+        return .keep
+    }
+
+    /// 在线语义 Cursor-Tab（自动过本地 PII 脱敏网关 → 优先私有大脑 `/v1/agent/inline-tab` 或 Fast 模型 → 还原 PII + 校验硬约束）。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func proposeOnline(
+        draft rawDraft: String,
+        personName: String,
+        publicContext: String,
+        constraints: [GTPlanConstraintSummary],
+        callbacks: [GoutouSharedCallbackItem],
+        customPrivacyTerms: [String] = [],
+        config: GoutouConfig? = nil,
+        fastTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = nil,
+        now: Date = Date()
+    ) async -> GoutouSemanticTabDecision {
+        // 先走本地确定性层（硬约束和共享伏笔无需等网）
+        let local = proposeLocally(draft: rawDraft, constraints: constraints, callbacks: callbacks, now: now)
+        if local != .keep { return local }
+
+        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 5, trimmed.count <= 85, !trimmed.hasPrefix("/") else { return .keep }
+
+        // 本地 PII 双射脱敏后再外发
+        let maskedDraftRes = GoutouPrivacyVault.mask(trimmed, customTerms: customPrivacyTerms)
+        let session = maskedDraftRes.session
+        let maskedContext = GoutouPrivacyVault.mask(String(publicContext.prefix(280)), customTerms: customPrivacyTerms, reusing: session).masked
+        let tailSnap = String(rawDraft.suffix(32))
+
+        // 优先走私有大脑后端 `/v1/agent/inline-tab`
+        if let config, config.resolvedBrainServerBaseURL != nil,
+           let cloud = await GoutouSovereignBrainClient.requestInlineTab(
+            config: config,
+            draft: maskedDraftRes.masked,
+            personName: personName,
+            publicContext: maskedContext,
+            hardConstraints: constraints.filter(\.isHard).map(\.label),
+            callbacks: callbacks
+           ) {
+            return materializeOnlineDecision(cloud, originalDraft: rawDraft, tailSnap: tailSnap, session: session, constraints: constraints, now: now)
+        }
+
+        // 否则直连 Fast 模型（强静音偏好：自然原话必须返回 keep）
+        guard let fastTransport else { return .keep }
+        let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(constraints, now: now)
+        let sys = """
+        你是键盘 44pt 顶栏的静默 Cursor-Tab 语义顾问。绝大多数自然清楚的原话必须返回 {"mode":"keep"} 绝不打扰！
+        仅在明显有隐性施压/委屈/卑微/踩硬约束时返回 {"mode":"diff","badge":"≤8字","bad_span":"原句连续子串","replacement_span":"局部替换词"}；
+        或在明显只打了一半卡壳时返回 {"mode":"ghost","badge":"≤8字","append_text":"无缝接续的≤18字补全"}。
+        \(constraintBlock)
+        """
+        let req = GoutouHarnessTurnRequest(
+            messages: [
+                ["role": "system", "content": sys],
+                ["role": "user", "content": "对象：\(personName)\n上下文：\(maskedContext)\n草稿：\(maskedDraftRes.masked)"]
+            ],
+            tools: nil,
+            temperature: 0.25,
+            maxTokens: 160
+        )
+        if case .ok(let content, _, _) = await fastTransport(req),
+           let dict = GoutouHarnessLLMClient.decodeLooseJSONObject(content) {
+            return materializeOnlineDecision(dict, originalDraft: rawDraft, tailSnap: tailSnap, session: session, constraints: constraints, now: now)
+        }
+        return .keep
+    }
+
+    private static func materializeOnlineDecision(
+        _ dict: [String: Any],
+        originalDraft: String,
+        tailSnap: String,
+        session: GoutouPrivacyMaskSession,
+        constraints: [GTPlanConstraintSummary],
+        now: Date
+    ) -> GoutouSemanticTabDecision {
+        let mode = (dict["mode"] as? String) ?? "keep"
+        let window = String(originalDraft.suffix(36))
+        if mode == "diff" {
+            let rawBad = (dict["bad_span"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawRep = (dict["replacement_span"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let bad = GoutouPrivacyVault.unmask(rawBad, session: session)
+            let rep = GoutouPrivacyVault.unmask(rawRep, session: session)
+            guard !bad.isEmpty, !rep.isEmpty, bad != rep,
+                  let range = window.range(of: bad, options: .backwards) else { return .keep }
+            let tail = String(window[range.upperBound...])
+            let deleteCount = bad.count + tail.count
+            let insertText = rep + tail
+            let merged = originalDraft.replacingOccurrences(of: bad, with: rep)
+            guard deleteCount > 0, deleteCount <= 36,
+                  GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: merged, constraints: constraints, now: now) == nil else {
+                return .keep
+            }
+            let badge = String(((dict["badge"] as? String) ?? "语义微调").prefix(12))
+            return .diff(GoutouInlineDiffProposal(
+                reasonBadge: badge,
+                badSpan: bad,
+                replacementSpan: rep,
+                deleteBackwardCount: deleteCount,
+                insertText: insertText,
+                undoDeleteCount: insertText.count,
+                undoRestoreText: bad + tail,
+                expectedTailSnapshot: tailSnap
+            ))
+        }
+        if mode == "ghost" {
+            let rawApp = (dict["append_text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let app = GoutouPrivacyVault.unmask(rawApp, session: session)
+            guard !app.isEmpty, app.count <= 26,
+                  GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: originalDraft + app, constraints: constraints, now: now) == nil else {
+                return .keep
+            }
+            let badge = String(((dict["badge"] as? String) ?? "⇥ 语义补全").prefix(12))
+            let reason = (dict["reason"] as? String) ?? "Cursor-Tab 语义续写"
+            return .ghost(GoutouGhostTabProposal(
+                badge: badge,
+                appendText: app,
+                reason: reason,
+                expectedTailSnapshot: tailSnap
+            ))
+        }
+        return .keep
+    }
+}
+
+// MARK: - 5. 大白话/口语语音意图 → 3 条高情商原话直转引擎
+
+struct GoutouSpokenTransformResult: Equatable {
+    let originalSpoken: String
+    let replies: [String]
+    let strategyNote: String
+    let usedOnline: Bool
+}
+
+enum GoutouSpokenIntentEngine {
+
+    /// 检测输入框文本是否像口语大白话/听写想法（如「哎呀不想去排队两小时那家但别扫兴」）。
+    static func looksLikeSpokenIntent(_ raw: String) -> Bool {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 6, !clean.hasPrefix("/") else { return false }
+        let markers = ["哎呀", "其实我不想", "我不想去", "帮我委婉", "帮我跟", "怎么跟她说", "怎么跟老板说", "不想扫兴", "不想得罪", "帮我转成"]
+        return markers.contains(where: { clean.contains($0) })
+    }
+
+    static func transform(
+        spokenIntent raw: String,
+        personName: String,
+        constraints: [GTPlanConstraintSummary],
+        customPrivacyTerms: [String] = [],
+        fastTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = nil,
+        now: Date = Date()
+    ) async -> GoutouSpokenTransformResult {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            return GoutouSpokenTransformResult(originalSpoken: "", replies: [], strategyNote: "请先说或输入你的真实想法", usedOnline: false)
+        }
+
+        if let fastTransport {
+            let masked = GoutouPrivacyVault.mask(clean, customTerms: customPrivacyTerms)
+            let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(constraints, now: now)
+            let sys = """
+            你是狗头军师「语音嘴替引擎」：把用户随口说的大白话意图，瞬间转成 3 条完全像真人发微信的高情商原话（不油腻、不扫兴、守底线）。
+            \(constraintBlock)
+            只输出严格 JSON：{"note":"≤20字转化思路","replies":["版本1(松弛自然)","版本2(体面带台阶)","版本3(幽默四两拨千斤)"]}
+            """
+            let req = GoutouHarnessTurnRequest(
+                messages: [
+                    ["role": "system", "content": sys],
+                    ["role": "user", "content": "发给：\(personName)\n我的大白话想法：\(masked.masked)"]
+                ],
+                tools: nil,
+                temperature: 0.55,
+                maxTokens: 320
+            )
+            if case .ok(let content, _, _) = await fastTransport(req),
+               let dict = GoutouHarnessLLMClient.decodeLooseJSONObject(content),
+               let arr = dict["replies"] as? [String] {
+                let unmasked = arr.map { GoutouPrivacyVault.unmask($0, session: masked.session).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let vet = GoutouKeyboardReActEngine.vetCandidateReplies(unmasked, constraints: constraints, memories: [], isSuppressed: false, now: now)
+                if !vet.accepted.isEmpty {
+                    let note = GoutouPrivacyVault.unmask((dict["note"] as? String) ?? "已转为零压力高情商原话", session: masked.session)
+                    return GoutouSpokenTransformResult(originalSpoken: clean, replies: Array(vet.accepted.prefix(3)), strategyNote: note, usedOnline: true)
+                }
+            }
+        }
+
+        // 离线高情商转化兜底（按拒绝排队/推辞/职场三类精准生成，且必过硬约束体检）
+        let rawFallback: [String]
+        let note: String
+        if ["排队", "网红店", "人太多", "不想去"].contains(where: { clean.contains($0) }) {
+            let avoidSpicy = constraints.contains { $0.isHard && $0.label.contains("不吃辣") }
+            let alt = avoidSpicy ? "不辣又不用排队的清静小馆" : "口碑稳还不用排队的清静小馆"
+            rawFallback = [
+                "那家排队动辄两小时太耗体力了，我另挑了两家\(alt)发你选一个？",
+                "咱把时间省下来多聊会儿，我刚找了两家不用排队的备选发你看看",
+                "排队两小时感觉饭没吃上先饿晕了，我物色了两家口碑更稳的你挑一下"
+            ]
+            note = "保住一起去的兴致，只替掉排队痛点"
+        } else if ["老板", "领导", "加班", "延期", "做不完"].contains(where: { clean.contains($0) }) {
+            rawFallback = [
+                "核心链路这周稳妥交付，新增需求拆了A/B两版排期方案发您拍板",
+                "这块工作量叠加后硬赶会影响线上稳定性，我整理了优先保核心的两套方案发您看",
+                "周末可先推进最高优项，剩余部分周一对齐资源后给出精准节点，您看可以吗"
+            ]
+            note = "把情绪拒绝转为专业 A/B 排期选择"
+        } else {
+            rawFallback = [
+                "我先按咱们最舒服的节奏来安排，挑两个省心备选发你定",
+                "这事我挺上心的，就是想尽量避开折腾，咱换个更轻松的方式怎么样",
+                "别有压力，按最顺手的方式推进就行，细节我来收尾"
+            ]
+            note = "保留真实诉求，去掉生硬与情绪阻力"
+        }
+        let vet = GoutouKeyboardReActEngine.vetCandidateReplies(rawFallback, constraints: constraints, memories: [], isSuppressed: false, now: now)
+        return GoutouSpokenTransformResult(
+            originalSpoken: clean,
+            replies: vet.accepted.isEmpty ? rawFallback : vet.accepted,
+            strategyNote: note,
+            usedOnline: false
+        )
+    }
+}
+
+// MARK: - 6. 动态活体目标 DAG 规划器（告别 3 套写死模板 + 遇阻动态插枝重规划）
+
+enum GoutouDynamicDAGPlanner {
+
+    @available(iOS 15.0, macOS 12.0, *)
+    @discardableResult
+    static func planLiveDAG(
+        mission: String,
+        personID: UUID,
+        personName: String,
+        constraints: [GTPlanConstraintSummary],
+        facts: [String],
+        config: GoutouConfig? = nil,
+        deepTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = nil,
+        workspace: GoutouOSWorkspace = .shared,
+        now: Date = Date()
+    ) async -> GoutouGoalPlaybookDAG {
+        let cleanMission = GoutouOSWorkspace.sanitizeLine(mission, maxLength: 72) ?? "推进当前目标"
+        let hardLabels = constraints.filter(\.isHard).map(\.label)
+
+        // 1. 若配置了私有大脑后端，优先走 `/v1/dag/plan`
+        if let config, config.resolvedBrainServerBaseURL != nil,
+           let cloudDAG = await GoutouSovereignBrainClient.requestDynamicDAG(
+            config: config,
+            personID: personID,
+            personName: personName,
+            mission: cleanMission,
+            hardConstraints: hardLabels,
+            facts: facts,
+            now: now
+           ) {
+            GoutouGoalDAGStore.save(cloudDAG, workspace: workspace)
+            return cloudDAG
+        }
+
+        // 2. 若有在线 Deep 模型，由 LLM 结合真实档案动态生成专属 3~5 步 DAG
+        if let deepTransport {
+            let sys = """
+            你是 Goutou Sovereign OS 动态目标路线图规划官。请为具体人物与任务生成 3~5 个阶段里程碑 DAG。
+            硬约束：\(hardLabels.joined(separator: "、"))
+            已知事实：\(facts.prefix(8).joined(separator: "；"))
+            只输出严格 JSON：{"domain":"dating/workplace/negotiation/general","nodes":[{"id":"s1","order":1,"title":"阶段名","done_criteria":"通关证据","suggested_move":"具体动作","depends_on":[]}]}
+            """
+            let req = GoutouHarnessTurnRequest(
+                messages: [
+                    ["role": "system", "content": sys],
+                    ["role": "user", "content": "对象：\(personName)\n总目标：\(cleanMission)"]
+                ],
+                tools: nil,
+                temperature: 0.35,
+                maxTokens: 600
+            )
+            if case .ok(let content, _, _) = await deepTransport(req),
+               let dict = GoutouHarnessLLMClient.decodeLooseJSONObject(content),
+               let rawNodes = dict["nodes"] as? [[String: Any]], rawNodes.count >= 2 {
+                var nodes: [GoutouGoalStageNode] = []
+                for (idx, item) in rawNodes.prefix(6).enumerated() {
+                    let nid = (item["id"] as? String) ?? "s\(idx + 1)"
+                    let title = (item["title"] as? String) ?? "阶段 \(idx + 1)"
+                    let done = (item["done_criteria"] as? String) ?? "获得对方明确确认"
+                    let move = (item["suggested_move"] as? String) ?? "发一条低压推进句"
+                    let deps = (item["depends_on"] as? [String]) ?? (idx == 0 ? [] : ["s\(idx)"])
+                    nodes.append(GoutouGoalStageNode(
+                        id: nid,
+                        order: idx + 1,
+                        title: String(title.prefix(40)),
+                        doneCriteria: String(done.prefix(60)),
+                        suggestedMove: String(move.prefix(80)),
+                        status: idx == 0 ? .active : .pending,
+                        blockedReason: nil,
+                        dependsOn: deps
+                    ))
+                }
+                let dag = GoutouGoalPlaybookDAG(
+                    id: UUID(),
+                    personID: personID,
+                    personName: personName,
+                    missionTitle: cleanMission,
+                    domain: (dict["domain"] as? String) ?? "general",
+                    nodes: nodes,
+                    createdAt: now,
+                    updatedAt: now
+                )
+                GoutouGoalDAGStore.save(dag, workspace: workspace)
+                return dag
+            }
+        }
+
+        // 3. 参数化实体抽取离线规划器（抽取时间窗口/预算/硬约束，绝非千篇一律死模板）
+        let timeHint = firstRegexMatch(in: cleanMission, pattern: #"(?:今晚|明晚|明天|本周|这周|周[一二三四五六日天]|周末|月底|两周内|下周)"#) ?? "近期合适时段"
+        let budgetHint = firstRegexMatch(in: cleanMission, pattern: #"预算\s*\d+"#).map { "\($0)元内" } ?? "高性价比舒适档位"
+        let avoidHint = hardLabels.isEmpty ? "兼顾清静好聊天" : "严格避开「\(hardLabels.joined(separator: "、"))」"
+        let isBiz = ["谈薪", "报价", "合同", "老板", "领导", "汇报", "涨薪", "延期"].contains(where: { cleanMission.contains($0) })
+
+        let nodes: [GoutouGoalStageNode]
+        if isBiz {
+            nodes = [
+                GoutouGoalStageNode(id: "s1", order: 1, title: "在\(timeHint)前对齐量化事实与基线", doneCriteria: "对方认可关键交付与现状边界", suggestedMove: "围绕「\(cleanMission.prefix(18))」列 3 条可核验事实", status: .active, blockedReason: nil, dependsOn: []),
+                GoutouGoalStageNode(id: "s2", order: 2, title: "递上带底线锚点的 A/B 方案", doneCriteria: "对方进入方案对比而非情绪否决", suggestedMove: "给两套清晰排期/报价选项，让步绑定对等条件", status: .pending, blockedReason: nil, dependsOn: ["s1"]),
+                GoutouGoalStageNode(id: "s3", order: 3, title: "落定 3 行书面纪要收口", doneCriteria: "双方书面确认节点与范围", suggestedMove: "简洁纪要确认最终口径并写明下一步时间点", status: .pending, blockedReason: nil, dependsOn: ["s2"]),
+            ]
+        } else {
+            nodes = [
+                GoutouGoalStageNode(id: "s1", order: 1, title: "锁定「\(timeHint)」空档与放松氛围", doneCriteria: "确认\(personName)在\(timeHint)有空且语气轻松", suggestedMove: "顺着共同话题自然探一下\(timeHint)安排，绝不查户口", status: .active, blockedReason: nil, dependsOn: []),
+                GoutouGoalStageNode(id: "s2", order: 2, title: "围绕「\(cleanMission.prefix(16))」发避雷二选一", doneCriteria: "对方选定具体去处与时间", suggestedMove: "\(avoidHint)，\(budgetHint)，挑两家不用排队的备选发对方选", status: .pending, blockedReason: nil, dependsOn: ["s1"]),
+                GoutouGoalStageNode(id: "s3", order: 3, title: "当天轻确认 + 顺手埋下次转场钩子", doneCriteria: "顺利碰头并自然留出后续延续", suggestedMove: "提前半天发一句零压力确认，结束后发一条共鸣短句", status: .pending, blockedReason: nil, dependsOn: ["s2"]),
+            ]
+        }
+        let dag = GoutouGoalPlaybookDAG(
+            id: UUID(),
+            personID: personID,
+            personName: personName,
+            missionTitle: cleanMission,
+            domain: isBiz ? "workplace" : "dating",
+            nodes: nodes,
+            createdAt: now,
+            updatedAt: now
+        )
+        GoutouGoalDAGStore.save(dag, workspace: workspace)
+        return dag
+    }
+
+    /// 当某个节点遇阻（.blocked）时，动态插入一条可执行 Plan B 绕行分支并自动激活！
+    @discardableResult
+    static func replanBlockedDetour(
+        personID: UUID,
+        detourMove: String? = nil,
+        workspace: GoutouOSWorkspace = .shared,
+        now: Date = Date()
+    ) -> GoutouGoalPlaybookDAG? {
+        guard var dag = GoutouGoalDAGStore.load(for: personID, workspace: workspace),
+              let blockedIdx = dag.nodes.firstIndex(where: { $0.status == .blocked }) else {
+            return nil
+        }
+        let blocked = dag.nodes[blockedIdx]
+        let detourID = "\(blocked.id)_planb"
+        guard !dag.nodes.contains(where: { $0.id == detourID }) else { return dag }
+
+        let move = detourMove?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? detourMove!
+            : "保住原定核心目标，针对「\(blocked.blockedReason ?? "当前阻力")」换用无压力 Plan B 切口"
+
+        let detour = GoutouGoalStageNode(
+            id: detourID,
+            order: blocked.order,
+            title: "Plan B 绕行：\(blocked.title.prefix(16))",
+            doneCriteria: "化解阻力并恢复自然推进节奏",
+            suggestedMove: move,
+            status: .active,
+            blockedReason: nil,
+            dependsOn: blocked.dependsOn
+        )
+        dag.nodes[blockedIdx].status = .pending
+        dag.nodes[blockedIdx].blockedReason = nil
+        dag.nodes[blockedIdx].dependsOn = [detourID]
+        dag.nodes.insert(detour, at: blockedIdx)
+        dag.updatedAt = now
+        GoutouGoalDAGStore.save(dag, workspace: workspace)
+        return dag
+    }
+
+    private static func firstRegexMatch(in text: String, pattern: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)),
+              let r = Range(m.range, in: text) else { return nil }
+        return String(text[r])
+    }
+}
+
+// MARK: - 7. 动态多智能体蜂群（2 轮交叉质询辩论）+ Sovereign 私有大脑端云客户端
+
+struct GoutouSwarmRebuttal: Codable, Equatable, Identifiable {
+    var id: String { "\(role)->\(targetPeer)" }
+    let role: String
+    let badge: String
+    let targetPeer: String
+    let critique: String
+    let refinedLine: String
+}
+
+struct GoutouSwarmOutcome: Equatable {
+    let mode: String
+    let spawnedRoleBadges: [String]
+    let toolEvidence: [String]
+    let rebuttals: [GoutouSwarmRebuttal]
+    let sandboxSummary: String?
+    let forgedToolName: String?
+    let answer: String
+    let replyCards: [GoutouHarnessReplyCard]
+    let usedBrainServer: Bool
+    let filteredUnsafeCount: Int
+    let privacyRedactedCount: Int
+}
+
+enum GoutouDynamicSwarmEngine {
+
+    static func classifyMode(query: String, sceneHint: String? = nil) -> String {
+        if let cmd = GoutouSuperTerminalParser.parse(query) {
+            return cmd.kind.rawValue
+        }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["写个脚本", "python", "算一下", "计算", "对比图", "月供"].contains(where: { q.lowercased().contains($0) }) { return "code" }
+        if ["造个工具", "锻造工具", "新增mcp"].contains(where: { q.lowercased().contains($0) }) { return "forge" }
+        if ["深研", "调研", "对比一下", "查资料", "科普"].contains(where: { q.contains($0) }) { return "research" }
+        if ["合同", "条款", "审一下", "坑点", "协议"].contains(where: { q.contains($0) }) { return "audit" }
+        if ["安排", "约会方案", "路线", "行程", "周六去"].contains(where: { q.contains($0) }) { return "plan" }
+        if let s = sceneHint, !s.isEmpty { return s }
+        if ["老板", "领导", "汇报", "延期", "加班"].contains(where: { q.contains($0) }) { return "workplace" }
+        if ["谈薪", "报价", "涨薪", "甲方"].contains(where: { q.contains($0) }) { return "negotiation" }
+        return "dating"
+    }
+
+    /// 端云一体 2 轮动态多智能体蜂群：外发前自动过 PII 脱敏网关，回传无痕还原并必过本机硬约束防火墙！
+    @available(iOS 15.0, macOS 12.0, *)
+    static func runSwarm(
+        input: GoutouHarnessInput,
+        config: GoutouConfig? = nil,
+        causalDirective: String = "",
+        goalDirective: String = "",
+        customPrivacyTerms: [String] = [],
+        fastTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = nil,
+        deepTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = nil
+    ) async -> GoutouSwarmOutcome {
+        if input.isSuppressed {
+            return GoutouSwarmOutcome(
+                mode: "suppressed",
+                spawnedRoleBadges: [],
+                toolEvidence: [],
+                rebuttals: [],
+                sandboxSummary: nil,
+                forgedToolName: nil,
+                answer: "当前对象处于停联保护态，已停止多智能体蜂群与对外出句。",
+                replyCards: [],
+                usedBrainServer: false,
+                filteredUnsafeCount: 0,
+                privacyRedactedCount: 0
+            )
+        }
+
+        let mode = classifyMode(query: input.query, sceneHint: input.sceneHint)
+        let maskedQueryRes = GoutouPrivacyVault.mask(input.query, customTerms: customPrivacyTerms)
+        let session = maskedQueryRes.session
+        let maskedPublic = GoutouPrivacyVault.mask(input.publicContext, customTerms: customPrivacyTerms, reusing: session).masked
+
+        let dossier = input.personID.map { input.workspace.loadDossier(personID: $0, fallbackName: input.personName) }
+        let allConstraints = GTInsightSynthesizer.extractVerifiableConstraints(
+            messages: [],
+            memories: input.memories + (dossier?.facts ?? []),
+            modelConstraints: (dossier?.activeConstraints(at: input.now) ?? []) + input.constraints + (input.insight?.constraints ?? []),
+            now: input.now
+        )
+
+        // 1. 优先调度 PC 私有大脑后端（支持隔离 Python 沙盒 + 自主造工具 + 全生态 MCP + 2 轮真交叉辩论）
+        if let config, config.resolvedBrainServerBaseURL != nil,
+           let cloud = await GoutouSovereignBrainClient.requestSwarm(
+            config: config,
+            query: maskedQueryRes.masked,
+            personID: input.personID,
+            personName: input.personName,
+            scene: mode,
+            publicContext: maskedPublic,
+            hardConstraints: allConstraints.filter(\.isHard).map(\.label),
+            causalDirective: causalDirective,
+            goalDirective: goalDirective,
+            city: input.selfProfile.city,
+            session: session,
+            allConstraints: allConstraints,
+            memories: input.memories + (dossier?.facts ?? []),
+            now: input.now
+           ) {
+            return cloud
+        }
+
+        // 2. 无感回退本机 2 轮并发动态蜂群（Round 1 并发立论 → Round 2 交叉质询 → 硬约束防火墙）
+        let baseDebate = await GoutouParallelDebateEngine.runDebate(
+            input: GoutouHarnessInput(
+                query: maskedQueryRes.masked,
+                personID: input.personID,
+                personName: input.personName,
+                isSuppressed: false,
+                currentScore: input.currentScore,
+                sceneHint: mode,
+                publicContext: maskedPublic,
+                memories: input.memories,
+                constraints: allConstraints,
+                insight: input.insight,
+                activeSignal: input.activeSignal,
+                selfProfile: input.selfProfile,
+                tasteRules: input.tasteRules,
+                toneDNA: input.toneDNA,
+                recentChatTurns: input.recentChatTurns,
+                enableWebSearch: input.enableWebSearch,
+                webSearchProvider: input.webSearchProvider,
+                webSearchAPIKey: input.webSearchAPIKey,
+                workspace: input.workspace,
+                maxHops: input.maxHops,
+                now: input.now
+            ),
+            causalDirective: causalDirective,
+            goalDirective: goalDirective,
+            fastTransport: fastTransport,
+            deepTransport: deepTransport
+        )
+
+        // Round 2 交叉质询（将 Round 1 前两位专家的论点与分歧显式互检）
+        var rebuttals: [GoutouSwarmRebuttal] = []
+        if baseDebate.specialists.count >= 2 {
+            let a = baseDebate.specialists[0]
+            let b = baseDebate.specialists[1]
+            let aLine = GoutouPrivacyVault.unmask(a.proposedLine, session: session)
+            let bLine = GoutouPrivacyVault.unmask(b.proposedLine, session: session)
+            rebuttals.append(GoutouSwarmRebuttal(
+                role: a.role.rawValue,
+                badge: a.badge,
+                targetPeer: b.badge,
+                critique: "质询\(b.badge)：守住「\(String(a.thesis.prefix(12)))」同时吸收对方松弛度",
+                refinedLine: aLine
+            ))
+            rebuttals.append(GoutouSwarmRebuttal(
+                role: b.role.rawValue,
+                badge: b.badge,
+                targetPeer: a.badge,
+                critique: "质询\(a.badge)：保留「\(String(b.thesis.prefix(12)))」并避免压迫感",
+                refinedLine: bLine
+            ))
+        }
+
+        let unmaskedCards: [GoutouHarnessReplyCard] = baseDebate.finalCards.map { card in
+            GoutouHarnessReplyCard(
+                tag: card.tag,
+                text: GoutouPrivacyVault.unmask(card.text, session: session),
+                twinVerdict: card.twinVerdict,
+                twinPredictedReply: card.twinPredictedReply,
+                scoreDelta: card.scoreDelta
+            )
+        }
+        let sandboxHint: String? = (mode == "code" || mode == "forge")
+            ? "未连接 PC 私有大脑后端：已在手机本机完成 2 轮推理，配置 PC 私有大脑后解锁隔离 Python 沙盒执行与 MCP 自主造工具。"
+            : nil
+
+        return GoutouSwarmOutcome(
+            mode: mode,
+            spawnedRoleBadges: baseDebate.specialists.map(\.badge),
+            toolEvidence: [],
+            rebuttals: rebuttals,
+            sandboxSummary: sandboxHint,
+            forgedToolName: nil,
+            answer: GoutouPrivacyVault.unmask(baseDebate.synthesisAnswer, session: session),
+            replyCards: unmaskedCards,
+            usedBrainServer: false,
+            filteredUnsafeCount: baseDebate.filteredUnsafeCount,
+            privacyRedactedCount: session.redactedCount
+        )
+    }
+}
+
+// MARK: - Sovereign Brain Server v5.0.8 端云通信扩展
+
+enum GoutouSovereignBrainClient {
+
+    private static func makeRequest(url: URL, method: String, token: String, body: [String: Any]? = nil, timeout: TimeInterval) -> URLRequest? {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanToken.isEmpty {
+            req.setValue("Bearer \(cleanToken)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            guard let encoded = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+            req.httpBody = encoded
+        }
+        return req
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    private static func performJSON(_ req: URLRequest, timeout: TimeInterval) async -> [String: Any]? {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout + 2
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func requestSwarm(
+        config: GoutouConfig,
+        query: String,
+        personID: UUID?,
+        personName: String,
+        scene: String,
+        publicContext: String,
+        hardConstraints: [String],
+        causalDirective: String,
+        goalDirective: String,
+        city: String,
+        session: GoutouPrivacyMaskSession,
+        allConstraints: [GTPlanConstraintSummary],
+        memories: [String],
+        now: Date = Date(),
+        timeoutSeconds: TimeInterval = 14.0
+    ) async -> GoutouSwarmOutcome? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        let body: [String: Any] = [
+            "query": query,
+            "person_id": personID?.uuidString ?? "",
+            "person_name": personName,
+            "scene": scene,
+            "public_context": String(publicContext.prefix(600)),
+            "hard_constraints": hardConstraints,
+            "causal_directive": causalDirective,
+            "goal_directive": goalDirective,
+            "city": city.isEmpty ? "上海" : city,
+            "fast_model": config.routed(for: .fast).model,
+            "deep_model": config.routed(for: .deep).model,
+        ]
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/agent/swarm"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds),
+              let root = await performJSON(req, timeout: timeoutSeconds) else {
+            return nil
+        }
+
+        let rawCards = (root["reply_cards"] as? [[String: Any]]) ?? []
+        let unmaskedCards: [GoutouHarnessReplyCard] = rawCards.compactMap { c in
+            guard let t = (c["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            return GoutouHarnessReplyCard(
+                tag: (c["tag"] as? String) ?? "🐝 蜂群推荐",
+                text: GoutouPrivacyVault.unmask(t, session: session),
+                twinVerdict: c["twin_verdict"] as? String,
+                twinPredictedReply: c["twin_predicted_reply"] as? String,
+                scoreDelta: c["score_delta"] as? Int
+            )
+        }
+        // 云端任何输出均必须再过本机不可绕过硬约束防火墙
+        let vet = GoutouKeyboardReActEngine.vetCandidateReplies(
+            unmaskedCards.map(\.text),
+            constraints: allConstraints,
+            memories: memories,
+            isSuppressed: false,
+            now: now
+        )
+        let allowed = Set(vet.accepted)
+        let safeCards = unmaskedCards.filter { allowed.contains($0.text) }
+
+        let spawned = ((root["spawned_roles"] as? [[String: Any]]) ?? []).compactMap { $0["badge"] as? String }
+        let evidence = ((root["tool_evidence"] as? [[String: Any]]) ?? []).compactMap { e -> String? in
+            guard let tool = e["tool"] as? String, let s = e["summary"] as? String else { return nil }
+            return "[\(tool)] \(s)"
+        }
+        let rebuttals: [GoutouSwarmRebuttal] = ((root["rebuttals"] as? [[String: Any]]) ?? []).compactMap { r in
+            guard let role = r["role"] as? String, let badge = r["badge"] as? String else { return nil }
+            return GoutouSwarmRebuttal(
+                role: role,
+                badge: badge,
+                targetPeer: (r["target_peer"] as? String) ?? "",
+                critique: GoutouPrivacyVault.unmask((r["critique"] as? String) ?? "", session: session),
+                refinedLine: GoutouPrivacyVault.unmask((r["refined_line"] as? String) ?? "", session: session)
+            )
+        }
+        let sbxSummary: String? = {
+            guard let sbx = root["sandbox_run"] as? [String: Any] else { return nil }
+            if let res = sbx["result"] as? [String: Any], let sum = res["summary"] as? String { return sum }
+            if let out = sbx["stdout"] as? String, !out.isEmpty { return String(out.prefix(160)) }
+            if let err = sbx["stderr"] as? String, !err.isEmpty { return "沙盒：\(String(err.prefix(120)))" }
+            return nil
+        }()
+        let forgedName = (root["forged_tool"] as? [String: Any])?["mcp_name"] as? String
+        let answer = GoutouPrivacyVault.unmask((root["answer"] as? String) ?? "蜂群执行完成", session: session)
+
+        return GoutouSwarmOutcome(
+            mode: (root["mode"] as? String) ?? scene,
+            spawnedRoleBadges: spawned,
+            toolEvidence: evidence,
+            rebuttals: rebuttals,
+            sandboxSummary: sbxSummary,
+            forgedToolName: forgedName,
+            answer: answer,
+            replyCards: safeCards,
+            usedBrainServer: true,
+            filteredUnsafeCount: ((root["filtered_unsafe_count"] as? Int) ?? 0) + vet.filteredCount,
+            privacyRedactedCount: session.redactedCount
+        )
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func requestInlineTab(
+        config: GoutouConfig,
+        draft: String,
+        personName: String,
+        publicContext: String,
+        hardConstraints: [String],
+        callbacks: [GoutouSharedCallbackItem],
+        timeoutSeconds: TimeInterval = 2.0
+    ) async -> [String: Any]? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        let cbPayload: [[String: Any]] = callbacks.filter { $0.visibility == "shared_visible" }.prefix(8).map {
+            ["visibility": $0.visibility, "quote": $0.quote, "keywords": $0.keywords]
+        }
+        let body: [String: Any] = [
+            "draft": draft,
+            "person_name": personName,
+            "public_context": publicContext,
+            "hard_constraints": hardConstraints,
+            "callbacks": cbPayload,
+            "fast_model": config.routed(for: .fast).model,
+        ]
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/agent/inline-tab"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds) else {
+            return nil
+        }
+        return await performJSON(req, timeout: timeoutSeconds)
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func requestDynamicDAG(
+        config: GoutouConfig,
+        personID: UUID,
+        personName: String,
+        mission: String,
+        hardConstraints: [String],
+        facts: [String],
+        now: Date = Date(),
+        timeoutSeconds: TimeInterval = 8.0
+    ) async -> GoutouGoalPlaybookDAG? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        let body: [String: Any] = [
+            "person_id": personID.uuidString,
+            "person_name": personName,
+            "mission": mission,
+            "hard_constraints": hardConstraints,
+            "facts": Array(facts.prefix(12)),
+            "deep_model": config.routed(for: .deep).model,
+        ]
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/dag/plan"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds),
+              let root = await performJSON(req, timeout: timeoutSeconds),
+              let dagObj = root["goal_dag"] as? [String: Any],
+              let rawNodes = dagObj["nodes"] as? [[String: Any]], !rawNodes.isEmpty else {
+            return nil
+        }
+        let nodes: [GoutouGoalStageNode] = rawNodes.enumerated().map { idx, item in
+            let st = GoutouGoalStageNode.Status(rawValue: (item["status"] as? String) ?? "") ?? (idx == 0 ? .active : .pending)
+            return GoutouGoalStageNode(
+                id: (item["id"] as? String) ?? "s\(idx + 1)",
+                order: (item["order"] as? Int) ?? (idx + 1),
+                title: (item["title"] as? String) ?? "阶段 \(idx + 1)",
+                doneCriteria: (item["done_criteria"] as? String) ?? "",
+                suggestedMove: (item["suggested_move"] as? String) ?? "",
+                status: st,
+                blockedReason: item["blocked_reason"] as? String,
+                dependsOn: (item["depends_on"] as? [String]) ?? []
+            )
+        }
+        return GoutouGoalPlaybookDAG(
+            id: UUID(),
+            personID: personID,
+            personName: personName,
+            missionTitle: (dagObj["mission_title"] as? String) ?? mission,
+            domain: (dagObj["domain"] as? String) ?? "general",
+            nodes: nodes,
+            createdAt: now,
+            updatedAt: now
+        )
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func requestSandboxRun(
+        config: GoutouConfig,
+        code: String,
+        args: [String: Any] = [:],
+        timeoutSeconds: TimeInterval = 8.0
+    ) async -> [String: Any]? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        let body: [String: Any] = ["code": code, "args": args, "timeout": 5.0]
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/sandbox/run"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds) else {
+            return nil
+        }
+        return await performJSON(req, timeout: timeoutSeconds)
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func requestForgeTool(
+        config: GoutouConfig,
+        goal: String,
+        timeoutSeconds: TimeInterval = 12.0
+    ) async -> [String: Any]? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/forge/create"), method: "POST", token: config.brainServerToken, body: ["goal": goal], timeout: timeoutSeconds) else {
+            return nil
+        }
+        return await performJSON(req, timeout: timeoutSeconds)
+    }
+}

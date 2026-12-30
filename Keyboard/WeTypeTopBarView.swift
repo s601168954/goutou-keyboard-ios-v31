@@ -34,6 +34,9 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapAcceptInlineDiff(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapUndoInlineDiff(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidDismissInlineDiff(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapAcceptGhostTab(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapUndoGhostTab(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidDismissGhostTab(_ bar: WeTypeTopBarView)
 }
 
 extension WeTypeTopBarDelegate {
@@ -48,6 +51,9 @@ extension WeTypeTopBarDelegate {
     func weTypeTopBarDidTapAcceptInlineDiff(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapUndoInlineDiff(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidDismissInlineDiff(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapAcceptGhostTab(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapUndoGhostTab(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidDismissGhostTab(_ bar: WeTypeTopBarView) {}
 }
 
 final class WeTypeTopBarView: UIView {
@@ -74,6 +80,8 @@ final class WeTypeTopBarView: UIView {
         case streamingReplies(personName: String?, items: [String], isStillStreaming: Bool, isRewrite: Bool)
         /// v5.0.7：Cursor Tab 级 44pt 顶栏原位外科手术 Diff（不弹抽屉，1 点原地只换踩雷词 + 5s 撤回）
         case inlineDiff(reasonBadge: String, badSpan: String, replacementSpan: String, canUndo: Bool)
+        /// v5.0.8：Cursor Tab 级 44pt 顶栏语义/旧梗幽灵续写（1 点直接追加补全 + 5s 撤回，恒定 44pt 零跳动）
+        case ghostTab(badge: String, previewSuffix: String, canUndo: Bool)
     }
 
     /// 统一恒定 44pt 苹果/微信标准顶栏高度：空闲 / 拼字 / 联想 / 耳语 / 私密问答切换全程零跳动，同时彻底告别 23pt 矮小候选误触！
@@ -855,6 +863,51 @@ final class WeTypeTopBarView: UIView {
             close.accessibilityLabel = "关闭原位替换建议"
             smartStack.addArrangedSubview(close)
             smartScroll.setContentOffset(.zero, animated: false)
+
+        case .ghostTab(let badge, let previewSuffix, let canUndo):
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            smartMentorButton.isHidden = true
+            clearSmartStack()
+
+            let pill = NineKeyButton(type: .system)
+            if canUndo {
+                pill.setTitle("↩ 撤回补全", for: .normal)
+                pill.accessibilityIdentifier = "topBar.ghostTab.undo"
+                pill.accessibilityLabel = "撤回刚才的幽灵补全"
+                pill.applyStyle(
+                    background: GoutouTheme.panelControl,
+                    cornerRadius: 13,
+                    foreground: GoutouTheme.text
+                )
+                pill.addTarget(self, action: #selector(didTapUndoGhostTab), for: .touchUpInside)
+            } else {
+                let shortPreview = previewSuffix.count > 18 ? "\(String(previewSuffix.prefix(18)))…" : previewSuffix
+                pill.setTitle("⇥ \(shortPreview)", for: .normal)
+                pill.accessibilityIdentifier = "topBar.ghostTab.accept"
+                pill.accessibilityLabel = "一键幽灵补全\(previewSuffix)"
+                pill.applyStyle(
+                    background: UIColor(goutouHex: 0x6366F1),
+                    cornerRadius: 13,
+                    foreground: .white
+                )
+                pill.addTarget(self, action: #selector(didTapAcceptGhostTab), for: .touchUpInside)
+            }
+            pill.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .bold)
+            pill.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+            smartStack.addArrangedSubview(pill)
+
+            let hint = UILabel()
+            hint.text = canUndo ? "已补全" : "\(badge) · 点此接龙"
+            hint.font = .systemFont(ofSize: 11, weight: .semibold)
+            hint.textColor = GoutouTheme.secondary
+            smartStack.addArrangedSubview(hint)
+
+            let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissGhostTab))
+            close.accessibilityLabel = "关闭幽灵补全建议"
+            smartStack.addArrangedSubview(close)
+            smartScroll.setContentOffset(.zero, animated: false)
         }
     }
 
@@ -1073,5 +1126,20 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapDismissInlineDiff() {
         GoutouHaptics.light()
         delegate?.weTypeTopBarDidDismissInlineDiff(self)
+    }
+
+    @objc private func didTapAcceptGhostTab() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidTapAcceptGhostTab(self)
+    }
+
+    @objc private func didTapUndoGhostTab() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidTapUndoGhostTab(self)
+    }
+
+    @objc private func didTapDismissGhostTab() {
+        GoutouHaptics.light()
+        delegate?.weTypeTopBarDidDismissGhostTab(self)
     }
 }

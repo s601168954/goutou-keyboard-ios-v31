@@ -107,6 +107,7 @@ jobs:
             Shared/GoutouAgentHarness.swift
             Shared/GoutouUltraEngine.swift
             Shared/GoutouEvolutionEngine.swift
+            Shared/GoutouSovereignOS.swift
             Shared/GoutouSmartBridge.swift
             Keyboard/GoutouConfig.swift
             Keyboard/GoutouPrompt.swift
@@ -130,6 +131,9 @@ jobs:
           swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentUltra507Check/main.swift \
             -o "$RUNNER_TEMP/agentultra507check"
           "$RUNNER_TEMP/agentultra507check"
+          swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentSovereign508Check/main.swift \
+            -o "$RUNNER_TEMP/agentsovereign508check"
+          "$RUNNER_TEMP/agentsovereign508check"
 
       - name: Brain server & MCP protocol unit tests
         run: python3 -m unittest discover -s server -p "test_*.py" -v

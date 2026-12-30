@@ -1,4 +1,4 @@
-"""Unit & integration tests for Goutou Brain Server v5.0.7 (zero external deps)."""
+"""Unit & integration tests for Goutou Sovereign Brain Server v5.0.8 (zero external deps)."""
 
 from __future__ import annotations
 
@@ -54,8 +54,11 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.7")
-        self.assertGreaterEqual(data["mcp_tool_count"], 5)
+        self.assertEqual(data["version"], "5.0.8")
+        self.assertGreaterEqual(data["mcp_tool_count"], 6)
+        self.assertIn("python_sandbox", data["capabilities"])
+        self.assertIn("tool_forge", data["capabilities"])
+        self.assertIn("swarm_2round", data["capabilities"])
         self.assertEqual(data["models"], ["demo-fast", "demo-deep", "demo-vision"])
 
     def test_02_web_console_html_served(self) -> None:
@@ -236,6 +239,220 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(wr["radar"][0]["priority"], 3)
         self.assertEqual(wr["radar"][1]["priority"], 2)
         self.assertEqual(wr["causal_stats"][0]["win_rate"], 80)
+
+    def test_07_python_sandbox_execution_svg_and_security_blocks(self) -> None:
+        # 1. Valid computation + SVG bar chart generation + zero-secret env isolation
+        code = (
+            "import math, statistics\n"
+            "vals = [float(x) for x in ARGS['nums']]\n"
+            "RESULT = {'sum': sum(vals), 'mean': round(statistics.mean(vals), 2), 'sqrt_max': round(math.sqrt(max(vals)), 2)}\n"
+            "SVG_CHART = make_bar_chart_svg('测试对比', ['A', 'B', 'C'], vals)\n"
+        )
+        status, _, raw = self._req("POST", "/v1/sandbox/run", {"code": code, "args": {"nums": [9, 16, 25]}})
+        self.assertEqual(status, 200)
+        res = json.loads(raw)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["blocked"])
+        self.assertEqual(res["result"]["sum"], 50.0)
+        self.assertEqual(res["result"]["sqrt_max"], 5.0)
+        self.assertIn("<svg", res["svg_chart"])
+
+        # 2. Static AST gate MUST block os/subprocess/open/eval/dunder escapes
+        malicious_snippets = [
+            "import os\nRESULT = os.listdir('.')",
+            "from subprocess import Popen\nRESULT = 1",
+            "RESULT = open('/etc/passwd').read()",
+            "RESULT = eval('1+1')",
+            "RESULT = ().__class__.__bases__[0].__subclasses__()",
+            "import importlib\nRESULT = importlib.import_module('os')",
+        ]
+        for snippet in malicious_snippets:
+            status, _, raw = self._req("POST", "/v1/sandbox/run", {"code": snippet})
+            self.assertEqual(status, 200)
+            blk = json.loads(raw)
+            self.assertFalse(blk["ok"], f"Failed to block: {snippet}")
+            self.assertTrue(blk["blocked"], f"Must be statically blocked: {snippet}")
+            self.assertGreaterEqual(len(blk["violations"]), 1)
+
+        # 3. Hard timeout enforcement on infinite loop
+        status, _, raw = self._req("POST", "/v1/sandbox/run", {"code": "while True:\n    pass", "timeout": 0.6})
+        self.assertEqual(status, 200)
+        to_res = json.loads(raw)
+        self.assertFalse(to_res["ok"])
+        self.assertEqual(to_res["exit_code"], 124)
+
+    def test_08_tool_forge_hot_register_mcp_call_and_delete(self) -> None:
+        # Forge a real mortgage tool from natural language goal
+        status, _, raw = self._req("POST", "/v1/forge/create", {"goal": "帮我造一个房贷月供与利息对比图工具"})
+        self.assertEqual(status, 200)
+        forged = json.loads(raw)
+        self.assertTrue(forged["ok"])
+        self.assertEqual(forged["mcp_name"], "forged.mortgage_calc")
+        self.assertIn("<svg", forged["test_run"]["svg_chart"])
+
+        # Verify persisted + listed + hot-registered in live MCP JSON-RPC 2.0 tools/list
+        _, _, list_raw = self._req("POST", "/v1/mcp/rpc", {"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
+        names = {t["name"] for t in json.loads(list_raw)["result"]["tools"]}
+        self.assertIn("forged.mortgage_calc", names)
+        self.assertIn("sandbox.python", names)
+
+        # Call forged tool through standard MCP tools/call
+        _, _, call_raw = self._req(
+            "POST",
+            "/v1/mcp/rpc",
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "forged.mortgage_calc", "arguments": {"principal": 2000000, "annual_rate": 0.03, "years": 30}},
+            },
+        )
+        sc = json.loads(call_raw)["result"]["structuredContent"]
+        self.assertTrue(sc["ok"])
+        self.assertAlmostEqual(sc["result"]["monthly"], 8432.08, delta=2.0)
+
+        # Reject unsafe forged tool code with 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req("POST", "/v1/forge/create", {"name": "evil_tool", "description": "bad", "code": "import os\nRESULT=os.environ"})
+        self.assertEqual(ctx.exception.code, 400)
+
+        # Delete forged tool and confirm unregistration
+        _, _, del_raw = self._req("POST", "/v1/forge/delete", {"name": "mortgage_calc"})
+        self.assertTrue(json.loads(del_raw)["removed"])
+        _, _, list2_raw = self._req("POST", "/v1/mcp/rpc", {"jsonrpc": "2.0", "id": 12, "method": "tools/list"})
+        names2 = {t["name"] for t in json.loads(list2_raw)["result"]["tools"]}
+        self.assertNotIn("forged.mortgage_calc", names2)
+
+    def test_09_dynamic_swarm_2round_rebuttal_code_and_sse(self) -> None:
+        # 1. Code mode swarm runs real sandbox math + 2-round cross-examination
+        status, _, raw = self._req(
+            "POST",
+            "/v1/agent/swarm",
+            {"query": "/code 算一下贷款100万30年房贷月供", "person_name": "林夏", "hard_constraints": ["不吃辣"]},
+        )
+        self.assertEqual(status, 200)
+        res = json.loads(raw)
+        self.assertEqual(res["mode"], "code")
+        self.assertTrue(res["sandbox_run"]["ok"])
+        self.assertGreaterEqual(len(res["rebuttals"]), 2)
+        self.assertGreaterEqual(len(res["reply_cards"]), 1)
+
+        # 2. Dating/plan SSE stream emits spawn, tool, round1, rebuttal, twin, done
+        status, ctype, sse_raw = self._req(
+            "POST",
+            "/v1/agent/swarm/stream",
+            {
+                "query": "/plan 周六约她静安看展并吃晚饭，避开火锅和奶茶",
+                "person_name": "林夏",
+                "city": "上海",
+                "hard_constraints": ["不吃辣", "乳糖不耐受"],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", ctype)
+        for ev_name in ("event: spawn", "event: tool", "event: round1", "event: rebuttal", "event: twin", "event: done"):
+            self.assertIn(ev_name, sse_raw)
+
+    def test_10_true_deep_dream_fingerprint_anti_false_alarm_and_callbacks(self) -> None:
+        # Baseline: warm chatty speaker (>= 14 chars, 0% period rate)
+        warm_history = [
+            {"role": "other", "text": "哈哈哈今天下班去逛了静安胶片展超好看呀"},
+            {"role": "me", "text": "我也想看，周末有空吗"},
+            {"role": "other", "text": "最近老加班好想吃一顿热乎乎的寿喜烧呀~"},
+            {"role": "other", "text": "你之前烤焦的吐司真的像黑曜石笑死我了"},
+            {"role": "other", "text": "周六下午两点我应该刚好可以出门呀"},
+            {"role": "private_note", "text": "私密备注：她好想吃那家秘密甜品绝不能泄密"},
+        ]
+        # Case A: Logistics Yes/No question followed by "好" MUST NOT trigger cold anomaly!
+        status, _, raw_ok = self._req(
+            "POST",
+            "/v1/dream/deep",
+            {
+                "person_id": "p-dream-1",
+                "person_name": "林夏",
+                "messages": warm_history + [{"role": "me", "text": "周六晚上七点见？"}, {"role": "other", "text": "好"}],
+                "edit_pairs": [
+                    {"ai_suggested": "我去接你吧！今天一定准时到！", "user_sent": "要不要我去接你"},
+                    {"ai_suggested": "我来帮你订位置吧！马上安排！", "user_sent": "方不方便我来订位"},
+                ],
+                "past_steers": ["cooler", "cooler"],
+            },
+        )
+        self.assertEqual(status, 200)
+        d1 = json.loads(raw_ok)
+        self.assertIsNone(d1["anomaly"])  # Zero false alarm on logistics confirmation!
+        self.assertGreaterEqual(len(d1["callback_vault"]), 2)
+        # Strict epistemic isolation: private_note MUST NEVER leak into callback_vault!
+        self.assertFalse(any("私密备注" in cb["quote"] for cb in d1["callback_vault"]))
+        # Edit-diff promotes repeated patterns (>=2 independent edits)
+        self.assertGreaterEqual(len(d1["edit_diff_rules"]), 2)
+        # Blind spots catches assistant over-steering
+        self.assertTrue(any(b["type"] == "self_reflection" for b in d1["blind_spots"]))
+
+        # Case B: Sudden cold period drop ("嗯。") after non-logistics message MUST fire anomaly!
+        _, _, raw_cold = self._req(
+            "POST",
+            "/v1/dream/deep",
+            {
+                "person_id": "p-dream-1",
+                "person_name": "林夏",
+                "messages": warm_history + [{"role": "me", "text": "今天过得怎么样"}, {"role": "other", "text": "嗯。"}],
+            },
+        )
+        d2 = json.loads(raw_cold)
+        self.assertIsNotNone(d2["anomaly"])
+        self.assertIn("微指纹", d2["anomaly"]["badge"])
+
+    def test_11_dynamic_dag_and_semantic_inline_tab(self) -> None:
+        # Live parameterized DAG extracts timeframe, budget, and constraints
+        status, _, raw = self._req(
+            "POST",
+            "/v1/dag/plan",
+            {
+                "person_id": "p-dag-1",
+                "person_name": "林夏",
+                "mission": "周六约她静安看展吃晚饭，预算600",
+                "hard_constraints": ["不吃辣", "乳糖不耐受"],
+            },
+        )
+        self.assertEqual(status, 200)
+        dag = json.loads(raw)["goal_dag"]
+        self.assertTrue(dag["dynamic_generated"])
+        self.assertGreaterEqual(len(dag["nodes"]), 3)
+        joined_moves = " ".join(n["title"] + n["suggested_move"] for n in dag["nodes"])
+        self.assertIn("周六", joined_moves)
+        self.assertIn("600", joined_moves)
+        self.assertIn("不吃辣", joined_moves)
+
+        # Semantic inline tab: shared callback triggers ghost completion; subtle pressure triggers surgical diff
+        _, _, ghost_raw = self._req(
+            "POST",
+            "/v1/agent/inline-tab",
+            {
+                "draft": "周五下班去吃寿喜烧",
+                "person_name": "林夏",
+                "hard_constraints": ["不吃辣"],
+                "callbacks": [{"visibility": "shared_visible", "quote": "最近老加班好想吃寿喜烧", "keywords": ["寿喜烧"]}],
+            },
+        )
+        g = json.loads(ghost_raw)
+        self.assertEqual(g["mode"], "ghost")
+        self.assertIn("寿喜烧", g["append_text"])
+
+        _, _, diff_raw = self._req(
+            "POST",
+            "/v1/agent/inline-tab",
+            {
+                "draft": "没事你先忙，我再等等就行",
+                "person_name": "林夏",
+                "hard_constraints": ["不吃辣"],
+                "callbacks": [],
+            },
+        )
+        df = json.loads(diff_raw)
+        self.assertEqual(df["mode"], "diff")
+        self.assertEqual(df["bad_span"], "我再等等就行")
+        self.assertIn("忙完喊我", df["replacement_span"])
 
 
 if __name__ == "__main__":

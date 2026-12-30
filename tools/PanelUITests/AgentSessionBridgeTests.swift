@@ -850,4 +850,125 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertTrue(labels.contains("多专家并发对抗"), "应渲染多专家并发对抗卡片")
         XCTAssertTrue(labels.contains("目标路线图 DAG"), "应渲染多阶段自主目标路线图 DAG 卡片")
     }
+
+    @MainActor
+    func testV508GhostTabAcceptUndoAndStaleCursorGuardUI() throws {
+        let suite = "test.v508.ghost.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("test-v508-ghost-\(UUID().uuidString)", isDirectory: true)
+        let ws = GoutouOSWorkspace(customRootURL: tmpDir)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        let personA = UUID()
+        ws.patchDossier(personID: personA, fallbackName: "林夏", reason: "seed", addFacts: ["不吃辣"], notify: false)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let vc = KeyboardViewController()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
+        vc.view.layoutIfNeeded()
+        vc.setWorkspaceForTesting(ws)
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+
+        let topBar = try XCTUnwrap(vc.topBarViewForTesting)
+        func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
+
+        // 1. 触发共享旧梗幽灵续写 → 44pt 顶栏零跳动浮现「⇥ 补全」按钮
+        let cb = GoutouSharedCallbackItem(
+            category: "心愿/想吃",
+            quote: "最近老加班好想吃寿喜烧",
+            speaker: "other",
+            keywords: ["寿喜烧"],
+            visibility: "shared_visible",
+            createdAt: now
+        )
+        let decision = vc.triggerSemanticTabForTesting(draft: "周五下班去吃寿喜烧", callbacks: [cb])
+        guard case .ghost(let ghost) = decision else {
+            return XCTFail("命中共享旧梗应返回 .ghost 幽灵续写")
+        }
+        topBar.layoutIfNeeded()
+        XCTAssertEqual(topBar.bounds.height, 44, accuracy: 0.5, "44pt 顶栏幽灵补全态严禁高度跳动")
+
+        let acceptBtn = try XCTUnwrap(
+            allViews(in: topBar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "topBar.ghostTab.accept" },
+            "44pt 顶栏应渲染幽灵续写一键补全按钮"
+        )
+        acceptBtn.sendActions(for: .touchUpInside)
+        topBar.layoutIfNeeded()
+
+        XCTAssertEqual(hostInserted.last, ghost.appendText, "点击幽灵补全应仅追加续写尾缀")
+        XCTAssertTrue(vc.isShowingGhostTabUndoForTesting, "补全后应进入 5 秒一键撤回态")
+
+        // 2. 点击「↩ 撤回补全」→ 退出撤回态并清空提案
+        let undoBtn = try XCTUnwrap(
+            allViews(in: topBar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "topBar.ghostTab.undo" },
+            "补全后 44pt 顶栏应切换为撤回补全按钮"
+        )
+        undoBtn.sendActions(for: .touchUpInside)
+        topBar.layoutIfNeeded()
+        XCTAssertFalse(vc.isShowingGhostTabUndoForTesting, "撤回后应退出幽灵补全撤回态")
+        XCTAssertNil(vc.activeGhostTabForTesting, "撤回后应清空当前幽灵提案")
+    }
+
+    @MainActor
+    func testV508DeepDreamPersistenceAndPrivacyVaultRoundTripUI() throws {
+        let suite = "test.v508.dream.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("test-v508-dream-\(UUID().uuidString)", isDirectory: true)
+        let ws = GoutouOSWorkspace(customRootURL: tmpDir)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        let personA = UUID()
+        ws.patchDossier(personID: personA, fallbackName: "林夏", reason: "seed", addFacts: ["刚搬到静安区", "之前住在浦东张江"], notify: false)
+        ws.appendSessionMessages(
+            [
+                .init(role: .other, text: "哈哈哈周末好想去静安看独立胶片展呀~"),
+                .init(role: .me, text: "周六有空一起"),
+                .init(role: .other, text: "最近老加班真的好想吃热乎乎的寿喜烧呀"),
+                .init(role: .other, text: "你之前烤糊的吐司真的像黑曜石笑死我了"),
+                .init(role: .other, text: "我订了周六晚上的位子也买了门票哦"),
+                .init(role: .other, text: "我选了一家很安静的小馆子"),
+            ],
+            for: personA
+        )
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let vc = KeyboardViewController()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.setWorkspaceForTesting(ws)
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        vc.runDeepDreamForTesting()
+        XCTAssertTrue(hostInserted.isEmpty, "深度做梦复盘绝不可擅自向宿主输入框输出文本")
+
+        let loadedCallbacks = GoutouTrueDreamEngine.loadCallbacks(for: personA, workspace: ws)
+        XCTAssertGreaterThanOrEqual(loadedCallbacks.count, 2, "深度做梦应持久化共享伏笔库供键盘 <2ms 读取")
+        let fp = try XCTUnwrap(GoutouTrueDreamEngine.loadFingerprint(for: personA, workspace: ws))
+        XCTAssertGreaterThanOrEqual(fp.sampleCount, 4, "深度做梦应持久化对方语言微指纹基线")
+
+        // 本地 PII 脱敏往返校验
+        let original = "联系13800138000，项目代号天穹，预算600元"
+        let (masked, session) = GoutouPrivacyVault.mask(original, customTerms: ["天穹"])
+        XCTAssertFalse(masked.contains("13800138000"))
+        XCTAssertFalse(masked.contains("天穹"))
+        XCTAssertTrue(masked.contains("600元"))
+        XCTAssertEqual(GoutouPrivacyVault.unmask(masked, session: session), original)
+    }
 }

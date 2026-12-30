@@ -21,6 +21,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+try:
+    from server.code_sandbox import run_python_sandbox
+except ImportError:
+    from code_sandbox import run_python_sandbox
+
 CITY_COORDS: Dict[str, Tuple[float, float]] = {
     "北京": (39.9042, 116.4074),
     "上海": (31.2304, 121.4737),
@@ -135,6 +140,10 @@ class MCPToolRegistry:
         }
         self._handlers[name] = handler
 
+    def unregister(self, name: str) -> None:
+        self._tools.pop(name, None)
+        self._handlers.pop(name, None)
+
     def list_tools(self) -> List[Dict[str, Any]]:
         tools = list(self._tools.values())
         for srv_name, cfg in self._external_servers.items():
@@ -185,8 +194,8 @@ class MCPToolRegistry:
                 "id": rpc_id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.7"},
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.8"},
+                    "capabilities": {"tools": {"listChanged": True}},
                 },
             }
 
@@ -275,6 +284,32 @@ class MCPToolRegistry:
             },
             handler=self._tool_calendar_conflict,
         )
+        self.register(
+            name="sandbox.python",
+            description="在隔离 Python 沙盒中安全运行纯标准库代码（AST白名单+无密钥环境+5秒超时），支持输出 RESULT 与 SVG 柱状图。",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "description": "Python 源代码"},
+                    "args": {"type": "object", "description": "传入 ARGS 全局变量的参数字典"},
+                    "timeout": {"type": "number", "description": "超时秒数（0.5~8.0）"},
+                },
+                "required": ["code"],
+            },
+            handler=self._tool_python_sandbox,
+        )
+
+    def _tool_python_sandbox(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        code = str(args.get("code", ""))
+        script_args = args.get("args") if isinstance(args.get("args"), dict) else {}
+        timeout = float(args.get("timeout", 5.0) or 5.0)
+        res = run_python_sandbox(code=code, args=script_args, timeout=timeout)
+        summary = (
+            json.dumps(res["result"], ensure_ascii=False)[:260]
+            if res.get("ok") and res.get("result") is not None
+            else (res.get("stdout") or res.get("stderr") or "执行完成").strip()[:260]
+        )
+        return {**res, "summary": summary}
 
     def _tool_weather(self, args: Dict[str, Any]) -> Dict[str, Any]:
         city_raw = str(args.get("city", "上海")).strip()

@@ -128,6 +128,10 @@ enum GoutouDeluxeAction {
     case runParallelExpertDebate
     case compactActiveDossier
     case forgeWinningSkill
+    /// v5.0.8：动态 2 轮交叉辩论蜂群 / 深度做梦盲区与微指纹 / 口语嘴替直出
+    case runDynamicSwarm
+    case runDeepDream
+    case runSpokenIntentTransform
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -916,7 +920,10 @@ final class GoutouDeluxeHubView: UIView {
         }
 
         let quickAsks: [(String, String)] = [
+            ("🐝 2轮动态蜂群", "__DYNAMIC_SWARM__"),
             ("⚔️ 3专家并发辩论", "__PARALLEL_DEBATE__"),
+            ("🎙️ 嘴替转原话", "__SPOKEN_TRANSFORM__"),
+            ("🌙 深度做梦盲区", "__DEEP_DREAM__"),
             ("🎭 孪生压测草稿", "__TWIN_STRESS_DRAFT__"),
             ("🧭 拆下一步", "结合最新局势、时间差、记忆与硬约束，帮我拆解这一轮最稳的下一步该怎么打？"),
             ("🧩 找第三条路", "当前时间/地点/偏好有冲突或撞车，帮我用约束求解找出保住硬条件的第三条路，只给 1 句低压力好问的话。"),
@@ -2774,6 +2781,18 @@ final class GoutouDeluxeHubView: UIView {
     @objc private func didTapQuickAskAgent(_ sender: NineKeyButton) {
         GoutouHaptics.medium()
         guard let q = sender.payload, !q.isEmpty else { return }
+        if q == "__DYNAMIC_SWARM__" {
+            onAction?(.runDynamicSwarm)
+            return
+        }
+        if q == "__DEEP_DREAM__" {
+            onAction?(.runDeepDream)
+            return
+        }
+        if q == "__SPOKEN_TRANSFORM__" {
+            onAction?(.runSpokenIntentTransform)
+            return
+        }
         if q == "__PARALLEL_DEBATE__" {
             onAction?(.runParallelExpertDebate)
             return

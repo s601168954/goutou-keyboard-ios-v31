@@ -27,6 +27,10 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于在「语音嘴替与提词室」中听写你的大白话想法并快速转为高情商原话。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于本地中文语音转文字，实现大白话语音嘴替与连麦提词。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiresFullScreen</key>
