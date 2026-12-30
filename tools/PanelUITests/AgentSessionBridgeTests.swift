@@ -224,9 +224,9 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertEqual(clipboardReads, 2)
 
         // 逐项手动粘贴有效地址、模型与密钥；密钥全程遮挡不得出现在任何 UILabel 中
-        clipboardContent = "https://api.deepseek.com/v1"
+        clipboardContent = "https://api.custom-example.invalid/v1"
         try tapID("localConfig.pasteEndpoint")
-        clipboardContent = "deepseek-chat"
+        clipboardContent = "custom-test-model-v503"
         try tapID("localConfig.pasteModel")
         clipboardContent = "sk-editor-secret-9999"
         try tapID("localConfig.pasteKey")
@@ -238,11 +238,14 @@ final class AgentSessionBridgeTests: XCTestCase {
         // 确认保存并清空草稿
         try tapID("localConfig.confirm")
         XCTAssertEqual(confirmed.count, 1)
-        XCTAssertEqual(confirmed[0].baseURL, "https://api.deepseek.com/v1")
-        XCTAssertEqual(confirmed[0].model, "deepseek-chat")
+        XCTAssertEqual(confirmed[0].baseURL, "https://api.custom-example.invalid/v1")
+        XCTAssertEqual(confirmed[0].model, "custom-test-model-v503")
         XCTAssertEqual(confirmed[0].apiKey, "sk-editor-secret-9999")
         let afterConfirmLabels = allViews(in: editor).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
-        XCTAssertFalse(afterConfirmLabels.contains("deepseek-chat"), "确认后应清空内存草稿")
+        XCTAssertFalse(afterConfirmLabels.contains("https://api.custom-example.invalid/v1"), "确认后应清空地址草稿")
+        XCTAssertFalse(afterConfirmLabels.contains("custom-test-model-v503"), "确认后应清空模型草稿")
+        XCTAssertFalse(afterConfirmLabels.contains("sk-editor-secret-9999"), "确认后绝不可残留密钥")
+        XCTAssertFalse(afterConfirmLabels.contains("••••••••"), "确认后应重置密钥遮挡状态")
 
         // 无密钥服务（Ollama）+ 取消清空流程
         try tapID("localConfig.toggleKeyless")
