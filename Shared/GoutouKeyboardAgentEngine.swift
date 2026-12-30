@@ -251,7 +251,7 @@ struct GTAgentInsightCapsule: Codable, Equatable {
                 avoidTerms: safeAvoids,
                 expiresAt: item.expiresAt
             ))
-            if dedupConstraints.count >= 6 { break }
+            if dedupConstraints.count >= 4 { break }
         }
 
         let safeThirdWay: GTThirdWayCard? = thirdWay.flatMap { tw in
