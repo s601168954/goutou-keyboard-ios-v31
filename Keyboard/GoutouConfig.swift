@@ -49,9 +49,9 @@ enum GoutouReasoningEffort: String, Codable, CaseIterable, Identifiable {
 
 /// 军师接口配置：Base URL / Model / Key / 思考强度。
 ///
-/// - 存哪里：**键盘扩展自己的 UserDefaults**（不走 App Group，免费账号也能用）。
-/// - 在哪里填：宿主 App 的表单（那里能用系统键盘、能粘贴），点「复制配置」，
-///   回键盘 ⚙ 面板点「从剪贴板导入」。key 全程只在这台手机上，不进仓库。
+/// - 存哪里：主 App 与键盘扩展各自独立保存在本进程的 `UserDefaults.standard` + Keychain
+///   （免费侧载无共享容器；API Key 仅存于本进程 Keychain，绝不回落明文或经系统剪贴板自动同步）。
+/// - 识屏路径使用主 App 本机配置；键盘直连路径在键盘设置页独立配置（支持无密钥服务）。
 struct GoutouConfig: Codable, Equatable {
     var baseURL: String
     var model: String
@@ -96,6 +96,11 @@ struct GoutouConfig: Codable, Equatable {
 
     var isReady: Bool {
         !baseURL.trimmed.isEmpty && !model.trimmed.isEmpty
+    }
+
+    /// 完整可用性校验：Base URL 必须能解析为合法 http(s) 端点且模型名非空（API Key 可留空以支持无密钥服务）。
+    var hasValidEndpoint: Bool {
+        chatCompletionsURL != nil && !model.trimmed.isEmpty
     }
 
     /// 真正请求的地址：允许直接填完整的 `/chat/completions`，也允许只填到 `/v1`。
@@ -191,7 +196,7 @@ struct GoutouConfig: Codable, Equatable {
         return "\(model.trimmed.isEmpty ? "未填模型" : model.trimmed)\(effortSuffix) · \(masked)"
     }
 
-    // MARK: - 导出 / 导入（宿主 App → 剪贴板 → 键盘）
+    // MARK: - 历史纯函数序列化兼容（仅保留供旧单测往返验证，UI 严禁写入系统剪贴板）
 
     var exportText: String {
         var lines = [
@@ -236,53 +241,110 @@ struct GoutouConfig: Codable, Equatable {
         return config.isReady ? config : nil
     }
 
-    // MARK: - 存取（v5.0.2：真机默认走本进程 Keychain 保护 API Key，确认回读后再清理 UserDefaults 明文）
+    // MARK: - 存取（v5.0.3：.standard 生产环境原子更新 Keychain，写失败绝不回落明文且不误删有效旧配置）
 
     private static let keychainService = "com.example.goutouinput.credentials.v2"
     private static let keychainAccount = "goutou.ai.apiKey"
+
+    struct KeychainBackend {
+        var write: (String) -> Bool
+        var read: () -> String?
+        var delete: () -> Bool
+
+        static let live = KeychainBackend(
+            write: GoutouConfig.defaultSaveKeychainSecret,
+            read: GoutouConfig.defaultReadKeychainSecret,
+            delete: GoutouConfig.defaultDeleteKeychainSecret
+        )
+    }
+
+    /// 生产环境默认使用 `.live` 系统 Keychain；仅限测试隔离场景临时替换并在 defer 中恢复 `.live`。
+    static var keychainBackend: KeychainBackend = .live
 
     static func load(from defaults: UserDefaults = .standard) -> GoutouConfig? {
         guard let data = defaults.data(forKey: storageKey),
               var cfg = try? JSONDecoder().decode(GoutouConfig.self, from: data) else {
             return nil
         }
-        // 仅使用 .standard 时启用进程级 Keychain 凭据保护与原地迁移（测试用独立 suiteName 保持隔离纯内存行为）
+        // 仅使用 .standard 时启用进程级 Keychain 凭据保护与旧版明文原地迁移（测试用独立 suiteName 保持隔离行为）
         if defaults === UserDefaults.standard {
-            if !cfg.apiKey.isEmpty {
-                // 原地迁移：写入 Keychain 并验证回读成功后，再清除 UserDefaults 中的明文 Key
-                if saveKeychainSecret(cfg.apiKey), readKeychainSecret() == cfg.apiKey {
+            let legacyPlainKey = cfg.apiKey.trimmed
+            if !legacyPlainKey.isEmpty {
+                // 旧版明文配置迁移：先写 Keychain 并回读核验成功后，再清理 UserDefaults 明文；
+                // 若迁移阶段 Keychain 暂不可用，不误删旧配置，仍返回当前配置保障已配置设备可用。
+                cfg.apiKey = legacyPlainKey
+                if keychainBackend.write(legacyPlainKey), keychainBackend.read() == legacyPlainKey {
                     var scrubbed = cfg
                     scrubbed.apiKey = ""
                     if let scrubbedData = try? JSONEncoder().encode(scrubbed) {
                         defaults.set(scrubbedData, forKey: storageKey)
                     }
                 }
-            } else if let protectedKey = readKeychainSecret(), !protectedKey.isEmpty {
+            } else if let protectedKey = keychainBackend.read()?.trimmed, !protectedKey.isEmpty {
                 cfg.apiKey = protectedKey
+            } else {
+                cfg.apiKey = ""
             }
         }
         return cfg
     }
 
-    func save(to defaults: UserDefaults = .standard) {
+    /// 保存配置到本地存储。
+    /// - 生产环境（`defaults === UserDefaults.standard`）：
+    ///   - 有密钥时先原子更新 Keychain 并回读核验，失败时直接返回 `false`，绝不回落明文到 `UserDefaults` 且不覆盖/误删已有有效配置；
+    ///   - 无密钥时先安全清空旧 Keychain 密钥，失败时不覆盖 `UserDefaults` 以免旧密钥被无密钥配置静默沿用。
+    /// - 测试隔离 suite（`defaults !== UserDefaults.standard`）：保持纯 suite 读写兼容，不触碰生产 Keychain。
+    @discardableResult
+    func save(to defaults: UserDefaults = .standard) -> Bool {
+        if defaults !== UserDefaults.standard {
+            guard let data = try? JSONEncoder().encode(self) else { return false }
+            defaults.set(data, forKey: Self.storageKey)
+            return true
+        }
+
+        let normalizedKey = apiKey.trimmed
         var toPersist = self
-        if defaults === UserDefaults.standard && !apiKey.isEmpty {
-            if Self.saveKeychainSecret(apiKey), Self.readKeychainSecret() == apiKey {
-                toPersist.apiKey = ""
+        toPersist.baseURL = baseURL.trimmed
+        toPersist.model = model.trimmed
+        // 生产环境 UserDefaults.standard 永远不存明文 apiKey
+        toPersist.apiKey = ""
+        guard let data = try? JSONEncoder().encode(toPersist) else { return false }
+
+        if !normalizedKey.isEmpty {
+            let previousKey = Self.keychainBackend.read()
+            guard Self.keychainBackend.write(normalizedKey) else {
+                return false
+            }
+            guard Self.keychainBackend.read() == normalizedKey else {
+                // 回读核验异常：尽量恢复原密钥且绝不覆写 UserDefaults 或回落明文
+                if let previousKey, !previousKey.isEmpty {
+                    _ = Self.keychainBackend.write(previousKey)
+                }
+                return false
+            }
+        } else {
+            // 无密钥服务保存时同步清理旧 Keychain 密钥；清理失败时不覆写旧配置
+            guard Self.keychainBackend.delete() else {
+                return false
             }
         }
-        guard let data = try? JSONEncoder().encode(toPersist) else { return }
+
         defaults.set(data, forKey: Self.storageKey)
+        return true
     }
 
-    static func clear(from defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: storageKey)
+    @discardableResult
+    static func clear(from defaults: UserDefaults = .standard) -> Bool {
         if defaults === UserDefaults.standard {
-            deleteKeychainSecret()
+            let deletedKeychain = keychainBackend.delete()
+            defaults.removeObject(forKey: storageKey)
+            return deletedKeychain
         }
+        defaults.removeObject(forKey: storageKey)
+        return true
     }
 
-    private static func saveKeychainSecret(_ secret: String) -> Bool {
+    private static func defaultSaveKeychainSecret(_ secret: String) -> Bool {
         #if canImport(Security)
         guard let data = secret.data(using: .utf8) else { return false }
         let query: [String: Any] = [
@@ -290,18 +352,45 @@ struct GoutouConfig: Codable, Equatable {
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: keychainAccount,
         ]
-        SecItemDelete(query as CFDictionary)
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(add as CFDictionary, nil)
-        return status == errSecSuccess
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updateExisting: () -> OSStatus = {
+            let status = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+            if status == errSecParam {
+                return SecItemUpdate(
+                    query as CFDictionary,
+                    [kSecValueData as String: data] as CFDictionary
+                )
+            }
+            return status
+        }
+        // 优先原地原子更新，严禁先 SecItemDelete 再 SecItemAdd，避免写入失败时误删有效旧密钥
+        let updateStatus = updateExisting()
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        if updateStatus == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus == errSecSuccess {
+                return true
+            }
+            if addStatus == errSecDuplicateItem {
+                return updateExisting() == errSecSuccess
+            }
+            return false
+        }
+        return false
         #else
         return false
         #endif
     }
 
-    private static func readKeychainSecret() -> String? {
+    private static func defaultReadKeychainSecret() -> String? {
         #if canImport(Security)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -319,14 +408,17 @@ struct GoutouConfig: Codable, Equatable {
         #endif
     }
 
-    private static func deleteKeychainSecret() {
+    private static func defaultDeleteKeychainSecret() -> Bool {
         #if canImport(Security)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: keychainAccount,
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+        #else
+        return false
         #endif
     }
 }

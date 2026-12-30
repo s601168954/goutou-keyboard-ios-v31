@@ -46,6 +46,13 @@ struct GoutouDeluxeSnapshot {
     var lastTurnDiff: GoutouTurnDiffReport? = nil
     var tasteRules: [String] = []
     var agentChatMessages: [GoutouKeyboardAgentMessage] = []
+    /// v5.0.3：键盘内私密跟进目标卡片、未确认身份/变化发现、停联拦截与临时可靠分数
+    var goalCard: GTGoalCard? = nil
+    var hasUnconfirmedGoalChange: Bool = false
+    var pendingGoalIdentityName: String? = nil
+    var goalDecisionNote: String? = nil
+    var suppressReplies: Bool = false
+    var ephemeralSignalScore: Int? = nil
 }
 
 enum GoutouDeluxeAction {
@@ -78,6 +85,11 @@ enum GoutouDeluxeAction {
     case askKeyboardAgent(String)
     case clearKeyboardAgentChat
     case removeTasteRule(String)
+    /// v5.0.3 键盘私密跟进目标动作（仅作用于本地目标会话，绝不写入宿主或自动发模型）
+    case openPrivateGoalInput
+    case performGoalAction(GTGoalAction)
+    case confirmPendingGoalIdentity
+    case dismissPendingGoalIdentity
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -401,6 +413,40 @@ final class GoutouDeluxeHubView: UIView {
     }
 
     private func buildStrategyTab(_ snap: GoutouDeluxeSnapshot) {
+        if snap.suppressReplies {
+            contentStack.addArrangedSubview(makeCalloutCard(
+                symbol: "hand.raised.fill",
+                text: "已暂停对外出句：对方已明确表达不想再联系（或你已停止跟进），未发段、预演和候选都已清空。你仍可以正常手动打字。",
+                accent: .systemRed
+            ))
+            if snap.goalCard != nil {
+                contentStack.addArrangedSubview(makeTappableCalloutCard(
+                    symbol: "pin.circle.fill",
+                    text: "去「问军师」查看或调整当前跟进状态",
+                    accent: GoutouTheme.secondary,
+                    action: #selector(didTapJumpToAskAgent)
+                ))
+            }
+            return
+        }
+
+        if let pendingName = snap.pendingGoalIdentityName, !pendingName.isEmpty {
+            contentStack.addArrangedSubview(makeTappableCalloutCard(
+                symbol: "lock.shield.fill",
+                text: "收到来自剪贴板的识屏信号（\(pendingName)），去「问军师」确认是 TA 后再关联私密跟进",
+                accent: UIColor(goutouHex: 0x6366F1),
+                action: #selector(didTapJumpToAskAgent)
+            ))
+        } else if snap.hasUnconfirmedGoalChange {
+            // 仅作中立可发现提示，绝不在出句页自动曝光私密目标正文或原因
+            contentStack.addArrangedSubview(makeTappableCalloutCard(
+                symbol: "pin.circle.fill",
+                text: "你跟进的事有新变化，等你确认 · 点这里去「问军师」看",
+                accent: GoutouTheme.warning,
+                action: #selector(didTapJumpToAskAgent)
+            ))
+        }
+
         let scan = scanButton(snap)
         let generateTitle = snap.replies.isEmpty ? (scan == nil ? "生成回复" : "用已有内容回复") : "换一批"
         let generate = makeActionChip(
@@ -411,6 +457,14 @@ final class GoutouDeluxeHubView: UIView {
         )
         generate.isEnabled = !snap.isLoading
         addActions([scan, generate].compactMap { $0 })
+
+        if let decisionNote = snap.goalDecisionNote, !decisionNote.isEmpty {
+            contentStack.addArrangedSubview(makeCalloutCard(
+                symbol: "scope",
+                text: "本轮节奏 · \(decisionNote)",
+                accent: GoutouTheme.brand
+            ))
+        }
 
         if snap.replies.isEmpty && !snap.isLoading && snap.statusBanner == nil {
             contentStack.addArrangedSubview(makeEmptyCard(
@@ -705,6 +759,30 @@ final class GoutouDeluxeHubView: UIView {
         clearBtn.widthAnchor.constraint(equalToConstant: 74).isActive = true
         contentStack.addArrangedSubview(topRow)
 
+        // v5.0.3：私密跟进目标区（离线无模型也可用，仅留本地，绝不写入微信）
+        if let pendingName = snap.pendingGoalIdentityName, !pendingName.isEmpty {
+            contentStack.addArrangedSubview(makePendingIdentityCard(personName: pendingName))
+        } else if let card = snap.goalCard {
+            contentStack.addArrangedSubview(makeGoalFollowUpCard(card, suppressed: snap.suppressReplies))
+        } else {
+            let goalEntry = makeActionChip(
+                title: "📌 交代一件要跟到底的事（离线可用 · 仅你可见）",
+                primary: false,
+                symbol: "pin.circle.fill",
+                height: 34,
+                action: #selector(didTapOpenPrivateGoalInput)
+            )
+            goalEntry.accessibilityLabel = "私下交代跟进目标"
+            goalEntry.applyStyle(
+                background: GoutouTheme.brand.withAlphaComponent(0.10),
+                cornerRadius: 11,
+                foreground: GoutouTheme.brand
+            )
+            goalEntry.layer.borderWidth = 0.7
+            goalEntry.layer.borderColor = GoutouTheme.brand.withAlphaComponent(0.32).cgColor
+            contentStack.addArrangedSubview(goalEntry)
+        }
+
         let quickAsks: [(String, String)] = [
             ("她啥意思?", "结合最新聊天、时间差和历史记忆，一针见血告诉我她现在到底怎么想的？"),
             ("🌐 搜约会去处", "结合我的城市和她的喜好，帮我搜并推荐 2 个真实适合约她的具体去处，并给 2 句自然邀约原话。"),
@@ -740,11 +818,13 @@ final class GoutouDeluxeHubView: UIView {
         contentStack.addArrangedSubview(qScroll)
 
         if snap.agentChatMessages.isEmpty {
-            contentStack.addArrangedSubview(makeEmptyCard(
-                symbol: "brain.head.profile",
-                title: "微信里直接问私人军师 · 零切 App",
-                subtitle: "点上方「私密打字问军师」或快捷问法——打字只给军师看绝不发给对方！支持问潜台词、查现实约会地点、直接说「记住她不吃香菜」，答出的成品话术点一下直接填入微信。"
-            ))
+            if snap.goalCard == nil && snap.pendingGoalIdentityName == nil {
+                contentStack.addArrangedSubview(makeEmptyCard(
+                    symbol: "brain.head.profile",
+                    title: "微信里直接问私人军师 · 零切 App",
+                    subtitle: "点上方「私密打字问军师」或「交代一件要跟到底的事」——打字只给军师看绝不进微信！没配模型也能先记下跟进目标，下次识屏只给你汇报关键变化。"
+                ))
+            }
         } else {
             for msg in snap.agentChatMessages.suffix(8).reversed() {
                 if msg.isUser {
@@ -759,18 +839,250 @@ final class GoutouDeluxeHubView: UIView {
                         rows.append(("🌐 现实联网参考", String(world.prefix(90))))
                     }
                     contentStack.addArrangedSubview(makeInfoGroupCard(rows: rows))
-                    for line in msg.suggestedLines.prefix(3) {
-                        contentStack.addArrangedSubview(makeReplyCard(
-                            badge: "成品原话 · 点一下直接填入微信",
-                            text: line,
-                            accent: GoutouTheme.brand,
-                            replaceDraft: false,
-                            isSmartBurst: true
-                        ))
+                    if !snap.suppressReplies {
+                        for line in msg.suggestedLines.prefix(3) {
+                            contentStack.addArrangedSubview(makeReplyCard(
+                                badge: "成品原话 · 点一下直接填入微信",
+                                text: line,
+                                accent: GoutouTheme.brand,
+                                replaceDraft: false,
+                                isSmartBurst: true
+                            ))
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func makePendingIdentityCard(personName: String) -> UIView {
+        let accent = UIColor(goutouHex: 0x6366F1)
+        let card = makeElevatedCard(cornerRadius: 13)
+
+        let titleLabel = UILabel()
+        titleLabel.text = "🔒 先确认一下，现在聊的是「\(personName)」吗？"
+        titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
+        titleLabel.textColor = GoutouTheme.text
+        titleLabel.numberOfLines = 0
+
+        let subLabel = UILabel()
+        subLabel.text = "剪贴板回传不会自动暴露任何私密跟进。确认是 TA 后，我再把对应进度拿给你看。"
+        subLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        subLabel.textColor = GoutouTheme.secondary
+        subLabel.numberOfLines = 0
+
+        let confirmBtn = makeActionChip(
+            title: "确认是「\(personName)」",
+            primary: true,
+            symbol: "checkmark.shield.fill",
+            height: 32,
+            action: #selector(didTapConfirmPendingGoalIdentity)
+        )
+        confirmBtn.accessibilityLabel = "确认当前联系人身份"
+
+        let dismissBtn = makeActionChip(
+            title: "先不用",
+            primary: false,
+            symbol: nil,
+            height: 32,
+            action: #selector(didTapDismissPendingGoalIdentity)
+        )
+        dismissBtn.widthAnchor.constraint(equalToConstant: 74).isActive = true
+
+        let btnRow = UIStackView(arrangedSubviews: [confirmBtn, dismissBtn])
+        btnRow.axis = .horizontal
+        btnRow.spacing = 6
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, subLabel, btnRow])
+        stack.axis = .vertical
+        stack.spacing = 7
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        card.layer.borderColor = accent.withAlphaComponent(0.35).cgColor
+        card.layer.borderWidth = 0.8
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -11),
+        ])
+        return card
+    }
+
+    private func makeGoalFollowUpCard(_ cardData: GTGoalCard, suppressed: Bool) -> UIView {
+        let isPending = cardData.actions.contains(.accept)
+        let isPaused = cardData.actions.contains(.resume)
+        let accent: UIColor = suppressed
+            ? .systemRed
+            : (isPending ? GoutouTheme.warning : (isPaused ? GoutouTheme.secondary : GoutouTheme.brand))
+        let statusText = suppressed ? "已停联" : (isPending ? "待你确认" : (isPaused ? "已暂停" : "跟进中"))
+
+        let card = makeElevatedCard(cornerRadius: 14)
+        card.layer.borderColor = accent.withAlphaComponent(isPending || suppressed ? 0.42 : 0.25).cgColor
+        card.layer.borderWidth = (isPending || suppressed) ? 0.9 : 0.5
+
+        let stripe = UIView()
+        stripe.backgroundColor = accent
+        stripe.layer.cornerRadius = 1.75
+        stripe.translatesAutoresizingMaskIntoConstraints = false
+
+        // Header: Status pill + privacy caption + optional replace button
+        let statusPill = UILabel()
+        statusPill.text = " \(statusText) "
+        statusPill.font = .systemFont(ofSize: 10.5, weight: .bold)
+        statusPill.textColor = accent
+        statusPill.backgroundColor = accent.withAlphaComponent(0.14)
+        statusPill.layer.cornerRadius = 6
+        statusPill.clipsToBounds = true
+        statusPill.setContentHuggingPriority(.required, for: .horizontal)
+
+        let privateTag = UILabel()
+        privateTag.text = "🔒 仅你可见 · 不进微信"
+        privateTag.font = .systemFont(ofSize: 10, weight: .medium)
+        privateTag.textColor = GoutouTheme.secondary
+        privateTag.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let headerRow = UIStackView(arrangedSubviews: [statusPill, privateTag])
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.spacing = 6
+
+        if !suppressed {
+            let newGoalBtn = NineKeyButton(type: .system)
+            newGoalBtn.setTitle("换目标", for: .normal)
+            newGoalBtn.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .semibold)
+            newGoalBtn.contentEdgeInsets = UIEdgeInsets(top: 2, left: 7, bottom: 2, right: 7)
+            newGoalBtn.applyStyle(background: GoutouTheme.panelControl.withAlphaComponent(0.8), cornerRadius: 8, foreground: GoutouTheme.secondary)
+            newGoalBtn.accessibilityLabel = "交代新的跟进目标"
+            newGoalBtn.setContentHuggingPriority(.required, for: .horizontal)
+            newGoalBtn.addTarget(self, action: #selector(didTapOpenPrivateGoalInput), for: .touchUpInside)
+            headerRow.addArrangedSubview(newGoalBtn)
+        }
+
+        let titleLabel = UILabel()
+        titleLabel.text = cardData.title
+        titleLabel.font = .systemFont(ofSize: 13.5, weight: .bold)
+        titleLabel.textColor = GoutouTheme.text
+        titleLabel.numberOfLines = 0
+
+        let bodyStack = UIStackView(arrangedSubviews: [headerRow, titleLabel])
+        bodyStack.axis = .vertical
+        bodyStack.spacing = 6
+        bodyStack.translatesAutoresizingMaskIntoConstraints = false
+
+        func addDetailRow(label: String, value: String, labelColor: UIColor, valueColor: UIColor, weight: UIFont.Weight = .regular) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let box = UIStackView()
+            box.axis = .vertical
+            box.spacing = 1.5
+            let k = UILabel()
+            k.text = label
+            k.font = .systemFont(ofSize: 10.5, weight: .bold)
+            k.textColor = labelColor
+            let v = UILabel()
+            v.text = trimmed
+            v.font = .systemFont(ofSize: 12, weight: weight)
+            v.textColor = valueColor
+            v.numberOfLines = 0
+            box.addArrangedSubview(k)
+            box.addArrangedSubview(v)
+            bodyStack.addArrangedSubview(box)
+        }
+
+        addDetailRow(label: "刚看到的变化", value: cardData.change, labelColor: accent, valueColor: GoutouTheme.text, weight: .medium)
+        addDetailRow(label: "判断依据", value: cardData.basis, labelColor: GoutouTheme.secondary, valueColor: GoutouTheme.secondary)
+        addDetailRow(label: "建议下一步", value: cardData.next, labelColor: GoutouTheme.brand, valueColor: GoutouTheme.text, weight: .medium)
+
+        // Strictly render ONLY the buttons authorized in cardData.actions
+        if !cardData.actions.isEmpty {
+            let actionButtons = cardData.actions.map { makeGoalActionButton($0) }
+            var idx = 0
+            while idx < actionButtons.count {
+                let end = min(idx + 4, actionButtons.count)
+                let row = UIStackView(arrangedSubviews: Array(actionButtons[idx..<end]))
+                row.axis = .horizontal
+                row.spacing = 6
+                row.distribution = .fillEqually
+                bodyStack.addArrangedSubview(row)
+                idx = end
+            }
+        }
+
+        card.addSubview(stripe)
+        card.addSubview(bodyStack)
+        NSLayoutConstraint.activate([
+            stripe.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 7),
+            stripe.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+            stripe.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
+            stripe.widthAnchor.constraint(equalToConstant: 3.5),
+
+            bodyStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+            bodyStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
+            bodyStack.leadingAnchor.constraint(equalTo: stripe.trailingAnchor, constant: 9),
+            bodyStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+        ])
+        return card
+    }
+
+    private func makeGoalActionButton(_ action: GTGoalAction) -> NineKeyButton {
+        let btn = NineKeyButton(type: .system)
+        let title: String
+        let bg: UIColor
+        let fg: UIColor
+        let a11y: String
+
+        switch action {
+        case .accept:
+            title = "接受"
+            bg = GoutouTheme.brand
+            fg = .white
+            a11y = "接受并确认当前跟进"
+        case .undo:
+            title = "撤销"
+            bg = GoutouTheme.panelControl.withAlphaComponent(0.9)
+            fg = GoutouTheme.text
+            a11y = "撤销上一步跟进操作"
+        case .pause:
+            title = "暂停"
+            bg = GoutouTheme.panelControl.withAlphaComponent(0.85)
+            fg = GoutouTheme.secondary
+            a11y = "暂停当前跟进"
+        case .resume:
+            title = "继续"
+            bg = GoutouTheme.brand.withAlphaComponent(0.15)
+            fg = GoutouTheme.brand
+            a11y = "继续当前跟进"
+        case .done:
+            title = "办完"
+            bg = GoutouTheme.brand.withAlphaComponent(0.15)
+            fg = GoutouTheme.brand
+            a11y = "标记这件事已办完"
+        case .stop:
+            title = "停止"
+            bg = UIColor.systemRed.withAlphaComponent(0.14)
+            fg = .systemRed
+            a11y = "停止跟进并暂停出句"
+        case .forget:
+            title = "忘记"
+            bg = UIColor.systemRed.withAlphaComponent(0.10)
+            fg = .systemRed
+            a11y = "忘掉这条跟进目标"
+        }
+
+        btn.setTitle(title, for: .normal)
+        btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        btn.titleLabel?.adjustsFontSizeToFitWidth = true
+        btn.titleLabel?.minimumScaleFactor = 0.85
+        btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 6, bottom: 5, right: 6)
+        btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        btn.payload = action.rawValue
+        btn.accessibilityIdentifier = "goal.action.\(action.rawValue)"
+        btn.accessibilityLabel = a11y
+        btn.applyStyle(background: bg, cornerRadius: 9.5, foreground: fg)
+        btn.addTarget(self, action: #selector(didTapGoalAction(_:)), for: .touchUpInside)
+        return btn
     }
 
     private func buildReplySettings(_ snap: GoutouDeluxeSnapshot) {
@@ -837,6 +1149,44 @@ final class GoutouDeluxeHubView: UIView {
 
         // 1. 关系状态主卡（头像 + 昵称 + 阶段 + 亲密度 + 6阶段进度轨 + 止损/核心动作）
         contentStack.addArrangedSubview(makeRelationshipHeroCard(snap: snap, plan: plan, accent: accent))
+
+        if snap.suppressReplies {
+            contentStack.addArrangedSubview(makeCalloutCard(
+                symbol: "hand.raised.fill",
+                text: "已暂停对外推荐与待发：对方已明确拒绝联系（或你停止了跟进），可随时手动打字或切换其他联系人。",
+                accent: .systemRed
+            ))
+            if snap.goalCard != nil {
+                contentStack.addArrangedSubview(makeTappableCalloutCard(
+                    symbol: "pin.circle.fill",
+                    text: "去「问军师」查看或撤销当前停联状态",
+                    accent: GoutouTheme.secondary,
+                    action: #selector(didTapJumpToAskAgent)
+                ))
+            }
+            addSections([(.profiles, "切换档案")])
+            if expandedSection == .profiles {
+                buildProfileTab(snap)
+            }
+            return
+        }
+
+        if let pendingName = snap.pendingGoalIdentityName, !pendingName.isEmpty {
+            contentStack.addArrangedSubview(makeTappableCalloutCard(
+                symbol: "lock.shield.fill",
+                text: "收到来自剪贴板的识屏信号（\(pendingName)），去「问军师」确认是 TA 后再关联私密跟进",
+                accent: UIColor(goutouHex: 0x6366F1),
+                action: #selector(didTapJumpToAskAgent)
+            ))
+        } else if snap.hasUnconfirmedGoalChange {
+            // 仅作中立可发现入口，不在局势页自动曝光私密目标内容
+            contentStack.addArrangedSubview(makeTappableCalloutCard(
+                symbol: "pin.circle.fill",
+                text: "你跟进的事有新变化，等你确认 · 点这里去「问军师」看",
+                accent: GoutouTheme.warning,
+                action: #selector(didTapJumpToAskAgent)
+            ))
+        }
 
         // 2. 操作按钮行：识屏回复 + AI 深度操盘推演
         let refresh = makeActionChip(
@@ -1142,7 +1492,7 @@ final class GoutouDeluxeHubView: UIView {
         let spacer = UIView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let sourceTag = plan.isFromLLM ? "AI 估算" : (plan.intimacyScore == 0 ? "待分析" : "已锁定")
+        let sourceTag = plan.isFromLLM ? "AI 估算" : (snap.ephemeralSignalScore != nil ? "本轮核实" : (plan.intimacyScore == 0 ? "待分析" : "已锁定"))
         let scoreLabel = UILabel()
         scoreLabel.text = "亲密度 \(plan.intimacyScore)° · \(sourceTag)"
         scoreLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
@@ -1232,6 +1582,14 @@ final class GoutouDeluxeHubView: UIView {
     // MARK: - 润色
 
     private func buildRewriteGuardTab(_ snap: GoutouDeluxeSnapshot) {
+        if snap.suppressReplies {
+            contentStack.addArrangedSubview(makeCalloutCard(
+                symbol: "hand.raised.fill",
+                text: "已暂停润色与模拟出句：当前对象处于停联状态，候选和预演入口已收起，仍可正常手动输入。",
+                accent: .systemRed
+            ))
+            return
+        }
         if let report = snap.preSendReport, !snap.rewriteDraft.isEmpty {
             let warning = !report.memoryMineHits.isEmpty || report.safetyScore < 65
             let summary = warning ? (report.flags.first?.reason ?? report.headline) : "草稿安全分 \(report.safetyScore) · 选一种语气一键改写"
@@ -1989,6 +2347,32 @@ final class GoutouDeluxeHubView: UIView {
     @objc private func didTapJumpToPlaybook() {
         GoutouHaptics.light()
         selectTab(.playbook)
+    }
+
+    @objc private func didTapJumpToAskAgent() {
+        GoutouHaptics.light()
+        selectTab(.askAgent)
+    }
+
+    @objc private func didTapOpenPrivateGoalInput() {
+        GoutouHaptics.medium()
+        onAction?(.openPrivateGoalInput)
+    }
+
+    @objc private func didTapGoalAction(_ sender: NineKeyButton) {
+        GoutouHaptics.medium()
+        guard let raw = sender.payload, let action = GTGoalAction(rawValue: raw) else { return }
+        onAction?(.performGoalAction(action))
+    }
+
+    @objc private func didTapConfirmPendingGoalIdentity() {
+        GoutouHaptics.medium()
+        onAction?(.confirmPendingGoalIdentity)
+    }
+
+    @objc private func didTapDismissPendingGoalIdentity() {
+        GoutouHaptics.light()
+        onAction?(.dismissPendingGoalIdentity)
     }
 
     @objc private func didTapClose() {

@@ -695,16 +695,34 @@ final class GoutouMemoryVault: ObservableObject {
         return stripped
     }
 
-    // MARK: - 同步到键盘（v5.0.2 安全加固：通用剪贴板严格仅发白名单零密钥胶囊 ≤8 KiB / 300s，绝不泄露 apiKey/档案/私密！）
+    // MARK: - 同步到键盘（v5.0.3 安全加固：按联系人隔离 revision、区分设置更新 .keep / 普通 .hold / 明确 .stop、通用剪贴板严格白名单零密钥胶囊）
+
+    private static let personSyncRevisionsKey = "goutou.vault.personSyncRevisions.v1"
+
+    private func nextBridgeRevision(for personID: UUID, ledgerRev: UInt64?, bump: Bool) -> UInt64 {
+        var map = (UserDefaults.standard.dictionary(forKey: Self.personSyncRevisionsKey) as? [String: String]) ?? [:]
+        let key = personID.uuidString
+        let stored = map[key].flatMap(UInt64.init) ?? 0
+        let floor = max(stored, ledgerRev ?? 0)
+        let next = bump ? (floor + 1) : max(1, floor)
+        if next != stored {
+            map[key] = String(next)
+            UserDefaults.standard.set(map, forKey: Self.personSyncRevisionsKey)
+        }
+        return next
+    }
 
     @discardableResult
     func syncPrefsAndPersonToKeyboard(
         person: VaultPerson? = nil,
         smartReply: GoutouSmartReplyPacket? = nil,
-        decision: GoutouActionDecision? = nil
+        decision: GoutouActionDecision? = nil,
+        agentSignal: GTAgentSignal? = nil,
+        allowActivePersonFallback: Bool = true
     ) -> String? {
         keyboardPrefs.save()
-        let target = person ?? (smartReply == nil ? activePerson : nil)
+        // ID 不明或本次为识屏/信号下发时，绝不拿上一位 activePerson 补全！
+        let target: VaultPerson? = person ?? ((smartReply == nil && agentSignal == nil && allowActivePersonFallback) ? activePerson : nil)
         selfProfile.save()
         tasteMemory.save()
         delegationStore.save()
@@ -748,13 +766,32 @@ final class GoutouMemoryVault: ObservableObject {
             ).selected.map { "\($0.goal)：\($0.nextStepSummary.isEmpty ? $0.status.rawValue : $0.nextStepSummary)" }
         }
         let now = Date()
-        let resolvedDecision: GoutouActionDecision = decision ?? ((smartReply?.replies.isEmpty == false) ? .offer : .hold)
-        let currentRev = target?.factLedger?.rev ?? UInt64(max(1, totalAssistCount))
+        let safeSignal = GoutouSmartBridge.sanitizeAgentSignal(agentSignal)
+        // 对外决策严格区分：明确 stop -> .hold + agentSignal.kind == .stop；普通 hold -> .hold；设置更新/被动同步 -> .keep
+        let resolvedDecision: GoutouActionDecision = {
+            if safeSignal?.kind == .stop { return .hold }
+            if let explicit = decision { return explicit }
+            if let sr = smartReply {
+                return sr.replies.isEmpty ? .hold : .offer
+            }
+            return .keep
+        }()
+        let finalSmartReply: GoutouSmartReplyPacket? = smartReply.map { sr in
+            guard safeSignal?.kind == .stop || resolvedDecision == .hold else { return sr }
+            var copy = sr
+            copy.replies = []
+            copy.replyOptions = []
+            return copy
+        }
+        let shouldBumpRevision = (finalSmartReply != nil || safeSignal != nil || resolvedDecision == .hold)
+        let currentRev: UInt64? = target.map { p in
+            nextBridgeRevision(for: p.id, ledgerRev: p.factLedger?.rev, bump: shouldBumpRevision)
+        }
 
         // App Group（受保护共享容器）专用包：也不放明文 API Key！
         let payload = GoutouBridgePayload(
             updatedAt: now,
-            smartReply: smartReply,
+            smartReply: finalSmartReply,
             prefs: keyboardPrefs,
             config: nil, // v5.0.2 安全阻断项：绝对禁止经桥包自动传播 apiKey / baseURL！
             activePersonName: target?.name,
@@ -780,13 +817,226 @@ final class GoutouMemoryVault: ObservableObject {
             decision: resolvedDecision,
             publicSnapshot: publicSnap,
             activeDelegationSummary: delegationSummary,
-            fromUntrustedPasteboard: false
+            fromUntrustedPasteboard: false,
+            agentSignal: safeSignal
         )
         let isForeground = UIApplication.shared.applicationState == .active
         let allowPasteboard = keyboardPrefs.clipboardBridgeTransferEnabled
+        let hasPasteboardPayload = (finalSmartReply != nil || safeSignal != nil || resolvedDecision == .hold)
         GoutouSmartBridge.publish(payload, preservePlainText: isForeground, allowGeneralPasteboard: allowPasteboard)
-        guard allowPasteboard else { return nil }
+        guard allowPasteboard, hasPasteboardPayload else { return nil }
         return GoutouSmartBridge.encodeTextTransfer(payload, now: now)
+    }
+
+    /// v5.0.3：模型不可用（离线/未配置密钥/接口超时）时，按本地可证实文字与语义规则生成有限信号并回传键盘。
+    @discardableResult
+    func publishLocalDegradedScan(
+        messages: [GoutouChatClipboardMessage],
+        headerTitle: String? = nil,
+        temporaryIfUnnamed: Bool = true,
+        overridePersonID: UUID? = nil,
+        hasReliableIncomingSpeaker: Bool = true,
+        isPlaceholderInput: Bool = false
+    ) -> (personName: String, transferString: String?, signal: GTAgentSignal) {
+        let filtered = messages.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let currentForSignal = isPlaceholderInput ? [] : filtered
+        let resolution = resolveScanIdentity(
+            headerTitle: headerTitle,
+            temporaryIfUnnamed: temporaryIfUnnamed,
+            overridePersonID: overridePersonID,
+            createIfMissing: false
+        )
+        let requestID = UUID()
+        latestAnalysisID = requestID
+
+        if resolution.ambiguousIdentity {
+            let signal = GTSignalBuilder.makeFused(
+                previous: [],
+                current: currentForSignal,
+                reliable: false,
+                repeatedOverride: false,
+                score: nil,
+                modelKind: nil
+            )
+            let packet = GoutouSmartReplyPacket(
+                personName: "待确认对象",
+                analysis: "未确认当前联系人，已暂停调用专属记忆。",
+                tone: "待确认",
+                replies: [],
+                messages: [],
+                generatedAt: Date(),
+                fingerprint: SharedChatFingerprint.make(messages: filtered)
+            )
+            let transfer = syncPrefsAndPersonToKeyboard(
+                person: nil,
+                smartReply: packet,
+                decision: .hold,
+                agentSignal: signal,
+                allowActivePersonFallback: false
+            )
+            return ("待确认对象", transfer, signal)
+        }
+
+        let targetPerson = resolution.person
+        let isTemporary = resolution.temporary || targetPerson == nil
+        let previousValidMessages = isTemporary ? [] : (targetPerson?.latestChatSession?.messages ?? [])
+        let isRepeated = isDuplicateScreenFingerprint(
+            messages: filtered,
+            person: targetPerson,
+            temporary: isTemporary,
+            isPlaceholderInput: isPlaceholderInput
+        )
+        let reliableForContact = !isTemporary && !isPlaceholderInput && hasReliableIncomingSpeaker &&
+            currentForSignal.contains(where: { $0.role == .other })
+        let signal = GTSignalBuilder.makeFused(
+            previous: previousValidMessages,
+            current: currentForSignal,
+            reliable: reliableForContact,
+            speakerReliableForStop: !isPlaceholderInput && hasReliableIncomingSpeaker,
+            repeatedOverride: isRepeated,
+            score: nil,
+            modelKind: nil
+        )
+        if signal.kind == .stop, let p = targetPerson, !isTemporary, !isRepeated {
+            let stopEval = GoutouSemanticEvaluation(act: .stop, scope: .contact, decision: .hold, blockContact: true)
+            delegationStore.applySemanticUpdate(for: p.id, evaluation: stopEval)
+            delegationStore.save()
+        }
+        let displayName = targetPerson?.name ?? (resolution.sanitizedHeader?.isEmpty == false ? resolution.sanitizedHeader! : "临时对话")
+        let summaryText: String = {
+            switch signal.kind {
+            case .stop: return "对方已明确拒绝联系，建议停手别再发。"
+            case .reschedule: return "本地识别到对方提议改期，已同步信号。"
+            case .changePlace: return "本地识别到对方提议换地点，已同步信号。"
+            case .declinePlan: return "本地识别到对方取消本次约定，已同步信号。"
+            case .confirm: return "本地识别到对方应约确认，已同步信号。"
+            case .unclear: return "本地语义暂不明确，已保持暂缓状态。"
+            case .none: return "模型暂不可用，已按本地规则同步状态。"
+            }
+        }()
+        let packet = GoutouSmartReplyPacket(
+            personName: displayName,
+            analysis: summaryText,
+            tone: signal.kind == .stop ? "明确边界" : "本地降级",
+            replies: [],
+            messages: [],
+            generatedAt: Date(),
+            fingerprint: SharedChatFingerprint.make(messages: filtered),
+            pitfallWarning: signal.kind == .stop ? "对方已明确划出边界，停止继续发消息。" : nil
+        )
+        let transfer = syncPrefsAndPersonToKeyboard(
+            person: isTemporary ? nil : targetPerson,
+            smartReply: packet,
+            decision: .hold,
+            agentSignal: signal,
+            allowActivePersonFallback: false
+        )
+        return (displayName, transfer, signal)
+    }
+
+    private struct ScanIdentityResolution {
+        let sanitizedHeader: String?
+        let ambiguousIdentity: Bool
+        let temporary: Bool
+        let person: VaultPerson?
+    }
+
+    private func resolveScanIdentity(
+        headerTitle: String?,
+        temporaryIfUnnamed: Bool,
+        overridePersonID: UUID?,
+        createIfMissing: Bool
+    ) -> ScanIdentityResolution {
+        let sanitizedHeader = headerTitle.map { GoutouContactNameSanitizer.clean($0) }
+        let titleLength = sanitizedHeader?.count ?? 0
+        let duplicateNameMatches: Int = {
+            guard let name = sanitizedHeader, !name.isEmpty else { return 0 }
+            let norm = name.lowercased()
+            return people.filter { GoutouContactNameSanitizer.clean($0.name).lowercased() == norm }.count
+        }()
+        let ambiguousIdentity = (overridePersonID == nil && duplicateNameMatches >= 2)
+        let temporary = ambiguousIdentity || (temporaryIfUnnamed && overridePersonID == nil && !(1...24).contains(titleLength))
+        if ambiguousIdentity || temporary {
+            return ScanIdentityResolution(
+                sanitizedHeader: sanitizedHeader,
+                ambiguousIdentity: ambiguousIdentity,
+                temporary: true,
+                person: nil
+            )
+        }
+        if let oid = overridePersonID {
+            let matched = people.first(where: { $0.id == oid })
+            if let matched { activePersonID = matched.id }
+            return ScanIdentityResolution(
+                sanitizedHeader: sanitizedHeader,
+                ambiguousIdentity: false,
+                temporary: matched == nil,
+                person: matched
+            )
+        }
+        if let name = sanitizedHeader, !name.isEmpty, name.count <= 24 {
+            let norm = name.lowercased()
+            if let existing = people.first(where: { GoutouContactNameSanitizer.clean($0.name).lowercased() == norm }) {
+                activePersonID = existing.id
+                return ScanIdentityResolution(
+                    sanitizedHeader: sanitizedHeader,
+                    ambiguousIdentity: false,
+                    temporary: false,
+                    person: existing
+                )
+            }
+            if createIfMissing {
+                let created = addPerson(name: name, relationship: .friend, toneStyle: .naturalEQ)
+                return ScanIdentityResolution(
+                    sanitizedHeader: sanitizedHeader,
+                    ambiguousIdentity: false,
+                    temporary: false,
+                    person: created
+                )
+            }
+            return ScanIdentityResolution(
+                sanitizedHeader: sanitizedHeader,
+                ambiguousIdentity: false,
+                temporary: true,
+                person: nil
+            )
+        }
+        if !temporaryIfUnnamed, let active = activePerson {
+            return ScanIdentityResolution(
+                sanitizedHeader: sanitizedHeader,
+                ambiguousIdentity: false,
+                temporary: false,
+                person: active
+            )
+        }
+        return ScanIdentityResolution(
+            sanitizedHeader: sanitizedHeader,
+            ambiguousIdentity: false,
+            temporary: true,
+            person: nil
+        )
+    }
+
+    private func isDuplicateScreenFingerprint(
+        messages: [GoutouChatClipboardMessage],
+        person: VaultPerson?,
+        temporary: Bool,
+        isPlaceholderInput: Bool
+    ) -> Bool {
+        guard !temporary, !isPlaceholderInput, let person else { return false }
+        let currentChatFP = GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
+        guard !currentChatFP.isEmpty else { return false }
+        let prevScoreFP = person.lovePlaybook?.sourceFingerprint
+            ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
+        let latestSessionFP = person.sessions.first.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
+        if currentChatFP == prevScoreFP || currentChatFP == latestSessionFP {
+            return true
+        }
+        if let prevMsgs = person.latestChatSession?.messages, !prevMsgs.isEmpty,
+           SharedChatFingerprint.make(messages: prevMsgs) == SharedChatFingerprint.make(messages: messages) {
+            return true
+        }
+        return false
     }
 
     /// v5.0.2：撤回某联系人最近一次误识屏，DAG 级联清理所有仅依赖该图的判断与待办，并递增版本后推送同步。
@@ -800,7 +1050,13 @@ final class GoutouMemoryVault: ObservableObject {
         people[idx].lastShotID = nil
         people[idx].updatedAt = Date()
         save()
-        _ = syncPrefsAndPersonToKeyboard(person: people[idx], smartReply: nil, decision: .hold)
+        _ = syncPrefsAndPersonToKeyboard(
+            person: people[idx],
+            smartReply: nil,
+            decision: .hold,
+            agentSignal: nil,
+            allowActivePersonFallback: false
+        )
         return invalidated.count
     }
 
@@ -847,24 +1103,39 @@ final class GoutouMemoryVault: ObservableObject {
         timelineTranscript: String? = nil,
         capturedTimestamps: [String] = [],
         sourceShotID: UUID = UUID(),
-        hasReliableIncomingSpeaker: Bool = true
+        hasReliableIncomingSpeaker: Bool = true,
+        isPlaceholderInput: Bool = false
     ) async throws -> SmartAnalysisOutcome {
         let messages = messages.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !messages.isEmpty else {
             throw NSError(domain: "GoutouVault", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有识别到聊天内容"])
         }
-        guard let config = GoutouConfig.load(), config.isReady, let url = config.chatCompletionsURL else {
-            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> 模型接口」配置 API 与模型"])
-        }
+
+        // 入口即抢占请求序号，避免早退（身份未明/明确停联）或联网等待期间被更早发起的旧请求覆盖！
+        let requestID = UUID()
+        latestAnalysisID = requestID
 
         // v5.0.2 (G05-02)：同名联系人 ≥ 2 位或未识别标题时，归属未明禁止调用专属记忆、禁止持久化、对外返回 hold！
-        let sanitizedHeader = headerTitle.map { GoutouContactNameSanitizer.clean($0) }
-        let titleLength = sanitizedHeader?.count ?? 0
-        let duplicateNameMatches = (sanitizedHeader.map { name in people.filter { $0.name == name }.count } ?? 0)
-        let ambiguousIdentity = overridePersonID == nil && duplicateNameMatches >= 2
-        let temporary = ambiguousIdentity || (temporaryIfUnnamed && overridePersonID == nil && !(1...24).contains(titleLength))
+        let resolution = resolveScanIdentity(
+            headerTitle: headerTitle,
+            temporaryIfUnnamed: temporaryIfUnnamed,
+            overridePersonID: overridePersonID,
+            createIfMissing: true
+        )
+        let ambiguousIdentity = resolution.ambiguousIdentity
+        let temporary = resolution.temporary
+        let currentMessagesForSignal = isPlaceholderInput ? [] : messages
+
         if ambiguousIdentity {
             let holdPerson = VaultPerson(name: "待确认对象")
+            let ambiguousSignal = GTSignalBuilder.makeFused(
+                previous: [],
+                current: currentMessagesForSignal,
+                reliable: false,
+                repeatedOverride: false,
+                score: nil,
+                modelKind: nil
+            )
             let holdPacket = GoutouSmartReplyPacket(
                 personName: holdPerson.name,
                 analysis: "未确认当前联系人，已暂停调用专属记忆。",
@@ -874,7 +1145,13 @@ final class GoutouMemoryVault: ObservableObject {
                 generatedAt: Date(),
                 fingerprint: SharedChatFingerprint.make(messages: messages)
             )
-            let transfer = syncPrefsAndPersonToKeyboard(person: nil, smartReply: holdPacket, decision: .hold)
+            let transfer = syncPrefsAndPersonToKeyboard(
+                person: nil,
+                smartReply: holdPacket,
+                decision: .hold,
+                agentSignal: ambiguousSignal,
+                allowActivePersonFallback: false
+            )
             return SmartAnalysisOutcome(
                 person: holdPerson,
                 analysis: holdPacket.analysis,
@@ -888,29 +1165,46 @@ final class GoutouMemoryVault: ObservableObject {
         let person: VaultPerson
         if temporary {
             person = VaultPerson(name: "临时对话")
-        } else if let oid = overridePersonID {
-            guard let matched = people.first(where: { $0.id == oid }) else {
-                throw NSError(domain: "GoutouVault", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到该联系人档案"])
-            }
-            person = matched
-            activePersonID = matched.id
+        } else if let resolvedPerson = resolution.person {
+            person = resolvedPerson
+        } else if overridePersonID != nil {
+            throw NSError(domain: "GoutouVault", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到该联系人档案"])
         } else {
-            person = findOrCreatePerson(named: sanitizedHeader)
+            person = findOrCreatePerson(named: resolution.sanitizedHeader)
         }
 
-        // v5.0.2 (G01-03)：本地先行执行 B1 语义边界核验——对方明确要求停止联系时，立刻停手并下发 hold 清空旧候选与队列！
-        let latestOtherText = messages.last(where: { $0.role == .other })?.text ?? ""
-        let priorMeText = messages.last(where: { $0.role == .me })?.text
+        let previousValidMessages = temporary ? [] : (person.latestChatSession?.messages ?? [])
+        let isDuplicateFingerprint = isDuplicateScreenFingerprint(
+            messages: messages,
+            person: temporary ? nil : person,
+            temporary: temporary,
+            isPlaceholderInput: isPlaceholderInput
+        )
+        let speakerReliableForContact = !temporary && !isPlaceholderInput && hasReliableIncomingSpeaker &&
+            currentMessagesForSignal.contains(where: { $0.role == .other })
+
+        // v5.0.2 (G01-03)：本地先行执行 B1 语义边界核验——对方明确要求停止联系时，立刻停手并下发 hold + stop 信号清空旧候选与队列！
+        let latestOtherText = isPlaceholderInput ? "" : (messages.last(where: { $0.role == .other })?.text ?? "")
+        let priorMeText = isPlaceholderInput ? nil : messages.last(where: { $0.role == .me })?.text
         let preSemantic = GoutouSemanticEvaluator.evaluate(
             priorMessage: priorMeText,
             incomingMessage: latestOtherText,
-            reliableSpeaker: hasReliableIncomingSpeaker
+            reliableSpeaker: hasReliableIncomingSpeaker && !isPlaceholderInput
         )
         if preSemantic.act == .stop && preSemantic.scope == .contact {
-            if !temporary {
+            if !temporary && !isDuplicateFingerprint {
                 delegationStore.applySemanticUpdate(for: person.id, evaluation: preSemantic)
                 delegationStore.save()
             }
+            let stopSignal = GTSignalBuilder.makeFused(
+                previous: previousValidMessages,
+                current: currentMessagesForSignal,
+                reliable: speakerReliableForContact,
+                speakerReliableForStop: hasReliableIncomingSpeaker && !isPlaceholderInput,
+                repeatedOverride: isDuplicateFingerprint,
+                score: nil,
+                modelKind: .stop
+            )
             let holdPacket = GoutouSmartReplyPacket(
                 personName: person.name,
                 analysis: preSemantic.shortWhisper ?? "对方已明确拒绝联系，建议停手别再发。",
@@ -921,7 +1215,13 @@ final class GoutouMemoryVault: ObservableObject {
                 fingerprint: SharedChatFingerprint.make(messages: messages),
                 pitfallWarning: "对方已明确划出边界，停止继续发消息。"
             )
-            let transfer = syncPrefsAndPersonToKeyboard(person: temporary ? nil : person, smartReply: holdPacket, decision: .hold)
+            let transfer = syncPrefsAndPersonToKeyboard(
+                person: temporary ? nil : person,
+                smartReply: holdPacket,
+                decision: .hold,
+                agentSignal: stopSignal,
+                allowActivePersonFallback: false
+            )
             return SmartAnalysisOutcome(
                 person: person,
                 analysis: holdPacket.analysis,
@@ -931,6 +1231,10 @@ final class GoutouMemoryVault: ObservableObject {
                 addedMemories: [],
                 bridgeTransferString: transfer
             )
+        }
+
+        guard let config = GoutouConfig.load(), config.isReady, let url = config.chatCompletionsURL else {
+            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> 模型接口」配置 API 与模型"])
         }
 
         let toneStyle = toneOverride ?? person.toneStyle
@@ -998,7 +1302,7 @@ final class GoutouMemoryVault: ObservableObject {
                 autoLearnEnabled: toneDNA.autoLearnFromKeyboard
             ).allowLiveVoiceMirror
         }
-        if !filteredOriginals.isEmpty && toneDNA.autoLearnFromKeyboard && !temporary {
+        if !filteredOriginals.isEmpty && toneDNA.autoLearnFromKeyboard && !temporary && !isDuplicateFingerprint && !isPlaceholderInput {
             let myNewSamples = filteredOriginals.map {
                 GoutouToneDNASample(scenario: "识屏聊天", incoming: "", userReply: $0, source: .ocrMine)
             }
@@ -1049,12 +1353,21 @@ final class GoutouMemoryVault: ObservableObject {
         5. `follow_ups`：3 条发送后的分支应对预案（对方积极 / 对方含糊 / 对方冷淡）
         6. `new_memories`：本段聊天中值得长期记住的新事实/偏好/关系/事件/近况（最多 3 条；没有就返回 []）
         7. `playbook`：完整的狗头军师智能体全维度操盘对象（含 timing / subtext_xray / outcome_forecast / three_move_plan / moments_bait / date_blueprint / self_learning / missing_intel / stop_loss）
+        8. `signal_intent`（可选受限枚举）：结合本轮与上轮对话，只填以下 7 个值之一，绝不填自由文本、绝不把聊天当成现实任务已完成：
+           - `confirm`：对方本轮明确答应具体约定（单独“嗯/哦/哈哈/再看”等稀疏含糊回复绝不填 confirm，须填 `unclear`）
+           - `reschedule`：对方提议改期/换时间
+           - `changePlace`：对方只否定了具体店/地点，未取消整体约会
+           - `declinePlan`：对方取消或拒绝本次具体约定，但未要求停止联系
+           - `stop`：对方本人明确要求停止联系/别再找我（转述别人说过的不算 stop）
+           - `unclear`：对话稀疏、含糊或反问（如“那就算了/嗯/再说”）
+           - `none`：普通闲聊，与约定/边界无关
 
         必须只返回严格合法 JSON，不要输出任何额外解释或 Markdown 代码块：
         {
           "analysis": "一句话局势判断",
           "tone": "对方表面情绪",
           "subtext": "对方最新这句话背后的真实内心潜台词",
+          "signal_intent": "confirm|reschedule|changePlace|declinePlan|stop|unclear|none",
           "reply_options": [
             {"tag": "推拉接梗", "text": "可直接发的零AI味短句", "expected_reaction": "预期对方怎么回"},
             {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
@@ -1074,16 +1387,24 @@ final class GoutouMemoryVault: ObservableObject {
         """
 
         let turnDiff = GoutouTurnDiffEngine.compute(
-            previousMessages: person.latestChatSession?.messages ?? [],
-            previousSuggestedReplies: person.latestChatSession?.replies ?? [],
+            previousMessages: previousValidMessages,
+            previousSuggestedReplies: temporary ? [] : (person.latestChatSession?.replies ?? []),
             currentMessages: messages,
             timestamps: capturedTimestamps
         )
+        let previousReferenceBlock: String = {
+            guard turnDiff == nil, !previousValidMessages.isEmpty else { return "" }
+            let tail = previousValidMessages.suffix(4).map { "\($0.role == .me ? "我" : "对方"): \($0.text)" }.joined(separator: "\n")
+            return "【上轮已记录对话尾部（仅供对比是否变化，勿回复旧句）】\n\(tail)"
+        }()
         let realTimeContext = GoutouAgentWebTools.currentRealTimeContext(city: selfProfile.city)
         var liveWorldNote: String? = nil
         if config.liveWebSearchEnabled,
            let query = GoutouAgentWebTools.extractSearchQuery(from: latestTurnTranscript, city: selfProfile.city) {
             liveWorldNote = await GoutouAgentWebTools.fetchLiveSnippet(query: query, timeoutSeconds: 2.0)
+            guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
+                throw CancellationError()
+            }
         }
         let visionInstruction = (config.visionEnabled && visionJPEGData != nil)
             ? "【👁️ 多模态视觉直读已开启】我同时附上了裁剪后的真实微信聊天截图！请直接看图识别她发的自拍/美食/宠物/表情包含义/语音条秒数/撤回与拍一拍，并写进 `visual_cue`。"
@@ -1094,7 +1415,7 @@ final class GoutouMemoryVault: ObservableObject {
         \(selfProfile.promptBlock())
         \(tasteMemory.promptBlock())
         \(person.storyline?.promptBlock() ?? "")
-        \(turnDiff?.promptBlock() ?? "")
+        \(turnDiff?.promptBlock() ?? previousReferenceBlock)
         \(liveWorldNote.map { "【🌐 现实世界实时检索情报（可直接自然融入回复细节，告别编空气！）】\n\($0)" } ?? "")
         \(visionInstruction)
         【期望回复风格】\(toneStyle.rawValue)：\(toneStyle.instruction)
@@ -1109,21 +1430,27 @@ final class GoutouMemoryVault: ObservableObject {
         \(latestTurnTranscript)
         """
 
-        let currentChatFP = GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
-        let prevScoreFP = person.lovePlaybook?.sourceFingerprint
-            ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
-        let hasPriorScore = (person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0)
+        let currentChatFP = isPlaceholderInput ? "" : GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
+        let prevScoreFP = temporary ? nil : (person.lovePlaybook?.sourceFingerprint
+            ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) })
+        let hasPriorScore = !temporary && ((person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0))
 
-        let requestID = UUID()
-        latestAnalysisID = requestID
-        let raw = try await sendChatCompletion(
-            config: config,
-            url: url,
-            system: systemPrompt,
-            user: userPrompt,
-            temperature: 0.45,
-            imageJPEGData: config.visionEnabled ? visionJPEGData : nil
-        )
+        let raw: String
+        do {
+            raw = try await sendChatCompletion(
+                config: config,
+                url: url,
+                system: systemPrompt,
+                user: userPrompt,
+                temperature: 0.45,
+                imageJPEGData: config.visionEnabled ? visionJPEGData : nil
+            )
+        } catch {
+            guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
+                throw CancellationError()
+            }
+            throw error
+        }
         guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
             throw CancellationError()
         }
@@ -1139,66 +1466,113 @@ final class GoutouMemoryVault: ObservableObject {
             priorAgentPlan: person.lovePlaybook?.agentPlan,
             priorPlaybook: person.lovePlaybook
         )
-        let hasIncoming = hasReliableIncomingSpeaker && messages.suffix(24).contains { $0.role == .other }
-        let score = hasIncoming ? parsed.playbook.intimacyScore : person.latestWarmthScore
 
-        // 1. 自动提炼并去重写入本地记忆
-        let added = temporary || !hasIncoming ? [] : mergeAutoMemories(parsed.memories, for: person.id)
+        var updatedPerson = person
+        let previousMessagesBeforeReplace: [GoutouChatClipboardMessage]
+        if !temporary {
+            guard let current = people.first(where: { $0.id == person.id }) else { throw CancellationError() }
+            updatedPerson = current
+            previousMessagesBeforeReplace = current.latestChatSession?.messages ?? []
+        } else {
+            previousMessagesBeforeReplace = []
+        }
+        let isDuplicateNow = isDuplicateFingerprint || isDuplicateScreenFingerprint(
+            messages: messages,
+            person: temporary ? nil : updatedPerson,
+            temporary: temporary,
+            isPlaceholderInput: isPlaceholderInput
+        )
+        let hasNewIncomingNow = GTSignalBuilder.hasNewIncomingOtherMessage(
+            previous: previousMessagesBeforeReplace,
+            current: currentMessagesForSignal,
+            isRepeated: isDuplicateNow
+        )
 
-        // 2. 记录历史复盘会话（若同一张聊天截图重复测试未发送新消息，原地更新而非重复堆叠会话）+ 稳定更新亲密度
+        // 在替换历史之前，唯一一次融合本地证据与同轮模型受限枚举意图！
+        let allowScoreAndLearning = !temporary && !isDuplicateNow && !isPlaceholderInput &&
+            hasReliableIncomingSpeaker && hasNewIncomingNow && parsed.signalIntent != .stop
+        let verifiedTurnScore: Int? = allowScoreAndLearning ? parsed.playbook.intimacyScore : nil
+        let fusedSignal = GTSignalBuilder.makeFused(
+            previous: previousMessagesBeforeReplace,
+            current: currentMessagesForSignal,
+            reliable: speakerReliableForContact,
+            speakerReliableForStop: hasReliableIncomingSpeaker && !isPlaceholderInput,
+            repeatedOverride: isDuplicateNow,
+            score: verifiedTurnScore,
+            modelKind: parsed.signalIntent
+        )
+        let isStopped = (fusedSignal.kind == .stop)
+        let effectiveAllowLearning = allowScoreAndLearning && !isStopped
+        let score = effectiveAllowLearning ? parsed.playbook.intimacyScore : updatedPerson.latestWarmthScore
+        let finalReplies = isStopped ? [] : parsed.replies
+        let finalReplyOptions = isStopped ? [] : parsed.replyOptions
+
+        // 1. 自动提炼并去重写入本地记忆（重复图 / 临时对话 / 停联 / 无可靠新发言绝不写入）
+        let added = effectiveAllowLearning ? mergeAutoMemories(parsed.memories, for: updatedPerson.id) : []
+
+        // 2. 记录历史复盘会话（同屏重复不加分、不堆叠新证据；不把未确认任务写进旧委托）
         let session = SavedChatSession(
             id: UUID(),
             createdAt: Date(),
             messages: messages,
-            analysis: parsed.analysis,
-            tone: parsed.tone,
-            replies: parsed.replies,
+            analysis: isStopped ? "对方已明确拒绝联系，建议停手别再发。" : parsed.analysis,
+            tone: isStopped ? "明确边界" : parsed.tone,
+            replies: finalReplies,
             warmthScore: score,
             addedMemoriesCount: added.count
         )
-        var updatedPerson = person
         if !temporary {
-            guard let current = people.first(where: { $0.id == person.id }) else { throw CancellationError() }
-            updatedPerson = current
-            var ledger = updatedPerson.factLedger ?? GoutouFactLedger()
-            let shotEv = GoutouEvidence(
-                personID: updatedPerson.id,
-                source: .shot,
-                sourceShotID: sourceShotID,
-                actor: hasIncoming ? .other : .unknown,
-                observedAt: Date(),
-                visibility: .sharedVisible,
-                excerpt: String(latestOtherText.prefix(40))
-            )
-            ledger.addEvidence(shotEv)
-            for m in added {
-                ledger.addClaim(GoutouClaim(
-                    personID: updatedPerson.id,
-                    kind: .fact,
-                    state: .verifiedSent,
-                    origin: .unknown,
-                    visibility: .sharedVisible,
-                    sourceShotID: sourceShotID,
-                    supportSets: [[shotEv.id]],
-                    summary: String(m.content.prefix(22))
-                ))
+            if isStopped && !isDuplicateNow {
+                let stopEval = GoutouSemanticEvaluation(act: .stop, scope: .contact, decision: .hold, blockContact: true)
+                delegationStore.applySemanticUpdate(for: updatedPerson.id, evaluation: stopEval)
+                delegationStore.save()
             }
-            updatedPerson.factLedger = ledger
-            updatedPerson.lastShotID = sourceShotID
-            delegationStore.applySemanticUpdate(for: updatedPerson.id, evaluation: preSemantic)
-            _ = GoutouAdviceAuditEngine.audit(adviceHistory: &updatedPerson.adviceHistory, latestOtherText: latestOtherText)
+            if !isDuplicateNow && !isPlaceholderInput {
+                var ledger = updatedPerson.factLedger ?? GoutouFactLedger()
+                let shotEv = GoutouEvidence(
+                    personID: updatedPerson.id,
+                    source: .shot,
+                    sourceShotID: sourceShotID,
+                    actor: (hasReliableIncomingSpeaker && hasNewIncomingNow) ? .other : .unknown,
+                    observedAt: Date(),
+                    visibility: .sharedVisible,
+                    excerpt: String(latestOtherText.prefix(40))
+                )
+                ledger.addEvidence(shotEv)
+                for m in added {
+                    ledger.addClaim(GoutouClaim(
+                        personID: updatedPerson.id,
+                        kind: .fact,
+                        state: .verifiedSent,
+                        origin: .unknown,
+                        visibility: .sharedVisible,
+                        sourceShotID: sourceShotID,
+                        supportSets: [[shotEv.id]],
+                        summary: String(m.content.prefix(22))
+                    ))
+                }
+                updatedPerson.factLedger = ledger
+                updatedPerson.lastShotID = sourceShotID
+                _ = GoutouAdviceAuditEngine.audit(adviceHistory: &updatedPerson.adviceHistory, latestOtherText: latestOtherText)
+            }
         }
-        if let first = updatedPerson.sessions.first,
-           !currentChatFP.isEmpty,
-           GoutouLovePlaybookEngine.chatFingerprint(messages: first.messages) == currentChatFP {
-            updatedPerson.sessions[0] = session
-        } else {
-            updatedPerson.sessions.insert(session, at: 0)
-            updatedPerson.sessions = Array(updatedPerson.sessions.prefix(20))
+        if !temporary && !isPlaceholderInput && !isDuplicateNow {
+            if let first = updatedPerson.sessions.first,
+               !currentChatFP.isEmpty,
+               GoutouLovePlaybookEngine.chatFingerprint(messages: first.messages) == currentChatFP {
+                updatedPerson.sessions[0] = session
+            } else {
+                updatedPerson.sessions.insert(session, at: 0)
+                updatedPerson.sessions = Array(updatedPerson.sessions.prefix(20))
+            }
         }
-        if hasIncoming { updatedPerson.lovePlaybook = parsed.playbook }
-        if let turnDiff { updatedPerson.lastTurnDiff = turnDiff }
-        if let ep = parsed.storylineUpdate, !ep.isEmpty {
+        if effectiveAllowLearning {
+            updatedPerson.lovePlaybook = parsed.playbook
+        }
+        if let turnDiff, !isDuplicateNow {
+            updatedPerson.lastTurnDiff = turnDiff
+        }
+        if effectiveAllowLearning, let ep = parsed.storylineUpdate, !ep.isEmpty {
             var sl = updatedPerson.storyline ?? GoutouRollingStoryline()
             sl.appendEpisode(
                 summary: ep,
@@ -1210,40 +1584,56 @@ final class GoutouMemoryVault: ObservableObject {
             updatedPerson.storyline = sl
         }
         updatedPerson.updatedAt = Date()
-        if !temporary, let idx = people.firstIndex(where: { $0.id == person.id }) {
+        if !temporary, let idx = people.firstIndex(where: { $0.id == updatedPerson.id }) {
             people[idx] = updatedPerson
         }
-        totalAssistCount += 1
+        if !isDuplicateNow {
+            totalAssistCount += 1
+        }
         save()
 
-        // 3. 写入 SharedChatStore（如有 App Group）+ 发布 SmartReplyPacket 到键盘顶栏！
-        let payloadForStore = GoutouChatClipboardPayload(messages: messages)
-        _ = try? SharedChatStore().save(payloadForStore)
+        // 3. 写入 SharedChatStore（如有 App Group）+ 发布 SmartReplyPacket 与融合后的 GTAgentSignal 到键盘！
+        if !isPlaceholderInput {
+            let payloadForStore = GoutouChatClipboardPayload(messages: messages)
+            _ = try? SharedChatStore().save(payloadForStore)
+        }
+
+        let finalDecision: GoutouActionDecision = {
+            if isStopped { return .hold }
+            if parsed.isExplicitHold || finalReplies.isEmpty { return .hold }
+            return .offer
+        }()
 
         let packet = GoutouSmartReplyPacket(
             personName: updatedPerson.name,
-            analysis: parsed.analysis,
-            tone: parsed.tone,
-            replies: parsed.replies,
-            messages: messages,
+            analysis: session.analysis,
+            tone: session.tone,
+            replies: finalReplies,
+            messages: isPlaceholderInput ? [] : messages,
             generatedAt: Date(),
             fingerprint: SharedChatFingerprint.make(messages: messages),
             matchedGuides: routed.titles.isEmpty ? nil : routed.titles,
             subtext: parsed.subtext,
-            followUps: parsed.followUps.isEmpty ? nil : parsed.followUps,
-            replyOptions: parsed.replyOptions.isEmpty ? nil : parsed.replyOptions,
+            followUps: isStopped ? nil : (parsed.followUps.isEmpty ? nil : parsed.followUps),
+            replyOptions: finalReplyOptions.isEmpty ? nil : finalReplyOptions,
             visualCue: parsed.visualCue,
-            pitfallWarning: parsed.pitfallWarning,
+            pitfallWarning: isStopped ? "对方已明确划出边界，停止继续发消息。" : parsed.pitfallWarning,
             worldContextNote: liveWorldNote
         )
-        let transfer = syncPrefsAndPersonToKeyboard(person: updatedPerson, smartReply: packet)
+        let transfer = syncPrefsAndPersonToKeyboard(
+            person: temporary ? nil : updatedPerson,
+            smartReply: packet,
+            decision: finalDecision,
+            agentSignal: fusedSignal,
+            allowActivePersonFallback: false
+        )
 
         return SmartAnalysisOutcome(
             person: updatedPerson,
-            analysis: parsed.analysis,
-            tone: parsed.tone,
+            analysis: session.analysis,
+            tone: session.tone,
             warmthScore: score,
-            replies: parsed.replies,
+            replies: finalReplies,
             addedMemories: added,
             bridgeTransferString: transfer
         )
@@ -1261,23 +1651,38 @@ final class GoutouMemoryVault: ObservableObject {
         timelineTranscript: String? = nil,
         capturedTimestamps: [String] = [],
         sourceShotID: UUID = UUID(),
-        hasReliableIncomingSpeaker: Bool = true
+        hasReliableIncomingSpeaker: Bool = true,
+        isPlaceholderInput: Bool = false
     ) async throws -> SmartAnalysisOutcome {
         let messages = messages.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !messages.isEmpty else {
             throw NSError(domain: "GoutouVault", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有识别到聊天内容"])
         }
-        guard let config = GoutouConfig.load(), config.isReady, let url = config.chatCompletionsURL else {
-            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> 模型接口」配置 API 与模型"])
-        }
 
-        let sanitizedHeader = headerTitle.map { GoutouContactNameSanitizer.clean($0) }
-        let titleLength = sanitizedHeader?.count ?? 0
-        let duplicateNameMatches = (sanitizedHeader.map { name in people.filter { $0.name == name }.count } ?? 0)
-        let ambiguousIdentity = overridePersonID == nil && duplicateNameMatches >= 2
-        let temporary = ambiguousIdentity || (temporaryIfUnnamed && overridePersonID == nil && !(1...24).contains(titleLength))
+        // 入口即抢占请求序号，杜绝旧请求在联网或推理完成后异步覆盖新请求！
+        let requestID = UUID()
+        latestAnalysisID = requestID
+
+        let resolution = resolveScanIdentity(
+            headerTitle: headerTitle,
+            temporaryIfUnnamed: temporaryIfUnnamed,
+            overridePersonID: overridePersonID,
+            createIfMissing: true
+        )
+        let ambiguousIdentity = resolution.ambiguousIdentity
+        let temporary = resolution.temporary
+        let currentMessagesForSignal = isPlaceholderInput ? [] : messages
+
         if ambiguousIdentity {
             let holdPerson = VaultPerson(name: "待确认对象")
+            let ambiguousSignal = GTSignalBuilder.makeFused(
+                previous: [],
+                current: currentMessagesForSignal,
+                reliable: false,
+                repeatedOverride: false,
+                score: nil,
+                modelKind: nil
+            )
             let holdPacket = GoutouSmartReplyPacket(
                 personName: holdPerson.name,
                 analysis: "未确认当前联系人，已暂停调用专属记忆。",
@@ -1287,7 +1692,13 @@ final class GoutouMemoryVault: ObservableObject {
                 generatedAt: Date(),
                 fingerprint: SharedChatFingerprint.make(messages: messages)
             )
-            let transfer = syncPrefsAndPersonToKeyboard(person: nil, smartReply: holdPacket, decision: .hold)
+            let transfer = syncPrefsAndPersonToKeyboard(
+                person: nil,
+                smartReply: holdPacket,
+                decision: .hold,
+                agentSignal: ambiguousSignal,
+                allowActivePersonFallback: false
+            )
             return SmartAnalysisOutcome(
                 person: holdPerson,
                 analysis: holdPacket.analysis,
@@ -1301,28 +1712,45 @@ final class GoutouMemoryVault: ObservableObject {
         let person: VaultPerson
         if temporary {
             person = VaultPerson(name: "临时对话")
-        } else if let oid = overridePersonID {
-            guard let matched = people.first(where: { $0.id == oid }) else {
-                throw NSError(domain: "GoutouVault", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到该联系人档案"])
-            }
-            person = matched
-            activePersonID = matched.id
+        } else if let resolvedPerson = resolution.person {
+            person = resolvedPerson
+        } else if overridePersonID != nil {
+            throw NSError(domain: "GoutouVault", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到该联系人档案"])
         } else {
-            person = findOrCreatePerson(named: sanitizedHeader)
+            person = findOrCreatePerson(named: resolution.sanitizedHeader)
         }
 
-        let latestOtherText = messages.last(where: { $0.role == .other })?.text ?? ""
-        let priorMeText = messages.last(where: { $0.role == .me })?.text
+        let previousValidMessages = temporary ? [] : (person.latestChatSession?.messages ?? [])
+        let isDuplicateFingerprint = isDuplicateScreenFingerprint(
+            messages: messages,
+            person: temporary ? nil : person,
+            temporary: temporary,
+            isPlaceholderInput: isPlaceholderInput
+        )
+        let speakerReliableForContact = !temporary && !isPlaceholderInput && hasReliableIncomingSpeaker &&
+            currentMessagesForSignal.contains(where: { $0.role == .other })
+
+        let latestOtherText = isPlaceholderInput ? "" : (messages.last(where: { $0.role == .other })?.text ?? "")
+        let priorMeText = isPlaceholderInput ? nil : messages.last(where: { $0.role == .me })?.text
         let preSemantic = GoutouSemanticEvaluator.evaluate(
             priorMessage: priorMeText,
             incomingMessage: latestOtherText,
-            reliableSpeaker: hasReliableIncomingSpeaker
+            reliableSpeaker: hasReliableIncomingSpeaker && !isPlaceholderInput
         )
         if preSemantic.act == .stop && preSemantic.scope == .contact {
-            if !temporary {
+            if !temporary && !isDuplicateFingerprint {
                 delegationStore.applySemanticUpdate(for: person.id, evaluation: preSemantic)
                 delegationStore.save()
             }
+            let stopSignal = GTSignalBuilder.makeFused(
+                previous: previousValidMessages,
+                current: currentMessagesForSignal,
+                reliable: speakerReliableForContact,
+                speakerReliableForStop: hasReliableIncomingSpeaker && !isPlaceholderInput,
+                repeatedOverride: isDuplicateFingerprint,
+                score: nil,
+                modelKind: .stop
+            )
             let holdPacket = GoutouSmartReplyPacket(
                 personName: person.name,
                 analysis: preSemantic.shortWhisper ?? "对方已明确拒绝联系，建议停手别再发。",
@@ -1333,7 +1761,13 @@ final class GoutouMemoryVault: ObservableObject {
                 fingerprint: SharedChatFingerprint.make(messages: messages),
                 pitfallWarning: "对方已明确划出边界，停止继续发消息。"
             )
-            let transfer = syncPrefsAndPersonToKeyboard(person: temporary ? nil : person, smartReply: holdPacket, decision: .hold)
+            let transfer = syncPrefsAndPersonToKeyboard(
+                person: temporary ? nil : person,
+                smartReply: holdPacket,
+                decision: .hold,
+                agentSignal: stopSignal,
+                allowActivePersonFallback: false
+            )
             return SmartAnalysisOutcome(
                 person: person,
                 analysis: holdPacket.analysis,
@@ -1343,6 +1777,10 @@ final class GoutouMemoryVault: ObservableObject {
                 addedMemories: [],
                 bridgeTransferString: transfer
             )
+        }
+
+        guard let config = GoutouConfig.load(), config.isReady, let url = config.chatCompletionsURL else {
+            throw NSError(domain: "GoutouVault", code: 2, userInfo: [NSLocalizedDescriptionKey: "请先在「设置 -> 模型接口」配置 API 与模型"])
         }
 
         let toneStyle = toneOverride ?? person.toneStyle
@@ -1368,11 +1806,16 @@ final class GoutouMemoryVault: ObservableObject {
 
         // 1. 跨屏自动差分：还原用户上轮到底发了什么 & 她真实反应是升温还是变冷！
         let turnDiff = GoutouTurnDiffEngine.compute(
-            previousMessages: person.latestChatSession?.messages ?? [],
-            previousSuggestedReplies: person.latestChatSession?.replies ?? [],
+            previousMessages: previousValidMessages,
+            previousSuggestedReplies: temporary ? [] : (person.latestChatSession?.replies ?? []),
             currentMessages: messages,
             timestamps: capturedTimestamps
         )
+        let previousReferenceBlock: String = {
+            guard turnDiff == nil, !previousValidMessages.isEmpty else { return "" }
+            let tail = previousValidMessages.suffix(4).map { "\($0.role == .me ? "我" : "TA"): \($0.text)" }.joined(separator: "\n")
+            return "上轮参考（勿回旧句）：\n\(tail)"
+        }()
 
         // 2. 现实世界时间感 + 2s 极速联网检索（聊到吃/玩/电影/展/天气时直接查真实细节）
         let realTimeContext = GoutouAgentWebTools.currentRealTimeContext(city: selfProfile.city)
@@ -1380,6 +1823,9 @@ final class GoutouMemoryVault: ObservableObject {
         if config.liveWebSearchEnabled,
            let query = GoutouAgentWebTools.extractSearchQuery(from: latestTurnTranscript, city: selfProfile.city) {
             liveWorldNote = await GoutouAgentWebTools.fetchLiveSnippet(query: query, timeoutSeconds: 1.8)
+            guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
+                throw CancellationError()
+            }
         }
 
         let chosenMemories: [VaultMemoryItem] = Array(
@@ -1408,7 +1854,7 @@ final class GoutouMemoryVault: ObservableObject {
                 autoLearnEnabled: toneDNA.autoLearnFromKeyboard
             ).allowLiveVoiceMirror
         }
-        if !filteredOriginals.isEmpty && toneDNA.autoLearnFromKeyboard && !temporary {
+        if !filteredOriginals.isEmpty && toneDNA.autoLearnFromKeyboard && !temporary && !isDuplicateFingerprint && !isPlaceholderInput {
             let myNewSamples = filteredOriginals.map {
                 GoutouToneDNASample(scenario: "识屏聊天", incoming: "", userReply: $0, source: .ocrMine)
             }
@@ -1437,11 +1883,12 @@ final class GoutouMemoryVault: ObservableObject {
         2. 宁缺毋滥，只给 **4 条角度彻底拉开、6~22 字真正像真人随口发的微信原话**，不凑数；
         3. 如果你发现用户前面聊偏了或发错会翻车，必须在 `pitfall_warning` 一针见血拦住他；
         4. 若有真实世界情报或用户真实档案，自然融入细节，严禁编造用户不存在的生活！
+        5. `signal_intent`（可选受限枚举）只能取 `confirm|reschedule|changePlace|declinePlan|stop|unclear|none`，严格区分改期(`reschedule`)、换地点(`changePlace`)、取消本次(`declinePlan`)与拒绝联系(`stop`)；对话稀疏/含糊(如“嗯/哦/哈哈/那就算了/再看”)必须填 `unclear`，严禁把对话当成现实任务已完成或填自由文本！
         \(tasteMemory.promptBlock())
         \(liveVoiceBlock)
         \(dnaBlock)
         只返回严格合法 JSON（不要解释和 Markdown 代码块）：
-        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指她真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字她真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳杀招","text":"微信原话","expected_reaction":"≤16字预期她怎么回"},{"tag":"轻推拉","text":"...","expected_reaction":"..."},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮剧情进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段推进目标","goal_progress":\(person.storyline?.goalProgress ?? 20),"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
+        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指她真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字她真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","signal_intent":"confirm|reschedule|changePlace|declinePlan|stop|unclear|none","intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳杀招","text":"微信原话","expected_reaction":"≤16字预期她怎么回"},{"tag":"轻推拉","text":"...","expected_reaction":"..."},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮剧情进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段推进目标","goal_progress":\(person.storyline?.goalProgress ?? 20),"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
         """
 
         let userPrompt = """
@@ -1449,7 +1896,7 @@ final class GoutouMemoryVault: ObservableObject {
         \(realTimeContext)
         \(selfProfile.promptBlock())
         \(person.storyline?.promptBlock() ?? "")
-        \(turnDiff?.promptBlock() ?? "")
+        \(turnDiff?.promptBlock() ?? previousReferenceBlock)
         \(liveWorldNote.map { "【🌐 现实世界实时检索】\($0)" } ?? "")
         \(topMemories.isEmpty ? "" : "有效记忆：\n\(topMemories)")
         \(timelineTranscript.map { "带时间完整对话流：\n\($0)" } ?? "")
@@ -1458,23 +1905,29 @@ final class GoutouMemoryVault: ObservableObject {
         \(latestTurnTranscript)
         """
 
-        let currentChatFP = GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
-        let prevScoreFP = person.lovePlaybook?.sourceFingerprint
-            ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) }
-        let hasPriorScore = (person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0)
+        let currentChatFP = isPlaceholderInput ? "" : GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
+        let prevScoreFP = temporary ? nil : (person.lovePlaybook?.sourceFingerprint
+            ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) })
+        let hasPriorScore = !temporary && ((person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0))
 
-        let requestID = UUID()
-        latestAnalysisID = requestID
-        let raw = try await sendChatCompletion(
-            config: config,
-            url: url,
-            system: systemPrompt,
-            user: userPrompt,
-            temperature: 0.42,
-            maxTokens: 1600,
-            timeoutSeconds: 30,
-            imageJPEGData: config.visionEnabled ? visionJPEGData : nil
-        )
+        let raw: String
+        do {
+            raw = try await sendChatCompletion(
+                config: config,
+                url: url,
+                system: systemPrompt,
+                user: userPrompt,
+                temperature: 0.42,
+                maxTokens: 1600,
+                timeoutSeconds: 30,
+                imageJPEGData: config.visionEnabled ? visionJPEGData : nil
+            )
+        } catch {
+            guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
+                throw CancellationError()
+            }
+            throw error
+        }
         guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
             throw CancellationError()
         }
@@ -1490,62 +1943,107 @@ final class GoutouMemoryVault: ObservableObject {
             priorAgentPlan: person.lovePlaybook?.agentPlan,
             priorPlaybook: person.lovePlaybook
         )
-        let hasIncoming = hasReliableIncomingSpeaker && messages.suffix(14).contains { $0.role == .other }
-        let score = hasIncoming ? parsed.playbook.intimacyScore : person.latestWarmthScore
-        let added = temporary || !hasIncoming ? [] : mergeAutoMemories(Array(parsed.memories.prefix(2)), for: person.id)
+
+        var updatedPerson = person
+        let previousMessagesBeforeReplace: [GoutouChatClipboardMessage]
+        if !temporary {
+            guard let current = people.first(where: { $0.id == person.id }) else { throw CancellationError() }
+            updatedPerson = current
+            previousMessagesBeforeReplace = current.latestChatSession?.messages ?? []
+        } else {
+            previousMessagesBeforeReplace = []
+        }
+        let isDuplicateNow = isDuplicateFingerprint || isDuplicateScreenFingerprint(
+            messages: messages,
+            person: temporary ? nil : updatedPerson,
+            temporary: temporary,
+            isPlaceholderInput: isPlaceholderInput
+        )
+        let hasNewIncomingNow = GTSignalBuilder.hasNewIncomingOtherMessage(
+            previous: previousMessagesBeforeReplace,
+            current: currentMessagesForSignal,
+            isRepeated: isDuplicateNow
+        )
+
+        // 在替换历史之前，唯一一次融合本地证据与同轮模型受限枚举意图！
+        let allowScoreAndLearning = !temporary && !isDuplicateNow && !isPlaceholderInput &&
+            hasReliableIncomingSpeaker && hasNewIncomingNow && parsed.signalIntent != .stop
+        let verifiedTurnScore: Int? = allowScoreAndLearning ? parsed.playbook.intimacyScore : nil
+        let fusedSignal = GTSignalBuilder.makeFused(
+            previous: previousMessagesBeforeReplace,
+            current: currentMessagesForSignal,
+            reliable: speakerReliableForContact,
+            speakerReliableForStop: hasReliableIncomingSpeaker && !isPlaceholderInput,
+            repeatedOverride: isDuplicateNow,
+            score: verifiedTurnScore,
+            modelKind: parsed.signalIntent
+        )
+        let isStopped = (fusedSignal.kind == .stop)
+        let effectiveAllowLearning = allowScoreAndLearning && !isStopped
+        let score = effectiveAllowLearning ? parsed.playbook.intimacyScore : updatedPerson.latestWarmthScore
+        let finalReplies = isStopped ? [] : parsed.replies
+        let finalReplyOptions = isStopped ? [] : parsed.replyOptions
+        let added = effectiveAllowLearning ? mergeAutoMemories(Array(parsed.memories.prefix(2)), for: updatedPerson.id) : []
 
         let session = SavedChatSession(
             id: UUID(),
             createdAt: Date(),
             messages: messages,
-            analysis: parsed.analysis,
-            tone: parsed.tone,
-            replies: parsed.replies,
+            analysis: isStopped ? "对方已明确拒绝联系，建议停手别再发。" : parsed.analysis,
+            tone: isStopped ? "明确边界" : parsed.tone,
+            replies: finalReplies,
             warmthScore: score,
             addedMemoriesCount: added.count
         )
-        var updatedPerson = person
         if !temporary {
-            guard let current = people.first(where: { $0.id == person.id }) else { throw CancellationError() }
-            updatedPerson = current
-            var ledger = updatedPerson.factLedger ?? GoutouFactLedger()
-            let shotEv = GoutouEvidence(
-                personID: updatedPerson.id,
-                source: .shot,
-                sourceShotID: sourceShotID,
-                actor: hasIncoming ? .other : .unknown,
-                observedAt: Date(),
-                visibility: .sharedVisible,
-                excerpt: String(latestOtherText.prefix(40))
-            )
-            ledger.addEvidence(shotEv)
-            for m in added {
-                ledger.addClaim(GoutouClaim(
-                    personID: updatedPerson.id,
-                    kind: .fact,
-                    state: .verifiedSent,
-                    origin: .unknown,
-                    visibility: .sharedVisible,
-                    sourceShotID: sourceShotID,
-                    supportSets: [[shotEv.id]],
-                    summary: String(m.content.prefix(22))
-                ))
+            if isStopped && !isDuplicateNow {
+                let stopEval = GoutouSemanticEvaluation(act: .stop, scope: .contact, decision: .hold, blockContact: true)
+                delegationStore.applySemanticUpdate(for: updatedPerson.id, evaluation: stopEval)
+                delegationStore.save()
             }
-            updatedPerson.factLedger = ledger
-            updatedPerson.lastShotID = sourceShotID
-            delegationStore.applySemanticUpdate(for: updatedPerson.id, evaluation: preSemantic)
-            _ = GoutouAdviceAuditEngine.audit(adviceHistory: &updatedPerson.adviceHistory, latestOtherText: latestOtherText)
+            if !isDuplicateNow && !isPlaceholderInput {
+                var ledger = updatedPerson.factLedger ?? GoutouFactLedger()
+                let shotEv = GoutouEvidence(
+                    personID: updatedPerson.id,
+                    source: .shot,
+                    sourceShotID: sourceShotID,
+                    actor: (hasReliableIncomingSpeaker && hasNewIncomingNow) ? .other : .unknown,
+                    observedAt: Date(),
+                    visibility: .sharedVisible,
+                    excerpt: String(latestOtherText.prefix(40))
+                )
+                ledger.addEvidence(shotEv)
+                for m in added {
+                    ledger.addClaim(GoutouClaim(
+                        personID: updatedPerson.id,
+                        kind: .fact,
+                        state: .verifiedSent,
+                        origin: .unknown,
+                        visibility: .sharedVisible,
+                        sourceShotID: sourceShotID,
+                        supportSets: [[shotEv.id]],
+                        summary: String(m.content.prefix(22))
+                    ))
+                }
+                updatedPerson.factLedger = ledger
+                updatedPerson.lastShotID = sourceShotID
+                _ = GoutouAdviceAuditEngine.audit(adviceHistory: &updatedPerson.adviceHistory, latestOtherText: latestOtherText)
+            }
         }
-        if let first = updatedPerson.sessions.first,
-           !currentChatFP.isEmpty,
-           GoutouLovePlaybookEngine.chatFingerprint(messages: first.messages) == currentChatFP {
-            updatedPerson.sessions[0] = session
-        } else {
-            updatedPerson.sessions.insert(session, at: 0)
-            updatedPerson.sessions = Array(updatedPerson.sessions.prefix(20))
+        if !temporary && !isPlaceholderInput && !isDuplicateNow {
+            if let first = updatedPerson.sessions.first,
+               !currentChatFP.isEmpty,
+               GoutouLovePlaybookEngine.chatFingerprint(messages: first.messages) == currentChatFP {
+                updatedPerson.sessions[0] = session
+            } else {
+                updatedPerson.sessions.insert(session, at: 0)
+                updatedPerson.sessions = Array(updatedPerson.sessions.prefix(20))
+            }
         }
-        if hasIncoming { updatedPerson.lovePlaybook = parsed.playbook }
-        if let turnDiff {
+        if effectiveAllowLearning {
+            updatedPerson.lovePlaybook = parsed.playbook
+        }
+        if let turnDiff, !isDuplicateNow {
             updatedPerson.lastTurnDiff = turnDiff
             // v5.0.2 (B1)：不再仅凭单轮启发式信号向 selfLearning 写入成败经验，只保留中性事实摘要！
             if var pb = updatedPerson.lovePlaybook, var plan = pb.agentPlan {
@@ -1554,7 +2052,7 @@ final class GoutouMemoryVault: ObservableObject {
                 updatedPerson.lovePlaybook = pb
             }
         }
-        if let ep = parsed.storylineUpdate, !ep.isEmpty {
+        if effectiveAllowLearning, let ep = parsed.storylineUpdate, !ep.isEmpty {
             var sl = updatedPerson.storyline ?? GoutouRollingStoryline()
             sl.appendEpisode(
                 summary: ep,
@@ -1566,39 +2064,55 @@ final class GoutouMemoryVault: ObservableObject {
             updatedPerson.storyline = sl
         }
         updatedPerson.updatedAt = Date()
-        if !temporary, let idx = people.firstIndex(where: { $0.id == person.id }) {
+        if !temporary, let idx = people.firstIndex(where: { $0.id == updatedPerson.id }) {
             people[idx] = updatedPerson
         }
-        totalAssistCount += 1
+        if !isDuplicateNow {
+            totalAssistCount += 1
+        }
         save()
 
-        let payloadForStore = GoutouChatClipboardPayload(messages: messages)
-        _ = try? SharedChatStore().save(payloadForStore)
+        if !isPlaceholderInput {
+            let payloadForStore = GoutouChatClipboardPayload(messages: messages)
+            _ = try? SharedChatStore().save(payloadForStore)
+        }
+
+        let finalDecision: GoutouActionDecision = {
+            if isStopped { return .hold }
+            if parsed.isExplicitHold || finalReplies.isEmpty { return .hold }
+            return .offer
+        }()
 
         let packet = GoutouSmartReplyPacket(
             personName: updatedPerson.name,
-            analysis: parsed.analysis,
-            tone: parsed.tone,
-            replies: parsed.replies,
-            messages: messages,
+            analysis: session.analysis,
+            tone: session.tone,
+            replies: finalReplies,
+            messages: isPlaceholderInput ? [] : messages,
             generatedAt: Date(),
             fingerprint: SharedChatFingerprint.make(messages: messages),
             matchedGuides: nil,
             subtext: parsed.subtext,
-            followUps: parsed.followUps.isEmpty ? nil : parsed.followUps,
-            replyOptions: parsed.replyOptions.isEmpty ? nil : parsed.replyOptions,
+            followUps: isStopped ? nil : (parsed.followUps.isEmpty ? nil : parsed.followUps),
+            replyOptions: finalReplyOptions.isEmpty ? nil : finalReplyOptions,
             visualCue: parsed.visualCue,
-            pitfallWarning: parsed.pitfallWarning,
+            pitfallWarning: isStopped ? "对方已明确划出边界，停止继续发消息。" : parsed.pitfallWarning,
             worldContextNote: liveWorldNote
         )
-        let transfer = syncPrefsAndPersonToKeyboard(person: updatedPerson, smartReply: packet)
+        let transfer = syncPrefsAndPersonToKeyboard(
+            person: temporary ? nil : updatedPerson,
+            smartReply: packet,
+            decision: finalDecision,
+            agentSignal: fusedSignal,
+            allowActivePersonFallback: false
+        )
 
         return SmartAnalysisOutcome(
             person: updatedPerson,
-            analysis: parsed.analysis,
-            tone: parsed.tone,
+            analysis: session.analysis,
+            tone: session.tone,
             warmthScore: score,
-            replies: parsed.replies,
+            replies: finalReplies,
             addedMemories: added,
             bridgeTransferString: transfer
         )
@@ -1885,6 +2399,8 @@ final class GoutouMemoryVault: ObservableObject {
         let followUps: [String]
         let memories: [(content: String, category: VaultMemoryCategory, importance: Int, ttlDays: Int?)]
         let playbook: GoutouLovePlaybook
+        let signalIntent: GTSignalKind?
+        let isExplicitHold: Bool
     }
 
     private func parseSmartJSON(
@@ -1922,6 +2438,9 @@ final class GoutouMemoryVault: ObservableObject {
             if let s = dict["goal_progress"] as? String, let i = Int(s) { return min(100, max(0, i)) }
             return nil
         }()
+        let signalIntent = GTSignalBuilder.parseModelSignalKind(
+            dict["signal_intent"] ?? dict["turn_intent"] ?? dict["agent_signal_intent"]
+        )
         let rawReplies = ((dict["replies"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -1930,9 +2449,10 @@ final class GoutouMemoryVault: ObservableObject {
         let followUps = ((dict["follow_ups"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        // v5.0.2：明确决定不建议回复（hold / REPLY_NONE）属于合法结果，不再强制抛错恢复旧候选！
+        // v5.0.2/5.0.3：明确决定不建议回复（hold / REPLY_NONE / stop）属于合法结果，不再强制抛错恢复旧候选！
         let isExplicitHold = (optStr("decision")?.lowercased() == "hold") ||
-            (optStr("action")?.lowercased() == "hold")
+            (optStr("action")?.lowercased() == "hold") ||
+            (signalIntent == .stop)
         if replies.isEmpty && !isExplicitHold {
             throw NSError(domain: "GoutouVault", code: 7, userInfo: [NSLocalizedDescriptionKey: "未生成有效候选回复"])
         }
@@ -1978,7 +2498,9 @@ final class GoutouMemoryVault: ObservableObject {
             replyOptions: Array(replyOptions.prefix(6)),
             followUps: Array(followUps.prefix(3)),
             memories: mems,
-            playbook: playbook
+            playbook: playbook,
+            signalIntent: signalIntent,
+            isExplicitHold: isExplicitHold
         )
     }
 
@@ -1992,5 +2514,323 @@ final class GoutouMemoryVault: ObservableObject {
             return String(text[first...last])
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+// MARK: - v5.0.3 本地证据与同轮大模型受限枚举意图融合（绝不把模型原文带进信号！）
+
+extension GTSignalBuilder {
+
+    /// 严格解析大模型返回的受限枚举值；任何非枚举值或假冒任务完成状态（如 done/completed/booked）一律拒收返回 nil。
+    static func parseModelSignalKind(_ raw: Any?) -> GTSignalKind? {
+        guard let str = raw as? String else { return nil }
+        let cleaned = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let exact = GTSignalKind(rawValue: cleaned) {
+            return exact
+        }
+        switch cleaned.lowercased() {
+        case "confirm": return .confirm
+        case "reschedule": return .reschedule
+        case "changeplace", "change_place": return .changePlace
+        case "declineplan", "decline_plan": return .declinePlan
+        case "stop": return .stop
+        case "unclear": return .unclear
+        case "none": return .none
+        default: return nil
+        }
+    }
+
+    /// 计算本轮相对上轮新增的消息列表（按最长后缀=前缀重叠剥离已见消息）。
+    static func newlyAppendedMessages(
+        previous: [GoutouChatClipboardMessage],
+        current: [GoutouChatClipboardMessage]
+    ) -> [GoutouChatClipboardMessage] {
+        guard !previous.isEmpty else { return current }
+        guard !current.isEmpty else { return [] }
+        let maxOverlap = min(previous.count, current.count)
+        for k in stride(from: maxOverlap, through: 1, by: -1) {
+            let prevSlice = previous.suffix(k)
+            let currSlice = current.prefix(k)
+            let matched = zip(prevSlice, currSlice).allSatisfy { lhs, rhs in
+                lhs.role == rhs.role &&
+                lhs.text.trimmingCharacters(in: .whitespacesAndNewlines) == rhs.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if matched {
+                return Array(current.dropFirst(k))
+            }
+        }
+        return current
+    }
+
+    static func hasNewIncomingOtherMessage(
+        previous: [GoutouChatClipboardMessage],
+        current: [GoutouChatClipboardMessage],
+        isRepeated: Bool
+    ) -> Bool {
+        guard !isRepeated, !current.isEmpty else { return false }
+        let appended = newlyAppendedMessages(previous: previous, current: current)
+        return appended.contains(where: { $0.role == .other })
+    }
+
+    /// 融合本地 `GTSignalBuilder.make` 结果与同轮大模型受限枚举 `modelKind`：
+    /// 1. 严禁把任何模型原文带进信号（`token` 恒为 16 位小写十六进制确定性标识）；
+    /// 2. 模型仅能填补本地语义为 `.unclear` / `.none` 的空白；
+    /// 3. 绝不允许放松停止联系(`.stop`)、取消本次(`.declinePlan`)、改期(`.reschedule`)、换地点(`.changePlace`)、身份/说话人不可靠或同屏重复限制；
+    /// 4. 对话输入稀疏/含糊/引用他人话语时保持不确定，绝不产生虚假肯定或假冒任务完成！
+    static func makeFused(
+        previous: [GoutouChatClipboardMessage],
+        current: [GoutouChatClipboardMessage],
+        reliable: Bool,
+        speakerReliableForStop: Bool? = nil,
+        repeatedOverride: Bool = false,
+        score: Int?,
+        modelKind: GTSignalKind?
+    ) -> GTAgentSignal {
+        let clampedScore: Int? = (reliable && !repeatedOverride)
+            ? score.flatMap { (0...100).contains($0) ? $0 : nil }
+            : nil
+        let local = GTSignalBuilder.make(
+            previous: previous,
+            current: current,
+            reliable: reliable,
+            score: clampedScore
+        )
+        let token = GoutouSmartBridge.isValidAgentSignalToken(local.token)
+            ? local.token
+            : fallbackHexToken(for: current, kind: local.kind, previous: local.previous, reliable: reliable, repeated: repeatedOverride)
+        let isRepeated = local.repeated || repeatedOverride
+        let isReliable = local.reliable && reliable
+        let canVerifyStopSpeaker = speakerReliableForStop ?? isReliable
+
+        let appended = newlyAppendedMessages(previous: previous, current: current)
+        let hasNewIncoming = hasNewIncomingOtherMessage(previous: previous, current: current, isRepeated: isRepeated)
+        let incomingSource = previous.isEmpty ? current : appended
+        let latestOther = (incomingSource.last(where: { $0.role == .other }) ?? current.last(where: { $0.role == .other }))?
+            .text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let priorMe = current.last(where: { $0.role == .me })?.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localEval = GoutouSemanticEvaluator.evaluate(
+            priorMessage: priorMe,
+            incomingMessage: latestOther,
+            reliableSpeaker: canVerifyStopSpeaker
+        )
+        let quotedThirdParty = isQuotedThirdPartySpeech(latestOther)
+
+        // 最高优先级 1：明确停止联系（只要说话人可靠且非引用转述，即使身份临时也必须传递可靠 .stop 立即清场！）
+        if !quotedThirdParty && canVerifyStopSpeaker &&
+            (local.kind == .stop || (localEval.act == .stop && localEval.scope == .contact)) {
+            let stopToken = (local.kind == .stop && local.reliable == canVerifyStopSpeaker && local.repeated == isRepeated)
+                ? token
+                : fallbackHexToken(for: current, kind: .stop, previous: local.previous, reliable: canVerifyStopSpeaker, repeated: isRepeated)
+            return GTAgentSignal(
+                kind: .stop,
+                token: stopToken,
+                previous: local.previous,
+                reliable: canVerifyStopSpeaker,
+                repeated: isRepeated,
+                score: (isReliable && !isRepeated) ? clampedScore : nil
+            )
+        }
+
+        // 最高优先级 2：身份歧义或说话人不可靠 → 绝不采信模型，绝不产生肯定信号，分数留空！
+        if !isReliable {
+            let safeUnreliableKind: GTSignalKind = (local.kind == .none) ? .none : .unclear
+            return GTAgentSignal(
+                kind: safeUnreliableKind,
+                token: token,
+                previous: local.previous,
+                reliable: false,
+                repeated: isRepeated,
+                score: nil
+            )
+        }
+
+        // 最高优先级 3：相同指纹重复图 → 绝不触发新任务、绝不加分、绝不由模型升级状态！
+        if isRepeated {
+            let keptKind: GTSignalKind = (local.kind == .stop) ? .stop : local.kind
+            return GTAgentSignal(
+                kind: keptKind,
+                token: token,
+                previous: local.previous,
+                reliable: true,
+                repeated: true,
+                score: nil
+            )
+        }
+
+        // 最高优先级 4：本轮并无对方新消息（例如仅补发了我方气泡）→ 不触发新肯定/改期/取消，分数留空！
+        if !hasNewIncoming {
+            let safeIdleKind: GTSignalKind = (local.kind == .confirm) ? .none : local.kind
+            return GTAgentSignal(
+                kind: safeIdleKind,
+                token: token,
+                previous: local.previous,
+                reliable: true,
+                repeated: false,
+                score: nil
+            )
+        }
+
+        // 明确本地语义护栏（区分 取消本次 / 改期 / 换地点 / 应约确认）
+        let localKind: GTSignalKind = {
+            if local.kind != .unclear && local.kind != .none {
+                return local.kind
+            }
+            if localEval.act == .decline && localEval.scope == .place { return .changePlace }
+            if localEval.act == .reschedule { return .reschedule }
+            if !quotedThirdParty && isExplicitDeclinePlan(latestOther, localEval: localEval) { return .declinePlan }
+            if localEval.act == .confirm && localEval.scope == .plan { return .confirm }
+            if localEval.freezePlan { return .unclear }
+            return local.kind
+        }()
+
+        let fusedKind: GTSignalKind = {
+            switch localKind {
+            case .stop:
+                return .stop
+
+            case .declinePlan:
+                // 本地已确认取消本次约定：只允许升级为更严格的 .stop（非引用），绝不放松！
+                if modelKind == .stop && !quotedThirdParty { return .stop }
+                return .declinePlan
+
+            case .reschedule:
+                // 本地已确认改期：只允许升级为更严格的 .stop / .declinePlan，绝不放松为 .confirm！
+                if modelKind == .stop && !quotedThirdParty { return .stop }
+                if modelKind == .declinePlan { return .declinePlan }
+                return .reschedule
+
+            case .changePlace:
+                // 本地已确认换地点（保留原时间）：只允许升级为更严格的 .stop / .declinePlan，绝不放松为 .confirm！
+                if modelKind == .stop && !quotedThirdParty { return .stop }
+                if modelKind == .declinePlan { return .declinePlan }
+                return .changePlace
+
+            case .confirm:
+                // 本地已确认应约：模型若发现反讽/附加否定/边界可向更保守方向收紧，绝不伪造完成
+                if let m = modelKind {
+                    switch m {
+                    case .stop where !quotedThirdParty: return .stop
+                    case .declinePlan, .reschedule, .changePlace, .unclear: return m
+                    default: break
+                    }
+                }
+                return .confirm
+
+            case .unclear, .none:
+                // 仅当本地语义不确定/空白时，允许同轮模型受限枚举补位（仍受稀疏/模糊/引用守卫约束！）
+                guard let m = modelKind else {
+                    return localEval.freezePlan ? .unclear : localKind
+                }
+                switch m {
+                case .stop:
+                    return quotedThirdParty ? (localEval.freezePlan ? .unclear : localKind) : .stop
+                case .declinePlan, .reschedule, .changePlace:
+                    // 模糊“那就算了”保持 freeze/unclear，不盲猜地点或整约取消（G01-06）
+                    return localEval.freezePlan ? .unclear : m
+                case .confirm:
+                    if localEval.freezePlan || quotedThirdParty || isSparseOrUncertainIncoming(latestOther, current: current) {
+                        return .unclear
+                    }
+                    return .confirm
+                case .unclear:
+                    return .unclear
+                case .none:
+                    return (localEval.freezePlan || localKind == .unclear) ? .unclear : .none
+                }
+            }
+        }()
+
+        let finalToken = (fusedKind == local.kind)
+            ? token
+            : fallbackHexToken(
+                for: appended.isEmpty ? current : appended,
+                kind: fusedKind,
+                previous: local.previous,
+                reliable: true,
+                repeated: false
+            )
+
+        return GTAgentSignal(
+            kind: fusedKind,
+            token: finalToken,
+            previous: local.previous,
+            reliable: true,
+            repeated: false,
+            score: clampedScore
+        )
+    }
+
+    private static func isQuotedThirdPartySpeech(_ text: String) -> Bool {
+        let reportMarkers = ["对别人说", "对别人", "听说", "她说", "他说", "别人说", "转述", "截图里说"]
+        let quoteChars = ["“", "\"", "「", "『"]
+        let hasReport = reportMarkers.contains(where: { text.contains($0) })
+        let hasQuote = quoteChars.contains(where: { text.contains($0) })
+        return hasReport && (hasQuote || text.contains("别联系") || text.contains("别找我"))
+    }
+
+    private static func isExplicitDeclinePlan(_ text: String, localEval: GoutouSemanticEvaluation) -> Bool {
+        guard localEval.act != .stop,
+              localEval.act != .reschedule,
+              !(localEval.act == .decline && localEval.scope == .place),
+              !localEval.freezePlan else { return false }
+        let cancelPlanPhrases = [
+            "这次不去", "这次先不去", "这次不约", "这次先不约", "这次取消", "取消这次",
+            "今天不去", "今晚不去", "明天不去", "周六不去", "周日不去", "周五不去",
+            "这周不约", "周末不约", "这顿先取消", "先取消吧", "这回先不去", "先不去了",
+            "不约了", "去不了了"
+        ]
+        // 若句子同时提出了具体新改期时间（如“改到周日/下周”），归入改期而非取消本次
+        let rescheduleCues = ["周日下午", "周日上午", "周日", "下周", "改到", "换一天", "改天再补", "补上"]
+        if rescheduleCues.contains(where: { text.contains($0) }) { return false }
+        return cancelPlanPhrases.contains(where: { text.contains($0) })
+    }
+
+    private static func isSparseOrUncertainIncoming(
+        _ latestOther: String,
+        current: [GoutouChatClipboardMessage]
+    ) -> Bool {
+        let stripped = latestOther.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+        guard !stripped.isEmpty else { return true }
+        let sparseAmbiguous: Set<String> = [
+            "嗯", "嗯嗯", "哦", "哦哦", "噢", "啊", "哈哈", "哈哈哈", "呵呵", "额", "呃",
+            "再看", "再说", "看情况", "不好说", "待定", "先看看", "再想想", "我想想",
+            "看吧", "也许吧", "可能吧", "不一定", "到时候看", "到时候再说", "到时看", "那就算了", "算了吧", "先算了", "那算了"
+        ]
+        if sparseAmbiguous.contains(stripped) { return true }
+        let hesitationPhrases = [
+            "再看吧", "再说吧", "看情况", "待定", "再想想", "不一定", "不好说",
+            "到时候再说", "到时候看", "还不确定", "说不准", "先不急", "考虑一下"
+        ]
+        if hesitationPhrases.contains(where: { latestOther.contains($0) }) { return true }
+        // 纯单字或纯反问句（无明确应约前文）→ 稀疏不确定，绝不硬判 confirm
+        if stripped.count <= 1 { return true }
+        if latestOther.hasSuffix("?") || latestOther.hasSuffix("？") { return true }
+        if current.count == 1 && stripped.count <= 3 { return true }
+        return false
+    }
+
+    private static func fallbackHexToken(
+        for messages: [GoutouChatClipboardMessage],
+        kind: GTSignalKind,
+        previous: GTSignalKind?,
+        reliable: Bool,
+        repeated: Bool
+    ) -> String {
+        var canonical = "gt503f|k=\(kind.rawValue)|p=\(previous?.rawValue ?? "-")|r=\(reliable ? 1 : 0)|d=\(repeated ? 1 : 0)|n=\(messages.count)"
+        for msg in messages.suffix(24) {
+            let role = msg.role.rawValue
+            let text = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            canonical += "|\(role.utf8.count):\(role):\(text.utf8.count):\(text)"
+        }
+        var hash: UInt64 = 14695981039346656037
+        for byte in canonical.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        var z = hash &+ 0x9e3779b97f4a7c15
+        z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+        z = z ^ (z >> 31)
+        return String(format: "%016llx", z)
     }
 }

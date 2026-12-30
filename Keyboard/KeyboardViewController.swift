@@ -122,7 +122,25 @@ final class KeyboardViewController: UIInputViewController {
     private var activeWhisperCue: GoutouWhisperCue = .silent
     private var dismissedWhisperDraft: String?
     private var isPrivateAgentInputActive: Bool = false
+    private var isPrivateGoalInputMode: Bool = false
     private var privateAgentQuery: String = ""
+    // MARK: - v5.0.3 键盘私密跟进目标会话（仅留键盘本地，绝不跨进程/不发模型/不写宿主）
+    private var goalDefaults: UserDefaults = .standard
+    private lazy var goalSession: GTGoalSession = GTGoalSession(defaults: goalDefaults)
+    private lazy var draftAdvisor: GoutouDraftAdvisor = GoutouDraftAdvisor(defaults: goalDefaults)
+    private var boundGoalPersonID: UUID?
+    private var activeAgentSignal: GTAgentSignal?
+    private var lastObservedSignalToken: String?
+    private var lastAuthorizedGoalAction: GTGoalAction?
+    private var pendingUntrustedPersonID: UUID?
+    private var pendingUntrustedPersonName: String?
+    private var pendingUntrustedSignal: GTAgentSignal?
+    private var pendingUntrustedExpiresAt: Date?
+    private var ephemeralSignalScore: Int?
+    private var ephemeralSignalScorePersonID: UUID?
+    private var stoppedUnboundPersonIDs: Set<UUID> = []
+    /// 仅供 UIKit 集成测试观察宿主文本写入（生产默认 nil，零开销）
+    var onHostTextInsertedForTesting: ((String) -> Void)?
     private var activeTimingAdvice: String = ""
     private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     private var activeReminders: [GoutouMemoryReminder] = []
@@ -144,8 +162,50 @@ final class KeyboardViewController: UIInputViewController {
         activeSmartPersonName == nil ? memory.map(\.content) : bridgeMemories
     }
 
+    private var currentEffectivePersonID: UUID? {
+        bridgePersonID ?? (activeSmartPersonName == nil ? activeProfileID : nil)
+    }
+
+    private var validEphemeralSignalScore: Int? {
+        guard let score = ephemeralSignalScore,
+              let owner = ephemeralSignalScorePersonID,
+              owner == boundGoalPersonID,
+              owner == currentEffectivePersonID else { return nil }
+        return score
+    }
+
     private var currentScore: Int {
-        activeLovePlaybook?.intimacyScore ?? 0
+        if let pb = activeLovePlaybook, pb.isFromLLM {
+            return pb.intimacyScore
+        }
+        if let temp = validEphemeralSignalScore {
+            return temp
+        }
+        return activeLovePlaybook?.intimacyScore ?? 0
+    }
+
+    var currentDisplayedScore: Int {
+        currentScore
+    }
+
+    var isCurrentContactSuppressed: Bool {
+        if isContactBlockedByStopBoundary || goalSession.suppressReplies {
+            return true
+        }
+        if let pid = currentEffectivePersonID, stoppedUnboundPersonIDs.contains(pid) {
+            return true
+        }
+        return false
+    }
+
+    var currentGoalCard: GTGoalCard? {
+        guard boundGoalPersonID != nil, pendingUntrustedPersonID == nil else { return nil }
+        return goalSession.card
+    }
+
+    private var hasUnconfirmedGoalChange: Bool {
+        guard !isCurrentContactSuppressed, let card = currentGoalCard else { return false }
+        return card.actions.contains(.accept)
     }
 
     private var scoreOwner: UUID? {
@@ -160,8 +220,8 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    // 更换联系人时不能沿用前一人的回复、聊天或仍在请求中的估分。
-    private func switchSmartContact(name: String?, id: UUID?) {
+    // 更换联系人或发生误识别时，彻底清空前一位联系人的私密历史、agentSignal、快照、旧操作与停留候选。
+    private func switchSmartContact(name: String?, id: UUID?, bindGoal: Bool = true, isInitialLoad: Bool = false) {
         smartRequestID = UUID()
         smartStripTask?.cancel()
         smartStripTask = nil
@@ -191,18 +251,55 @@ final class KeyboardViewController: UIInputViewController {
         activeTimingAdvice = ""
         activeStrategicIntentTitle = nil
         activeStrategicIntentInstruction = nil
+        activePublicSnapshot = nil
+        activeDelegationSummary = nil
+        activeAgentChatMessages = []
+        activeAgentSignal = nil
+        lastObservedSignalToken = nil
+        lastAuthorizedGoalAction = nil
+        pendingUntrustedPersonID = nil
+        pendingUntrustedPersonName = nil
+        pendingUntrustedSignal = nil
+        pendingUntrustedExpiresAt = nil
+        ephemeralSignalScore = nil
+        ephemeralSignalScorePersonID = nil
+        activeWhisperCue = .silent
+        dismissedWhisperDraft = nil
+        draftAdvisor.invalidate()
+        hasUnreadSmartReply = false
+        if !isInitialLoad {
+            activePendingCapsule = nil
+            GoutouPendingDraftCapsule.clear()
+        } else if let cap = activePendingCapsule,
+                  GoutouContactNameSanitizer.clean(cap.personName) != GoutouContactNameSanitizer.clean(currentPersonName) {
+            activePendingCapsule = nil
+        }
         pendingBurstQueue = []
         draftLengthBeforeRewrite = 0
         activeStreamHandle?.cancel()
         activeStreamHandle = nil
+        isStreamingCandidates = false
         draftPartLedger.clearAllSuggestionsAndQueue()
         backCorrectionEngine.resetSession()
         isContactBlockedByStopBoundary = false
-        turnContext = GoutouTurnContext(personID: id, sessionID: UUID(), turnID: UUID(), requestID: UUID(), draftRev: 0, evidenceRev: turnContext.evidenceRev + 1, mode: isPrivateAgentInputActive ? .privateAgent : .normalTyping)
+        if bindGoal {
+            let targetGoalID = (name == nil && id == nil) ? activeProfileID : id
+            boundGoalPersonID = targetGoalID
+            goalSession.bind(targetGoalID)
+            if goalSession.suppressReplies {
+                isContactBlockedByStopBoundary = true
+            } else if let pid = targetGoalID, stoppedUnboundPersonIDs.contains(pid) {
+                isContactBlockedByStopBoundary = true
+            }
+        } else {
+            boundGoalPersonID = nil
+            goalSession.bind(nil)
+        }
+        turnContext = GoutouTurnContext(personID: id ?? activeProfileID, sessionID: UUID(), turnID: UUID(), requestID: UUID(), draftRev: 0, evidenceRev: turnContext.evidenceRev + 1, mode: isPrivateAgentInputActive ? .privateAgent : .normalTyping)
         scopedFeedback.beginNewTurn(turnContext.turnID.uuidString)
         recognizedChat = RecognizedChatSession()
         activeLovePlaybook = nil
-        if let owner = scoreOwner, let score = GoutouContactScores.read(for: owner) {
+        if bindGoal, let owner = scoreOwner, let score = GoutouContactScores.read(for: owner) {
             var baseline = GoutouLovePlaybookEngine.localBaseline(
                 personName: currentPersonName, memories: currentMemories, warmthScore: score
             )
@@ -230,6 +327,7 @@ final class KeyboardViewController: UIInputViewController {
     private var isStreamingCandidates = false
     private var showingBackCorrectionUndo = false
     private var stallWorkItem: DispatchWorkItem?
+    private var stallSecondPassWorkItem: DispatchWorkItem?
     private var backCorrectionExpireWorkItem: DispatchWorkItem?
     private var draftLengthBeforeRewrite: Int = 0
     private var hasUnreadSmartReply = false
@@ -886,7 +984,8 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         updateReturnKeyTitle()
-        if hasFullAccess, let clip = UIPasteboard.general.string, !GoutouSmartBridge.isTextTransfer(clip) {
+        if hasFullAccess, let clip = UIPasteboard.general.string,
+           !WeTypeClipboardHistory.isReserved(clip, configuredKey: config?.apiKey) {
             WeTypeClipboardHistory.record(clip)
         }
         if keyboardPrefs.smartBarAutoDetect {
@@ -905,6 +1004,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     deinit {
+        stallWorkItem?.cancel()
+        stallSecondPassWorkItem?.cancel()
+        backCorrectionExpireWorkItem?.cancel()
         bridgeWatcher.stop()
     }
 
@@ -917,6 +1019,10 @@ final class KeyboardViewController: UIInputViewController {
             },
             onPlainClipboardChange: { [weak self] in
                 guard let self, self.keyboardPrefs.smartBarAutoDetect, !self.isPanelVisible else { return }
+                if let raw = UIPasteboard.general.string,
+                   WeTypeClipboardHistory.isReserved(raw, configuredKey: self.config?.apiKey) {
+                    return
+                }
                 self.hasUnreadSmartReply = true
                 self.refreshTopBarAndComposing()
             },
@@ -1041,11 +1147,14 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 重新读一遍档案总表（改过档案之后调一次）。
     private func refreshProfiles() {
+        let wasEmpty = profiles.isEmpty
         let book = GoutouProfileStore.loadBook()
-        let changed = activeProfileID != book.activeProfileID || profiles.isEmpty
+        let changed = activeProfileID != book.activeProfileID || wasEmpty
         profiles = book.profiles
         activeProfileID = book.activeProfileID
-        if changed { switchSmartContact(name: nil, id: nil) }
+        if changed {
+            switchSmartContact(name: nil, id: nil, bindGoal: true, isInitialLoad: wasEmpty)
+        }
     }
 
     /// 切到另一个人物：上下文/记忆/上次总结整组换掉。
@@ -1126,8 +1235,8 @@ final class KeyboardViewController: UIInputViewController {
 
     private func clipboardText() -> String? {
         let text = UIPasteboard.general.string?.trimmed
-        guard let text, !text.isEmpty, !GoutouSmartBridge.isTextTransfer(text),
-              !text.hasPrefix(GoutouConfig.marker) else { return nil }
+        guard let text, !text.isEmpty,
+              !WeTypeClipboardHistory.isReserved(text, configuredKey: config?.apiKey) else { return nil }
         return text
     }
 
@@ -1179,18 +1288,22 @@ final class KeyboardViewController: UIInputViewController {
 
     private func importConfigFromClipboard() {
         guard let text = UIPasteboard.general.string else {
-            panelState = .needsFullAccess("剪贴板里没读到内容。要么先在 App 里点「复制配置」，要么没开「允许完全访问」。")
+            panelState = .needsFullAccess("剪贴板里没读到内容，请改用「配置键盘本机接口」逐项手动粘贴保存。")
             refreshPanel()
             return
         }
         guard let parsed = GoutouConfig.parse(importText: text) else {
-            panelState = .empty(banner: "剪贴板里不是配置文本（第一行应该是 \(GoutouConfig.marker)）")
+            panelState = .empty(banner: "剪贴板里不是配置文本（请使用「配置键盘本机接口」逐项粘贴保存）")
             refreshPanel()
             return
         }
-        parsed.save()
-        config = parsed
-        panelState = .empty(banner: "已导入：\(parsed.summary)")
+        guard parsed.save() else {
+            panelState = .empty(banner: "本机配置保存失败（Keychain 写入未成功），已保留原有配置")
+            refreshPanel()
+            return
+        }
+        config = GoutouConfig.load() ?? parsed
+        panelState = .empty(banner: "已保存：\(parsed.summary)")
         refreshPanel()
     }
 
@@ -1499,7 +1612,12 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// 统一键盘输出路由器：若正处于「私密问军师」模式，所有打字只写入私密提问框，绝不泄露进微信输入框！
+    private func insertHostText(_ text: String) {
+        textDocumentProxy.insertText(text)
+        onHostTextInsertedForTesting?(text)
+    }
+
+    /// 统一键盘输出路由器：若正处于「私密问军师 / 交代目标」模式，所有打字只写入私密提问框，绝不泄露进微信输入框！
     private func emitTypedText(_ text: String, explicitlyPicked: Bool = false) {
         if isPrivateAgentInputActive {
             privateAgentQuery += text
@@ -1507,9 +1625,10 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             // 苹果 UITextInput 原子规范：带 markedText 时调用 insertText 会一次性把高亮拼音替换为最终汉字并自动 unmark
             hasMarkedComposingText = false
-            textDocumentProxy.insertText(text)
+            insertHostText(text)
             turnContext.draftRev &+= 1
             showingBackCorrectionUndo = false
+            draftAdvisor.didEdit(sessionID: turnContext.sessionID)
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 backCorrectionEngine.isEnabled = keyboardPrefs.localBackCorrectionEnabled
@@ -1531,6 +1650,7 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.deleteBackward()
             turnContext.draftRev &+= 1
             showingBackCorrectionUndo = false
+            draftAdvisor.didEdit(sessionID: turnContext.sessionID)
             backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
             scheduleIdleStallEvaluation()
         }
@@ -1561,12 +1681,19 @@ final class KeyboardViewController: UIInputViewController {
     /// 停顿门槛仲裁（900ms P3 / 1200ms P4），仅使用可取消 `DispatchWorkItem`（绝不使用 Timer！）。
     private func scheduleIdleStallEvaluation() {
         stallWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
+        stallSecondPassWorkItem?.cancel()
+        let p3Work = DispatchWorkItem { [weak self] in
             guard let self, self.currentComposingInfo() == nil, !self.isPrivateAgentInputActive else { return }
             self.refreshTopBarAndComposing()
         }
-        stallWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.95, execute: work)
+        let p4Work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentComposingInfo() == nil, !self.isPrivateAgentInputActive else { return }
+            self.refreshTopBarAndComposing()
+        }
+        stallWorkItem = p3Work
+        stallSecondPassWorkItem = p4Work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.95, execute: p3Work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: p4Work)
     }
 
     /// 把正在拼的拼音按首候选上屏，并顺手学习个人用字习惯。
@@ -1784,10 +1911,22 @@ extension KeyboardViewController: GoutouPanelViewDelegate {
         case .importConfig:
             importConfigFromClipboard()
 
+        case .saveLocalConfig(let localConfig):
+            if localConfig.save() {
+                config = GoutouConfig.load() ?? localConfig
+                panelState = .empty(banner: "已保存本机配置：\(localConfig.summary)")
+            } else {
+                panelState = .empty(banner: "本机配置保存失败（Keychain 写入未成功），已保留原有配置")
+            }
+            refreshPanel()
+
         case .clearConfig:
-            GoutouConfig.clear()
-            config = nil
-            panelState = .empty(banner: "配置已清空")
+            if GoutouConfig.clear() {
+                config = nil
+                panelState = .empty(banner: "配置已清空")
+            } else {
+                panelState = .empty(banner: "清空配置失败，请重试")
+            }
             refreshPanel()
 
         case .addSegment(let speaker):
@@ -2038,6 +2177,7 @@ extension KeyboardViewController {
 
     private func refreshTopBarAndComposing() {
         if let comp = currentComposingInfo(limit: 28) {
+            draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeComposingHeight)
             syncInlineMarkedText(comp.pinyin)
             weTypeTopBar?.render(.composing(
@@ -2058,34 +2198,39 @@ extension KeyboardViewController {
         }
 
         if isPrivateAgentInputActive {
+            draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeIdleHeight)
-            weTypeTopBar?.render(.privateAgentInput(query: privateAgentQuery))
+            weTypeTopBar?.render(.privateAgentInput(query: privateAgentQuery, isGoalMode: isPrivateGoalInputMode))
             return
         }
 
         // P2：纯本地 <5ms 后文同音回溯改字或一步撤销提示（不占 AI 打扰预算，优先级高于 P3/P4）
         if keyboardPrefs.localBackCorrectionEnabled {
             if showingBackCorrectionUndo, let undo = backCorrectionEngine.lastUndo {
+                draftAdvisor.interrupted()
                 let fromCh = String(undo.originalTail.suffix(1))
                 updateKeyboardHeight(for: weTypeIdleHeight)
                 weTypeTopBar?.render(.backCorrection(from: fromCh, to: "", canUndo: true))
                 return
             }
             if let prop = backCorrectionEngine.pendingProposal {
+                draftAdvisor.interrupted()
                 updateKeyboardHeight(for: weTypeIdleHeight)
                 weTypeTopBar?.render(.backCorrection(from: prop.originalChar, to: prop.replacementChar, canUndo: false))
                 return
             }
         }
 
-        if !pendingBurstQueue.isEmpty {
+        if !isCurrentContactSuppressed && !pendingBurstQueue.isEmpty {
+            draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
                 personName: "再发下句(\(pendingBurstQueue.count))",
                 items: pendingBurstQueue,
                 isRewrite: false
             ))
-        } else if isStreamingCandidates && !activeSmartReplies.isEmpty {
+        } else if !isCurrentContactSuppressed && isStreamingCandidates && !activeSmartReplies.isEmpty {
+            draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.streamingReplies(
                 personName: currentPersonName,
@@ -2093,7 +2238,8 @@ extension KeyboardViewController {
                 isStillStreaming: true,
                 isRewrite: draftLengthBeforeRewrite > 0
             ))
-        } else if !activeSmartReplies.isEmpty && !keyboardPrefs.autoOpenRepliesAfterScan {
+        } else if !isCurrentContactSuppressed && !activeSmartReplies.isEmpty && !keyboardPrefs.autoOpenRepliesAfterScan {
+            draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
                 personName: currentPersonName,
@@ -2102,6 +2248,7 @@ extension KeyboardViewController {
                 intimacyScore: currentScore
             ))
         } else if !activeAssociations.isEmpty && keyboardPrefs.bigramPredictionEnabled {
+            draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeComposingHeight)
             weTypeTopBar?.render(.composing(
                 pinyin: "联想",
@@ -2113,41 +2260,53 @@ extension KeyboardViewController {
             let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
             let pb = currentLivePlaybook(forName: name ?? "默认对象")
             let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let lastIncomingLen = recognizedChat.active?.messages.last(where: { $0.role == .other })?.text.count ?? 20
-            let cue = GoutouLiveCopilotGuard.inspect(
-                draft: rawDraft,
-                intimacyScore: pb.intimacyScore,
-                lastOtherReplyLength: lastIncomingLen,
-                pendingCapsule: activePendingCapsule
-            )
-            activeWhisperCue = cue
-            if cue != .silent && dismissedWhisperDraft != rawDraft {
-                switch cue {
-                case .riskAlert(let badge, _, _):
-                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: true, accentHex: 0xEF4444))
-                    return
-                case .intentTransform(let badge, _):
-                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0x6366F1))
-                    return
-                case .ghostContinue(let badge, _):
-                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0x07C160))
-                    return
-                case .pendingCapsule(let badge, _):
-                    weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0xF59E0B))
-                    return
-                case .silent:
-                    break
+            if !isCurrentContactSuppressed {
+                let lastIncomingLen = recognizedChat.active?.messages.last(where: { $0.role == .other })?.text.count ?? 20
+                let rawCue = GoutouLiveCopilotGuard.inspect(
+                    draft: rawDraft,
+                    intimacyScore: pb.intimacyScore,
+                    lastOtherReplyLength: lastIncomingLen,
+                    pendingCapsule: activePendingCapsule
+                )
+                let cue = draftAdvisor.review(
+                    draft: rawDraft,
+                    owner: boundGoalPersonID,
+                    sessionID: turnContext.sessionID,
+                    revision: turnContext.draftRev,
+                    fallback: rawCue
+                )
+                activeWhisperCue = cue
+                if cue != .silent && dismissedWhisperDraft != rawDraft {
+                    switch cue {
+                    case .riskAlert(let badge, _, _):
+                        weTypeTopBar?.render(.whisper(badge: badge, isRisk: true, accentHex: 0xEF4444))
+                        return
+                    case .intentTransform(let badge, _):
+                        weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0x6366F1))
+                        return
+                    case .ghostContinue(let badge, _):
+                        weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0x07C160))
+                        return
+                    case .pendingCapsule(let badge, _):
+                        weTypeTopBar?.render(.whisper(badge: badge, isRisk: false, accentHex: 0xF59E0B))
+                        return
+                    case .silent:
+                        break
+                    }
                 }
+            } else {
+                draftAdvisor.interrupted()
+                activeWhisperCue = .silent
             }
             let isTypingSlash = rawDraft.hasPrefix("/") || rawDraft.hasPrefix("／")
-            let directURL: URL? = (keyboardPrefs.shortcutScanEnabled && hasFullAccess && !isTypingSlash)
+            let directURL: URL? = (!isCurrentContactSuppressed && keyboardPrefs.shortcutScanEnabled && hasFullAccess && !isTypingSlash)
                 ? KeyboardSwiftUILinkHost.shortcutURL(named: keyboardPrefs.shortcutScanName)
                 : nil
             weTypeTopBar?.render(.toolbar(
                 personName: name,
-                hasUnreadSmartReply: hasUnreadSmartReply,
-                intimacyBadge: pb.topBarBadgeText,
-                stopLossLevel: pb.stopLoss.level,
+                hasUnreadSmartReply: !isCurrentContactSuppressed && hasUnreadSmartReply,
+                intimacyBadge: isCurrentContactSuppressed ? "已停联" : pb.topBarBadgeText,
+                stopLossLevel: isCurrentContactSuppressed ? 3 : pb.stopLoss.level,
                 directShortcutURL: directURL
             ))
         }
@@ -2183,7 +2342,7 @@ extension KeyboardViewController {
             }
         case .clipboard:
             let rawClip = hasFullAccess ? UIPasteboard.general.string : nil
-            let clip = (rawClip != nil && !GoutouSmartBridge.isTextTransfer(rawClip!)) ? rawClip : nil
+            let clip = rawClip.flatMap { !WeTypeClipboardHistory.isReserved($0, configuredKey: config?.apiKey) ? $0 : nil }
             clipboardPanelView?.reload(currentPasteboard: clip)
         case .quickMenu:
             let tag: Int
@@ -2248,6 +2407,8 @@ extension KeyboardViewController {
             ?? (hasFullAccess ? clipboardText() : nil) ?? ""
         let xrayReport: GoutouXRayReport? = incomingForXRay.isEmpty ? nil : GoutouSubtextXRay.inspect(incomingForXRay)
 
+        let suppressed = isCurrentContactSuppressed
+        let dynamicDecision = buildDynamicGoalDecision()
         let snap = GoutouDeluxeSnapshot(
             personName: currentName,
             profiles: profiles,
@@ -2262,35 +2423,41 @@ extension KeyboardViewController {
             analysisHeadline: activeSmartHeadline,
             subtext: activeSmartSubtext,
             matchedGuides: activeSmartGuides,
-            replies: activeSmartReplies,
-            replyOptions: activeReplyOptions,
-            followUps: activeSmartFollowUps,
+            replies: suppressed ? [] : activeSmartReplies,
+            replyOptions: suppressed ? [] : activeReplyOptions,
+            followUps: suppressed ? [] : activeSmartFollowUps,
             rewriteDraft: activeRewriteDraft,
-            preSendReport: guardReport,
-            simulationReport: activeSimulationReport,
-            xrayReport: xrayReport,
+            preSendReport: suppressed ? nil : guardReport,
+            simulationReport: suppressed ? nil : activeSimulationReport,
+            xrayReport: suppressed ? nil : xrayReport,
             investmentBadge: activeInvestmentBadge,
             activeIntentTitle: activeStrategicIntentTitle,
             enabledCustomSkills: customSkills.filter(\.isEnabled),
             lovePlaybook: currentLivePlaybook(forName: currentName),
-            activeMissions: activeAgentMissions.filter { !$0.isCompleted },
-            rewriteReplies: activeRewriteReplies,
-            reminders: localReminders,
-            personalizedTopics: topics,
+            activeMissions: suppressed ? [] : activeAgentMissions.filter { !$0.isCompleted },
+            rewriteReplies: suppressed ? [] : activeRewriteReplies,
+            reminders: suppressed ? [] : localReminders,
+            personalizedTopics: suppressed ? [] : topics,
             isLoading: deluxeLoading,
             statusBanner: deluxeBanner,
-            shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled && hasFullAccess,
+            shortcutScanEnabled: !suppressed && keyboardPrefs.shortcutScanEnabled && hasFullAccess,
             shortcutScanName: keyboardPrefs.shortcutScanName,
             visualCue: activeVisualCue,
             pitfallWarning: activePitfallWarning,
             worldContextNote: activeWorldContextNote,
             activeGoalMode: activeGoalMode,
-            twoStepPreview: activeTwoStepPreview,
-            pendingCapsule: activePendingCapsule,
+            twoStepPreview: suppressed ? nil : activeTwoStepPreview,
+            pendingCapsule: suppressed ? nil : activePendingCapsule,
             storyline: activeStoryline,
             lastTurnDiff: activeTurnDiff,
             tasteRules: tasteMemory.rules,
-            agentChatMessages: activeAgentChatMessages
+            agentChatMessages: activeAgentChatMessages,
+            goalCard: currentGoalCard,
+            hasUnconfirmedGoalChange: hasUnconfirmedGoalChange,
+            pendingGoalIdentityName: pendingUntrustedPersonName,
+            goalDecisionNote: dynamicDecision.note,
+            suppressReplies: suppressed,
+            ephemeralSignalScore: validEphemeralSignalScore
         )
         hub.render(snap)
     }
@@ -2312,6 +2479,12 @@ extension KeyboardViewController {
 
     /// v5.0.2 (B2)：插入拆条首段仅把实插的第 1 泡标为 `.drafted`，绝不把未发出的后续泡提前写入 `.me` 实发历史！
     private func insertSmartBurstReply(_ rawReply: String) {
+        guard !isCurrentContactSuppressed else {
+            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，已停止插入候选。")
+            refreshDeluxeHub()
+            refreshTopBarAndComposing()
+            return
+        }
         activeStreamHandle?.cancel()
         activeStreamHandle = nil
         isStreamingCandidates = false
@@ -2319,7 +2492,7 @@ extension KeyboardViewController {
         guard let first = bubbles.first else { return }
         draftPartLedger.stageSuggestions(bubbles)
         _ = draftPartLedger.markInserted(first)
-        textDocumentProxy.insertText(first)
+        insertHostText(first)
         // 若当前处于临时调教回合，按 `(personID, steerKey, turnID)` 记录一次采用（同一回合多次仍只计 1 次，G03-01）
         if let steerKey = scopedFeedback.activeEphemeralSteer,
            let steer = GoutouVibeSteer(rawValue: steerKey) {
@@ -2371,35 +2544,25 @@ extension KeyboardViewController {
             runQuickNextSentence()
 
         case .triggerOfflineFallback:
-            guard !isContactBlockedByStopBoundary else {
-                activeSmartReplies = []
-                activeReplyOptions = []
-                pendingBurstQueue = []
+            guard !isCurrentContactSuppressed else {
+                clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，已停止离线兜底。")
                 deluxeBanner = "对方已明确拒绝联系，已停止离线兜底。"
                 refreshDeluxeHub()
                 refreshTopBarAndComposing()
                 return
             }
-            let source = latestAvailableContext().text
-            let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: source)
-            activeSmartHeadline = offline.headline
-            activeSmartSubtext = "已使用 43 篇离线军师知识库应急生成（零网络延迟）"
-            activeSmartGuides = [offline.guideTitle]
-            activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: source)
-            activeSmartReplies = offline.replies
-            activeSmartFollowUps = [
-                "对方积极：顺势聊细节或给具体时间邀约",
-                "对方含糊：轻松带过不追问，留半天观察窗口",
-                "对方冷淡：主动收线保边界，把精力留给自己"
-            ]
-            deluxeBanner = nil
-            refreshDeluxeHub()
-            refreshTopBarAndComposing()
+            applyGroundedOfflineDecision(sourceText: latestAvailableContext().text)
 
         case .openClassicMentor:
             showMentorPanel()
 
         case .insertText(let text, let replaceDraft):
+            guard !isCurrentContactSuppressed else {
+                clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已停止插入候选。")
+                refreshDeluxeHub()
+                refreshTopBarAndComposing()
+                return
+            }
             activeStreamHandle?.cancel()
             activeStreamHandle = nil
             isStreamingCandidates = false
@@ -2411,7 +2574,7 @@ extension KeyboardViewController {
                 activeRewriteDraft = ""
             }
             _ = draftPartLedger.markInserted(text)
-            textDocumentProxy.insertText(text)
+            insertHostText(text)
             setOverlay(.none)
 
         case .insertSmartReply(let rawReply):
@@ -2509,6 +2672,11 @@ extension KeyboardViewController {
             runTwoStepPreview(candidate: candidate)
 
         case .pinPendingCapsule(let text, let minutes):
+            guard !isCurrentContactSuppressed else {
+                deluxeBanner = "当前对象处于停联状态，已暂停保存待发胶囊。"
+                refreshDeluxeHub()
+                return
+            }
             let cap = GoutouPendingDraftCapsule(
                 personName: currentPersonName,
                 text: text,
@@ -2530,6 +2698,11 @@ extension KeyboardViewController {
             refreshTopBarAndComposing()
 
         case .ghostContinueDraft:
+            guard !isCurrentContactSuppressed else {
+                deluxeBanner = "对方已明确拒绝联系，已暂停续写。"
+                refreshDeluxeHub()
+                return
+            }
             let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !draft.isEmpty { activeRewriteDraft = draft }
             guard !activeRewriteDraft.isEmpty else {
@@ -2540,6 +2713,11 @@ extension KeyboardViewController {
             runGhostContinue(partialDraft: activeRewriteDraft)
 
         case .transformIntentDraft:
+            guard !isCurrentContactSuppressed else {
+                deluxeBanner = "对方已明确拒绝联系，已暂停转化出句。"
+                refreshDeluxeHub()
+                return
+            }
             let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !draft.isEmpty { activeRewriteDraft = draft }
             guard !activeRewriteDraft.isEmpty else {
@@ -2551,9 +2729,26 @@ extension KeyboardViewController {
 
         case .openPrivateAgentInput:
             isPrivateAgentInputActive = true
+            isPrivateGoalInputMode = false
             privateAgentQuery = ""
             setOverlay(.none)
             refreshTopBarAndComposing()
+
+        case .openPrivateGoalInput:
+            isPrivateAgentInputActive = true
+            isPrivateGoalInputMode = true
+            privateAgentQuery = ""
+            setOverlay(.none)
+            refreshTopBarAndComposing()
+
+        case .performGoalAction(let goalAction):
+            handleGoalAction(goalAction)
+
+        case .confirmPendingGoalIdentity:
+            confirmPendingGoalIdentity()
+
+        case .dismissPendingGoalIdentity:
+            dismissPendingGoalIdentity()
 
         case .askKeyboardAgent(let question):
             runKeyboardAgentChat(query: question)
@@ -2670,14 +2865,30 @@ extension KeyboardViewController {
         }
     }
 
-    /// v5.0.2 安全加固版静默桥接同步：
-    /// 1. 严格经 `shouldAccept` 校验 8 KiB / 300s TTL / 修订号 / 跨通道 eventID 幂等去重；
-    /// 2. 通用剪贴板来源按不可信处理，绝不覆盖本机模型配置、个人档案、记忆或任务（G07-02）；
-    /// 3. 收到 `.hold` 决策时立刻清空旧候选、排队段与预演，绝不保留过时建议（G01-03 / G08-07）。
+    /// v5.0.3 安全加固版静默桥接同步：读取最新桥接包并统一走 `applyBridgePayload` 生产门禁。
     private func syncFromSmartBridge(allowPasteboard: Bool) {
         guard let payload = GoutouSmartBridge.readLatest(allowPasteboard: allowPasteboard) else { return }
-        guard GoutouSmartBridge.shouldAccept(payload) else { return }
-        GoutouSmartBridge.recordAccepted(payload)
+        _ = applyBridgePayload(payload)
+    }
+
+    /// 生产级桥接包处理入口（同时供真机桥接与 UIKit 集成测试直接调用）：
+    /// 1. 严格经 `expiresAt` 与 `GoutouSmartBridge.shouldAccept` 校验 8 KiB / 300s TTL / 修订号 / 跨通道 eventID 幂等去重；
+    /// 2. 通用剪贴板 (`fromUntrustedPasteboard == true`) 按不可信处理，绝不覆盖本机配置/档案/记忆/任务，绝不把 `agentSignal.score` 落盘，也绝不仅凭 `personID` 自动暴露私密目标；
+    /// 3. 切人或误识别时清空旧私密历史、`agentSignal`、快照、旧操作与停留候选；
+    /// 4. 严格区分普通 `.hold`（仅清空当轮建议，不永久阻止）与明确 `.stop`（跨回合阻止联系并清空未发段、预演、待发和全部候选入口，保留手动输入）。
+    @discardableResult
+    func applyBridgePayload(
+        _ payload: GoutouBridgePayload,
+        now: Date = Date(),
+        bridgeDefaults: UserDefaults = .standard
+    ) -> Bool {
+        if let exp = payload.expiresAt, now > exp {
+            return false
+        }
+        guard GoutouSmartBridge.shouldAccept(payload, defaults: bridgeDefaults, now: now) else {
+            return false
+        }
+        GoutouSmartBridge.recordAccepted(payload, defaults: bridgeDefaults, now: now)
 
         let trustedContainer = (payload.fromUntrustedPasteboard != true)
 
@@ -2695,21 +2906,50 @@ extension KeyboardViewController {
                 visionEnabled: cfgSnap.visionEnabled ?? true,
                 liveWebSearchEnabled: cfgSnap.liveWebSearchEnabled ?? true
             )
-            if newCfg.isReady && newCfg != config {
-                newCfg.save()
-                config = newCfg
+            if newCfg.isReady && newCfg != config, newCfg.save() {
+                config = GoutouConfig.load() ?? newCfg
             }
         }
+
         let rawPersonName = payload.smartReply?.personName ?? payload.activePersonName
-        let personName = rawPersonName.map { GoutouContactNameSanitizer.clean($0) }.flatMap { $0.isEmpty ? rawPersonName : $0 }
-        if let personName, !personName.isEmpty {
-            if activeSmartPersonName != personName || bridgePersonID != payload.activePersonID {
-                switchSmartContact(name: personName, id: payload.activePersonID)
+        let cleanedPersonName = rawPersonName
+            .map { GoutouContactNameSanitizer.clean($0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let incomingPersonID = payload.activePersonID
+        let incomingSignal = GoutouSmartBridge.sanitizeAgentSignal(payload.agentSignal)
+
+        let isSameBoundPerson = (incomingPersonID != nil && incomingPersonID == boundGoalPersonID)
+        let isIdentityMissing = (incomingPersonID == nil && cleanedPersonName == nil)
+        let isUnidentifiedContact = (incomingPersonID == nil)
+
+        if isUnidentifiedContact {
+            // 误识别或身份未明：清空旧人私密历史、agentSignal、快照、旧操作和停留候选，解绑目标会话避免串人。
+            if !isIdentityMissing || payload.decision == .hold || incomingSignal != nil || activeSmartPersonName != nil {
+                switchSmartContact(name: cleanedPersonName, id: nil, bindGoal: false)
             }
-            if trustedContainer {
+        } else if let pid = incomingPersonID {
+            if isSameBoundPerson {
+                if let name = cleanedPersonName, !name.isEmpty {
+                    activeSmartPersonName = name
+                }
+                bridgePersonID = pid
+                if trustedContainer, let mems = payload.activePersonMemories {
+                    bridgeMemories = mems
+                }
+            } else if trustedContainer {
+                switchSmartContact(name: cleanedPersonName, id: pid, bindGoal: true)
                 bridgeMemories = payload.activePersonMemories ?? []
+            } else {
+                // 不可信剪贴板来源指向不同/未确认的 personID：
+                // 立即清空旧人私密历史/信号/快照/候选，解绑旧目标，且绝不自动绑定并暴露新 personID 的私密目标！
+                switchSmartContact(name: cleanedPersonName, id: pid, bindGoal: false)
+                pendingUntrustedPersonID = pid
+                pendingUntrustedPersonName = cleanedPersonName ?? "新联系人"
+                pendingUntrustedSignal = incomingSignal
+                pendingUntrustedExpiresAt = payload.expiresAt ?? now.addingTimeInterval(GoutouSmartBridge.maxPasteboardTTLSeconds)
             }
         }
+
         if let snap = payload.publicSnapshot {
             activePublicSnapshot = snap
         }
@@ -2753,7 +2993,31 @@ extension KeyboardViewController {
         if trustedContainer, let syncedDiff = payload.lastTurnDiff {
             activeTurnDiff = syncedDiff
         }
-        if payload.smartReply != nil || payload.lovePlaybook != nil || payload.decision == .hold {
+
+        // 仅当联系人已明确绑定且与当前载荷同人时才向 GTGoalSession.observe 喂入信号；
+        // agentSignal.score 仅在 reliable == true 且同人时做纯内存临时显示，不可信剪贴板绝不落盘！
+        if let signal = incomingSignal {
+            if let boundID = boundGoalPersonID, boundID == incomingPersonID {
+                activeAgentSignal = signal
+                lastObservedSignalToken = signal.token
+                goalSession.observe(signal)
+                let signalDeadline = payload.expiresAt ?? now.addingTimeInterval(GoutouSmartBridge.maxPasteboardTTLSeconds)
+                draftAdvisor.update(signal, for: boundID, expiresAt: signalDeadline, now: now)
+                if signal.reliable, let score = signal.score, (0...100).contains(score) {
+                    ephemeralSignalScore = score
+                    ephemeralSignalScorePersonID = boundID
+                } else {
+                    ephemeralSignalScore = nil
+                    ephemeralSignalScorePersonID = nil
+                }
+            } else {
+                // 未确认身份/误识别时绝不显示 agentSignal.score
+                ephemeralSignalScore = nil
+                ephemeralSignalScorePersonID = nil
+            }
+        }
+
+        if payload.smartReply != nil || payload.lovePlaybook != nil || payload.decision == .hold || incomingSignal != nil {
             smartRequestID = UUID()
             smartStripTask?.cancel()
             activeStreamHandle?.cancel()
@@ -2765,24 +3029,48 @@ extension KeyboardViewController {
         if trustedContainer, var syncedPB = payload.lovePlaybook {
             let cleanedPBName = GoutouContactNameSanitizer.clean(syncedPB.personName)
             if !cleanedPBName.isEmpty { syncedPB.personName = cleanedPBName }
-            if syncedPB.personName == personName {
+            if syncedPB.personName == cleanedPersonName {
                 applyPlaybook(syncedPB)
             }
         }
 
-        // 明确 hold 决策（如对方明确拒绝联系 / 身份未明）：立刻清空旧候选与排队段，不打开工作台（G01-03 / G05-02）
-        if payload.decision == .hold {
+        let explicitStopBySignal = (incomingSignal?.kind == .stop && incomingSignal?.reliable == true)
+        let explicitStopByLegacyHold: Bool = {
+            guard incomingSignal == nil, payload.decision == .hold else { return false }
+            let combined = [payload.smartReply?.analysis, payload.smartReply?.pitfallWarning, payload.publicSnapshot]
+                .compactMap { $0 }.joined(separator: " ")
+            let stopMarkers = ["拒绝联系", "停止联系", "停联", "别再联系", "不要再联系"]
+            return stopMarkers.contains { combined.contains($0) }
+        }()
+        let isExplicitStop = explicitStopBySignal || explicitStopByLegacyHold || goalSession.suppressReplies
+            || (incomingPersonID.map { stoppedUnboundPersonIDs.contains($0) } ?? false)
+
+        if isExplicitStop {
+            if let pid = incomingPersonID, explicitStopBySignal || explicitStopByLegacyHold {
+                stoppedUnboundPersonIDs.insert(pid)
+            }
             isContactBlockedByStopBoundary = true
+            clearAllSuggestionsAndCandidatesForStop(
+                reason: payload.smartReply?.analysis ?? "对方已明确拒绝联系，先停手尊重边界。"
+            )
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            refreshTopBarAndComposing()
+            return true
+        }
+
+        // 普通 hold（如身份未明、信息模糊、合法空结果）：仅清空当轮候选，绝不跨回合永久阻止联系！
+        if payload.decision == .hold {
+            isContactBlockedByStopBoundary = false
             pendingBurstQueue = []
             draftPartLedger.clearAllSuggestionsAndQueue()
             activeSmartReplies = []
             activeReplyOptions = []
             activeTwoStepPreview = nil
-            activeSmartHeadline = payload.smartReply?.analysis ?? "已暂停对外推荐"
+            activeSmartHeadline = payload.smartReply?.analysis ?? "这屏信息还不够稳，先观望一下"
             activePitfallWarning = payload.smartReply?.pitfallWarning
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             refreshTopBarAndComposing()
-            return
+            return true
         }
 
         isContactBlockedByStopBoundary = false
@@ -2822,15 +3110,16 @@ extension KeyboardViewController {
             // P0 保护（G09-01）：拼字/私密输入期间绝不自动弹出工作台抢焦点！
             if keyboardPrefs.autoOpenRepliesAfterScan && !isPanelVisible && !isPrivateAgentInputActive && nineKeyEngine.digits.isEmpty && fullPinyinEngine.isEmpty {
                 openDeluxeHub(tab: .strategy)
-                return
+                return true
             }
         }
-        if personName != nil || payload.lovePlaybook != nil {
+        if cleanedPersonName != nil || payload.lovePlaybook != nil || incomingSignal != nil {
             refreshTopBarAndComposing()
             if activeOverlay == .deluxeHub {
                 refreshDeluxeHub()
             }
         }
+        return true
     }
 
     private func flushFullPinyin() {
@@ -3009,11 +3298,8 @@ extension KeyboardViewController {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
             return
         }
-        if isContactBlockedByStopBoundary && overrideText == nil {
-            activeSmartReplies = []
-            activeReplyOptions = []
-            pendingBurstQueue = []
-            draftPartLedger.clearAllSuggestionsAndQueue()
+        if isCurrentContactSuppressed && overrideText == nil {
+            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，建议停手别再发。")
             deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             weTypeTopBar?.render(.notice("对方已明确拒绝联系，建议停手别再发。"))
@@ -3025,8 +3311,15 @@ extension KeyboardViewController {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
         }
 
-        guard hasFullAccess else {
-            let msg = "未开「允许完全访问」，微信内无法联网：设置→键盘→狗头军师开启"
+        if !hasFullAccess || config == nil || !(config?.isReady ?? false) {
+            // 离线/未配模型但已有本轮语义信号或已确认跟进目标时，直接给出有根据的本地动态决策与适配出句（绝不发送私密目标）
+            if buildDynamicGoalDecision().offlineReplies != nil {
+                applyGroundedOfflineDecision(sourceText: latestAvailableContext(overrideText: overrideText).text)
+                return
+            }
+            let msg = !hasFullAccess
+                ? "未开「允许完全访问」，微信内无法联网：设置→键盘→狗头军师开启"
+                : "请先在键盘「🐶 → ⚙ 设置 → 配置键盘本机接口」完成配置"
             deluxeBanner = msg
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             updateKeyboardHeight(for: weTypeSmartHeight)
@@ -3034,14 +3327,7 @@ extension KeyboardViewController {
             return
         }
 
-        guard let cfg = config, cfg.isReady else {
-            let msg = "请先在狗头军师 App 配好模型接口并点同步"
-            deluxeBanner = msg
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice(msg))
-            return
-        }
+        guard let cfg = config, cfg.isReady else { return }
 
         let context = latestAvailableContext(overrideText: overrideText)
         let contextText = context.text
@@ -3066,7 +3352,10 @@ extension KeyboardViewController {
         let intimacyBlock = GoutouIntimacyScale.instruction(for: currentScore)
         let personaBlock = GoutouMicroPersonaCatalog.instruction(for: keyboardPrefs.activeMicroPersona)
         let mbtiBlock = GoutouMBTIGuide.strategy(for: keyboardPrefs.activeTargetMBTI)
-        let intentBlock = activeStrategicIntentInstruction ?? ""
+        let abstractGoalBound = buildAbstractGoalSteeringDirective()
+        let intentBlock = [activeStrategicIntentInstruction ?? "", abstractGoalBound]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
         let activePluginBlock = customSkills
             .filter(\.isEnabled)
             .prefix(3)
@@ -3149,6 +3438,13 @@ extension KeyboardViewController {
 
     /// 微信输入框直接输入 `//自由指令`（例如 `//帮我自然把她约到明晚吃火锅`）：自动清掉指令并直连狗头超级智能体定制 6 行方案！
     private func runFreeformAgentDirective(_ parsed: GoutouFreeformDirective) {
+        guard !isCurrentContactSuppressed else {
+            clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已暂停执行自由指令。")
+            deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            weTypeTopBar?.render(.notice("对方已明确拒绝联系，建议停手别再发。"))
+            return
+        }
         flushComposing()
         flushFullPinyin()
         let toDelete = min(parsed.rawDraftLength, 140)
@@ -3168,6 +3464,12 @@ extension KeyboardViewController {
 
     /// 键盘内双核对抗预演：1:1 克隆当前对象模拟看到草稿后的真实回复、内心 OS、心动/防备变化，并给出必杀精修版！
     private func runKeyboardAdversarialSimulation(draft: String) {
+        guard !isCurrentContactSuppressed else {
+            clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已暂停对抗模拟。")
+            deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
+            refreshDeluxeHub()
+            return
+        }
         guard hasFullAccess else {
             deluxeBanner = "请先在设置→键盘→狗头军师开启「允许完全访问」"
             refreshDeluxeHub()
@@ -3242,6 +3544,11 @@ extension KeyboardViewController {
 
     /// 执行极速斜杠短令（`/约 /哄 /拒 /夸 /撩 /怼 /撤 /借`）：联网按 Tone DNA 定制，断网 0ms 离线模板兜底，点击直接原地替换！
     private func runSlashCommand(_ slash: GoutouSlashCommandMatch) {
+        guard !isCurrentContactSuppressed else {
+            clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已暂停斜杠代写。")
+            weTypeTopBar?.render(.notice("对方已明确拒绝联系，建议停手别再发。"))
+            return
+        }
         flushComposing()
         flushFullPinyin()
         draftLengthBeforeRewrite = slash.rawDraftLength
@@ -3313,22 +3620,22 @@ extension KeyboardViewController {
         draftLengthBeforeRewrite = (overrideDraft == nil) ? targetDraft.count : 0
         activeRewriteDraft = targetDraft
         let tone = overrideTone ?? keyboardPrefs.defaultTone
-        // v5.0.2 (G01-03)：若对方已明确要求停止联系，润色同样执行 hold，不继续生成对外骚扰候选！
-        if isContactBlockedByStopBoundary {
+        // v5.0.2 / v5.0.3：若对方已明确要求停止联系，润色同样拦截，不继续生成对外候选！
+        if isCurrentContactSuppressed {
+            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，建议停手别再发。")
             deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
-            activeRewriteReplies = []
-            activeSmartReplies = []
-            pendingBurstQueue = []
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             weTypeTopBar?.render(.notice("对方已明确拒绝联系，建议停手别再发。"))
             return
         }
 
-        // v5.0.2：键盘直连润色优先走真 SSE 候选行协议（首句 0.3–0.6s 立即点选，绝不传入私密原文！G08-01..12）
+        // v5.0.2：键盘直连润色优先走真 SSE 候选行协议（首句 0.3–0.6s 立即点选，绝不传入私密目标/原因/卡片原文！）
+        let abstractBound = buildAbstractGoalSteeringDirective()
+        let combinedBounds = abstractBound.isEmpty ? "润色目标风格：\(tone)" : "润色目标风格：\(tone)；\(abstractBound)"
         let prompts = GoutouAIClient.buildCandidateStreamPrompts(
             scopedVisibleEvidence: activePublicSnapshot ?? latestAvailableContext().text,
             verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
-            approvedAbstractBounds: "润色目标风格：\(tone)",
+            approvedAbstractBounds: combinedBounds,
             ephemeralTweak: scopedFeedback.activeEphemeralSteer ?? "",
             requestedDraft: targetDraft,
             requestMode: "user_requested"
@@ -3385,6 +3692,7 @@ extension KeyboardViewController {
                 DispatchQueue.main.async {
                     guard let self,
                           self.smartRequestID == reqID,
+                          !self.isCurrentContactSuppressed,
                           boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: false) else { return }
                     if isRewrite {
                         var list = preserveOriginalFirst.map { [$0] } ?? []
@@ -3411,6 +3719,7 @@ extension KeyboardViewController {
                 DispatchQueue.main.async {
                     guard let self,
                           self.smartRequestID == reqID,
+                          !self.isCurrentContactSuppressed,
                           boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: false) else { return }
                     self.deluxeLoading = false
                     self.isStreamingCandidates = false
@@ -3474,6 +3783,7 @@ extension KeyboardViewController {
         updateRelationship: Bool = false
     ) {
         let requestID = UUID()
+        let expectedPersonID = currentEffectivePersonID
         smartRequestID = requestID
         smartStripTask?.cancel()
         deluxeLoading = true
@@ -3501,7 +3811,10 @@ extension KeyboardViewController {
             timeoutSeconds: 30
         ) { [weak self] data, response, error in
             DispatchQueue.main.async {
-                guard let self, self.smartRequestID == requestID else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.currentEffectivePersonID == expectedPersonID,
+                      !self.isCurrentContactSuppressed else { return }
                 self.deluxeLoading = false
 
                 if let err = error as NSError?, err.code == NSURLErrorCancelled { return }
@@ -3724,7 +4037,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView) {
+        guard !isCurrentContactSuppressed else { return }
         let cue = activeWhisperCue
+        if cue != .silent {
+            draftAdvisor.accepted()
+        }
         switch cue {
         case .riskAlert(let badge, _, let hint):
             let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3759,6 +4076,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {
         let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         dismissedWhisperDraft = rawDraft
+        draftAdvisor.dismiss()
         let nowSec = Int64(Date().timeIntervalSince1970)
         let shouldOfferMute = topBarArbiter.recordExplicitClose(
             category: "whisper",
@@ -3781,8 +4099,13 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         submitPrivateAgentInput()
     }
 
+    func weTypeTopBarDidSubmitPrivateGoal(_ bar: WeTypeTopBarView) {
+        submitPrivateGoalInput()
+    }
+
     func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView) {
         isPrivateAgentInputActive = false
+        isPrivateGoalInputMode = false
         privateAgentQuery = ""
         refreshTopBarAndComposing()
     }
@@ -3791,14 +4114,345 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         flushComposing()
         flushFullPinyin()
         let q = privateAgentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let goalMode = isPrivateGoalInputMode
         isPrivateAgentInputActive = false
+        isPrivateGoalInputMode = false
         privateAgentQuery = ""
         guard !q.isEmpty else {
             refreshTopBarAndComposing()
             return
         }
+        if goalMode || isNaturalLanguageGoalProposal(q) {
+            proposePrivateGoal(q)
+            return
+        }
         openDeluxeHub(tab: .askAgent)
         runKeyboardAgentChat(query: q)
+    }
+
+    private func submitPrivateGoalInput() {
+        flushComposing()
+        flushFullPinyin()
+        let q = privateAgentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        isPrivateAgentInputActive = false
+        isPrivateGoalInputMode = false
+        privateAgentQuery = ""
+        guard !q.isEmpty else {
+            refreshTopBarAndComposing()
+            return
+        }
+        proposePrivateGoal(q)
+    }
+
+    // MARK: - v5.0.3 键盘私密跟进目标生命周期 & 本地动态决策（零模型/零联网/零宿主泄漏）
+
+    private func isNaturalLanguageGoalProposal(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else { return false }
+        let explicitMarkers = [
+            "帮我跟进", "跟进一下", "跟进这", "把这事跟", "把这件事跟", "跟到底",
+            "替我盯着", "帮我盯着", "帮我盯一下", "定个目标", "设个目标", "跟进目标",
+            "不想让她再操心", "不想让他再操心", "帮我持续跟", "帮我把"
+        ]
+        if explicitMarkers.contains(where: { trimmed.contains($0) }) {
+            return true
+        }
+        let hasFollowVerb = trimmed.contains("跟进") || trimmed.contains("盯住")
+        let planNouns = ["饭", "约", "周", "明", "店", "展", "电影", "见面", "计划", "安排", "咖啡"]
+        return hasFollowVerb && planNouns.contains(where: { trimmed.contains($0) })
+    }
+
+    private func proposePrivateGoal(_ rawGoal: String) {
+        let text = rawGoal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            refreshTopBarAndComposing()
+            return
+        }
+        let targetID = boundGoalPersonID ?? activeProfileID
+        if boundGoalPersonID != targetID {
+            boundGoalPersonID = targetID
+            goalSession.bind(targetID)
+        }
+        // 以用户此刻主动交代为准，清除悬空的未确认剪贴板身份
+        pendingUntrustedPersonID = nil
+        pendingUntrustedPersonName = nil
+        pendingUntrustedSignal = nil
+
+        goalSession.propose(text)
+        lastAuthorizedGoalAction = nil
+        deluxeBanner = "先帮你草拟成跟进卡了，核对一下点「接受」就记稳（仅留键盘本地，不发模型也不进微信）。"
+        openDeluxeHub(tab: .askAgent)
+        refreshTopBarAndComposing()
+    }
+
+    private func handleGoalAction(_ action: GTGoalAction) {
+        guard boundGoalPersonID != nil else { return }
+        goalSession.perform(action)
+        lastAuthorizedGoalAction = action
+        switch action {
+        case .stop:
+            if let pid = boundGoalPersonID {
+                stoppedUnboundPersonIDs.insert(pid)
+            }
+            isContactBlockedByStopBoundary = true
+            clearAllSuggestionsAndCandidatesForStop(reason: "已按你的决定停止跟进与出句，你仍可以正常手动打字。")
+            deluxeBanner = "已停手，未发段、预演、待发和候选都已清空。"
+        case .forget:
+            if let pid = boundGoalPersonID {
+                stoppedUnboundPersonIDs.remove(pid)
+            }
+            isContactBlockedByStopBoundary = goalSession.suppressReplies
+            activeAgentSignal = nil
+            lastObservedSignalToken = nil
+            ephemeralSignalScore = nil
+            ephemeralSignalScorePersonID = nil
+            deluxeBanner = "已忘掉这件事，不留痕迹。"
+        case .pause:
+            deluxeBanner = "先暂停跟进，想恢复随时点「继续」。"
+        case .resume:
+            isContactBlockedByStopBoundary = goalSession.suppressReplies
+            deluxeBanner = "已恢复跟进，继续替你留意。"
+        case .done:
+            if let pid = boundGoalPersonID {
+                stoppedUnboundPersonIDs.remove(pid)
+            }
+            isContactBlockedByStopBoundary = goalSession.suppressReplies
+            deluxeBanner = "太好了，这件事标记为办完啦。"
+        case .undo:
+            if !goalSession.suppressReplies, let pid = boundGoalPersonID {
+                stoppedUnboundPersonIDs.remove(pid)
+            }
+            isContactBlockedByStopBoundary = goalSession.suppressReplies
+            deluxeBanner = "已撤销上一步。"
+        case .accept:
+            isContactBlockedByStopBoundary = goalSession.suppressReplies
+            if isContactBlockedByStopBoundary {
+                if let pid = boundGoalPersonID {
+                    stoppedUnboundPersonIDs.insert(pid)
+                }
+                clearAllSuggestionsAndCandidatesForStop(reason: "已确认停止联系，未发段、预演和候选都已清空。")
+                deluxeBanner = "已确认停联，所有候选入口已收起。"
+            } else {
+                deluxeBanner = "记稳了，后面有动静我再提醒你。"
+            }
+        }
+        refreshDeluxeHub()
+        refreshTopBarAndComposing()
+    }
+
+    private func confirmPendingGoalIdentity() {
+        guard let pid = pendingUntrustedPersonID else { return }
+        let name = pendingUntrustedPersonName
+        let pendingSig = pendingUntrustedSignal
+        let pendingExp = pendingUntrustedExpiresAt
+        pendingUntrustedPersonID = nil
+        pendingUntrustedPersonName = nil
+        pendingUntrustedSignal = nil
+        pendingUntrustedExpiresAt = nil
+
+        boundGoalPersonID = pid
+        bridgePersonID = pid
+        if let name, !name.isEmpty {
+            activeSmartPersonName = name
+        }
+        goalSession.bind(pid)
+        if let sig = pendingSig {
+            activeAgentSignal = sig
+            lastObservedSignalToken = sig.token
+            goalSession.observe(sig)
+            draftAdvisor.update(sig, for: pid, expiresAt: pendingExp, now: Date())
+            if sig.reliable, let score = sig.score, (0...100).contains(score) {
+                // 不可信剪贴板来源分数仅做当前会话临时展示，严禁落盘！
+                ephemeralSignalScore = score
+                ephemeralSignalScorePersonID = pid
+            }
+            if (sig.kind == .stop && sig.reliable) || goalSession.suppressReplies {
+                stoppedUnboundPersonIDs.insert(pid)
+                isContactBlockedByStopBoundary = true
+                clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，已清空候选与待发。")
+            }
+        } else if goalSession.suppressReplies || stoppedUnboundPersonIDs.contains(pid) {
+            isContactBlockedByStopBoundary = true
+            clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已清空候选与待发。")
+        }
+        deluxeBanner = nil
+        refreshDeluxeHub()
+        refreshTopBarAndComposing()
+    }
+
+    private func dismissPendingGoalIdentity() {
+        pendingUntrustedPersonID = nil
+        pendingUntrustedPersonName = nil
+        pendingUntrustedSignal = nil
+        pendingUntrustedExpiresAt = nil
+        ephemeralSignalScore = nil
+        ephemeralSignalScorePersonID = nil
+        deluxeBanner = "已忽略本次剪贴板身份关联，私密跟进未改动。"
+        refreshDeluxeHub()
+        refreshTopBarAndComposing()
+    }
+
+    /// 明确停联 / 拒绝联系后的全量清空：清掉未发段、两步预演、对抗模拟、待发胶囊、在途请求和全部候选入口，仅保留手动打字。
+    private func clearAllSuggestionsAndCandidatesForStop(reason: String) {
+        smartRequestID = UUID()
+        smartStripTask?.cancel()
+        smartStripTask = nil
+        activeStreamHandle?.cancel()
+        activeStreamHandle = nil
+        isStreamingCandidates = false
+        deluxeLoading = false
+        pendingBurstQueue = []
+        draftPartLedger.clearAllSuggestionsAndQueue()
+        activeSmartReplies = []
+        activeReplyOptions = []
+        activeRewriteReplies = []
+        activeSmartFollowUps = []
+        activeTwoStepPreview = nil
+        activeSimulationReport = nil
+        activePendingCapsule = nil
+        GoutouPendingDraftCapsule.clear()
+        activeWhisperCue = .silent
+        draftAdvisor.invalidate()
+        hasUnreadSmartReply = false
+        draftLengthBeforeRewrite = 0
+        activeSmartHeadline = reason
+        activePitfallWarning = "已停止对外出句与待发提醒，保留正常手动输入。"
+    }
+
+    /// 依据本轮已核实语义信号与用户已确认目标状态生成本地动态决策：
+    /// 绝不引用或拼接任何私密目标原文、私密原因或 GTGoalCard 原文！
+    private func buildDynamicGoalDecision() -> (note: String?, abstractPromptBound: String?, offlineReplies: [String]?) {
+        guard !isCurrentContactSuppressed else { return (nil, nil, nil) }
+        if let card = currentGoalCard, card.actions.contains(.resume) {
+            return (nil, nil, nil)
+        }
+        if lastAuthorizedGoalAction == .pause {
+            return (nil, nil, nil)
+        }
+        if lastAuthorizedGoalAction == .done {
+            return ("这件事已办完，按平时自然轻松聊就行。", nil, nil)
+        }
+
+        if let sig = activeAgentSignal {
+            if !sig.reliable {
+                return (
+                    "这轮信息还不够稳，先温和轻接或观望，别替对方拍板。",
+                    "【本轮动作边界】当前信号可靠度不足，回复保持温和中性，不擅自拍板推进。",
+                    [
+                        "嗯嗯收到，你看方便怎么来都行",
+                        "好呀不着急，等你方便的时候再说",
+                        "明白啦，先按你舒服的节奏来"
+                    ]
+                )
+            }
+            switch sig.kind {
+            case .changePlace:
+                return (
+                    "对方想换个地方，原定时间照旧；围绕换店给 1～2 个省心备选，别重新翻时间。",
+                    "【本轮动作边界】对方倾向更换地点，保留原定时间，给出1～2个低压力省心备选，不追问不施压。",
+                    [
+                        "好呀，时间照旧，我再挑两家评分稳的发你选",
+                        "没问题，换一家更顺心的，你想吃清淡点还是偏辣一点",
+                        "行嘞那就换个地儿，晚点我挑两家顺路的发你"
+                    ]
+                )
+            case .reschedule:
+                return (
+                    "对方需要改期，先自然接住给台阶，别当成已经约妥，留好下次敲时间的余地。",
+                    "【本轮动作边界】对方需要改期，当前时间尚未敲定，回复保持松弛给台阶，不催促不默认已约好。",
+                    [
+                        "没事儿，你先忙你的，空下来咱们再重新约",
+                        "完全理解，那就改天顺手再定时间，不着急",
+                        "好呀，你先顾好手头的事，等方便了再碰时间"
+                    ]
+                )
+            case .declinePlan:
+                return (
+                    "对方婉拒了这次安排，体面收口留余地，不追问原因也不硬推。",
+                    "【本轮动作边界】对方婉拒了本次安排，体面给台阶轻松收口，不追问原因不施压。",
+                    [
+                        "好嘞明白，那这次先算啦，回头有空再聊",
+                        "没事呀，你先按自己节奏安排，不用不好意思",
+                        "懂的，那就不折腾这次啦，好好歇着"
+                    ]
+                )
+            case .confirm:
+                return (
+                    "对方已经点头确认，简短利落接住收尾就行，不用重复确认或画蛇添足。",
+                    "【本轮动作边界】对方已确认当前安排，简短利落接住并收尾，不重复发问不画蛇添足。",
+                    [
+                        "好嘞就这么定，到时候提前碰一下",
+                        "稳的，那我就照这个安排啦",
+                        "行呀，到时候见"
+                    ]
+                )
+            case .unclear:
+                return (
+                    "这轮意思还不太明朗，先温和轻接或观望，别擅自替对方拍板。",
+                    "【本轮动作边界】本轮语义尚不明确，回复保持温和中性，不擅自推进或替对方拍板。",
+                    [
+                        "嗯嗯收到，你看方便怎么来都行",
+                        "好呀不着急，等你方便的时候再说",
+                        "明白啦，先按你舒服的节奏来"
+                    ]
+                )
+            case .stop:
+                return (nil, nil, nil)
+            case .none:
+                break
+            }
+        }
+
+        if let card = currentGoalCard, !card.actions.contains(.accept), !card.actions.contains(.resume) {
+            return (
+                "跟进稳步推进中：保持松弛省心，不催促、不查户口。",
+                "【本轮动作边界】保持低压力自然推进，替对方省心，不催促不查户口。",
+                [
+                    "不着急，你先忙完，回头咱们顺手把细节敲一下",
+                    "我先挑两个稳妥选项备着，回头你选个顺眼的就行",
+                    "怎么舒服怎么来，不用操心细节"
+                ]
+            )
+        }
+        return (nil, nil, nil)
+    }
+
+    /// 返回给在线提示词使用的纯抽象动作边界（严格枚举常量，绝不含任何私密目标、原因或卡片原文）。
+    func buildAbstractGoalSteeringDirective() -> String {
+        buildDynamicGoalDecision().abstractPromptBound ?? ""
+    }
+
+    private func applyGroundedOfflineDecision(sourceText: String) {
+        let decision = buildDynamicGoalDecision()
+        if let customReplies = decision.offlineReplies, !customReplies.isEmpty {
+            activeSmartHeadline = decision.note ?? "已按当前节奏为你调整好离线回复"
+            activeSmartSubtext = "结合本轮语义离线生成（未发送任何私密目标或联网检索）"
+            activeSmartGuides = ["本轮语义决策"]
+            activeTimingAdvice = decision.note ?? GoutouPreSendGuard.timingAdvice(forIncoming: sourceText)
+            activeSmartReplies = customReplies
+            activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: customReplies)
+            activeSmartFollowUps = [
+                "对方明确点头：简短接住即可，不用重复确认",
+                "对方提出改期/换店：只调整变动的那一项，不翻旧账",
+                "对方冷淡或婉拒：体面收口留余地，不追问不施压"
+            ]
+        } else {
+            let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: sourceText)
+            activeSmartHeadline = offline.headline
+            activeSmartSubtext = "已使用 43 篇离线军师知识库应急生成（零网络延迟）"
+            activeSmartGuides = [offline.guideTitle]
+            activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: sourceText)
+            activeSmartReplies = offline.replies
+            activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: offline.replies)
+            activeSmartFollowUps = [
+                "对方积极：顺势聊细节或给具体时间邀约",
+                "对方含糊：轻松带过不追问，留半天观察窗口",
+                "对方冷淡：主动收线保边界，把精力留给自己"
+            ]
+        }
+        deluxeBanner = nil
+        refreshDeluxeHub()
+        refreshTopBarAndComposing()
     }
 
     // MARK: - v5.0.2 键盘原生 AI Agent 引擎（B3 本轮临时微调 + SSE 流式首句 + 两步自博弈预演 + 私密问军师）
@@ -3806,7 +4460,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     private func runVibeSteer(_ steer: GoutouVibeSteer) {
         // v5.0.2 (B3)：单次点按仅写入本轮 ephemeral_tweak，绝不直接改写永久品味规则！
         scopedFeedback.triggerEphemeralSteer(steer.rawValue, turnID: turnContext.turnID.uuidString)
-        guard !isContactBlockedByStopBoundary else {
+        guard !isCurrentContactSuppressed else {
+            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，建议停手别再发。")
             deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
             refreshDeluxeHub()
             return
@@ -3817,10 +4472,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             return
         }
         let ctx = activePublicSnapshot ?? latestAvailableContext().text
+        let abstractBound = buildAbstractGoalSteeringDirective()
+        let combinedBounds = abstractBound.isEmpty ? steer.steeringDirective : "\(steer.steeringDirective)\n\(abstractBound)"
         let prompts = GoutouAIClient.buildCandidateStreamPrompts(
             scopedVisibleEvidence: ctx,
             verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
-            approvedAbstractBounds: steer.steeringDirective,
+            approvedAbstractBounds: combinedBounds,
             ephemeralTweak: steer.chipTitle,
             requestedDraft: activeSmartReplies.first ?? "",
             requestMode: "user_requested"
@@ -3836,6 +4493,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     private func runTwoStepPreview(candidate: String) {
+        guard !isCurrentContactSuppressed else {
+            clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已暂停两步预演。")
+            deluxeBanner = "对方已明确拒绝联系，建议停手别再发。"
+            refreshDeluxeHub()
+            return
+        }
         guard hasFullAccess, let cfg = config, cfg.isReady else {
             deluxeBanner = "请先配置大模型接口并开启完全访问"
             refreshDeluxeHub()
@@ -3998,6 +4661,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     private func runKeyboardAgentChat(query rawQuery: String) {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
+        // 私密自然语言跟进目标在本地直接建卡，绝不送往模型或联网检索！
+        if isNaturalLanguageGoalProposal(query) {
+            proposePrivateGoal(query)
+            return
+        }
         activeAgentChatMessages.append(GoutouKeyboardAgentMessage(isUser: true, text: query))
         if activeAgentChatMessages.count > 16 {
             activeAgentChatMessages = Array(activeAgentChatMessages.suffix(16))
@@ -4177,9 +4845,19 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
     }
 
-    /// 返回当前联系人最新的 AI 恋爱推进战略（若尚未跑过大模型，先给出基于本地记忆的实时基线）。
+    /// 返回当前联系人最新的 AI 恋爱推进战略（若尚未跑过大模型，先给出基于本地记忆或本轮可靠临时分数的实时基线）。
     private func currentLivePlaybook(forName name: String) -> GoutouLovePlaybook {
         if let pb = activeLovePlaybook, pb.personName == name {
+            if !pb.isFromLLM, let temp = validEphemeralSignalScore, pb.intimacyScore != temp {
+                var patched = GoutouLovePlaybookEngine.localBaseline(
+                    personName: name,
+                    memories: currentMemories,
+                    warmthScore: temp,
+                    lastIncoming: recognizedChat.active?.messages.last(where: { $0.role == .other })?.text ?? ""
+                )
+                patched.sourceFingerprint = pb.sourceFingerprint
+                return patched
+            }
             return pb
         }
         let memTexts = currentMemories
@@ -4187,7 +4865,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         return GoutouLovePlaybookEngine.localBaseline(
             personName: name,
             memories: memTexts,
-            warmthScore: 0,
+            warmthScore: validEphemeralSignalScore ?? 0,
             lastIncoming: lastIncoming
         )
     }
@@ -4313,13 +4991,18 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool) {
+        guard !isCurrentContactSuppressed else {
+            clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已停止插入候选。")
+            refreshTopBarAndComposing()
+            return
+        }
         activeStreamHandle?.cancel()
         activeStreamHandle = nil
         isStreamingCandidates = false
         if !pendingBurstQueue.isEmpty {
             // 正在连发队列中：仅把实插这一泡推进到 .drafted，不提前标 .verifiedSent！（G02-02）
             _ = draftPartLedger.markInserted(text)
-            textDocumentProxy.insertText(text)
+            insertHostText(text)
             if let idx = pendingBurstQueue.firstIndex(of: text) {
                 pendingBurstQueue.remove(at: idx)
             } else {
@@ -4334,7 +5017,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             }
             draftLengthBeforeRewrite = 0
             _ = draftPartLedger.markInserted(text)
-            textDocumentProxy.insertText(text)
+            insertHostText(text)
             activeSmartReplies = []
             refreshTopBarAndComposing()
             return
@@ -4530,5 +5213,67 @@ extension KeyboardViewController: EmojiPickerViewDelegate {
 
     func emojiPickerDidTapBack(_ view: EmojiPickerView) {
         setOverlay(.none)
+    }
+}
+
+// MARK: - v5.0.3 UIKit 集成测试辅助接口（仅 internal 暴露真实控制器与视图，零业务逻辑旁路）
+
+extension KeyboardViewController {
+    var activeHubViewForTesting: GoutouDeluxeHubView? { deluxeHubView }
+    var activeTopBarForTesting: WeTypeTopBarView? { weTypeTopBar }
+    var currentAgentChatMessagesForTesting: [GoutouKeyboardAgentMessage] { activeAgentChatMessages }
+    var currentAgentSignalForTesting: GTAgentSignal? { activeAgentSignal }
+    var currentPublicSnapshotForTesting: String? { activePublicSnapshot }
+    var currentPendingBurstQueueForTesting: [String] { pendingBurstQueue }
+    var currentPendingCapsuleForTesting: GoutouPendingDraftCapsule? { activePendingCapsule }
+    var currentTwoStepPreviewForTesting: GoutouTwoStepPreview? { activeTwoStepPreview }
+    var currentSmartRepliesForTesting: [String] { activeSmartReplies }
+    var currentConfigForTesting: GoutouConfig? { config }
+    var isPrivateInputActiveForTesting: Bool { isPrivateAgentInputActive }
+
+    func resetGoalSession(defaults: UserDefaults, bindTo personID: UUID? = nil) {
+        goalDefaults = defaults
+        goalSession = GTGoalSession(defaults: defaults)
+        draftAdvisor = GoutouDraftAdvisor(defaults: defaults)
+        stoppedUnboundPersonIDs.removeAll()
+        isContactBlockedByStopBoundary = false
+        let targetID = personID ?? activeProfileID
+        boundGoalPersonID = targetID
+        if let explicit = personID, explicit != activeProfileID {
+            bridgePersonID = explicit
+        }
+        goalSession.bind(targetID)
+        if goalSession.suppressReplies {
+            isContactBlockedByStopBoundary = true
+        }
+        if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+        refreshTopBarAndComposing()
+    }
+
+    func openDeluxeHubForTesting(tab: GoutouDeluxeHubView.Tab) {
+        openDeluxeHub(tab: tab)
+    }
+
+    func emitTypedTextForTesting(_ text: String) {
+        emitTypedText(text)
+    }
+
+    func seedPreStopArtifactsForTesting(
+        burstQueue: [String],
+        preview: GoutouTwoStepPreview,
+        capsule: GoutouPendingDraftCapsule,
+        replies: [String],
+        privateChat: [GoutouKeyboardAgentMessage],
+        publicSnapshot: String
+    ) {
+        pendingBurstQueue = burstQueue
+        activeTwoStepPreview = preview
+        activePendingCapsule = capsule
+        activeSmartReplies = replies
+        activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: replies)
+        activeAgentChatMessages = privateChat
+        activePublicSnapshot = publicSnapshot
+        if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+        refreshTopBarAndComposing()
     }
 }

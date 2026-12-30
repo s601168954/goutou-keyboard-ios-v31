@@ -28,6 +28,23 @@ def strip_swift(source):
             end = source.find("*/", index)
             index = length if end < 0 else end + 2
             continue
+        if char == "#":
+            hash_end = index
+            while hash_end < length and source[hash_end] == "#":
+                hash_end += 1
+            hashes = hash_end - index
+            if source.startswith(QUOTE * 3, hash_end):
+                close_tok = (QUOTE * 3) + ("#" * hashes)
+                end = source.find(close_tok, hash_end + 3)
+                index = length if end < 0 else end + len(close_tok)
+                out.append(" ")
+                continue
+            if hash_end < length and source[hash_end] == QUOTE:
+                close_tok = QUOTE + ("#" * hashes)
+                end = source.find(close_tok, hash_end + 1)
+                index = length if end < 0 else end + len(close_tok)
+                out.append(" ")
+                continue
         if source.startswith(QUOTE * 3, index):
             end = source.find(QUOTE * 3, index + 3)
             index = length if end < 0 else end + 3
@@ -54,7 +71,10 @@ def main():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     files = sorted(glob.glob(os.path.join(repo, "Keyboard", "*.swift")))
     files += sorted(glob.glob(os.path.join(repo, "App", "*.swift")))
+    files += sorted(glob.glob(os.path.join(repo, "App", "Intents", "*.swift")))
     files += sorted(glob.glob(os.path.join(repo, "Shared", "*.swift")))
+    files += sorted(glob.glob(os.path.join(repo, "tools", "Agent*Check", "main.swift")))
+    files += sorted(glob.glob(os.path.join(repo, "tools", "PanelUITests", "*.swift")))
     files.append(os.path.join(repo, "tools", "NineKeyCheck", "main.swift"))
     files.append(os.path.join(repo, "tools", "ChatLayoutCheck", "main.swift"))
     files.append(os.path.join(repo, "tools", "AppGroupProbeCheck", "main.swift"))

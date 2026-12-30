@@ -548,15 +548,32 @@ final class WeTypeNumberPadView: UIView {
 enum WeTypeClipboardHistory {
     private static let key = "goutou.wetype.clipboard.history.v1"
 
+    /// Keep pasted model setup values out of clipboard history and out of automatic chat context.
+    static func isReserved(_ raw: String, configuredKey: String? = nil) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        if GoutouSmartBridge.isTextTransfer(text) || text.hasPrefix(GoutouConfig.marker) { return true }
+        let head = text.prefix(48).lowercased()
+        if ["sk-", "sk_", "aiza", "bearer ", "authorization:", "api_key=", "api-key:", "apikey=", "key="]
+            .contains(where: { head.hasPrefix($0) }) { return true }
+        if let key = configuredKey, !key.isEmpty, text == key { return true }
+        guard text.count >= 24, !text.contains("://") else { return false }
+        return text.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+                || [43, 45, 46, 47, 61, 95].contains(byte)
+        }
+    }
+
     static func load() -> [String] {
-        UserDefaults.standard.stringArray(forKey: key) ?? []
+        let existing = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let secret = existing.isEmpty ? nil : GoutouConfig.load()?.apiKey
+        return existing.filter { !isReserved($0, configuredKey: secret) }
     }
 
     static func record(_ raw: String) {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, clean.count <= 600 else { return }
-        guard !clean.hasPrefix(GoutouConfig.marker) else { return }
-        guard !GoutouSmartBridge.isTextTransfer(clean) else { return }
+        guard !isReserved(clean) else { return }
         var items = load()
         items.removeAll { $0 == clean }
         items.insert(clean, at: 0)

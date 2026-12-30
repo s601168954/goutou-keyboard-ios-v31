@@ -26,6 +26,7 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidSubmitPrivateGoal(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapAcceptBackCorrection(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView)
@@ -36,6 +37,7 @@ extension WeTypeTopBarDelegate {
     func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidSubmitPrivateGoal(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidCancelPrivateAgentInput(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapAcceptBackCorrection(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView) {}
@@ -58,8 +60,8 @@ final class WeTypeTopBarView: UIView {
         case notice(String)
         /// v5.0.0：活体副驾驶「军师耳语条」（严格恒定 38pt 零跳动，踩坑/大白话想法/续写/待发胶囊时静默浮现）
         case whisper(badge: String, isRisk: Bool, accentHex: UInt32)
-        /// v5.0.0：键盘内「私密问军师」输入条（打字绝不进入微信输入框，按发送直问智能体）
-        case privateAgentInput(query: String)
+        /// v5.0.0 / v5.0.3：键盘内「私密问军师 / 交代跟进目标」输入条（打字绝不进入微信输入框，严格 44pt 零跳动）
+        case privateAgentInput(query: String, isGoalMode: Bool = false)
         /// v5.0.2 (P2)：本地 <5ms 后文同音回溯改字极轻胶囊（点击原地修正，支持一步撤销，恒定 44pt 零跳动）
         case backCorrection(from: String, to: String, canUndo: Bool)
         /// v5.0.2 (P1)：键盘直连真 SSE 流式候选（首句到达即刻可点，右侧柔和呼吸态等待后续候选）
@@ -623,7 +625,7 @@ final class WeTypeTopBarView: UIView {
             smartStack.addArrangedSubview(close)
             smartScroll.setContentOffset(.zero, animated: false)
 
-        case .privateAgentInput(let query):
+        case .privateAgentInput(let query, let isGoalMode):
             heightConstraint?.constant = Self.fixedHeight
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
@@ -632,32 +634,69 @@ final class WeTypeTopBarView: UIView {
             clearSmartStack()
 
             let cancelBtn = makePill(title: "←", accent: false, action: #selector(didTapCancelPrivateAgent))
-            cancelBtn.accessibilityLabel = "退出私密问军师"
+            cancelBtn.accessibilityLabel = isGoalMode ? "退出私密目标输入" : "退出私密问军师"
             smartStack.addArrangedSubview(cancelBtn)
 
             let promptLabel = UILabel()
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            promptLabel.text = trimmed.isEmpty
-                ? "🐶 私密问军师（不进微信框）：打字后点发送…"
-                : "🐶 问军师：\(query)▏"
+            if isGoalMode {
+                promptLabel.text = trimmed.isEmpty
+                    ? "📌 跟军师交代要跟进的事（不进微信 · 离线可用）…"
+                    : "📌 目标：\(query)▏"
+            } else {
+                promptLabel.text = trimmed.isEmpty
+                    ? "🐶 私密问军师（不进微信框）：打字后点发送…"
+                    : "🐶 问军师：\(query)▏"
+            }
             promptLabel.font = .systemFont(ofSize: 12.5, weight: trimmed.isEmpty ? .medium : .semibold)
             promptLabel.textColor = trimmed.isEmpty ? GoutouTheme.secondary : GoutouTheme.text
             promptLabel.lineBreakMode = .byTruncatingHead
             promptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             smartStack.addArrangedSubview(promptLabel)
 
-            let sendBtn = NineKeyButton(type: .system)
-            sendBtn.setTitle("问军师", for: .normal)
-            sendBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
-            sendBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
-            sendBtn.applyStyle(
-                background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand,
-                cornerRadius: 12,
-                foreground: trimmed.isEmpty ? GoutouTheme.secondary : .white
-            )
-            sendBtn.isEnabled = !trimmed.isEmpty
-            sendBtn.addTarget(self, action: #selector(didTapSubmitPrivateAgent), for: .touchUpInside)
-            smartStack.addArrangedSubview(sendBtn)
+            if isGoalMode {
+                let goalBtn = NineKeyButton(type: .system)
+                goalBtn.setTitle("定目标", for: .normal)
+                goalBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+                goalBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+                goalBtn.applyStyle(
+                    background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand,
+                    cornerRadius: 12,
+                    foreground: trimmed.isEmpty ? GoutouTheme.secondary : .white
+                )
+                goalBtn.accessibilityLabel = "确认记下跟进目标"
+                goalBtn.isEnabled = !trimmed.isEmpty
+                goalBtn.addTarget(self, action: #selector(didTapSubmitPrivateGoal), for: .touchUpInside)
+                smartStack.addArrangedSubview(goalBtn)
+            } else {
+                let goalBtn = NineKeyButton(type: .system)
+                goalBtn.setTitle("定目标", for: .normal)
+                goalBtn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
+                goalBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+                goalBtn.applyStyle(
+                    background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand.withAlphaComponent(0.14),
+                    cornerRadius: 12,
+                    foreground: trimmed.isEmpty ? GoutouTheme.secondary : GoutouTheme.brand
+                )
+                goalBtn.accessibilityLabel = "设为跟进目标"
+                goalBtn.isEnabled = !trimmed.isEmpty
+                goalBtn.addTarget(self, action: #selector(didTapSubmitPrivateGoal), for: .touchUpInside)
+                smartStack.addArrangedSubview(goalBtn)
+
+                let sendBtn = NineKeyButton(type: .system)
+                sendBtn.setTitle("问军师", for: .normal)
+                sendBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+                sendBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+                sendBtn.applyStyle(
+                    background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand,
+                    cornerRadius: 12,
+                    foreground: trimmed.isEmpty ? GoutouTheme.secondary : .white
+                )
+                sendBtn.accessibilityLabel = "私密发给军师"
+                sendBtn.isEnabled = !trimmed.isEmpty
+                sendBtn.addTarget(self, action: #selector(didTapSubmitPrivateAgent), for: .touchUpInside)
+                smartStack.addArrangedSubview(sendBtn)
+            }
             smartScroll.setContentOffset(.zero, animated: false)
 
         case .backCorrection(let fromText, let toText, let canUndo):
@@ -941,6 +980,11 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapSubmitPrivateAgent() {
         GoutouHaptics.medium()
         delegate?.weTypeTopBarDidSubmitPrivateAgentQuery(self)
+    }
+
+    @objc private func didTapSubmitPrivateGoal() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidSubmitPrivateGoal(self)
     }
 
     @objc private func didTapCancelPrivateAgent() {

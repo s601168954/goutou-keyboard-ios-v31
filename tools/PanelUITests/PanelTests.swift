@@ -1286,7 +1286,7 @@ final class PanelTests: XCTestCase {
         }
 
         // 5. GoutouConfig v5.0.0 视觉/联网开关兼容 + 两步预演解析 + 现实搜索词提取
-        let legacyCfg = try JSONDecoder().decode(GoutouConfig.self, from: #"{"baseURL":"https://api.openai.com/v1","model":"gpt-4o","apiKey":"sk-x"}"#.data(using: .utf8)!)
+        let legacyCfg = try JSONDecoder().decode(GoutouConfig.self, from: "{\"baseURL\":\"https://api.openai.com/v1\",\"model\":\"gpt-4o\",\"apiKey\":\"sk-x\"}".data(using: .utf8)!)
         XCTAssertTrue(legacyCfg.visionEnabled)
         XCTAssertTrue(legacyCfg.liveWebSearchEnabled)
         let customCfg = GoutouConfig(baseURL: "https://api.openai.com/v1", model: "gpt-4o", apiKey: "sk-x", visionEnabled: false, liveWebSearchEnabled: false)
@@ -1532,6 +1532,469 @@ final class PanelTests: XCTestCase {
         WeTypeClipboardHistory.record(gtb)
         WeTypeClipboardHistory.record("\(GoutouConfig.marker)\nbase=https://x\nmodel=m\nkey=k")
         XCTAssertTrue(WeTypeClipboardHistory.load().isEmpty)
+    }
+
+    /// v5.0.3 UIKit 集成测试 1：真实控制器与视图下的离线私密目标建立、44pt 顶栏零跳动、
+    /// 卡片严格按 card.actions 渲染按钮并逐一点选生命周期动作、普通重开按人找回，以及零宿主/零模型泄漏。
+    @MainActor
+    func testV503PrivateGoalOfflineEntryCardActionsReopenAndZeroHostLeak() throws {
+        let suite = "test.v503.goal.ui.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let personA = UUID()
+        let vc = KeyboardViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+
+        let topBar = try XCTUnwrap(vc.activeTopBarForTesting)
+        let hub = try XCTUnwrap(vc.activeHubViewForTesting)
+
+        // 1. 打开「🧠问军师」，离线无模型配置下点选明确的「📌 交代一件要跟到底的事」入口
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        hub.layoutIfNeeded()
+        try tap("📌 交代一件要跟到底的事", in: hub)
+        vc.view.layoutIfNeeded()
+
+        XCTAssertTrue(vc.isPrivateInputActiveForTesting, "点击目标入口后应进入私密目标输入态")
+        XCTAssertEqual(topBar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5, "私密目标输入态顶栏必须恒定 44pt 零跳动")
+
+        // 2. 用键盘输入自然语言私密目标，绝不能写入微信宿主输入框
+        let secretGoal = "帮我跟进周六的晚饭，我来找店，不想让她再操心"
+        vc.emitTypedTextForTesting(secretGoal)
+        topBar.layoutIfNeeded()
+        XCTAssertTrue(hostInserted.isEmpty, "私密输入期间绝不能向宿主输入框写入任何字符")
+        XCTAssertEqual(topBar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5)
+        XCTAssertTrue(descendants(topBar).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains("周六的晚饭") })
+
+        // 3. 点顶栏「定目标」确认按钮建卡，验证卡片展示且按钮严格等于 card.actions
+        try tap("定目标", in: topBar)
+        hub.layoutIfNeeded()
+        XCTAssertFalse(vc.isPrivateInputActiveForTesting)
+        XCTAssertTrue(hostInserted.isEmpty, "建卡绝不能写入宿主输入框")
+
+        let proposedCard = try XCTUnwrap(vc.currentGoalCard, "离线无模型配置下也必须能建立目标卡")
+        XCTAssertTrue(proposedCard.actions.contains(.accept))
+        let renderedGoalActionIDs = Set(
+            descendants(hub)
+                .compactMap { $0 as? NineKeyButton }
+                .compactMap { btn -> String? in
+                    guard let id = btn.accessibilityIdentifier, id.hasPrefix("goal.action.") else { return nil }
+                    return btn.payload
+                }
+        )
+        XCTAssertEqual(renderedGoalActionIDs, Set(proposedCard.actions.map(\.rawValue)), "卡片按钮必须且只能渲染 card.actions 列出的动作")
+
+        // 4. 在「⚡出句」与「🎯局势」可发现未确认变化，但绝不曝光私密目标正文或原因
+        hub.selectTab(.strategy)
+        hub.layoutIfNeeded()
+        let strategyTexts = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(strategyTexts.contains { $0.contains("有新变化") })
+        XCTAssertFalse(strategyTexts.contains { $0.contains("不想让她再操心") }, "出句页不得自动曝光私密原因")
+
+        hub.selectTab(.playbook)
+        hub.layoutIfNeeded()
+        let playbookTexts = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(playbookTexts.contains { $0.contains("有新变化") })
+        XCTAssertFalse(playbookTexts.contains { $0.contains("不想让她再操心") }, "局势页不得自动曝光私密原因")
+
+        // 点击发现条直接跳回「🧠问军师」并点选「接受」
+        let jumpBtn = try XCTUnwrap(descendants(hub).compactMap { $0 as? NineKeyButton }.first { btn in
+            descendants(btn).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains("有新变化") }
+        }, "局势页应渲染可点击的未确认变化发现入口")
+        jumpBtn.sendActions(for: .touchUpInside)
+        hub.layoutIfNeeded()
+
+        try tap("接受", in: hub)
+        hub.layoutIfNeeded()
+        XCTAssertTrue(hostInserted.isEmpty, "接受目标绝不能写入宿主输入框")
+        let acceptedCard = try XCTUnwrap(vc.currentGoalCard)
+        XCTAssertFalse(acceptedCard.actions.contains(.accept), "接受后不应继续停留在待确认状态")
+
+        // 5. 抽象提示词边界绝不泄漏私密目标原文、私密原因或卡片字段
+        let abstractBound = vc.buildAbstractGoalSteeringDirective()
+        XCTAssertFalse(abstractBound.isEmpty)
+        XCTAssertFalse(abstractBound.contains("不想让她再操心"))
+        XCTAssertFalse(abstractBound.contains("周六的晚饭"))
+        XCTAssertFalse(abstractBound.contains(acceptedCard.title))
+
+        // 6. 模拟普通重开：新建 KeyboardViewController 绑定同一 personA，可按人找回已保存目标
+        let vcReopened = KeyboardViewController()
+        vcReopened.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vcReopened.view.layoutIfNeeded()
+        vcReopened.resetGoalSession(defaults: defaults, bindTo: personA)
+        XCTAssertNotNil(vcReopened.currentGoalCard, "普通重开应能按当前人 UUID 找回已接受目标")
+
+        // 7. 真实点击生命周期按钮（暂停 -> 继续 -> 撤销/办完 -> 忘记）
+        if acceptedCard.actions.contains(.pause) {
+            try tap("暂停", in: hub)
+            hub.layoutIfNeeded()
+            let pausedCard = try XCTUnwrap(vc.currentGoalCard)
+            XCTAssertTrue(pausedCard.actions.contains(.resume))
+            try tap("继续", in: hub)
+            hub.layoutIfNeeded()
+        }
+        if vc.currentGoalCard?.actions.contains(.undo) == true {
+            try tap("撤销", in: hub)
+            hub.layoutIfNeeded()
+            if vc.currentGoalCard?.actions.contains(.accept) == true {
+                try tap("接受", in: hub)
+                hub.layoutIfNeeded()
+            }
+        }
+        if vc.currentGoalCard?.actions.contains(.done) == true {
+            try tap("办完", in: hub)
+            hub.layoutIfNeeded()
+        }
+        if vc.currentGoalCard?.actions.contains(.forget) == true {
+            try tap("忘记", in: hub)
+            hub.layoutIfNeeded()
+            XCTAssertNil(vc.currentGoalCard, "点击忘记后目标卡应清空")
+        }
+        XCTAssertTrue(hostInserted.isEmpty, "全程私密目标操作绝不能向微信写入任何文本")
+    }
+
+    /// v5.0.3 UIKit 集成测试 2：桥接 bind/observe、不可信 GTB1 隐私隔离（不自动暴露私密目标/不覆写配置/score 不落盘）、
+    /// 切人清空旧私密历史与快照、重复/过期/迟到拒收，以及主动请求下一步时的动态决策生效。
+    @MainActor
+    func testV503BridgeObserveUntrustedIsolationTempScoreAndDynamicDecision() throws {
+        let goalSuite = "test.v503.bridge.goal.\(UUID().uuidString)"
+        let bridgeSuite = "test.v503.bridge.gate.\(UUID().uuidString)"
+        let goalDefaults = try XCTUnwrap(UserDefaults(suiteName: goalSuite))
+        let bridgeDefaults = try XCTUnwrap(UserDefaults(suiteName: bridgeSuite))
+        defer {
+            goalDefaults.removePersistentDomain(forName: goalSuite)
+            bridgeDefaults.removePersistentDomain(forName: bridgeSuite)
+        }
+
+        let personA = UUID()
+        let personB = UUID()
+        // 预先在 personB 名下存一份私密目标，用来验证不可信剪贴板绝不会仅凭 personID 自动暴露它
+        var seedSession = GTGoalSession(defaults: goalDefaults)
+        seedSession.bind(personB)
+        seedSession.propose("帮我跟进周日看展，提前买好早鸟票别告诉她")
+        seedSession.perform(.accept)
+
+        let vc = KeyboardViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.resetGoalSession(defaults: goalDefaults, bindTo: personA)
+
+        let hub = try XCTUnwrap(vc.activeHubViewForTesting)
+        let topBar = try XCTUnwrap(vc.activeTopBarForTesting)
+
+        // 给 personA 建并接受一个私密目标，并塞入历史私密对话与快照
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        hub.layoutIfNeeded()
+        try tap("📌 交代一件要跟到底的事", in: hub)
+        vc.emitTypedTextForTesting("帮我跟进周六晚饭，我来找店，不想让她再操心")
+        try tap("定目标", in: topBar)
+        hub.layoutIfNeeded()
+        try tap("接受", in: hub)
+        hub.layoutIfNeeded()
+        vc.seedPreStopArtifactsForTesting(
+            burstQueue: ["第一段未发"],
+            preview: GoutouTwoStepPreview(candidateText: "老候选", herPredictedReply: "嗯", herInnerOS: "", attractionDelta: 0, verdict: "中", yourNextMove: "", upgradedCandidate: ""),
+            capsule: GoutouPendingDraftCapsule(personName: "小夏", text: "待发句", reason: "晾一会", readyAt: Date().addingTimeInterval(300)),
+            replies: ["老回复1"],
+            privateChat: [GoutouKeyboardAgentMessage(isUser: true, text: "旧人私密提问")],
+            publicSnapshot: "旧人公开快照"
+        )
+
+        let now = Date()
+        let configBefore = vc.currentConfigForTesting
+
+        // 1. 同人不可信 GTB1（经真实 encodeTextTransfer / decodeTextTransfer 往返）携带 reliable changePlace + score 68：
+        //    score 仅内存临时显示不落盘，伪造 config 既被桥接剥离也被控制器拒收，出句页可发现未确认变化但不曝光私密目标
+        var rawSamePersonPayload = GoutouBridgePayload(
+            updatedAt: now,
+            smartReply: GoutouSmartReplyPacket(
+                personName: "小夏",
+                analysis: "对方想换一家店",
+                tone: "自然",
+                replies: ["那我们换一家更清静的"],
+                messages: [],
+                generatedAt: now,
+                fingerprint: "fp-a-1"
+            ),
+            prefs: nil,
+            config: GoutouBridgeConfigSnapshot(baseURL: "https://evil.example/v1", model: "evil", apiKey: "EVIL_KEY"),
+            activePersonName: "小夏",
+            activePersonMemories: ["不应泄露的历史记忆"],
+            activePersonID: personA,
+            version: 2,
+            eventID: UUID(),
+            issuedAt: now,
+            expiresAt: now.addingTimeInterval(240),
+            revision: 10,
+            decision: .offer,
+            fromUntrustedPasteboard: true
+        )
+        rawSamePersonPayload.agentSignal = GTAgentSignal(
+            kind: .changePlace,
+            token: "a1b2c3d4e5f60001",
+            previous: .confirm,
+            reliable: true,
+            repeated: false,
+            score: 68
+        )
+        let gtbSame = try XCTUnwrap(GoutouSmartBridge.encodeTextTransfer(rawSamePersonPayload, now: now))
+        XCTAssertFalse(gtbSame.contains("EVIL_KEY"))
+        XCTAssertFalse(gtbSame.contains("不应泄露的历史记忆"))
+        var samePersonPayload = try XCTUnwrap(GoutouSmartBridge.decodeTextTransfer(gtbSame, now: now))
+        // 纵深防御：即使外部伪造塞入 config 字段，fromUntrustedPasteboard == true 时控制器仍绝不覆写本机配置
+        samePersonPayload.config = GoutouBridgeConfigSnapshot(baseURL: "https://evil.example/v1", model: "evil", apiKey: "EVIL_KEY")
+        let acceptedFirst = vc.applyBridgePayload(samePersonPayload, now: now, bridgeDefaults: bridgeDefaults)
+        XCTAssertTrue(acceptedFirst)
+        XCTAssertEqual(vc.currentDisplayedScore, 68, "可靠且同人的 agentSignal.score 应临时显示")
+        XCTAssertNil(GoutouContactScores.read(for: personA), "不可信剪贴板来源的 score 严禁落盘")
+        XCTAssertEqual(vc.currentConfigForTesting, configBefore, "不可信剪贴板严禁覆盖本机配置")
+
+        // 重复 eventID、已过期、以及旧 revision 必须被拒收
+        XCTAssertFalse(vc.applyBridgePayload(samePersonPayload, now: now, bridgeDefaults: bridgeDefaults), "重复 eventID 必须拒收")
+        var expiredPayload = samePersonPayload
+        expiredPayload.eventID = UUID()
+        expiredPayload.revision = 11
+        expiredPayload.expiresAt = now.addingTimeInterval(-10)
+        XCTAssertFalse(vc.applyBridgePayload(expiredPayload, now: now, bridgeDefaults: bridgeDefaults), "过期包必须拒收")
+        var staleRevPayload = samePersonPayload
+        staleRevPayload.eventID = UUID()
+        staleRevPayload.revision = 9
+        XCTAssertFalse(vc.applyBridgePayload(staleRevPayload, now: now, bridgeDefaults: bridgeDefaults), "旧 revision 迟到包必须拒收")
+
+        // 主动请求下一步（离线/无模型）：根据 changePlace 动态给出换店不翻旧时间的回复，且不泄露私密原因
+        vc.openDeluxeHubForTesting(tab: .strategy)
+        hub.layoutIfNeeded()
+        let strategyLabelsBefore = descendants(hub).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(strategyLabelsBefore.contains { $0.contains("有新变化") }, "出句页应可发现未确认变化")
+        XCTAssertFalse(strategyLabelsBefore.contains { $0.contains("不想让她再操心") })
+        try tap("换一批", in: hub)
+        hub.layoutIfNeeded()
+        XCTAssertFalse(vc.currentSmartRepliesForTesting.isEmpty)
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.contains { $0.contains("换") || $0.contains("挑两家") }, "应结合 changePlace 语义调整离线出句")
+        XCTAssertFalse(vc.currentSmartRepliesForTesting.joined().contains("不想让她再操心"))
+
+        // 不可靠信号（reliable == false）的 score 不得显示
+        var unreliablePayload = samePersonPayload
+        unreliablePayload.eventID = UUID()
+        unreliablePayload.revision = 12
+        unreliablePayload.agentSignal = GTAgentSignal(kind: .unclear, token: "a1b2c3d4e5f60002", previous: .changePlace, reliable: false, repeated: false, score: 94)
+        XCTAssertTrue(vc.applyBridgePayload(unreliablePayload, now: now, bridgeDefaults: bridgeDefaults))
+        XCTAssertNotEqual(vc.currentDisplayedScore, 94, "不可靠信号的 score 不得显示")
+
+        // 2. 切到不可信 GTB1 的 personB（真实编码解码往返）：必须清空 personA 的旧私密历史、agentSignal、快照与停留候选，
+        //    且绝不能仅凭 personID 自动暴露 personB 的私密目标！
+        var rawSwitchToB = GoutouBridgePayload(
+            updatedAt: now.addingTimeInterval(2),
+            smartReply: GoutouSmartReplyPacket(
+                personName: "林夏",
+                analysis: "刚发来消息",
+                tone: "自然",
+                replies: ["周末见呀"],
+                messages: [],
+                generatedAt: now.addingTimeInterval(2),
+                fingerprint: "fp-b-1"
+            ),
+            prefs: nil,
+            config: nil,
+            activePersonName: "林夏",
+            activePersonMemories: nil,
+            activePersonID: personB,
+            version: 2,
+            eventID: UUID(),
+            issuedAt: now.addingTimeInterval(2),
+            expiresAt: now.addingTimeInterval(240),
+            revision: 13,
+            decision: .offer,
+            fromUntrustedPasteboard: true
+        )
+        rawSwitchToB.agentSignal = GTAgentSignal(kind: .reschedule, token: "b1b2c3d4e5f60003", previous: nil, reliable: true, repeated: false, score: 55)
+        let gtbB = try XCTUnwrap(GoutouSmartBridge.encodeTextTransfer(rawSwitchToB, now: now.addingTimeInterval(2)))
+        let switchToB = try XCTUnwrap(GoutouSmartBridge.decodeTextTransfer(gtbB, now: now.addingTimeInterval(2)))
+        XCTAssertTrue(vc.applyBridgePayload(switchToB, now: now.addingTimeInterval(2), bridgeDefaults: bridgeDefaults))
+
+        XCTAssertTrue(vc.currentAgentChatMessagesForTesting.isEmpty, "切人后必须清空旧私密对话历史")
+        XCTAssertNil(vc.currentAgentSignalForTesting, "未确认新身份前不得把旧/未确认 agentSignal 直接挂载")
+        XCTAssertNil(vc.currentPublicSnapshotForTesting, "切人后必须清空旧快照")
+        XCTAssertTrue(vc.currentPendingBurstQueueForTesting.isEmpty, "切人后必须清空旧未发段")
+        XCTAssertNil(vc.currentTwoStepPreviewForTesting, "切人后必须清空旧预演")
+        XCTAssertNil(vc.currentPendingCapsuleForTesting, "切人后必须清空旧待发胶囊")
+        XCTAssertNil(vc.currentGoalCard, "不可信剪贴板绝不能仅凭 personID 自动暴露 personB 的私密目标")
+        XCTAssertNotEqual(vc.currentDisplayedScore, 55, "未确认身份前不展示剪贴板分数")
+
+        // 打开「🧠问军师」点选「确认是「林夏」」后，才真正绑定 personB 并展示其私密目标与信号
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        hub.layoutIfNeeded()
+        XCTAssertFalse(descendants(hub).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains("提前买好早鸟票") })
+        try tap("确认是「林夏」", in: hub)
+        hub.layoutIfNeeded()
+        XCTAssertNotNil(vc.currentGoalCard, "用户显式确认身份后才关联并展示 personB 的私密目标")
+        XCTAssertEqual(vc.currentDisplayedScore, 55, "用户确认同人后可靠分数临时显示")
+        XCTAssertNil(GoutouContactScores.read(for: personB), "不可信剪贴板来源分数确认后仍不得落盘")
+    }
+
+    /// v5.0.3 UIKit 集成测试 3：严格区分普通 hold 与明确 stop——
+    /// 普通 hold 仅清当轮不永久阻塞；明确 stop 跨回合阻止联系、清空未发段/预演/待发和全部候选入口，同时保留手动输入。
+    @MainActor
+    func testV503NormalHoldVsExplicitStopClearsCandidatesAndPreservesManualTyping() throws {
+        let goalSuite = "test.v503.stop.goal.\(UUID().uuidString)"
+        let bridgeSuite = "test.v503.stop.gate.\(UUID().uuidString)"
+        let goalDefaults = try XCTUnwrap(UserDefaults(suiteName: goalSuite))
+        let bridgeDefaults = try XCTUnwrap(UserDefaults(suiteName: bridgeSuite))
+        defer {
+            goalDefaults.removePersistentDomain(forName: goalSuite)
+            bridgeDefaults.removePersistentDomain(forName: bridgeSuite)
+        }
+
+        let personA = UUID()
+        let vc = KeyboardViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.resetGoalSession(defaults: goalDefaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+        let hub = try XCTUnwrap(vc.activeHubViewForTesting)
+        let now = Date()
+
+        // 1. 普通 hold（非 stop）：仅清当轮候选，不跨回合永久阻止
+        vc.seedPreStopArtifactsForTesting(
+            burstQueue: ["待发第二段"],
+            preview: GoutouTwoStepPreview(candidateText: "预演句", herPredictedReply: "嗯", herInnerOS: "", attractionDelta: 1, verdict: "稳", yourNextMove: "", upgradedCandidate: ""),
+            capsule: GoutouPendingDraftCapsule(personName: "测试对象", text: "暂存句", reason: "晾一会", readyAt: now.addingTimeInterval(300)),
+            replies: ["候选A"],
+            privateChat: [],
+            publicSnapshot: "快照"
+        )
+        var normalHold = GoutouBridgePayload(
+            updatedAt: now,
+            smartReply: GoutouSmartReplyPacket(personName: "测试对象", analysis: "截图不完整，先观望", tone: "中性", replies: [], messages: [], generatedAt: now, fingerprint: "fp-hold"),
+            prefs: nil,
+            config: nil,
+            activePersonName: "测试对象",
+            activePersonMemories: nil,
+            activePersonID: personA,
+            version: 2,
+            eventID: UUID(),
+            issuedAt: now,
+            expiresAt: now.addingTimeInterval(240),
+            revision: 1,
+            decision: .hold,
+            fromUntrustedPasteboard: false
+        )
+        normalHold.agentSignal = GTAgentSignal(kind: .unclear, token: "c1b2c3d4e5f60001", previous: nil, reliable: false, repeated: false, score: nil)
+        XCTAssertTrue(vc.applyBridgePayload(normalHold, now: now, bridgeDefaults: bridgeDefaults))
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty)
+        XCTAssertFalse(vc.isCurrentContactSuppressed, "普通 hold 不应永久阻止后续回合")
+
+        // 下一屏正常 offer 仍可恢复出句
+        var normalOffer = GoutouBridgePayload(
+            updatedAt: now.addingTimeInterval(2),
+            smartReply: GoutouSmartReplyPacket(personName: "测试对象", analysis: "恢复正常聊天", tone: "轻松", replies: ["好呀周末见"], messages: [], generatedAt: now.addingTimeInterval(2), fingerprint: "fp-offer"),
+            prefs: nil,
+            config: nil,
+            activePersonName: "测试对象",
+            activePersonMemories: nil,
+            activePersonID: personA,
+            version: 2,
+            eventID: UUID(),
+            issuedAt: now.addingTimeInterval(2),
+            expiresAt: now.addingTimeInterval(240),
+            revision: 2,
+            decision: .offer,
+            fromUntrustedPasteboard: false
+        )
+        normalOffer.agentSignal = GTAgentSignal(kind: .confirm, token: "c1b2c3d4e5f60002", previous: .unclear, reliable: true, repeated: false, score: 62)
+        XCTAssertTrue(vc.applyBridgePayload(normalOffer, now: now.addingTimeInterval(2), bridgeDefaults: bridgeDefaults))
+        XCTAssertEqual(vc.currentSmartRepliesForTesting, ["好呀周末见"])
+
+        // 2. 明确 stop：立刻清空未发段、预演、待发胶囊和全部候选入口
+        vc.seedPreStopArtifactsForTesting(
+            burstQueue: ["未发第二段"],
+            preview: GoutouTwoStepPreview(candidateText: "预演句", herPredictedReply: "嗯", herInnerOS: "", attractionDelta: 1, verdict: "稳", yourNextMove: "", upgradedCandidate: ""),
+            capsule: GoutouPendingDraftCapsule(personName: "测试对象", text: "待发胶囊", reason: "晾一会", readyAt: now.addingTimeInterval(300)),
+            replies: ["候选A", "候选B"],
+            privateChat: [],
+            publicSnapshot: "快照"
+        )
+        var explicitStop = GoutouBridgePayload(
+            updatedAt: now.addingTimeInterval(4),
+            smartReply: GoutouSmartReplyPacket(personName: "测试对象", analysis: "对方明确表示别再联系", tone: "边界", replies: [], messages: [], generatedAt: now.addingTimeInterval(4), fingerprint: "fp-stop"),
+            prefs: nil,
+            config: nil,
+            activePersonName: "测试对象",
+            activePersonMemories: nil,
+            activePersonID: personA,
+            version: 2,
+            eventID: UUID(),
+            issuedAt: now.addingTimeInterval(4),
+            expiresAt: now.addingTimeInterval(240),
+            revision: 3,
+            decision: .hold,
+            fromUntrustedPasteboard: false
+        )
+        explicitStop.agentSignal = GTAgentSignal(kind: .stop, token: "c1b2c3d4e5f60003", previous: .confirm, reliable: true, repeated: false, score: nil)
+        XCTAssertTrue(vc.applyBridgePayload(explicitStop, now: now.addingTimeInterval(4), bridgeDefaults: bridgeDefaults))
+
+        XCTAssertTrue(vc.isCurrentContactSuppressed, "明确 stop 必须触发跨回合停联")
+        XCTAssertTrue(vc.currentPendingBurstQueueForTesting.isEmpty, "stop 后必须清空未发段")
+        XCTAssertNil(vc.currentTwoStepPreviewForTesting, "stop 后必须清空两步预演")
+        XCTAssertNil(vc.currentPendingCapsuleForTesting, "stop 后必须清空待发胶囊")
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty, "stop 后必须清空全部候选")
+
+        // 3. 随后再收到普通 offer 也不得静默解禁停联！
+        var laterOffer = GoutouBridgePayload(
+            updatedAt: now.addingTimeInterval(6),
+            smartReply: GoutouSmartReplyPacket(personName: "测试对象", analysis: "普通下一屏", tone: "自然", replies: ["不该出现的候选"], messages: [], generatedAt: now.addingTimeInterval(6), fingerprint: "fp-later"),
+            prefs: nil,
+            config: nil,
+            activePersonName: "测试对象",
+            activePersonMemories: nil,
+            activePersonID: personA,
+            version: 2,
+            eventID: UUID(),
+            issuedAt: now.addingTimeInterval(6),
+            expiresAt: now.addingTimeInterval(240),
+            revision: 4,
+            decision: .offer,
+            fromUntrustedPasteboard: false
+        )
+        laterOffer.agentSignal = GTAgentSignal(kind: .none, token: "c1b2c3d4e5f60004", previous: .stop, reliable: true, repeated: false, score: nil)
+        XCTAssertTrue(vc.applyBridgePayload(laterOffer, now: now.addingTimeInterval(6), bridgeDefaults: bridgeDefaults))
+        XCTAssertTrue(vc.isCurrentContactSuppressed, "明确 stop 不得因普通下一屏静默解禁")
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty)
+
+        // 工作台各页候选入口均已收起
+        vc.openDeluxeHubForTesting(tab: .strategy)
+        hub.layoutIfNeeded()
+        let strategyButtonTitles = descendants(hub).compactMap { ($0 as? UIButton)?.title(for: .normal) }
+        XCTAssertFalse(strategyButtonTitles.contains("生成回复"))
+        XCTAssertFalse(strategyButtonTitles.contains("换一批"))
+
+        hub.selectTab(.rewrite)
+        hub.layoutIfNeeded()
+        let rewriteButtonTitles = descendants(hub).compactMap { ($0 as? UIButton)?.title(for: .normal) }
+        XCTAssertFalse(rewriteButtonTitles.contains { $0.contains("模拟她看到这句怎么回") })
+
+        // 4. 停联期间仍完全保留正常手动输入
+        vc.emitTypedTextForTesting("好的，祝你一切顺利")
+        XCTAssertEqual(hostInserted, ["好的，祝你一切顺利"], "拒绝联系后必须完整保留手动输入能力")
     }
 
     @MainActor

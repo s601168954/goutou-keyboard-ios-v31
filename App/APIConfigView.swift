@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Tab 2：模型接口配置页。
-/// 支持常用服务商一键预设、填 API + Key 后自动拉取 `/models` 并搜索选择模型，以及一键复制到键盘。
+/// Tab 2：主 App 本机模型接口配置页。
+/// 支持常用服务商一键预设、填 API + Key 后自动拉取 `/models` 并搜索选择模型，仅保存至主 App 本机 Keychain（绝不写入系统剪贴板）。
 struct APIConfigView: View {
     @Binding var config: GoutouConfig
 
@@ -19,13 +19,14 @@ struct APIConfigView: View {
     @State private var fetchError: String?
     @State private var showsModelPicker = false
     @State private var showsManualModel = false
-    @State private var copied = false
+    @State private var saved = false
+    @State private var saveError: String?
 
     private var currentConfig: GoutouConfig {
         GoutouConfig(
-            baseURL: baseURL,
-            model: model,
-            apiKey: apiKey,
+            baseURL: baseURL.trimmed,
+            model: model.trimmed,
+            apiKey: apiKey.trimmed,
             reasoningEffort: reasoningEffort,
             visionEnabled: visionEnabled,
             liveWebSearchEnabled: liveWebSearchEnabled
@@ -42,29 +43,35 @@ struct APIConfigView: View {
             endpointSection
             modelSection
             reasoningSection
-            syncSection
+            saveSection
         }
         .listStyle(.insetGrouped)
         .navigationTitle("模型接口")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: syncFromBinding)
-        .onChange(of: baseURL) { _ in copied = false }
-        .onChange(of: apiKey) { _ in copied = false }
-        .onChange(of: model) { _ in copied = false }
+        .onChange(of: baseURL) { _ in
+            saved = false
+            saveError = nil
+        }
+        .onChange(of: apiKey) { _ in
+            saved = false
+            saveError = nil
+        }
+        .onChange(of: model) { _ in
+            saved = false
+            saveError = nil
+        }
         .onChange(of: reasoningEffort) { _ in
-            copied = false
+            saved = false
             persistConfig()
-            GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
         }
         .onChange(of: visionEnabled) { _ in
-            copied = false
+            saved = false
             persistConfig()
-            GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
         }
         .onChange(of: liveWebSearchEnabled) { _ in
-            copied = false
+            saved = false
             persistConfig()
-            GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
         }
         .sheet(isPresented: $showsModelPicker) {
             ModelPickerSheet(
@@ -136,9 +143,9 @@ struct APIConfigView: View {
             HStack(spacing: 8) {
                 Group {
                     if revealKey {
-                        TextField("API Key (sk-...)", text: $apiKey)
+                        TextField("API Key (sk-...，无密钥服务可留空)", text: $apiKey)
                     } else {
-                        SecureField("API Key (sk-...)", text: $apiKey)
+                        SecureField("API Key (sk-...，无密钥服务可留空)", text: $apiKey)
                     }
                 }
                 .textInputAutocapitalization(.never)
@@ -154,7 +161,10 @@ struct APIConfigView: View {
 
                 if apiKey.isEmpty {
                     Button("粘贴") {
-                        if let text = UIPasteboard.general.string?.trimmed, !text.isEmpty {
+                        if let text = UIPasteboard.general.string?.trimmed,
+                           !text.isEmpty,
+                           !text.hasPrefix(GoutouConfig.marker),
+                           !GoutouSmartBridge.isTextTransfer(text) {
                             apiKey = text
                         }
                     }
@@ -165,7 +175,7 @@ struct APIConfigView: View {
         } header: {
             Text("接口凭据")
         } footer: {
-            Text("兼容所有 OpenAI 格式接口与中转站，Key 仅保存在本机。")
+            Text("兼容 OpenAI 格式接口、中转站与本地无密钥服务（如 Ollama）；API Key 仅保存在主 App 本机 Keychain，绝不写入系统剪贴板。")
         }
     }
 
@@ -290,18 +300,18 @@ struct APIConfigView: View {
         }
     }
 
-    // MARK: - 同步到键盘
+    // MARK: - 仅保存主 App 本机配置（绝不写剪贴板、不做假同步）
 
-    private var syncSection: some View {
+    private var saveSection: some View {
         Section {
             Button {
-                saveAndCopy()
+                saveLocalConfig()
             } label: {
                 HStack {
                     Spacer()
                     Label(
-                        copied ? "已复制 · 去键盘 ⚙ 设置导入" : "保存并复制到键盘",
-                        systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc.fill"
+                        saved ? "已保存到主 App 本机" : "保存主 App 接口配置",
+                        systemImage: saved ? "checkmark.circle.fill" : "lock.shield.fill"
                     )
                     .font(.headline)
                     .foregroundStyle(.white)
@@ -311,12 +321,41 @@ struct APIConfigView: View {
             }
             .listRowBackground(
                 currentConfig.isReady
-                    ? (copied ? Color.green : Color.accentColor)
+                    ? (saved ? Color.green : Color.accentColor)
                     : Color(.systemGray4)
             )
             .disabled(!currentConfig.isReady)
-        } footer: {
-            Text("复制后切到「狗头军师」键盘 → 点 🐶 → ⚙ 设置 →「从剪贴板导入配置」。")
+
+            if let saveError {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.footnote)
+                        .padding(.top, 2)
+                    Text(saveError)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Label("主 App 与无感识屏：使用此处本机配置", systemImage: "iphone")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("「轻点背面 / 快捷指令识屏」、总参谋、关系复盘均直接使用主 App 本机 Keychain 凭据，不会写入系统剪贴板。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                Label("键盘微信内直连：需在键盘独立配置", systemImage: "keyboard")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("免费侧载无共享容器，主 App 不会也不应把密钥同步给键盘。如需键盘内直连 AI，请切到「狗头军师」键盘 → 点 🐶 → ⚙ 设置 →「配置键盘本机接口」逐项粘贴保存。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("保存与生效路径")
         }
     }
 
@@ -358,20 +397,36 @@ struct APIConfigView: View {
 
     private func persistConfig() {
         let updated = currentConfig
-        config = updated
-        if updated.isReady {
-            updated.save()
+        guard updated.hasValidEndpoint else {
+            config = updated
+            return
+        }
+        if updated.save() {
+            config = updated
+            saveError = nil
+        } else {
+            saveError = "本机安全存储写入失败，原有配置未被覆盖，请解锁设备后重试。"
         }
     }
 
-    private func saveAndCopy() {
+    private func saveLocalConfig() {
         let updated = currentConfig
         guard updated.isReady else { return }
-        updated.save()
+        guard updated.chatCompletionsURL != nil else {
+            saved = false
+            saveError = "API 地址格式不正确，请填写以 https:// 或 http:// 开头的有效地址。"
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return
+        }
+        guard updated.save() else {
+            saved = false
+            saveError = "本机安全存储写入失败，原有配置未被覆盖，请解锁设备后重试。"
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return
+        }
         config = updated
-        UIPasteboard.general.string = updated.exportText
-        GoutouMemoryVault.shared.syncPrefsAndPersonToKeyboard()
-        copied = true
+        saved = true
+        saveError = nil
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 }

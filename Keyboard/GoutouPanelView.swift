@@ -38,7 +38,10 @@ struct GoutouPanelSnapshot {
 
 enum GoutouPanelAction {
     case back
+    /// 兼容旧代码保留，v5.0.3 新设置页 UI 绝不触发剪贴板导入。
     case importConfig
+    /// v5.0.3：键盘设置页独立本机配置子视图确认保存后发给控制器。
+    case saveLocalConfig(GoutouConfig)
     case readAppGroupProbe
     case readRecognizedChat
     case useLatestSharedChat
@@ -99,7 +102,15 @@ final class GoutouPanelView: UIView {
 
     private let bodyScroll = UIScrollView()
     private let bodyStack = UIStackView()
+    private let localConfigEditorView = GoutouLocalConfigEditorView()
+    private var showsLocalConfigEditor = false
     private let settingsButton = NineKeyButton(type: .system)
+
+    /// 供 UIKit 测试注入剪贴板读取器；默认读取系统剪贴板，且仅在用户手动点击字段「粘贴」时触发。
+    var localConfigClipboardReader: () -> String? {
+        get { localConfigEditorView.clipboardReader }
+        set { localConfigEditorView.clipboardReader = newValue }
+    }
     private let memoryButton = NineKeyButton(type: .system)
     private let profileButton = NineKeyButton(type: .system)
     private let analyzeButton = NineKeyButton(type: .system)
@@ -155,6 +166,19 @@ final class GoutouPanelView: UIView {
 
     private func setup() {
         backgroundColor = GoutouTheme.panelBackground
+        localConfigEditorView.onCancel = { [weak self] in
+            guard let self = self else { return }
+            self.closeLocalConfigEditor()
+            self.rebuildBody()
+            self.bodyScroll.setContentOffset(.zero, animated: false)
+        }
+        localConfigEditorView.onConfirm = { [weak self] config in
+            guard let self = self else { return }
+            self.closeLocalConfigEditor()
+            self.rebuildBody()
+            self.bodyScroll.setContentOffset(.zero, animated: false)
+            self.delegate?.goutouPanel(self, didTrigger: .saveLocalConfig(config))
+        }
 
         let main = UIStackView(arrangedSubviews: [
             makeTopBar(),
@@ -396,6 +420,18 @@ final class GoutouPanelView: UIView {
     }
 
     private func rebuildBody() {
+        if screen == .settings && showsLocalConfigEditor {
+            localConfigEditorView.updateExistingConfigHint(hasExisting: !configSummary.isEmpty)
+            if bodyStack.arrangedSubviews.count == 1 && bodyStack.arrangedSubviews.first === localConfigEditorView {
+                return
+            }
+            for subview in bodyStack.arrangedSubviews {
+                bodyStack.removeArrangedSubview(subview)
+                subview.removeFromSuperview()
+            }
+            bodyStack.addArrangedSubview(localConfigEditorView)
+            return
+        }
         for subview in bodyStack.arrangedSubviews {
             bodyStack.removeArrangedSubview(subview)
             subview.removeFromSuperview()
@@ -453,8 +489,11 @@ final class GoutouPanelView: UIView {
                 bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(detail, color: GoutouTheme.secondary)))
             }
         case .needsConfig:
-            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel("还没配置 AI 接口，去主 App 复制后在这里导入。", color: GoutouTheme.warning)))
-            bodyStack.addArrangedSubview(makeActionButton(title: "去导入配置", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
+            bodyStack.addArrangedSubview(makeCardContainer(containing: makeNoticeLabel(
+                "还没配置键盘直连 AI 接口，请在设置页独立配置（主 App 识屏不受影响）。",
+                color: GoutouTheme.warning
+            )))
+            bodyStack.addArrangedSubview(makeActionButton(title: "去配置本机接口", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
                 self.setScreen(.settings)
             })
         case .needsFullAccess:
@@ -496,6 +535,7 @@ final class GoutouPanelView: UIView {
     }
 
     func showSharedChatPreview() {
+        closeLocalConfigEditor()
         screen = .sharedChat
         bodyScroll.setContentOffset(.zero, animated: false)
         rebuildBody()
@@ -838,13 +878,17 @@ final class GoutouPanelView: UIView {
 
     private func buildSettingsBody() {
         let summaryLabel = makeNoticeLabel(
-            configSummary.isEmpty ? "当前接口：尚未导入" : "当前接口：\(configSummary)",
+            configSummary.isEmpty ? "当前键盘直连：未配置（识屏使用主 App 接口）" : "当前键盘直连：\(configSummary)",
             color: GoutouTheme.text
         )
         bodyStack.addArrangedSubview(makeCardContainer(containing: summaryLabel))
 
-        bodyStack.addArrangedSubview(makeActionButton(title: "从剪贴板导入配置", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
-            self.delegate?.goutouPanel(self, didTrigger: .importConfig)
+        bodyStack.addArrangedSubview(makeActionButton(title: "配置键盘本机接口", background: GoutouTheme.blue, fontSize: 14, foreground: .white) {
+            self.localConfigEditorView.clearDraft()
+            self.localConfigEditorView.updateExistingConfigHint(hasExisting: !self.configSummary.isEmpty)
+            self.showsLocalConfigEditor = true
+            self.rebuildBody()
+            self.bodyScroll.setContentOffset(.zero, animated: false)
         })
 
         let secondaryRow = UIStackView()
@@ -858,7 +902,7 @@ final class GoutouPanelView: UIView {
         bodyStack.addArrangedSubview(secondaryRow)
 
         bodyStack.addArrangedSubview(makeNoticeLabel(
-            "在主 App「接口」页选好模型并复制，回到这里一键导入。",
+            "主 App 识屏使用主 App 接口；免费侧载无共享容器，如需键盘在微信内直连 AI，可在此逐项手动粘贴配置（支持无密钥服务）。绝不自动读写剪贴板。",
             color: GoutouTheme.secondary
         ))
 
@@ -1299,6 +1343,7 @@ final class GoutouPanelView: UIView {
     // MARK: - 回调
 
     @objc private func didTapBack() {
+        closeLocalConfigEditor()
         delegate?.goutouPanel(self, didTrigger: .back)
     }
 
@@ -1319,6 +1364,7 @@ final class GoutouPanelView: UIView {
     }
 
     @objc private func didTapStatus() {
+        closeLocalConfigEditor()
         screen = .main
         contextTextIndex = nil
         contextListPage = 0
@@ -1342,7 +1388,13 @@ final class GoutouPanelView: UIView {
         delegate?.goutouPanel(self, didTrigger: .insertReply(text))
     }
 
+    private func closeLocalConfigEditor() {
+        showsLocalConfigEditor = false
+        localConfigEditorView.clearDraft()
+    }
+
     private func setScreen(_ target: Screen) {
+        closeLocalConfigEditor()
         screen = (screen == target) ? .main : target
         managingProfileID = nil
         confirmingDelete = false
@@ -1351,6 +1403,7 @@ final class GoutouPanelView: UIView {
     }
 
     func resetScreen() {
+        closeLocalConfigEditor()
         screen = .main
         managingProfileID = nil
         confirmingDelete = false

@@ -235,42 +235,62 @@ struct GoutouBridgePayload: Codable, Equatable {
     var activeDelegationSummary: String? = nil
     /// 标记是否来源于不受信任的通用剪贴板（键盘接收端据此严格禁止覆盖配置/档案/记忆/任务）
     var fromUntrustedPasteboard: Bool? = nil
+    /// v5.0.3：当轮已验证的有限智能体信号（受限枚举 + 16 位小写十六进制短标识，不含原文/目标）
+    var agentSignal: GTAgentSignal? = nil
 
-    /// 生成严格遵循白名单的通用剪贴板安全胶囊（绝不带出 apiKey/baseURL/model/selfProfile/toneDNA/memories/tasks/私密原文！G07-01）
+    /// 生成严格遵循白名单的通用剪贴板安全胶囊（绝不带出 apiKey/baseURL/model/selfProfile/toneDNA/memories/tasks/目标/私密原文！G07-01）
     func sanitizedForUntrustedPasteboard(now: Date = Date()) -> GoutouBridgePayload {
-        let evID = eventID ?? UUID()
         let issued = issuedAt ?? now
-        let exp = min(expiresAt ?? issued.addingTimeInterval(300), issued.addingTimeInterval(300))
+        let exp = min(
+            expiresAt ?? issued.addingTimeInterval(GoutouSmartBridge.maxPasteboardTTLSeconds),
+            issued.addingTimeInterval(GoutouSmartBridge.maxPasteboardTTLSeconds)
+        )
+        let safeSignal = GoutouSmartBridge.sanitizeAgentSignal(agentSignal)
+        let effectiveDecision: GoutouActionDecision = {
+            if safeSignal?.kind == .stop { return .hold }
+            if let explicit = decision { return explicit }
+            if let sr = smartReply {
+                return sr.replies.isEmpty ? .hold : .offer
+            }
+            return .keep
+        }()
+        let suppressReplies = (effectiveDecision == .hold || safeSignal?.kind == .stop)
         let safeReply: GoutouSmartReplyPacket? = smartReply.map { sr in
-            let isHold = (decision == .hold)
+            let cleanedPerson = GoutouContactNameSanitizer.clean(sr.personName)
+            let safePersonName = String((cleanedPerson.isEmpty ? sr.personName : cleanedPerson).prefix(24))
             return GoutouSmartReplyPacket(
-                personName: sr.personName,
+                personName: safePersonName,
                 analysis: String(sr.analysis.prefix(80)),
                 tone: String(sr.tone.prefix(24)),
-                replies: isHold ? [] : sr.replies,
-                messages: [], // 通用剪贴板不暴露全量聊天历史（G07-01）
+                replies: suppressReplies ? [] : sr.replies,
+                messages: [], // 通用剪贴板不暴露全量聊天历史或原文（G07-01）
                 generatedAt: sr.generatedAt,
                 fingerprint: sr.fingerprint,
                 matchedGuides: nil,
                 subtext: sr.subtext.map { String($0.prefix(60)) },
                 followUps: nil,
-                replyOptions: isHold ? [] : sr.replyOptions,
+                replyOptions: suppressReplies ? [] : sr.replyOptions,
                 visualCue: sr.visualCue.map { String($0.prefix(60)) },
                 pitfallWarning: sr.pitfallWarning.map { String($0.prefix(60)) },
                 worldContextNote: nil
             )
+        }
+        let safeActivePersonName: String? = activePersonName.flatMap { raw in
+            let cleaned = GoutouContactNameSanitizer.clean(raw)
+            let candidate = cleaned.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+            return candidate.isEmpty ? nil : String(candidate.prefix(24))
         }
         return GoutouBridgePayload(
             updatedAt: issued,
             smartReply: safeReply,
             prefs: nil,           // 不从通用剪贴板修改偏好/权限
             config: nil,          // 绝对禁止带出模型地址或 API Key！
-            activePersonName: activePersonName,
+            activePersonName: safeActivePersonName,
             activePersonMemories: nil, // 禁止经通用剪贴板暴露私人记忆！
             toneDNA: nil,
             reminders: nil,
             investmentCalibration: nil,
-            investmentBadge: investmentBadge,
+            investmentBadge: investmentBadge.map { String($0.prefix(24)) },
             customSkills: nil,
             lovePlaybook: nil,
             activePersonID: activePersonID,
@@ -279,26 +299,27 @@ struct GoutouBridgePayload: Codable, Equatable {
             tasteMemory: nil,
             storyline: nil,
             lastTurnDiff: nil,
-            version: 2,
-            eventID: evID,
+            version: version ?? 2,
+            eventID: eventID,     // 保持原值（旧包不随机伪造 UUID，避免每次解码破坏去重）
             issuedAt: issued,
             expiresAt: exp,
             sessionRef: sessionRef,
-            revision: revision ?? 1,
-            decision: decision ?? ((safeReply?.replies.isEmpty == false) ? .offer : .hold),
-            publicSnapshot: publicSnapshot.map { String($0.prefix(450)) },
-            activeDelegationSummary: activeDelegationSummary.map { String($0.prefix(60)) },
-            fromUntrustedPasteboard: true
+            revision: revision,   // 保持原值（不伪造 1，避免误伤按人隔离的修订号）
+            decision: effectiveDecision,
+            publicSnapshot: nil,           // 禁止经通用剪贴板带出事实摘要/原文
+            activeDelegationSummary: nil,  // 禁止经通用剪贴板透传委托目标或任务
+            fromUntrustedPasteboard: true,
+            agentSignal: safeSignal
         )
     }
 }
 
-/// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥（v5.0.2 安全加固版）。
+/// 免费 Apple ID 与付费开发者双通的 App ↔ Keyboard 静默同步桥（v5.0.3 安全加固版）。
 ///
-/// 1. App Group 共享目录（仅受保护容器可用时）可写受控内部同步；
+/// 1. App Group 共享目录（仅受保护容器可用时）可写受控内部同步（仍严禁明文密钥）；
 /// 2. 通用剪贴板（`com.goutou.smart-bridge.v1` 与 `GTB1:`）严格实行**白名单零密钥胶囊**：
-///    绝不序列化 `apiKey` / `baseURL` / `selfProfile` / 私人记忆 / 任务清单；
-///    最终编码硬限 `≤ 8192` 字节、签发有效期 `≤ 300` 秒、跨通道按 `eventID` 幂等去重、拒绝旧 `revision` 回放！
+///    绝不序列化 `apiKey` / `baseURL` / `selfProfile` / 私人记忆 / 任务清单 / 目标 / 原文；
+///    最终编码硬限 `≤ 8192` 字节、签发有效期 `≤ 300` 秒、跨通道幂等去重、按联系人与通道隔离 `revision`！
 enum GoutouSmartBridge {
 
     static let customPasteboardType = "com.goutou.smart-bridge.v1"
@@ -308,9 +329,11 @@ enum GoutouSmartBridge {
     static let maxPasteboardCapsuleBytes = 8192
     static let maxPasteboardTTLSeconds: TimeInterval = 300
     static let maxFutureClockSkewSeconds: TimeInterval = 30
+    private static let maxConsumedEventRecords = 512
     private static let lastConsumedKey = "goutou.smartbridge.lastUpdatedAt"
+    private static let lastConsumedByScopeKey = "goutou.smartbridge.lastUpdatedByScope.v3"
     private static let consumedEventIDsKey = "goutou.smartbridge.consumedEventIDs.v2"
-    private static let lastAppliedRevisionKey = "goutou.smartbridge.lastAppliedRev.v2"
+    private static let lastAppliedRevisionsByScopeKey = "goutou.smartbridge.lastAppliedRevByScope.v3"
 
     private static var encoder: JSONEncoder {
         let e = JSONEncoder()
@@ -324,6 +347,34 @@ enum GoutouSmartBridge {
         return d
     }
 
+    /// 校验 `GTAgentSignal.token` 必须为严格 16 位小写十六进制，杜绝任何原文或摘要混入。
+    static func isValidAgentSignalToken(_ token: String) -> Bool {
+        guard token.count == 16 else { return false }
+        return token.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39) || // '0'...'9'
+            (scalar.value >= 0x61 && scalar.value <= 0x66)    // 'a'...'f'
+        }
+    }
+
+    /// 清洗并校验跨进程传输的 `GTAgentSignal`：非法 token 直接丢弃，分数仅在可信且 0...100 内保留。
+    static func sanitizeAgentSignal(_ signal: GTAgentSignal?) -> GTAgentSignal? {
+        guard let signal, isValidAgentSignalToken(signal.token) else { return nil }
+        let validScore: Int? = {
+            guard signal.reliable, !signal.repeated, let s = signal.score, (0...100).contains(s) else {
+                return nil
+            }
+            return s
+        }()
+        return GTAgentSignal(
+            kind: signal.kind,
+            token: signal.token,
+            previous: signal.previous,
+            reliable: signal.reliable,
+            repeated: signal.repeated,
+            score: validScore
+        )
+    }
+
     private static func appGroupFileURL() -> URL? {
         guard let root = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: SharedConstants.appGroupID
@@ -334,7 +385,7 @@ enum GoutouSmartBridge {
     }
 
     /// 裁剪通用剪贴板安全胶囊，确保 Data 或最终 `GTB1:<b64>` UTF-8 字节数严格 ≤ 8192 字节：
-    /// 先逐条删去尾部完整候选；若仍超限则只保留状态（不截断半条候选！）。
+    /// 先逐条删去尾部完整候选；若仍超限则清理次要文案或 `smartReply`（始终保留 `agentSignal` 状态，绝不截断半条候选！）。
     static func fitPasteboardCapsule(
         _ payload: GoutouBridgePayload,
         asTextTransfer: Bool,
@@ -359,8 +410,15 @@ enum GoutouSmartBridge {
                     sr.replyOptions = opts
                 }
                 safe.smartReply = sr
+            } else if var sr = safe.smartReply, (sr.visualCue != nil || sr.subtext != nil || sr.pitfallWarning != nil) {
+                sr.visualCue = nil
+                sr.subtext = nil
+                sr.pitfallWarning = nil
+                safe.smartReply = sr
             } else if safe.publicSnapshot != nil {
                 safe.publicSnapshot = nil
+            } else if safe.activeDelegationSummary != nil {
+                safe.activeDelegationSummary = nil
             } else if safe.smartReply != nil {
                 safe.smartReply = nil
             } else {
@@ -375,10 +433,20 @@ enum GoutouSmartBridge {
 
     /// 宿主 App / AppIntent 调用：App Group 写完整受控载荷，通用剪贴板强制仅写白名单零密钥安全胶囊！
     static func publish(_ payload: GoutouBridgePayload, preservePlainText: Bool = true, allowGeneralPasteboard: Bool = true) {
-        // 通道 1：App Group（受保护共享容器可用时写完整非明文密钥数据）
+        // 通道 1：App Group（受保护共享容器可用时写受控内部数据，严禁带出凭据并校验 agentSignal）
         if let url = appGroupFileURL() {
             var groupSafe = payload
             groupSafe.config = nil // 凭据不经 JSON 桥包同步
+            groupSafe.fromUntrustedPasteboard = false
+            groupSafe.agentSignal = sanitizeAgentSignal(payload.agentSignal)
+            if groupSafe.agentSignal?.kind == .stop {
+                groupSafe.decision = .hold
+                if var sr = groupSafe.smartReply {
+                    sr.replies = []
+                    sr.replyOptions = []
+                    groupSafe.smartReply = sr
+                }
+            }
             if let data = try? encoder.encode(groupSafe) {
                 let dir = url.deletingLastPathComponent()
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -386,8 +454,9 @@ enum GoutouSmartBridge {
             }
         }
 
-        // 通道 2：自定义 UTI 剪贴板通道（严格白名单零密钥胶囊 ≤ 8 KiB）
-        guard allowGeneralPasteboard else { return }
+        // 通道 2：自定义 UTI 剪贴板通道（严格白名单零密钥胶囊 ≤ 8 KiB；纯设置/偏好同步不覆写通用剪贴板）
+        let hasPasteboardPayloads = (payload.smartReply != nil || payload.agentSignal != nil || payload.decision == .hold)
+        guard allowGeneralPasteboard, hasPasteboardPayloads else { return }
         guard let fitted = fitPasteboardCapsule(payload, asTextTransfer: false) else { return }
         #if canImport(UIKit)
         let pasteboard = UIPasteboard.general
@@ -402,12 +471,12 @@ enum GoutouSmartBridge {
         #endif
     }
 
-    /// 把白名单零密钥安全胶囊编码为紧凑的 `GTB1:<base64>` 文本（硬限 ≤ 8192 UTF-8 字节，绝不含 apiKey/个人档案/记忆/任务！G07-01）。
+    /// 把白名单零密钥安全胶囊编码为紧凑的 `GTB1:<base64>` 文本（硬限 ≤ 8192 UTF-8 字节，绝不含 apiKey/个人档案/记忆/任务/目标/原文！G07-01）。
     static func encodeTextTransfer(_ payload: GoutouBridgePayload, now: Date = Date()) -> String? {
         fitPasteboardCapsule(payload, asTextTransfer: true, now: now)?.textTransfer
     }
 
-    /// 解码并按不可信输入严格校验通用剪贴板载荷（大小 ≤ 8192 字节、未过期 ≤ 300s、无未来伪造时间，且剥离一切敏感配置/档案字段！G07-02/G07-06/G07-07）。
+    /// 解码并按不可信输入严格校验通用剪贴板载荷（大小 ≤ 8192 字节、未过期 ≤ 300s、无未来伪造时间，且剥离一切敏感配置/档案/目标/原文！G07-02/G07-06/G07-07）。
     static func decodeTextTransfer(_ text: String, now: Date = Date()) -> GoutouBridgePayload? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.utf8.count <= maxPasteboardCapsuleBytes else { return nil }
@@ -428,7 +497,7 @@ enum GoutouSmartBridge {
         if let exp = raw.expiresAt, now > exp {
             return nil
         }
-        // 强制按不可信来源剥离所有配置/档案/历史/任务，即使收到旧版剪贴板包也绝不越权！（G07-02）
+        // 强制按不可信来源剥离所有配置/档案/历史/任务/目标，即使收到旧版剪贴板包也绝不越权！（G07-02）
         var safe = raw.sanitizedForUntrustedPasteboard(now: issued)
         safe.fromUntrustedPasteboard = true
         return safe
@@ -438,8 +507,46 @@ enum GoutouSmartBridge {
         text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(textTransferPrefix)
     }
 
+    /// 通道 × 联系人隔离键：
+    /// 1. 可信通道（App Group）与临时/不可信剪贴板通道分开，防止剪贴板伪造高修订号锁死可信通道；
+    /// 2. 不同联系人按 `activePersonID`（或 `sessionRef`）隔离，无明确 ID 的临时会话独立归入 `ephemeral`，杜绝互相拒包！
+    private static func channelNamespace(for payload: GoutouBridgePayload) -> String {
+        (payload.fromUntrustedPasteboard == true) ? "untrusted" : "trusted"
+    }
+
+    private static func contactScope(for payload: GoutouBridgePayload) -> String {
+        if let pid = payload.activePersonID {
+            return "person:\(pid.uuidString)"
+        }
+        if let sid = payload.sessionRef {
+            return "session:\(sid.uuidString)"
+        }
+        return "ephemeral"
+    }
+
+    private static func revisionScopeKey(for payload: GoutouBridgePayload) -> String {
+        "\(channelNamespace(for: payload))::\(contactScope(for: payload))"
+    }
+
+    /// 跨通道确定性去重键：
+    /// - 新包使用 `eventID`（跨 App Group / UTI / GTB1 共享，同一事件最多应用一次，G07-04）；
+    /// - 缺 `eventID` 的旧包使用基于内容与时间戳的确定性签名，避免轮询或开关切换导致重复消费。
+    private static func deduplicationKey(for payload: GoutouBridgePayload) -> String {
+        if let evID = payload.eventID {
+            return "ev:\(evID.uuidString)"
+        }
+        let issuedMs = Int64(((payload.issuedAt ?? payload.updatedAt).timeIntervalSince1970 * 1000).rounded())
+        let fp = payload.smartReply?.fingerprint ?? ""
+        let sigTok = payload.agentSignal?.token ?? ""
+        let dec = payload.decision?.rawValue ?? ""
+        let rev = payload.revision.map(String.init) ?? ""
+        return "legacy:\(channelNamespace(for: payload)):\(contactScope(for: payload)):\(issuedMs):\(fp):\(sigTok):\(dec):\(rev)"
+    }
+
     /// 跨通道（group / uti / GTB1）幂等与版本校验门禁：
-    /// 同一 eventID 即使跨重启也只应用一次（G07-04）；旧 revision 禁止覆盖新版本（G07-05）。
+    /// - 同一 eventID 跨三通道与重启仅应用一次（G07-04）；
+    /// - 修订号按「通道信任度 × 联系人」隔离，同联系人同通道的旧 revision 拒绝覆盖新版本（G07-05），不同联系人互不拒包；
+    /// - 缺 `eventID` 的旧包与临时通道同样保持幂等去重，不被开关切换破坏。
     static func shouldAccept(
         _ payload: GoutouBridgePayload,
         defaults: UserDefaults = .standard,
@@ -451,45 +558,63 @@ enum GoutouSmartBridge {
             if age > maxPasteboardTTLSeconds || age < -maxFutureClockSkewSeconds { return false }
             if let exp = payload.expiresAt, now > exp { return false }
         }
+        let scopeKey = revisionScopeKey(for: payload)
         if let incomingRev = payload.revision {
-            let currentRev = UInt64(max(0, defaults.integer(forKey: lastAppliedRevisionKey)))
+            let currentRev = loadLastRevision(for: scopeKey, from: defaults)
             if currentRev > 0 && incomingRev < currentRev {
                 return false
             }
         }
-        if let evID = payload.eventID {
-            let consumed = loadConsumedEvents(from: defaults, now: now)
-            if consumed[evID.uuidString] != nil {
-                return false
-            }
+        let dedupKey = deduplicationKey(for: payload)
+        let consumed = loadConsumedEvents(from: defaults, now: now)
+        if consumed[dedupKey] != nil {
+            return false
+        }
+        if payload.eventID != nil {
             return true
         }
         return isNewer(payload, defaults: defaults)
     }
 
     static func recordAccepted(_ payload: GoutouBridgePayload, defaults: UserDefaults = .standard, now: Date = Date()) {
+        let scopeKey = revisionScopeKey(for: payload)
         markConsumed(payload, defaults: defaults)
         if let incomingRev = payload.revision {
-            let currentRev = UInt64(max(0, defaults.integer(forKey: lastAppliedRevisionKey)))
+            let currentRev = loadLastRevision(for: scopeKey, from: defaults)
             if incomingRev >= currentRev {
-                defaults.set(Int(incomingRev), forKey: lastAppliedRevisionKey)
+                saveLastRevision(incomingRev, for: scopeKey, to: defaults)
             }
         }
-        if let evID = payload.eventID {
-            var consumed = loadConsumedEvents(from: defaults, now: now)
-            consumed[evID.uuidString] = now.timeIntervalSince1970
-            defaults.set(consumed, forKey: consumedEventIDsKey)
+        let dedupKey = deduplicationKey(for: payload)
+        var consumed = loadConsumedEvents(from: defaults, now: now)
+        consumed[dedupKey] = now.timeIntervalSince1970
+        if consumed.count > maxConsumedEventRecords {
+            let sorted = consumed.sorted { $0.value > $1.value }.prefix(maxConsumedEventRecords)
+            consumed = Dictionary(uniqueKeysWithValues: sorted.map { ($0.key, $0.value) })
         }
+        defaults.set(consumed, forKey: consumedEventIDsKey)
+    }
+
+    private static func loadLastRevision(for scopeKey: String, from defaults: UserDefaults) -> UInt64 {
+        let map = (defaults.dictionary(forKey: lastAppliedRevisionsByScopeKey) as? [String: String]) ?? [:]
+        return map[scopeKey].flatMap(UInt64.init) ?? 0
+    }
+
+    private static func saveLastRevision(_ revision: UInt64, for scopeKey: String, to defaults: UserDefaults) {
+        var map = (defaults.dictionary(forKey: lastAppliedRevisionsByScopeKey) as? [String: String]) ?? [:]
+        map[scopeKey] = String(revision)
+        defaults.set(map, forKey: lastAppliedRevisionsByScopeKey)
     }
 
     private static func loadConsumedEvents(from defaults: UserDefaults, now: Date) -> [String: Double] {
         let raw = (defaults.dictionary(forKey: consumedEventIDsKey) as? [String: Double]) ?? [:]
-        // 保留超过 24 小时的记录自动清理，确保覆盖 300s 有效期且支持跨重启防重放
+        // 保留 24 小时内的消费记录，覆盖 300s 剪贴板有效期并支持跨重启/切开关防重放
         let cutoff = now.timeIntervalSince1970 - 86400
         return raw.filter { $0.value >= cutoff }
     }
 
     /// 键盘调用：同时兼容 App Group、自定义 UTI 剪贴板、以及快捷指令「拷贝至剪贴板」传回的 `GTB1:` 安全胶囊。
+    /// 同一事件或相近时间戳下优先选择可信 App Group 通道，避免不可信剪贴板覆盖可信容器。
     static func readLatest(allowPasteboard: Bool = true, now: Date = Date()) -> GoutouBridgePayload? {
         var candidates: [GoutouBridgePayload] = []
 
@@ -497,6 +622,8 @@ enum GoutouSmartBridge {
            let data = try? Data(contentsOf: url),
            var decoded = try? decoder.decode(GoutouBridgePayload.self, from: data) {
             decoded.fromUntrustedPasteboard = false
+            decoded.config = nil
+            decoded.agentSignal = sanitizeAgentSignal(decoded.agentSignal)
             candidates.append(decoded)
         }
 
@@ -513,17 +640,50 @@ enum GoutouSmartBridge {
         }
         #endif
 
-        return candidates.max(by: { $0.updatedAt < $1.updatedAt })
+        return candidates.max { lhs, rhs in
+            if let lID = lhs.eventID, let rID = rhs.eventID, lID == rID {
+                let lhsTrusted = (lhs.fromUntrustedPasteboard != true)
+                let rhsTrusted = (rhs.fromUntrustedPasteboard != true)
+                if lhsTrusted != rhsTrusted {
+                    return !lhsTrusted && rhsTrusted
+                }
+            }
+            let delta = lhs.updatedAt.timeIntervalSince(rhs.updatedAt)
+            if abs(delta) > 0.001 {
+                return delta < 0
+            }
+            let lhsTrusted = (lhs.fromUntrustedPasteboard != true)
+            let rhsTrusted = (rhs.fromUntrustedPasteboard != true)
+            if lhsTrusted != rhsTrusted {
+                return !lhsTrusted && rhsTrusted
+            }
+            let lhsScore = (lhs.agentSignal != nil ? 2 : 0) + (lhs.smartReply != nil ? 1 : 0)
+            let rhsScore = (rhs.agentSignal != nil ? 2 : 0) + (rhs.smartReply != nil ? 1 : 0)
+            return lhsScore < rhsScore
+        }
     }
 
-    /// 判断某份载荷是否比本端上次同步更新。
+    /// 判断某份载荷是否比本端同通道同联系人的上次同步更新。
     static func isNewer(_ payload: GoutouBridgePayload, defaults: UserDefaults = .standard) -> Bool {
-        let last = defaults.double(forKey: lastConsumedKey)
+        let scopeKey = revisionScopeKey(for: payload)
+        let map = (defaults.dictionary(forKey: lastConsumedByScopeKey) as? [String: Double]) ?? [:]
+        let last = map[scopeKey] ?? 0
         return payload.updatedAt.timeIntervalSince1970 > last + 0.01
     }
 
     static func markConsumed(_ payload: GoutouBridgePayload, defaults: UserDefaults = .standard) {
-        defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: lastConsumedKey)
+        let scopeKey = revisionScopeKey(for: payload)
+        let incoming = payload.updatedAt.timeIntervalSince1970
+        var map = (defaults.dictionary(forKey: lastConsumedByScopeKey) as? [String: Double]) ?? [:]
+        let existing = map[scopeKey] ?? 0
+        if incoming >= existing {
+            map[scopeKey] = incoming
+            defaults.set(map, forKey: lastConsumedByScopeKey)
+        }
+        let globalExisting = defaults.double(forKey: lastConsumedKey)
+        if incoming >= globalExisting {
+            defaults.set(incoming, forKey: lastConsumedKey)
+        }
     }
 }
 
