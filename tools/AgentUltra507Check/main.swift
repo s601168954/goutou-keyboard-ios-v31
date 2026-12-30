@@ -229,7 +229,7 @@ do {
             causalDirective: "优先采用具体二选一",
             goalDirective: "当前阶段：省心二选一",
             fastTransport: { req in
-                lock.lock(); fastCalls += 1; lock.unlock()
+                lock.withLock { fastCalls += 1 }
                 let sys = (req.messages.first?["content"] as? String) ?? ""
                 if sys.contains("情绪共鸣师") {
                     return .ok(content: "{\"thesis\":\"换清静不辣小馆降压\",\"line\":\"别排队啦，我挑两家清淡不辣的安静小馆发你选\"}", toolCalls: [], rawAssistantMessage: [:])
@@ -249,12 +249,12 @@ do {
                 return .ok(content: "{\"cloned\":\"别排队啦，我挑两家清淡不辣的安静小馆发你选\"}", toolCalls: [], rawAssistantMessage: [:])
             },
             deepTransport: { _ in
-                lock.lock(); deepCalls += 1; lock.unlock()
+                lock.withLock { deepCalls += 1 }
                 // 故意让操盘手产出踩辣雷的草案，测试确定性防火墙必须强制拦截！
                 return .ok(content: "{\"thesis\":\"直接换川菜馆\",\"line\":\"那咱换家重庆麻辣川菜馆吧\"}", toolCalls: [], rawAssistantMessage: [:])
             },
             onSpecialistUpdate: { v in
-                lock.lock(); streamedRoles.append(v.role); lock.unlock()
+                lock.withLock { streamedRoles.append(v.role) }
             }
         )
     }
@@ -487,7 +487,7 @@ do {
     expect(forged != nil, "U09.2", "满足 >=2 轮且 >=65% 胜率应成功锻造专属 Skill")
     if let forged {
         expect(forged.id.hasPrefix("forged.") && forged.name.contains("共享旧梗回调"), "U09.3", "锻造技能 ID 与标题应规范")
-        expect(forged.markdownBody.contains("100%") && forged.markdownBody.contains("聊胶片展秒回长段"), "U09.4", "技能正文应沉淀实证胜率与战果")
+        expect(forged.markdownBody.contains("100%") && forged.markdownBody.contains("主动约下次再逛"), "U09.4", "技能正文应沉淀实证胜率与最新战果")
         let resolved = ws.resolveSkills(matching: "给林夏怎么回，用共享旧梗回调", domainHint: "dating", limit: 3)
         expect(resolved.contains(where: { $0.id == forged.id }), "U09.5", "锻造的 Skill 应能被 Workspace 按需路由命中")
     }

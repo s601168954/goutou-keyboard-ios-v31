@@ -942,6 +942,18 @@ enum GoutouKeyboardReActEngine {
                         )
                     }
                 }
+                if c.label.contains("乳糖") {
+                    let dairyTriggers = ["芝士奶茶", "珍珠奶茶", "奶茶", "拿铁", "芝士", "牛奶", "冰淇淋", "奶油", "奶盖"]
+                    if dairyTriggers.contains(where: { trimmed.contains($0) }),
+                       !trimmed.contains("无乳糖") && !trimmed.contains("燕麦奶") && !trimmed.contains("不含乳") {
+                        return HardConstraintConflict(
+                            constraint: c,
+                            badge: "⚠️ 撞到硬条件「\(c.label)」· 点此绕开",
+                            reason: "记忆里记着对方乳糖不耐受，这句提到了乳制品",
+                            rewriteHint: "避开牛奶/芝士/普通奶茶，改换无乳糖燕麦奶或果茶"
+                        )
+                    }
+                }
                 if c.label.contains("海鲜") {
                     let seafoodTriggers = ["海鲜", "刺身", "生蚝", "大闸蟹", "小龙虾", "螃蟹", "日料自助"]
                     if seafoodTriggers.contains(where: { trimmed.contains($0) }),
