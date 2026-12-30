@@ -268,4 +268,181 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertFalse(WeTypeClipboardHistory.isReserved("周六晚上七点去吃火锅吗"))
         XCTAssertFalse(WeTypeClipboardHistory.isReserved("OK"))
     }
+
+    func testV504DraftAdvisorHardConstraintC05ReflectionAndNaturalQuiet() throws {
+        let suite = "test.v504.advisor.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let personA = UUID()
+        let personB = UUID()
+        let session = UUID()
+        var advisor = GoutouDraftAdvisor(defaults: defaults)
+        let insight = GTAgentInsightCapsule(
+            subtextIntent: .logisticFriction,
+            constraints: [
+                GTPlanConstraintSummary(dimension: "diet", label: "不吃辣", isHard: true),
+                GTPlanConstraintSummary(dimension: "time", label: "周五晚不行", isHard: true),
+            ],
+            selfReflection: GTSelfReflectionAlert(
+                reason: "连续降温后对方疑心你冷淡",
+                retractedCount: 2,
+                divergenceKind: "adviceRetracted",
+                adjustmentHint: "切回自然暖口吻"
+            ),
+            generatedAt: now
+        )
+        advisor.updateInsight(insight, for: personA, expiresAt: now.addingTimeInterval(60), now: now)
+        advisor.didEdit(sessionID: session, now: now)
+
+        // 1. 撞硬约束「不吃辣」：必须拦截为 P3 .riskAlert，且跨人 B 绝不串扰
+        let spicyCue = advisor.review(draft: "今晚去吃川菜麻辣火锅", owner: personA, sessionID: session, revision: 1, fallback: .silent, now: now.addingTimeInterval(1.0))
+        if case .riskAlert(let badge, _, _) = spicyCue {
+            XCTAssertTrue(badge.contains("不吃辣"), "应提示撞到硬条件不吃辣")
+        } else {
+            XCTFail("应触发不吃辣硬约束拦截")
+        }
+        let otherPersonCue = advisor.review(draft: "今晚去吃川菜麻辣火锅", owner: personB, sessionID: session, revision: 2, fallback: .silent, now: now.addingTimeInterval(1.2))
+        XCTAssertEqual(otherPersonCue, .silent, "不同联系人绝不串扰硬约束")
+
+        // 2. 主动避开不辣 → 静默放行
+        let safeSoupCue = advisor.review(draft: "我挑了家不辣的清汤锅", owner: personA, sessionID: session, revision: 3, fallback: .silent, now: now.addingTimeInterval(1.5))
+        XCTAssertEqual(safeSoupCue, .silent)
+
+        // 3. C05 拆条第二段未证实发出时反问 → 必须拦截
+        let c05Cue = advisor.review(draft: "我不都说过了吗", owner: personA, sessionID: session, revision: 4, fallback: .silent, now: now.addingTimeInterval(2.0), hasUnconfirmedSecondPart: true)
+        if case .riskAlert(let badge, _, _) = c05Cue {
+            XCTAssertTrue(badge.contains("第二段"), "C05 应提示未见第二段发出证据")
+        } else {
+            XCTFail("C05 应拦截未确认第二段的反问")
+        }
+
+        // 4. 自省态下打冷淡敷衍句「随便」 → 拦住防止二次误会
+        let coldCue = advisor.review(draft: "随便", owner: personA, sessionID: session, revision: 5, fallback: .silent, now: now.addingTimeInterval(2.5))
+        if case .riskAlert(let badge, _, _) = coldCue {
+            XCTAssertTrue(badge.contains("降温"), "自省态下应提示避免过冷敷衍")
+        } else {
+            XCTFail("自省态下应拦截过冷敷衍句")
+        }
+
+        // 5. C08 优质自然长原话 → 压制被动 ghostContinue 保持安静
+        let goodOriginal = "周六晚上七点我先订一家清淡安静的小馆子，你下班直接过来就行"
+        let quietCue = advisor.review(
+            draft: goodOriginal,
+            owner: personA,
+            sessionID: session,
+            revision: 6,
+            fallback: .ghostContinue(badge: "✨ 顺着续写", partialDraft: goodOriginal),
+            now: now.addingTimeInterval(3.0)
+        )
+        XCTAssertEqual(quietCue, .silent, "C08 优质自然原话应保持顶栏安静")
+    }
+
+    @MainActor
+    func testV504KeyboardReActOfflineTraceThirdWayReflectionAndInsightBridge() throws {
+        let suite = "test.v504.vc.\(UUID().uuidString)"
+        let bridgeSuite = "test.v504.bridge.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let bridgeDefaults = try XCTUnwrap(UserDefaults(suiteName: bridgeSuite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            bridgeDefaults.removePersistentDomain(forName: bridgeSuite)
+        }
+
+        let personA = UUID()
+        let vc = KeyboardViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+        let hub = try XCTUnwrap(vc.activeHubViewForTesting)
+
+        func allViews(in root: UIView) -> [UIView] {
+            [root] + root.subviews.flatMap { allViews(in: $0) }
+        }
+        func tapTitle(_ needle: String) throws {
+            let btn = try XCTUnwrap(
+                allViews(in: hub).compactMap { $0 as? UIButton }.first {
+                    ($0.currentTitle?.contains(needle) == true) || ($0.accessibilityLabel?.contains(needle) == true)
+                },
+                "Missing button containing \(needle)"
+            )
+            btn.sendActions(for: .touchUpInside)
+            hub.layoutIfNeeded()
+        }
+
+        // 1. 通过真实 GTB1 剪贴板往返投喂带第三条路 + 军师自省 + 安全共享梗的洞察胶囊
+        let insight = GTAgentInsightCapsule(
+            subtextIntent: .logisticFriction,
+            subtextOneLiner: "她没否定见面，只是不想排队",
+            constraints: [
+                GTPlanConstraintSummary(dimension: "diet", label: "不吃辣", isHard: true),
+                GTPlanConstraintSummary(dimension: "place", label: "避开排队店", isHard: false)
+            ],
+            thirdWay: GTThirdWayCard(
+                headline: "第三条路 · 松开「避开排队店」",
+                keepHardSummary: "守住：不吃辣",
+                relaxSoftSummary: "换一家不用排队的清静店",
+                singleQuestion: "时间照旧，我换家清淡不用排队的店发你选？",
+                stopAndHold: false
+            ),
+            selfReflection: GTSelfReflectionAlert(
+                reason: "连续压低热情后对方疑心你冷淡",
+                retractedCount: 2,
+                divergenceKind: "adviceRetracted",
+                adjustmentHint: "收回降温套路，切回自然暖口吻"
+            ),
+            sharedMemoryHook: "上次一起看的胶片展",
+            generatedAt: now
+        )
+        let signal = GTAgentSignal(kind: .changePlace, token: "5040504050405040", previous: nil, reliable: true, repeated: false, score: 72)
+        let rawPayload = GoutouBridgePayload(
+            updatedAt: now,
+            smartReply: GoutouSmartReplyPacket(
+                personName: "林夏", analysis: "保留时间换一家店", tone: "轻松",
+                replies: ["时间照旧，我换两家清静不用排队的发你选"],
+                messages: [], generatedAt: now, fingerprint: "fp504ui"
+            ),
+            prefs: nil, config: nil, activePersonName: "林夏", activePersonMemories: nil,
+            activePersonID: personA, eventID: UUID(), issuedAt: now,
+            expiresAt: now.addingTimeInterval(300), sessionRef: personA,
+            revision: 20, decision: .offer, agentSignal: signal, agentInsight: insight
+        )
+        let encoded = try XCTUnwrap(GoutouSmartBridge.encodeTextTransfer(rawPayload, now: now))
+        let decoded = try XCTUnwrap(GoutouSmartBridge.decodeTextTransfer(encoded, now: now))
+        XCTAssertTrue(vc.applyBridgePayload(decoded, now: now, bridgeDefaults: bridgeDefaults))
+        XCTAssertNotNil(vc.currentAgentInsightForTesting?.thirdWay)
+        XCTAssertNotNil(vc.currentAgentInsightForTesting?.selfReflection)
+
+        // 2. 出句页应渲染「军师自省纠偏」「第三条路」「共享梗」，且可一键采纳纠偏
+        vc.openDeluxeHubForTesting(tab: .strategy)
+        hub.layoutIfNeeded()
+        let strategyLabels = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
+        XCTAssertTrue(strategyLabels.contains("军师自省纠偏"), "出句页应展示军师自省纠偏卡")
+        XCTAssertTrue(strategyLabels.contains("第三条路"), "出句页应展示第三条路破局卡")
+        try tapTitle("采纳纠偏")
+        let afterAckLabels = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
+        XCTAssertFalse(afterAckLabels.contains("军师自省纠偏"), "采纳纠偏后自省警告卡应收起")
+
+        // 3. 切到「🧠问军师」，离线无 API Key 点「🧩 找第三条路」→ 必须执行多步 ReAct 工具链并渲染思考轨迹，且绝不写入宿主
+        vc.openDeluxeHubForTesting(tab: .askAgent)
+        hub.layoutIfNeeded()
+        try tapTitle("找第三条路")
+        XCTAssertTrue(hostInserted.isEmpty, "离线 ReAct 推理绝不能写入宿主输入框")
+        let assistantMsg = try XCTUnwrap(vc.currentAgentChatMessagesForTesting.last(where: { !$0.isUser }))
+        XCTAssertGreaterThanOrEqual(assistantMsg.reasoningTrace?.count ?? 0, 3, "离线 ReAct 必须记录多步思考轨迹")
+        XCTAssertFalse(assistantMsg.suggestedLines.isEmpty, "离线 ReAct 应给出已过硬约束自审的成品原话")
+        let askLabels = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
+        XCTAssertTrue(askLabels.contains("自主工具思考轨迹"), "问军师页应展示多步思考轨迹卡片")
+
+        // 4. 点「转为跨天跟进目标」→ 仅创建需确认的本地私密目标卡，绝不写入宿主
+        try tapTitle("转为跨天跟进目标")
+        XCTAssertTrue(hostInserted.isEmpty, "从 ReAct 转跨天跟进目标绝不能写入宿主")
+        XCTAssertTrue(vc.currentGoalCard?.actions.contains(.accept) == true, "新建议目标必须等待用户明确点接受确认")
+    }
 }

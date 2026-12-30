@@ -131,7 +131,7 @@ private struct HomeDashboardView: View {
 
                     Spacer()
 
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.3")")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.4")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -143,10 +143,10 @@ private struct HomeDashboardView: View {
                 Spacer(minLength: 36)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("狗头军师 · 智能键盘")
+                    Text("狗头军师 · 自主智能体键盘")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("在键盘里交代想跟进的事，识屏后查看变化和下一步")
+                    Text("多步 ReAct 推理、第三条路求解、发前硬约束体检与自省纠偏")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.86))
                 }

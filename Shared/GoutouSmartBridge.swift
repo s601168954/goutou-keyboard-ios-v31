@@ -237,6 +237,8 @@ struct GoutouBridgePayload: Codable, Equatable {
     var fromUntrustedPasteboard: Bool? = nil
     /// v5.0.3：当轮已验证的有限智能体信号（受限枚举 + 16 位小写十六进制短标识，不含原文/目标）
     var agentSignal: GTAgentSignal? = nil
+    /// v5.0.4：白名单智囊洞察胶囊（潜台词枚举 + 结构化硬/软约束 + 第三条路 + 军师自省 + 安全共享梗，绝不含密钥/私密原文）
+    var agentInsight: GTAgentInsightCapsule? = nil
 
     /// 生成严格遵循白名单的通用剪贴板安全胶囊（绝不带出 apiKey/baseURL/model/selfProfile/toneDNA/memories/tasks/目标/私密原文！G07-01）
     func sanitizedForUntrustedPasteboard(now: Date = Date()) -> GoutouBridgePayload {
@@ -280,6 +282,7 @@ struct GoutouBridgePayload: Codable, Equatable {
             let candidate = cleaned.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
             return candidate.isEmpty ? nil : String(candidate.prefix(24))
         }
+        let safeInsight: GTAgentInsightCapsule? = (safeSignal?.kind == .stop) ? nil : agentInsight?.sanitized()
         return GoutouBridgePayload(
             updatedAt: issued,
             smartReply: safeReply,
@@ -309,7 +312,8 @@ struct GoutouBridgePayload: Codable, Equatable {
             publicSnapshot: nil,           // 禁止经通用剪贴板带出事实摘要/原文
             activeDelegationSummary: nil,  // 禁止经通用剪贴板透传委托目标或任务
             fromUntrustedPasteboard: true,
-            agentSignal: safeSignal
+            agentSignal: safeSignal,
+            agentInsight: safeInsight
         )
     }
 }
@@ -415,6 +419,8 @@ enum GoutouSmartBridge {
                 sr.subtext = nil
                 sr.pitfallWarning = nil
                 safe.smartReply = sr
+            } else if safe.agentInsight != nil {
+                safe.agentInsight = nil
             } else if safe.publicSnapshot != nil {
                 safe.publicSnapshot = nil
             } else if safe.activeDelegationSummary != nil {
@@ -439,6 +445,7 @@ enum GoutouSmartBridge {
             groupSafe.config = nil // 凭据不经 JSON 桥包同步
             groupSafe.fromUntrustedPasteboard = false
             groupSafe.agentSignal = sanitizeAgentSignal(payload.agentSignal)
+            groupSafe.agentInsight = (groupSafe.agentSignal?.kind == .stop) ? nil : payload.agentInsight?.sanitized()
             if groupSafe.agentSignal?.kind == .stop {
                 groupSafe.decision = .hold
                 if var sr = groupSafe.smartReply {
@@ -455,7 +462,7 @@ enum GoutouSmartBridge {
         }
 
         // 通道 2：自定义 UTI 剪贴板通道（严格白名单零密钥胶囊 ≤ 8 KiB；纯设置/偏好同步不覆写通用剪贴板）
-        let hasPasteboardPayloads = (payload.smartReply != nil || payload.agentSignal != nil || payload.decision == .hold)
+        let hasPasteboardPayloads = (payload.smartReply != nil || payload.agentSignal != nil || payload.agentInsight != nil || payload.decision == .hold)
         guard allowGeneralPasteboard, hasPasteboardPayloads else { return }
         guard let fitted = fitPasteboardCapsule(payload, asTextTransfer: false) else { return }
         #if canImport(UIKit)
@@ -624,6 +631,7 @@ enum GoutouSmartBridge {
             decoded.fromUntrustedPasteboard = false
             decoded.config = nil
             decoded.agentSignal = sanitizeAgentSignal(decoded.agentSignal)
+            decoded.agentInsight = (decoded.agentSignal?.kind == .stop) ? nil : decoded.agentInsight?.sanitized()
             candidates.append(decoded)
         }
 

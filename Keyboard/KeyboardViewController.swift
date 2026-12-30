@@ -135,12 +135,16 @@ final class KeyboardViewController: UIInputViewController {
     private var pendingUntrustedPersonID: UUID?
     private var pendingUntrustedPersonName: String?
     private var pendingUntrustedSignal: GTAgentSignal?
+    private var pendingUntrustedInsight: GTAgentInsightCapsule?
     private var pendingUntrustedExpiresAt: Date?
+    private var activeAgentInsight: GTAgentInsightCapsule?
+    private var reflectionAcknowledged: Bool = false
     private var ephemeralSignalScore: Int?
     private var ephemeralSignalScorePersonID: UUID?
     private var stoppedUnboundPersonIDs: Set<UUID> = []
-    /// 仅供 UIKit 集成测试观察宿主文本写入（生产默认 nil，零开销）
+    /// 仅供 UIKit 集成测试观察宿主文本写入与 v5.0.4 智囊状态（生产默认 nil，零开销）
     var onHostTextInsertedForTesting: ((String) -> Void)?
+    var currentAgentInsightForTesting: GTAgentInsightCapsule? { activeAgentInsight }
     private var activeTimingAdvice: String = ""
     private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     private var activeReminders: [GoutouMemoryReminder] = []
@@ -255,11 +259,14 @@ final class KeyboardViewController: UIInputViewController {
         activeDelegationSummary = nil
         activeAgentChatMessages = []
         activeAgentSignal = nil
+        activeAgentInsight = nil
+        reflectionAcknowledged = false
         lastObservedSignalToken = nil
         lastAuthorizedGoalAction = nil
         pendingUntrustedPersonID = nil
         pendingUntrustedPersonName = nil
         pendingUntrustedSignal = nil
+        pendingUntrustedInsight = nil
         pendingUntrustedExpiresAt = nil
         ephemeralSignalScore = nil
         ephemeralSignalScorePersonID = nil
@@ -2273,7 +2280,9 @@ extension KeyboardViewController {
                     owner: boundGoalPersonID,
                     sessionID: turnContext.sessionID,
                     revision: turnContext.draftRev,
-                    fallback: rawCue
+                    fallback: rawCue,
+                    hasUnconfirmedSecondPart: !draftPartLedger.unconfirmedDraftedTexts.isEmpty,
+                    memories: currentMemories
                 )
                 activeWhisperCue = cue
                 if cue != .silent && dismissedWhisperDraft != rawDraft {
@@ -2457,7 +2466,9 @@ extension KeyboardViewController {
             pendingGoalIdentityName: pendingUntrustedPersonName,
             goalDecisionNote: dynamicDecision.note,
             suppressReplies: suppressed,
-            ephemeralSignalScore: validEphemeralSignalScore
+            ephemeralSignalScore: validEphemeralSignalScore,
+            agentInsight: suppressed ? nil : activeAgentInsight,
+            reflectionAcknowledged: reflectionAcknowledged
         )
         hub.render(snap)
     }
@@ -2762,6 +2773,28 @@ extension KeyboardViewController {
             tasteMemory.removeRule(rule)
             tasteMemory.save()
             refreshDeluxeHub()
+
+        case .acknowledgeSelfReflection:
+            reflectionAcknowledged = true
+            deluxeBanner = "🪞 已采纳自省纠偏：本轮收回降温策略，切回自然带温度的真实口吻"
+            refreshDeluxeHub()
+
+        case .useSharedMemoryHook(let hook):
+            guard !isCurrentContactSuppressed else {
+                deluxeBanner = "当前对象处于停联状态，已暂停外发建议。"
+                refreshDeluxeHub()
+                return
+            }
+            deluxeHubView?.selectTab(.askAgent)
+            runKeyboardAgentChat(query: "顺嘴自然带出我们共同的「\(hook)」梗，给 2 句不刻意的开场原话")
+
+        case .promoteReActGoal(let goal):
+            guard !isCurrentContactSuppressed else {
+                deluxeBanner = "当前对象处于停联状态，暂不新建跟进目标。"
+                refreshDeluxeHub()
+                return
+            }
+            proposePrivateGoal(goal)
         }
     }
 
@@ -2917,6 +2950,7 @@ extension KeyboardViewController {
             .flatMap { $0.isEmpty ? nil : $0 }
         let incomingPersonID = payload.activePersonID
         let incomingSignal = GoutouSmartBridge.sanitizeAgentSignal(payload.agentSignal)
+        let incomingInsight = (incomingSignal?.kind == .stop) ? nil : payload.agentInsight?.sanitized()
 
         let isSameBoundPerson = (incomingPersonID != nil && incomingPersonID == boundGoalPersonID)
         let isIdentityMissing = (incomingPersonID == nil && cleanedPersonName == nil)
@@ -2946,6 +2980,7 @@ extension KeyboardViewController {
                 pendingUntrustedPersonID = pid
                 pendingUntrustedPersonName = cleanedPersonName ?? "新联系人"
                 pendingUntrustedSignal = incomingSignal
+                pendingUntrustedInsight = incomingInsight
                 pendingUntrustedExpiresAt = payload.expiresAt ?? now.addingTimeInterval(GoutouSmartBridge.maxPasteboardTTLSeconds)
             }
         }
@@ -3015,6 +3050,14 @@ extension KeyboardViewController {
                 ephemeralSignalScore = nil
                 ephemeralSignalScorePersonID = nil
             }
+        }
+        if let insight = incomingInsight, insight.isSubstantive,
+           let boundID = boundGoalPersonID, boundID == incomingPersonID,
+           incomingSignal?.kind != .stop {
+            activeAgentInsight = insight
+            reflectionAcknowledged = false
+            let insightDeadline = payload.expiresAt ?? now.addingTimeInterval(GoutouSmartBridge.maxPasteboardTTLSeconds)
+            draftAdvisor.updateInsight(insight, for: boundID, expiresAt: insightDeadline, now: now)
         }
 
         if payload.smartReply != nil || payload.lovePlaybook != nil || payload.decision == .hold || incomingSignal != nil {
@@ -4244,10 +4287,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         guard let pid = pendingUntrustedPersonID else { return }
         let name = pendingUntrustedPersonName
         let pendingSig = pendingUntrustedSignal
+        let pendingIns = pendingUntrustedInsight
         let pendingExp = pendingUntrustedExpiresAt
         pendingUntrustedPersonID = nil
         pendingUntrustedPersonName = nil
         pendingUntrustedSignal = nil
+        pendingUntrustedInsight = nil
         pendingUntrustedExpiresAt = nil
 
         boundGoalPersonID = pid
@@ -4275,6 +4320,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             isContactBlockedByStopBoundary = true
             clearAllSuggestionsAndCandidatesForStop(reason: "当前对象处于停联状态，已清空候选与待发。")
         }
+        if !isCurrentContactSuppressed, let ins = pendingIns, ins.isSubstantive {
+            activeAgentInsight = ins
+            reflectionAcknowledged = false
+            draftAdvisor.updateInsight(ins, for: pid, expiresAt: pendingExp, now: Date())
+        }
         deluxeBanner = nil
         refreshDeluxeHub()
         refreshTopBarAndComposing()
@@ -4284,6 +4334,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         pendingUntrustedPersonID = nil
         pendingUntrustedPersonName = nil
         pendingUntrustedSignal = nil
+        pendingUntrustedInsight = nil
         pendingUntrustedExpiresAt = nil
         ephemeralSignalScore = nil
         ephemeralSignalScorePersonID = nil
@@ -4309,6 +4360,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         activeSmartFollowUps = []
         activeTwoStepPreview = nil
         activeSimulationReport = nil
+        activeAgentInsight = nil
+        reflectionAcknowledged = false
         activePendingCapsule = nil
         GoutouPendingDraftCapsule.clear()
         activeWhisperCue = .silent
@@ -4331,6 +4384,18 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         if lastAuthorizedGoalAction == .done {
             return ("这件事已办完，按平时自然轻松聊就行。", nil, nil)
+        }
+
+        if let reflection = activeAgentInsight?.selfReflection, !reflectionAcknowledged {
+            return (
+                "🪞 自省提示：\(reflection.adjustmentHint)",
+                "【本轮动作边界】收回连续降温策略，使用自然带温度的真实短句回应，不端着也不讨好。",
+                [
+                    "刚才忙完才看手机，你今天顺不顺利呀",
+                    "没冷着你哈哈，刚手头事堆一起了，这周想怎么放松",
+                    "刚腾出手，正好想起问问你今晚打算怎么安排"
+                ]
+            )
         }
 
         if let sig = activeAgentSignal {
@@ -4695,60 +4760,88 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             }
         }
 
-        guard hasFullAccess, let cfg = config, cfg.isReady else {
-            activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
-                isUser: false,
-                text: "请先在主 App「设置 → AI 模型接口」配置模型并开启「允许完全访问」。"
-            ))
-            refreshDeluxeHub()
+        let ctx = latestAvailableContext().text
+        let abstractGoalStage: String? = {
+            guard let card = currentGoalCard else { return nil }
+            if card.actions.contains(.accept) { return "有待确认目标变动" }
+            if card.actions.contains(.resume) { return "跟进已暂停" }
+            return "有活跃跟进目标"
+        }()
+        let effectiveInsightForReAct: GTAgentInsightCapsule? = {
+            guard !isCurrentContactSuppressed, let ins = activeAgentInsight else { return nil }
+            guard reflectionAcknowledged else { return ins }
+            return GTAgentInsightCapsule(
+                subtextIntent: ins.subtextIntent,
+                subtextOneLiner: ins.subtextOneLiner,
+                constraints: ins.constraints,
+                thirdWay: ins.thirdWay,
+                selfReflection: nil,
+                sharedMemoryHook: ins.sharedMemoryHook,
+                generatedAt: ins.generatedAt
+            )
+        }()
+        let reactInput = GTKeyboardReActInput(
+            query: query,
+            personID: currentEffectivePersonID,
+            personName: currentPersonName,
+            isSuppressed: isCurrentContactSuppressed,
+            currentScore: currentScore,
+            publicContext: ctx,
+            memories: currentMemories,
+            sharedExperiences: [],
+            insight: effectiveInsightForReAct,
+            activeSignal: activeAgentSignal,
+            goalStageSummary: abstractGoalStage,
+            city: selfProfile.city,
+            tasteRules: tasteMemory.rules,
+            selfProfileBlock: selfProfile.promptBlock(),
+            enableWebSearch: hasFullAccess && (config?.liveWebSearchEnabled ?? false),
+            isGroupChat: false
+        )
+
+        // 停联保护或离线/未配置模型时：直接执行纯本地多步 ReAct 工具链（0 延迟、零 dead-end！）
+        guard !isCurrentContactSuppressed, hasFullAccess, let cfg = config, cfg.isReady else {
+            let offlineOut = GoutouKeyboardReActEngine.runOffline(input: reactInput)
+            appendReActResult(offlineOut)
             return
         }
 
+        let plannedTools = GoutouKeyboardReActEngine.planTools(for: reactInput)
         let requestID = UUID()
         smartRequestID = requestID
         smartStripTask?.cancel()
         deluxeLoading = true
-        deluxeBanner = "🧠 军师正在思考（含记忆与现实联网检索）…"
+        let chainPreview = plannedTools.map(\.displayTitle).joined(separator: " → ")
+        deluxeBanner = "🧠 军师自主执行 \(plannedTools.count) 步工具链（\(chainPreview)）…"
         refreshDeluxeHub()
 
-        let ctx = latestAvailableContext().text
-        let city = selfProfile.city
-        let enableWeb = cfg.liveWebSearchEnabled
-        let searchQuery = enableWeb ? GoutouAgentWebTools.extractSearchQuery(from: query + " " + ctx, city: city) : nil
-        let realTime = GoutouAgentWebTools.currentRealTimeContext(city: city)
+        let searchQuery: String? = plannedTools.contains(.searchRealWorld)
+            ? (GoutouAgentWebTools.extractSearchQuery(from: query + " " + ctx, city: selfProfile.city) ?? "\(selfProfile.city) \(query)")
+            : nil
         let recentHistory = activeAgentChatMessages.suffix(6).map { ($0.isUser ? "用户：" : "军师：") + $0.text }.joined(separator: "\n")
 
         Task { [weak self] in
             var liveWorld: String? = nil
-            if let q = searchQuery {
+            if let q = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
                 liveWorld = await GoutouAgentWebTools.fetchLiveSnippet(query: q, timeoutSeconds: 2.0)
             }
             await MainActor.run {
                 guard let self, self.smartRequestID == requestID else { return }
-                let system = """
-                你是「狗头军师 · 微信键盘内常驻私人 AI Agent」。你就在用户微信聊天框里陪他实战，回答必须一针见血、像情商 200 的铁哥们（≤90字），同时如果适合直接给对方发消息，给出 2~3 条零 AI 味微信原话。
-                \(self.selfProfile.promptBlock())
-                \(self.tasteMemory.promptBlock())
-                \(self.activeStoryline?.promptBlock() ?? "")
-                \(self.activeTurnDiff?.promptBlock() ?? "")
-                只返回严格 JSON：{"answer":"一针见血的建议或解读","suggested_lines":["可直接发的微信原话1","原话2"]}
-                """
-                let user = """
-                当前对象：\(self.currentPersonName)（\(self.currentScore)°）
-                \(realTime)
-                已知记忆：\(self.currentMemories.prefix(10).joined(separator: "；"))
-                \(self.activeVisualCue.map { "最新看图洞察：\($0)" } ?? "")
-                \(liveWorld.map { "🌐 现实世界实时检索情报：\($0)" } ?? "")
-                当前微信上下文：\(ctx.isEmpty ? "（暂无）" : ctx)
-                最近对话：
-                \(recentHistory)
-                用户此刻提问：\(query)
-                """
+                let localExec = GoutouKeyboardReActEngine.executeLocalTools(
+                    input: reactInput,
+                    liveWorldSnippet: liveWorld,
+                    searchQueryUsed: searchQuery
+                )
+                let prompts = GoutouKeyboardReActEngine.buildSynthesisPrompts(
+                    input: reactInput,
+                    localExecution: localExec,
+                    recentHistory: recentHistory
+                )
                 self.smartStripTask = GoutouAIClient.performRaw(
                     config: cfg,
-                    systemPrompt: system,
-                    userMessage: user,
-                    temperature: 0.48,
+                    systemPrompt: prompts.system,
+                    userMessage: prompts.user,
+                    temperature: 0.46,
                     timeoutSeconds: 30
                 ) { [weak self] data, _, err in
                     DispatchQueue.main.async {
@@ -4756,43 +4849,49 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                         self.deluxeLoading = false
                         self.deluxeBanner = nil
                         if let err {
-                            self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(isUser: false, text: "请求失败：\(err.localizedDescription)"))
-                            self.refreshDeluxeHub()
+                            let fallback = GoutouKeyboardReActEngine.runOffline(input: reactInput)
+                            self.appendReActResult(fallback, prefixNote: "（在线暂不可用：\(err.localizedDescription)，已切本地多步推理）")
                             return
                         }
                         if let data,
                            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                            let choices = root["choices"] as? [[String: Any]],
                            let msg = choices.first?["message"] as? [String: Any] {
-                            let raw = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
-                            if let dict = GoutouAIClient.decodePayload(raw) {
-                                let ans = (dict["answer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? raw
-                                let lines = self.sanitizeSmartReplies((dict["suggested_lines"] as? [String]) ?? [])
-                                self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
-                                    isUser: false,
-                                    text: ans,
-                                    suggestedLines: Array(lines.prefix(3)),
-                                    worldContextNote: liveWorld
-                                ))
-                                self.refreshDeluxeHub()
-                                return
-                            }
-                            if !raw.isEmpty {
-                                self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
-                                    isUser: false,
-                                    text: String(raw.prefix(160)),
-                                    worldContextNote: liveWorld
-                                ))
-                                self.refreshDeluxeHub()
-                                return
-                            }
+                            let raw = GoutouAIClient.extractText(from: msg)
+                            let parsed = GoutouKeyboardReActEngine.parseAndVetOnlineOutput(
+                                rawText: raw,
+                                input: reactInput,
+                                localExecution: localExec
+                            )
+                            self.appendReActResult(parsed)
+                            return
                         }
-                        self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(isUser: false, text: "未能解析返回，请再问一次"))
-                        self.refreshDeluxeHub()
+                        let fallback = GoutouKeyboardReActEngine.runOffline(input: reactInput)
+                        self.appendReActResult(fallback, prefixNote: "（在线返回解析异常，已切本地多步推理）")
                     }
                 }
             }
         }
+    }
+
+    private func appendReActResult(_ output: GTKeyboardReActOutput, prefixNote: String? = nil) {
+        let finalText = prefixNote.map { "\($0)\n\(output.answer)" } ?? output.answer
+        let traceTexts = output.trace.map { "[\($0.tool.displayTitle)] \($0.summary)" }
+        let cleanLines = sanitizeSmartReplies(output.suggestedLines)
+        activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+            isUser: false,
+            text: finalText,
+            suggestedLines: isCurrentContactSuppressed ? [] : Array(cleanLines.prefix(3)),
+            worldContextNote: output.worldContextNote,
+            reasoningTrace: traceTexts,
+            sandboxBranches: isCurrentContactSuppressed ? nil : (output.sandboxBranches.isEmpty ? nil : output.sandboxBranches),
+            suggestedGoal: isCurrentContactSuppressed ? nil : output.suggestedGoal
+        ))
+        if activeAgentChatMessages.count > 16 {
+            activeAgentChatMessages = Array(activeAgentChatMessages.suffix(16))
+        }
+        deluxeBanner = nil
+        refreshDeluxeHub()
     }
 
     func weTypeTopBarDidTapEmoji(_ bar: WeTypeTopBarView) {

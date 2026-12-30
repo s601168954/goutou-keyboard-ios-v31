@@ -718,6 +718,7 @@ final class GoutouMemoryVault: ObservableObject {
         smartReply: GoutouSmartReplyPacket? = nil,
         decision: GoutouActionDecision? = nil,
         agentSignal: GTAgentSignal? = nil,
+        agentInsight: GTAgentInsightCapsule? = nil,
         allowActivePersonFallback: Bool = true
     ) -> String? {
         keyboardPrefs.save()
@@ -788,6 +789,7 @@ final class GoutouMemoryVault: ObservableObject {
             nextBridgeRevision(for: p.id, ledgerRev: p.factLedger?.rev, bump: shouldBumpRevision)
         }
 
+        let safeInsight: GTAgentInsightCapsule? = (safeSignal?.kind == .stop) ? nil : agentInsight?.sanitized()
         // App Group（受保护共享容器）专用包：也不放明文 API Key！
         let payload = GoutouBridgePayload(
             updatedAt: now,
@@ -818,11 +820,12 @@ final class GoutouMemoryVault: ObservableObject {
             publicSnapshot: publicSnap,
             activeDelegationSummary: delegationSummary,
             fromUntrustedPasteboard: false,
-            agentSignal: safeSignal
+            agentSignal: safeSignal,
+            agentInsight: safeInsight
         )
         let isForeground = UIApplication.shared.applicationState == .active
         let allowPasteboard = keyboardPrefs.clipboardBridgeTransferEnabled
-        let hasPasteboardPayload = (finalSmartReply != nil || safeSignal != nil || resolvedDecision == .hold)
+        let hasPasteboardPayload = (finalSmartReply != nil || safeSignal != nil || safeInsight != nil || resolvedDecision == .hold)
         GoutouSmartBridge.publish(payload, preservePlainText: isForeground, allowGeneralPasteboard: allowPasteboard)
         guard allowPasteboard, hasPasteboardPayload else { return nil }
         return GoutouSmartBridge.encodeTextTransfer(payload, now: now)
@@ -902,6 +905,31 @@ final class GoutouMemoryVault: ObservableObject {
             delegationStore.applySemanticUpdate(for: p.id, evaluation: stopEval)
             delegationStore.save()
         }
+        var degradedInsight: GTAgentInsightCapsule? = nil
+        if let p = targetPerson, !isTemporary {
+            var adviceCopy = p.adviceHistory
+            let daysGap = max(0, Calendar.current.dateComponents([.day], from: p.updatedAt, to: Date()).day ?? 0)
+            degradedInsight = GTInsightSynthesizer.synthesize(
+                messages: currentForSignal,
+                memories: p.activeMemories.map(\.content),
+                sharedExperiences: p.sharedExperiences,
+                adviceHistory: &adviceCopy,
+                activePersonID: p.id,
+                reliable: reliableForContact,
+                isRepeated: isRepeated,
+                isStopped: signal.kind == .stop,
+                modelSubtextIntent: nil,
+                modelSubtextLine: nil,
+                modelConstraints: [],
+                daysSinceLastObservation: daysGap,
+                hasSharedAnchor: true
+            )
+            if !isRepeated, adviceCopy != p.adviceHistory,
+               let idx = people.firstIndex(where: { $0.id == p.id }) {
+                people[idx].adviceHistory = adviceCopy
+                save()
+            }
+        }
         let displayName = targetPerson?.name ?? (resolution.sanitizedHeader?.isEmpty == false ? resolution.sanitizedHeader! : "临时对话")
         let summaryText: String = {
             switch signal.kind {
@@ -929,6 +957,7 @@ final class GoutouMemoryVault: ObservableObject {
             smartReply: packet,
             decision: .hold,
             agentSignal: signal,
+            agentInsight: degradedInsight,
             allowActivePersonFallback: false
         )
         return (displayName, transfer, signal)
@@ -1361,6 +1390,7 @@ final class GoutouMemoryVault: ObservableObject {
            - `stop`：对方本人明确要求停止联系/别再找我（转述别人说过的不算 stop）
            - `unclear`：对话稀疏、含糊或反问（如“那就算了/嗯/再说”）
            - `none`：普通闲聊，与约定/边界无关
+        9. `subtext_intent`（可选受限枚举，只能取 `genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral`）及 `constraints`（最多 4 条对方明确提过的硬/软条件，如 `[{"dimension":"diet|time|place|budget|energy","label":"不吃辣","hard":true}]`，无则 `[]`）。
 
         必须只返回严格合法 JSON，不要输出任何额外解释或 Markdown 代码块：
         {
@@ -1368,6 +1398,8 @@ final class GoutouMemoryVault: ObservableObject {
           "tone": "对方表面情绪",
           "subtext": "对方最新这句话背后的真实内心潜台词",
           "signal_intent": "confirm|reschedule|changePlace|declinePlan|stop|unclear|none",
+          "subtext_intent": "genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral",
+          "constraints": [{"dimension":"diet","label":"不吃辣","hard":true}],
           "reply_options": [
             {"tag": "推拉接梗", "text": "可直接发的零AI味短句", "expected_reaction": "预期对方怎么回"},
             {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
@@ -1521,6 +1553,7 @@ final class GoutouMemoryVault: ObservableObject {
             warmthScore: score,
             addedMemoriesCount: added.count
         )
+        var synthesizedInsight: GTAgentInsightCapsule? = nil
         if !temporary {
             if isStopped && !isDuplicateNow {
                 let stopEval = GoutouSemanticEvaluation(act: .stop, scope: .contact, decision: .hold, blockContact: true)
@@ -1553,7 +1586,33 @@ final class GoutouMemoryVault: ObservableObject {
                 }
                 updatedPerson.factLedger = ledger
                 updatedPerson.lastShotID = sourceShotID
-                _ = GoutouAdviceAuditEngine.audit(adviceHistory: &updatedPerson.adviceHistory, latestOtherText: latestOtherText)
+                let daysGap = max(0, Calendar.current.dateComponents([.day], from: updatedPerson.updatedAt, to: Date()).day ?? 0)
+                synthesizedInsight = GTInsightSynthesizer.synthesize(
+                    messages: currentMessagesForSignal,
+                    memories: updatedPerson.activeMemories.map(\.content) + added.map(\.content),
+                    sharedExperiences: updatedPerson.sharedExperiences,
+                    adviceHistory: &updatedPerson.adviceHistory,
+                    activePersonID: updatedPerson.id,
+                    reliable: speakerReliableForContact,
+                    isRepeated: isDuplicateNow,
+                    isStopped: isStopped,
+                    modelSubtextIntent: parsed.subtextIntent,
+                    modelSubtextLine: parsed.subtext,
+                    modelConstraints: parsed.constraints,
+                    daysSinceLastObservation: daysGap,
+                    hasSharedAnchor: true
+                )
+                if effectiveAllowLearning,
+                   let timing = parsed.playbook.agentPlan?.timing,
+                   (!timing.shouldReplyNow || timing.action.contains("缓") || timing.action.contains("延迟") || timing.action.contains("晾") || timing.action.contains("不回")) {
+                    updatedPerson.adviceHistory.append(GoutouAdviceRecord(
+                        personID: updatedPerson.id,
+                        goal: parsed.activeGoal ?? "稳住节奏",
+                        direction: "coolDown",
+                        invalidationCondition: "对方质疑冷淡或不想见"
+                    ))
+                    updatedPerson.adviceHistory = Array(updatedPerson.adviceHistory.suffix(8))
+                }
             }
         }
         if !temporary && !isPlaceholderInput && !isDuplicateNow {
@@ -1625,6 +1684,7 @@ final class GoutouMemoryVault: ObservableObject {
             smartReply: packet,
             decision: finalDecision,
             agentSignal: fusedSignal,
+            agentInsight: synthesizedInsight,
             allowActivePersonFallback: false
         )
 
@@ -1884,11 +1944,12 @@ final class GoutouMemoryVault: ObservableObject {
         3. 如果你发现用户前面聊偏了或发错会翻车，必须在 `pitfall_warning` 一针见血拦住他；
         4. 若有真实世界情报或用户真实档案，自然融入细节，严禁编造用户不存在的生活！
         5. `signal_intent`（可选受限枚举）只能取 `confirm|reschedule|changePlace|declinePlan|stop|unclear|none`，严格区分改期(`reschedule`)、换地点(`changePlace`)、取消本次(`declinePlan`)与拒绝联系(`stop`)；对话稀疏/含糊(如“嗯/哦/哈哈/那就算了/再看”)必须填 `unclear`，严禁把对话当成现实任务已完成或填自由文本！
+        6. `subtext_intent` 只能取 `genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral`；`constraints` 提取对方明确硬/软限制(如忌口/某天不行/怕排队，最多4条，无则[])。
         \(tasteMemory.promptBlock())
         \(liveVoiceBlock)
         \(dnaBlock)
         只返回严格合法 JSON（不要解释和 Markdown 代码块）：
-        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指她真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字她真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","signal_intent":"confirm|reschedule|changePlace|declinePlan|stop|unclear|none","intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳杀招","text":"微信原话","expected_reaction":"≤16字预期她怎么回"},{"tag":"轻推拉","text":"...","expected_reaction":"..."},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮剧情进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段推进目标","goal_progress":\(person.storyline?.goalProgress ?? 20),"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
+        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指她真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字她真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","signal_intent":"confirm|reschedule|changePlace|declinePlan|stop|unclear|none","subtext_intent":"genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral","constraints":[{"dimension":"diet|time|place|budget|energy","label":"≤12字","hard":true}],"intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳杀招","text":"微信原话","expected_reaction":"≤16字预期她怎么回"},{"tag":"轻推拉","text":"...","expected_reaction":"..."},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮剧情进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段推进目标","goal_progress":\(person.storyline?.goalProgress ?? 20),"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
         """
 
         let userPrompt = """
@@ -1995,6 +2056,7 @@ final class GoutouMemoryVault: ObservableObject {
             warmthScore: score,
             addedMemoriesCount: added.count
         )
+        var fastSynthesizedInsight: GTAgentInsightCapsule? = nil
         if !temporary {
             if isStopped && !isDuplicateNow {
                 let stopEval = GoutouSemanticEvaluation(act: .stop, scope: .contact, decision: .hold, blockContact: true)
@@ -2027,7 +2089,33 @@ final class GoutouMemoryVault: ObservableObject {
                 }
                 updatedPerson.factLedger = ledger
                 updatedPerson.lastShotID = sourceShotID
-                _ = GoutouAdviceAuditEngine.audit(adviceHistory: &updatedPerson.adviceHistory, latestOtherText: latestOtherText)
+                let daysGap = max(0, Calendar.current.dateComponents([.day], from: updatedPerson.updatedAt, to: Date()).day ?? 0)
+                fastSynthesizedInsight = GTInsightSynthesizer.synthesize(
+                    messages: currentMessagesForSignal,
+                    memories: updatedPerson.activeMemories.map(\.content) + added.map(\.content),
+                    sharedExperiences: updatedPerson.sharedExperiences,
+                    adviceHistory: &updatedPerson.adviceHistory,
+                    activePersonID: updatedPerson.id,
+                    reliable: speakerReliableForContact,
+                    isRepeated: isDuplicateNow,
+                    isStopped: isStopped,
+                    modelSubtextIntent: parsed.subtextIntent,
+                    modelSubtextLine: parsed.subtext,
+                    modelConstraints: parsed.constraints,
+                    daysSinceLastObservation: daysGap,
+                    hasSharedAnchor: true
+                )
+                if effectiveAllowLearning,
+                   let timing = parsed.playbook.agentPlan?.timing,
+                   (!timing.shouldReplyNow || timing.action.contains("缓") || timing.action.contains("延迟") || timing.action.contains("晾") || timing.action.contains("不回")) {
+                    updatedPerson.adviceHistory.append(GoutouAdviceRecord(
+                        personID: updatedPerson.id,
+                        goal: parsed.activeGoal ?? "稳住节奏",
+                        direction: "coolDown",
+                        invalidationCondition: "对方质疑冷淡或不想见"
+                    ))
+                    updatedPerson.adviceHistory = Array(updatedPerson.adviceHistory.suffix(8))
+                }
             }
         }
         if !temporary && !isPlaceholderInput && !isDuplicateNow {
@@ -2104,6 +2192,7 @@ final class GoutouMemoryVault: ObservableObject {
             smartReply: packet,
             decision: finalDecision,
             agentSignal: fusedSignal,
+            agentInsight: fastSynthesizedInsight,
             allowActivePersonFallback: false
         )
 
@@ -2401,6 +2490,8 @@ final class GoutouMemoryVault: ObservableObject {
         let playbook: GoutouLovePlaybook
         let signalIntent: GTSignalKind?
         let isExplicitHold: Bool
+        let subtextIntent: GTSubtextIntent?
+        let constraints: [GTPlanConstraintSummary]
     }
 
     private func parseSmartJSON(
@@ -2441,6 +2532,21 @@ final class GoutouMemoryVault: ObservableObject {
         let signalIntent = GTSignalBuilder.parseModelSignalKind(
             dict["signal_intent"] ?? dict["turn_intent"] ?? dict["agent_signal_intent"]
         )
+        let subtextIntent = GTSubtextIntent.parse(dict["subtext_intent"])
+        var parsedConstraints: [GTPlanConstraintSummary] = []
+        if let rawConstraints = dict["constraints"] as? [[String: Any]] {
+            for item in rawConstraints {
+                guard let dim = (item["dimension"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !dim.isEmpty, !label.isEmpty else { continue }
+                let isHard: Bool = {
+                    if let b = item["hard"] as? Bool { return b }
+                    if let b = item["is_hard"] as? Bool { return b }
+                    return true
+                }()
+                parsedConstraints.append(GTPlanConstraintSummary(dimension: dim, label: String(label.prefix(16)), isHard: isHard))
+            }
+        }
         let rawReplies = ((dict["replies"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -2500,7 +2606,9 @@ final class GoutouMemoryVault: ObservableObject {
             memories: mems,
             playbook: playbook,
             signalIntent: signalIntent,
-            isExplicitHold: isExplicitHold
+            isExplicitHold: isExplicitHold,
+            subtextIntent: subtextIntent,
+            constraints: Array(parsedConstraints.prefix(4))
         )
     }
 

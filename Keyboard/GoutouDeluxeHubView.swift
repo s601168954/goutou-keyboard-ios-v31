@@ -53,6 +53,9 @@ struct GoutouDeluxeSnapshot {
     var goalDecisionNote: String? = nil
     var suppressReplies: Bool = false
     var ephemeralSignalScore: Int? = nil
+    /// v5.0.4：白名单智囊洞察胶囊（第三条路 + 军师自省 + 潜台词意图 + 结构化硬约束 + 安全共享梗）
+    var agentInsight: GTAgentInsightCapsule? = nil
+    var reflectionAcknowledged: Bool = false
 }
 
 enum GoutouDeluxeAction {
@@ -90,6 +93,10 @@ enum GoutouDeluxeAction {
     case performGoalAction(GTGoalAction)
     case confirmPendingGoalIdentity
     case dismissPendingGoalIdentity
+    /// v5.0.4 自主智能体交互动作（采纳自省纠偏 / 顺嘴接安全共享梗 / ReAct 建议转为需确认的私密目标）
+    case acknowledgeSelfReflection
+    case useSharedMemoryHook(String)
+    case promoteReActGoal(String)
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -466,6 +473,28 @@ final class GoutouDeluxeHubView: UIView {
             ))
         }
 
+        // v5.0.4：军师自省纠偏卡 + 第三条路冲突破局卡 + 安全共享梗快捷接入
+        if let insight = snap.agentInsight {
+            if let reflection = insight.selfReflection, !snap.reflectionAcknowledged {
+                contentStack.addArrangedSubview(makeSelfReflectionCard(reflection))
+            }
+            if let thirdWay = insight.thirdWay {
+                addThirdWayCards(thirdWay)
+            }
+            if let hook = insight.sharedMemoryHook, !hook.isEmpty {
+                let hookBtn = makeActionChip(
+                    title: "✨ 顺嘴接共享梗：\(String(hook.prefix(18)))",
+                    primary: false,
+                    symbol: "sparkles",
+                    height: 30,
+                    action: #selector(didTapSharedMemoryHook(_:))
+                )
+                hookBtn.payload = hook
+                hookBtn.isEnabled = !snap.isLoading
+                contentStack.addArrangedSubview(hookBtn)
+            }
+        }
+
         if snap.replies.isEmpty && !snap.isLoading && snap.statusBanner == nil {
             contentStack.addArrangedSubview(makeEmptyCard(
                 symbol: "bubble.left.and.sparkles",
@@ -784,10 +813,11 @@ final class GoutouDeluxeHubView: UIView {
         }
 
         let quickAsks: [(String, String)] = [
-            ("她啥意思?", "结合最新聊天、时间差和历史记忆，一针见血告诉我她现在到底怎么想的？"),
-            ("🌐 搜约会去处", "结合我的城市和她的喜好，帮我搜并推荐 2 个真实适合约她的具体去处，并给 2 句自然邀约原话。"),
-            ("📅 怎么约出来", "基于当前水温，帮我设计一句零压力能把她自然约出来的微信原话，以及她推辞时怎么体面回。"),
-            ("🧊 拉回主导权", "我感觉有点被动了，告诉我怎么体面降频拉回框架，并给 2 句高价值短回。"),
+            ("🧭 拆下一步", "结合最新局势、时间差、记忆与硬约束，帮我拆解这一轮最稳的下一步该怎么打？"),
+            ("🧩 找第三条路", "当前时间/地点/偏好有冲突或撞车，帮我用约束求解找出保住硬条件的第三条路，只给 1 句低压力好问的话。"),
+            ("🪞 复盘有没有聊偏", "复盘一下最近这几轮我有没有聊偏、太冷淡或用力过猛，如果有请直接纠偏。"),
+            ("⚔️ 沙盘推演两步", "帮我做两步沙盘推演：我接下来怎么开局，以及她积极回应和冷淡推脱时分别怎么接？"),
+            ("🌐 搜真实去处", "结合我的城市和她的忌口偏好，帮我搜并推荐 2 个真实适合约她的具体去处，并给 2 句自然邀约原话。"),
         ]
         let qScroll = UIScrollView()
         qScroll.showsHorizontalScrollIndicator = false
@@ -821,8 +851,8 @@ final class GoutouDeluxeHubView: UIView {
             if snap.goalCard == nil && snap.pendingGoalIdentityName == nil {
                 contentStack.addArrangedSubview(makeEmptyCard(
                     symbol: "brain.head.profile",
-                    title: "微信里直接问私人军师 · 零切 App",
-                    subtitle: "点上方「私密打字问军师」或「交代一件要跟到底的事」——打字只给军师看绝不进微信！没配模型也能先记下跟进目标，下次识屏只给你汇报关键变化。"
+                    title: "多步自主 ReAct 军师 · 离线也能推理",
+                    subtitle: "点上方快捷任务或私密打字提问：军师会自动执行「查局势 → 翻记忆 → 求第三条路 → 联网查 → 发前硬约束自审」，打字绝不进微信，没配模型也能本地推理。"
                 ))
             }
         } else {
@@ -834,20 +864,40 @@ final class GoutouDeluxeHubView: UIView {
                         accent: UIColor(goutouHex: 0x6366F1)
                     ))
                 } else {
-                    var rows: [(String, String)] = [("🐶 军师回复", msg.text)]
+                    var rows: [(String, String)] = []
+                    if let trace = msg.reasoningTrace, !trace.isEmpty {
+                        let traceLines = trace.enumerated().map { "✓ \($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+                        rows.append(("🧠 自主工具思考轨迹（\(trace.count) 步）", traceLines))
+                    }
+                    rows.append(("🐶 军师结论", msg.text))
                     if let world = msg.worldContextNote, !world.isEmpty {
                         rows.append(("🌐 现实联网参考", String(world.prefix(90))))
+                    }
+                    if let branches = msg.sandboxBranches, !branches.isEmpty {
+                        rows.append(("⚔️ 两步沙盘后手", branches.joined(separator: "\n")))
                     }
                     contentStack.addArrangedSubview(makeInfoGroupCard(rows: rows))
                     if !snap.suppressReplies {
                         for line in msg.suggestedLines.prefix(3) {
                             contentStack.addArrangedSubview(makeReplyCard(
-                                badge: "成品原话 · 点一下直接填入微信",
+                                badge: "已通过硬约束体检 · 点一下填入微信",
                                 text: line,
                                 accent: GoutouTheme.brand,
                                 replaceDraft: false,
                                 isSmartBurst: true
                             ))
+                        }
+                        if let goal = msg.suggestedGoal, !goal.isEmpty {
+                            let goalBtn = makeActionChip(
+                                title: "📌 转为跨天跟进目标：\(String(goal.prefix(16)))",
+                                primary: false,
+                                symbol: "pin.circle.fill",
+                                height: 30,
+                                action: #selector(didTapPromoteReActGoal(_:))
+                            )
+                            goalBtn.payload = goal
+                            goalBtn.accessibilityLabel = "将此建议转为跨天跟进目标"
+                            contentStack.addArrangedSubview(goalBtn)
                         }
                     }
                 }
@@ -1197,6 +1247,29 @@ final class GoutouDeluxeHubView: UIView {
         )
         refresh.isEnabled = !snap.isLoading
         addActions([scanButton(snap), refresh].compactMap { $0 })
+
+        // 2.2 v5.0.4：白名单智囊洞察（潜台词意图 + 结构化硬/软约束 + 军师自省 + 第三条路）
+        if let insight = snap.agentInsight, insight.isSubstantive {
+            var insightRows: [(String, String)] = []
+            if insight.subtextIntent != .neutral || insight.subtextOneLiner != nil {
+                let badge = insight.subtextIntent.badgeTitle
+                let desc = insight.subtextOneLiner ?? badge
+                insightRows.append(("🔍 潜台词定位 · \(badge)", desc))
+            }
+            if !insight.constraints.isEmpty {
+                let tags = insight.constraints.map { "\($0.isHard ? "🔒" : "🔓") \($0.label)" }.joined(separator: "  ·  ")
+                insightRows.append(("🧭 已核实硬/软约束（发前自动防撞车）", tags))
+            }
+            if !insightRows.isEmpty {
+                contentStack.addArrangedSubview(makeInfoGroupCard(rows: insightRows))
+            }
+            if let reflection = insight.selfReflection, !snap.reflectionAcknowledged {
+                contentStack.addArrangedSubview(makeSelfReflectionCard(reflection))
+            }
+            if let thirdWay = insight.thirdWay {
+                addThirdWayCards(thirdWay)
+            }
+        }
 
         // 2.5 v5.0.0：待发胶囊 + 跨天连续剧情时间线 + 跨屏自动差分真实战果 + 我调教出的品味铁律
         if let cap = snap.pendingCapsule {
@@ -2516,6 +2589,87 @@ final class GoutouDeluxeHubView: UIView {
         GoutouHaptics.medium()
         guard let q = sender.payload, !q.isEmpty else { return }
         onAction?(.askKeyboardAgent(q))
+    }
+
+    private func makeSelfReflectionCard(_ reflection: GTSelfReflectionAlert) -> UIView {
+        let accent = UIColor(goutouHex: 0xF59E0B)
+        let card = makeElevatedCard(cornerRadius: 13)
+        card.layer.borderColor = accent.withAlphaComponent(0.45).cgColor
+        card.layer.borderWidth = 0.9
+
+        let titleLabel = UILabel()
+        let countSuffix = reflection.retractedCount > 0 ? "（已收回 \(reflection.retractedCount) 条旧建议）" : ""
+        titleLabel.text = "🪞 军师自省纠偏\(countSuffix)"
+        titleLabel.font = .systemFont(ofSize: 12.5, weight: .bold)
+        titleLabel.textColor = accent
+        titleLabel.numberOfLines = 0
+
+        let reasonLabel = UILabel()
+        reasonLabel.text = "\(reflection.reason)\n建议：\(reflection.adjustmentHint)"
+        reasonLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        reasonLabel.textColor = GoutouTheme.text
+        reasonLabel.numberOfLines = 0
+
+        let ackBtn = makeActionChip(
+            title: "采纳纠偏 · 切回自然暖口吻",
+            primary: true,
+            symbol: "checkmark.circle.fill",
+            height: 30,
+            action: #selector(didTapAcknowledgeReflection)
+        )
+        ackBtn.accessibilityLabel = "采纳军师自省纠偏"
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, reasonLabel, ackBtn])
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -11),
+        ])
+        return card
+    }
+
+    private func addThirdWayCards(_ thirdWay: GTThirdWayCard) {
+        var rows: [(String, String)] = [
+            ("🧩 \(thirdWay.headline)", thirdWay.keepHardSummary),
+        ]
+        if let relax = thirdWay.relaxSoftSummary, !relax.isEmpty {
+            rows.append(("↔️ 只松开软偏好", relax))
+        }
+        if thirdWay.stopAndHold && !thirdWay.singleQuestion.isEmpty {
+            rows.append(("🛑 边界建议", thirdWay.singleQuestion))
+        }
+        contentStack.addArrangedSubview(makeInfoGroupCard(rows: rows))
+        if !thirdWay.stopAndHold && !thirdWay.singleQuestion.isEmpty {
+            contentStack.addArrangedSubview(makeReplyCard(
+                badge: "🧩 第三条路破局单问 · 点此直接填入",
+                text: thirdWay.singleQuestion,
+                accent: UIColor(goutouHex: 0x0EA5E9),
+                replaceDraft: false,
+                isSmartBurst: false
+            ))
+        }
+    }
+
+    @objc private func didTapAcknowledgeReflection() {
+        GoutouHaptics.medium()
+        onAction?(.acknowledgeSelfReflection)
+    }
+
+    @objc private func didTapSharedMemoryHook(_ sender: NineKeyButton) {
+        GoutouHaptics.medium()
+        guard let hook = sender.payload, !hook.isEmpty else { return }
+        onAction?(.useSharedMemoryHook(hook))
+    }
+
+    @objc private func didTapPromoteReActGoal(_ sender: NineKeyButton) {
+        GoutouHaptics.medium()
+        guard let goal = sender.payload, !goal.isEmpty else { return }
+        onAction?(.promoteReActGoal(goal))
     }
 
     @objc private func didTapClearAgentChat() {

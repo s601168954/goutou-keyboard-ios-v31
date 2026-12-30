@@ -723,6 +723,10 @@ struct GoutouKeyboardAgentMessage: Codable, Equatable, Identifiable {
     var suggestedLines: [String]
     var worldContextNote: String?
     var timestamp: Date
+    /// v5.0.4：键盘多步 ReAct 思考轨迹、沙盘两步分支、第三条路与一键转目标建议（均带默认值保持旧版 JSON 100% 兼容）
+    var reasoningTrace: [String]? = nil
+    var sandboxBranches: [String]? = nil
+    var suggestedGoal: String? = nil
 
     init(
         id: UUID = UUID(),
@@ -730,7 +734,10 @@ struct GoutouKeyboardAgentMessage: Codable, Equatable, Identifiable {
         text: String,
         suggestedLines: [String] = [],
         worldContextNote: String? = nil,
-        timestamp: Date = Date()
+        timestamp: Date = Date(),
+        reasoningTrace: [String]? = nil,
+        sandboxBranches: [String]? = nil,
+        suggestedGoal: String? = nil
     ) {
         self.id = id
         self.isUser = isUser
@@ -738,6 +745,9 @@ struct GoutouKeyboardAgentMessage: Codable, Equatable, Identifiable {
         self.suggestedLines = suggestedLines
         self.worldContextNote = worldContextNote
         self.timestamp = timestamp
+        self.reasoningTrace = reasoningTrace
+        self.sandboxBranches = sandboxBranches
+        self.suggestedGoal = suggestedGoal
     }
 }
 
