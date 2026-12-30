@@ -230,19 +230,19 @@ do {
             goalDirective: "当前阶段：省心二选一",
             fastTransport: { req in
                 lock.lock(); fastCalls += 1; lock.unlock()
-                let sys = req.messages.first?["content"] ?? ""
+                let sys = (req.messages.first?["content"] as? String) ?? ""
                 if sys.contains("情绪共鸣师") {
                     return .ok(content: "{\"thesis\":\"换清静不辣小馆降压\",\"line\":\"别排队啦，我挑两家清淡不辣的安静小馆发你选\"}", toolCalls: [], rawAssistantMessage: [:])
                 }
                 if sys.contains("数字孪生") {
-                    let usr = req.messages.last?["content"] ?? ""
+                    let usr = (req.messages.last?["content"] as? String) ?? ""
                     if usr.contains("川菜") {
                         return .ok(content: "{\"predicted_reply\":\"我不吃辣呀\",\"inner_os\":\"没记住我忌口\",\"score_delta\":-4,\"verdict\":\"🔴 踩辣雷\"}", toolCalls: [], rawAssistantMessage: [:])
                     }
                     return .ok(content: "{\"predicted_reply\":\"好呀发我看看\",\"inner_os\":\"很贴心\",\"score_delta\":3,\"verdict\":\"🟢 高胜率\"}", toolCalls: [], rawAssistantMessage: [:])
                 }
                 // VoiceCloner 原样保留对应草案（让踩辣雷的操盘手草案走到最终硬约束防火墙被拦截！）
-                let usr = req.messages.last?["content"] ?? ""
+                let usr = (req.messages.last?["content"] as? String) ?? ""
                 if usr.contains("川菜") {
                     return .ok(content: "{\"cloned\":\"那咱换家重庆麻辣川菜馆吧\"}", toolCalls: [], rawAssistantMessage: [:])
                 }
