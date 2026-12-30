@@ -51,7 +51,7 @@
 - 九宫格主键盘（零死区 `hitTest` 吸附 + `.touchDown` 0ms 出字 + 上滑 `2–9` 输数字 + 3 段加速连删）：[Keyboard/NineKeyKeyboardView.swift](Keyboard/NineKeyKeyboardView.swift)
 - 26 键全拼与英文（零死区 `hitTest` + 顶排 `q-p` 气泡零裁切 + Shift 原位零重建 + 3 段加速连删）：[Keyboard/FullPinyinKeyboardView.swift](Keyboard/FullPinyinKeyboardView.swift)
 - 机械键盘低延迟音效播放器（`AudioToolbox` `<1.5ms` 直驱 6 套 `.wav` 音效包）：[Keyboard/WeTypeSoundPlayer.swift](Keyboard/WeTypeSoundPlayer.swift)
-- 键盘原生 AI Agent 4 标签工作台（`⚡出句` / `🧠问军师` / `✍️润色` / `🎯局势`；含多步 ReAct 思考轨迹、两步沙盘后手、第三条路破局单问、军师自省纠偏卡、安全共享梗快捷接入与私密跨天跟进目标卡）：[Keyboard/GoutouDeluxeHubView.swift](Keyboard/GoutouDeluxeHubView.swift)
+- 键盘原生 AI Agent 4 标签工作台（`⚡出句` / `🧠问军师` / `✍️润色` / `🎯局势`；含 Goutou Code 实时工具执行时间线、1:1 数字孪生压测结论、档案改动一键撤回、跨天闭环浮窗卡、全场景通用技能快捷入口、两步沙盘后手、第三条路破局单问、军师自省纠偏卡与私密跨天跟进目标卡）：[Keyboard/GoutouDeluxeHubView.swift](Keyboard/GoutouDeluxeHubView.swift)
 - 键盘本地发前顾问（停顿 ≥900ms + 按人/生命周期隔离 + C04 换店防改期 / v5.0.4 硬约束碰撞 / C05 未发第二段反问 / 自省态防冷敷衍 / C08 优质自然原话安静门禁）：[Keyboard/GoutouDraftAdvisor.swift](Keyboard/GoutouDraftAdvisor.swift)
 - 键盘本地手动独立配置面板（绝不自动读剪贴板、拒收整包/桥包、API Key 全程遮挡不回显、保存/取消清空含隐藏端点的全部草稿、支持无密钥本地模型）：[Keyboard/GoutouLocalConfigEditorView.swift](Keyboard/GoutouLocalConfigEditorView.swift)
 - 抽屉面板集合（120 字展开候选网格 +「全部/只看单字」快筛 / 符号 / 数字 / 屏蔽 `GTB1:`、`GOUTOU-AI/1` 与密钥特征的安全剪贴板 / 2×4 中控）：[Keyboard/WeTypeOverlaysView.swift](Keyboard/WeTypeOverlaysView.swift)
@@ -68,11 +68,15 @@
 - 键盘扩展运行时与双向同步（动态解析 `embedded.mobileprovision` 发现 App Group 与共享 Keychain，支持零剪贴板直传 + `GoutouAppGroupDeltaBridge` 键盘→主 App 双向增量回流 + 按人持久约束账本 `GTKeyboardConstraintLedger` + 按人持久 ReAct 对话 `GTKeyboardAgentChatStore` + System 0 上下文词库轻提权 `GoutouContextLexiconBooster` + 本地匿名指标 `GoutouAgentMetricsStore`）：[Shared/SharedConstants.swift](Shared/SharedConstants.swift)、[Shared/GoutouFullAgentCore.swift](Shared/GoutouFullAgentCore.swift)
 - 键盘原生多步 ReAct 智能体（含泛化动态硬约束、真实分工统计 `GoutouInitiativeStats`、全 5 大出句出口统一防撞车质检、Hop-2 有界自愈重思与军师自省洞察胶囊）：[Shared/GoutouKeyboardAgentEngine.swift](Shared/GoutouKeyboardAgentEngine.swift)
 - 狗头 AI Agent OS 5.0 基础运行时（`GoutouSelfProfile` / `GoutouTasteMemory` / `GoutouRollingStoryline` / `GoutouTurnDiffEngine` / `GoutouLiveCopilotGuard` / `GoutouPendingDraftCapsule` / `GoutouTwoStepPreview` / 国内直连天气&百科+可选博查/Tavily/高德 `GoutouAgentWebTools`）：[Shared/GoutouAgentOS.swift](Shared/GoutouAgentOS.swift)
-- 确定性 CI 验收套件（纯 Foundation，全量门禁，共 293 项智能体合约）：
+- App Group 共享文件系统大脑与 `<5ms` Darwin 跨进程通知总线（纯 Foundation：`GoutouOSWorkspace` 维护 `SELF.md` / `TASTE.md` / 带快照撤回栈的 `people/<uuid>/DOSSIER.json+.md` / 跨周 `SESSIONS.jsonl` / `OPEN_LOOPS.json` / `LIVE_STATE.json` / 6 套全场景通用与自定义 `SKILLS/`，`GoutouDarwinIPC` 实现零轮询零剪贴板污染实时唤醒，严禁落盘密钥）：[Shared/GoutouOSWorkspace.swift](Shared/GoutouOSWorkspace.swift)
+- 真正多轮 Function-Calling 自主智能体引擎与双子智能体（纯 Foundation：`GoutouAgentHarness` 原生 OpenAI `tools` → `tool_calls` → `role: "tool"` 5 跳有界循环 + HTTP 400 自动降级 JSON-Action 多轮工具协议 + 10 大真实工具 + 1:1 数字孪生压测子智能体 `GoutouDigitalTwinSubagent` + 去 AI 味口癖克隆子智能体 `GoutouVoiceClonerSubagent` + 不可绕过硬约束与停联防火墙）：[Shared/GoutouAgentHarness.swift](Shared/GoutouAgentHarness.swift)
+- 主 App「Goutou Code 智能体大脑 IDE」与 Time-Sensitive 跨天闭环穿透通知调度：[App/AgentWorkspaceIDEView.swift](App/AgentWorkspaceIDEView.swift)
+- 确定性 CI 验收套件（纯 Foundation，全量门禁，共 361 项智能体合约）：
   - `v5.0.2` 91 项核心合约（G01–G10 + M03–M12）：[tools/AgentOS502Check/main.swift](tools/AgentOS502Check/main.swift)
   - `v5.0.3` 69 项按人持久委托/跨屏信号/撤销合约：[tools/AgentSession503Check/main.swift](tools/AgentSession503Check/main.swift)
   - `v5.0.4` 54 项多步 ReAct/第三条路/军师自省/硬约束质检与零密钥胶囊合约：[tools/AgentReAct504Check/main.swift](tools/AgentReAct504Check/main.swift)
   - `v5.0.5` 79 项动态描述文件解析/按人持久账本/泛化动态硬约束/Hop-2 自愈/双向 Delta 回流/真实分工/32 组回溯改字/System 0 提权与匿名指标合约（F01–F10）：[tools/AgentFull505Check/main.swift](tools/AgentFull505Check/main.swift)
+  - `v5.0.6` 68 项 GoutouOS 共享文件系统/快照撤回/原生多轮 OpenAI `tool_calls` 循环/HTTP 400 JSON-Action 降级/硬约束防火墙/停联熔断/有界循环/数字孪生/口癖克隆/全场景技能与 Darwin IPC 合约（C01–C10）：[tools/AgentCode506Check/main.swift](tools/AgentCode506Check/main.swift)
 - 我的真实档案（Self OS）与品味铁律管理页：[App/SelfProfileView.swift](App/SelfProfileView.swift)
 - ReAct 9 工具 + 多模态看图超级总参谋：[App/GoutouAgentCommander.swift](App/GoutouAgentCommander.swift) / [App/AgentCommanderView.swift](App/AgentCommanderView.swift)
 - 后台无感视觉直读 + 时间戳/系统提示/通话记录保留 AppIntent：[App/Intents/AnalyzeScreenChatIntent.swift](App/Intents/AnalyzeScreenChatIntent.swift)
@@ -111,20 +115,19 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
-- **最新已产出成品 v5.0.5（全自主满血智能体键盘 OS — 动态 App Group/共享 Keychain 双向直连 + 2-Hop 自愈 ReAct + 泛化动态硬约束全 5 出口守卫 + 10.4 万词语义共享经历闭环 + 32 组回溯改字与 System 0 上下文提权）**（2026-12-30，[Run #42](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52726081028)，构建提交 `985807b`）：
-  - 桌面 `GoutouInput-v5.0.5-unsigned.ipa`（109,995,819 bytes，104.90 MiB）。已核对 GitHub Artifact SHA-256（`92175102761c7f8c4d6a316a61fffc43c3bd1eaee36ca330b37214b2a65e187d`）、IPA CRC（`None` 无损）、唯一扩展 `PlugIns == ['GoutouKeyboard.appex']`、主 App 与键盘扩展均为 `5.0.5 (1)`（含 54 个内置 `.wav` 机械音效资源），以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`，重签/侧载工具可直接读取）。IPA SHA-256 为 `09723BA094BE759EC504F28E124E02A8BDE0B8110CF77E23FE2FF2885369B6BD`。
-  - 全量 CI 验证通过：Swift 括号配平（130 文件 0 错）、Vision OCR 合成回归、19 项纯 Foundation 合约测试（含 `AgentOS502Check` **91/91**、`AgentSession503Check` **69/69**、`AgentReAct504Check` **54/54**、新增 `AgentFull505Check` **79/79** 共 **293/293** 项智能体断言与 `FINAL baseline regression proof` 全绿）、Xcode 模拟器 Debug 全量编译、**35/35** 项 UIKit 模拟器全量测试（`PanelTests` **26/26** + `AgentSessionBridgeTests` **9/9**）及 Release arm64 IPA 打包全绿通关。
-  1. **⚡ 动态 App Group + 共享 Keychain + 高内存限额零硬编码支持（`Shared/SharedConstants.swift`、`Keyboard/GoutouConfig.swift`、`App/GoutouInput.entitlements`、`Keyboard/GoutouKeyboard.entitlements`）**：
-     - 运行时自动解析内嵌 `embedded.mobileprovision` 发现本机真实挂载的 `group.*` 与 `keychain-access-groups`（仓库零隐私硬编码）；双显式描述文件重签后主 App 配置一次 Base URL/Model/API Key，键盘扩展即可通过共享容器 + 共享 Keychain 无感直连，同时完美兼容免费侧载剪贴板降级；两端同步启用 `increased-memory-limit` 与 `extended-virtual-addressing`。
-  2. **🧠 记忆合并修复 + 按人持久约束/对话账本 + 双向回流闭环（`Shared/GoutouFullAgentCore.swift`、`Keyboard/KeyboardViewController.swift`、`App/GoutouMemoryVault.swift`、`App/GoutouInputApp.swift`）**：
-     - 根治识屏后键盘内「记住…」本地记忆被 `bridgeMemories` 遮蔽的缺陷，实现按人 UUID 隔离合并；新增 `GTKeyboardConstraintLedger`（突破 300s 剪贴板 TTL，自动淘汰过期日程）与 `GTKeyboardAgentChatStore`（每联系人最多 12 条 ReAct 问答持久恢复、切人零串档）；新增 `GoutouAppGroupDeltaBridge`（支持 App Group 文件与 `goutouinput://sync-delta` URL Scheme 双向同步，严格零密钥零私密目标）。
-  3. **🛡️ 泛化动态硬约束 + 全键盘 5 大出句出口统一防撞车 + Hop-2 自愈重思 ReAct（`Shared/GoutouKeyboardAgentEngine.swift`、`Keyboard/GoutouDraftAdvisor.swift`、`Keyboard/KeyboardViewController.swift`）**：
-     - 支持从任意自然语言记忆或模型 JSON 泛化抽取带 `triggerTerms`/`avoidTerms`/`expiresAt` 的硬约束（乳糖不耐受/任意过敏原/任意忌口/任意星期出差/话题禁忌）；统一覆盖 `⚡出句`、SSE 实时流式候选、`✍️润色`、`⚔️两步预演`、`🧠问军师` 全部 5 大出口；在线 ReAct 首轮候选全部踩雷时自动触发有界 Hop-2 自愈重思（最多 1 次、15s 超时、失败平滑回退合规离线句）。
-  4. **✨ 10.4 万词语义共享经历闭环 + 真实分工统计 + 空壳能力接线（`App/GoutouSemanticEngine.swift`、`App/GoutouMemoryVault.swift`、`App/PeopleVaultView.swift`、`Keyboard/GoutouDeluxeHubView.swift`）**：
-     - 识屏双通道接通 `GoutouMultimodalIntake`、`GoutouMultiScreenMerger` 与双方共享经历提取写入，由 512 维离线向量引擎 `bestSharedCallback`（阈值 `>= 0.52`）跨周择优召回旧梗；`GoutouInitiativeStats` 基于真实会话计算分工，取代固定假设值；人物详情页新增「撤回上次误识屏」与「双方共享经历」管理；键盘工作台实装 3 独立回合调教达标后的可点击「设为长期习惯」品味晋升确认卡。
-  5. **🌐 国内直连现实联网增强 + System 0 打字进化 + 本地匿名指标（`Shared/GoutouAgentOS.swift`、`Shared/GoutouCognitiveCore.swift`、`App/APIConfigView.swift`、`App/AppGroupDiagnosticView.swift`）**：
-     - `GoutouAgentWebTools` 升级支持国内免 Key 实时天气（Open-Meteo + 28 城内置坐标）与百度百科摘要，并在设置页可选配 Keychain 加密存储的博查/Tavily/高德 POI；`GoutouBackCorrectionEngine` 扩展至 32 组高频中文错别字（保留手选免疫与反例保护）；新增 `<2ms` `GoutouContextLexiconBooster`（密码框/私密态静音、保护常用单字）；App Group 诊断页同步展示零原文纯匿名体验指标与流式 P50/P95 首字延迟。
+- **最新已产出成品 v5.0.6（Goutou Code 自主智能体键盘 OS — App Group 共享文件系统大脑 + `<5ms` Darwin IPC + 真正多轮 OpenAI Tool-Calling 10 工具循环 + 1:1 数字孪生/去 AI 味双子智能体 + 主 App 大脑 IDE 与 Time-Sensitive 闭环提醒）**（2026-12-30，[Run #44](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52751727288)，构建提交 `10fb45c`）：
+  - 桌面 `GoutouInput-v5.0.6-unsigned.ipa`（110,253,953 bytes，105.15 MiB）。已核对 GitHub Artifact SHA-256（`44a2179036dbd9c13f6ff50e202a5dd2eb34768ff04c8df460da7b0eba8efc56`）、IPA CRC（`None` 无损）、唯一扩展 `PlugIns == ['GoutouKeyboard.appex']`（按用户指令跳过灵动岛扩展）、主 App 与键盘扩展均为 `5.0.6 (1)`（含 54 个内置 `.wav` 机械音效资源），以及默认可继承 NTFS 权限（`AreAccessRulesProtected: False`）。IPA SHA-256 为 `C6B7891C8680BBE7C7438EDD29883842DFB331D6B390F0DB234BF81630794E7B`。
+  - 全量 CI 验证通过：Swift 括号配平（134 文件 0 错）、Vision OCR 合成回归、20 项纯 Foundation 合约测试（含 `AgentOS502Check` **91/91**、`AgentSession503Check` **69/69**、`AgentReAct504Check` **54/54**、`AgentFull505Check` **79/79**、新增 `AgentCode506Check` **68/68** 共 **361/361** 项智能体断言与 `FINAL baseline regression proof` 全绿）、Xcode 模拟器 Debug 全量编译、**37/37** 项 UIKit 模拟器全量测试（`PanelTests` **26/26** + `AgentSessionBridgeTests` **11/11**）及 Release arm64 IPA 打包全绿通关。
+  1. **🗂️ App Group 共享文件系统大脑 + `<5ms` Darwin IPC（`Shared/GoutouOSWorkspace.swift`、`Shared/GoutouSmartBridge.swift`、`Shared/GoutouFullAgentCore.swift`）**：
+     - 统一共享 `GoutouOS/` 目录（`SELF.md`、`TASTE.md`、可一键快照撤回的 `people/<uuid>/DOSSIER.json+.md`、跨屏重叠去重且支持词面/2-gram 跨周检索的 `SESSIONS.jsonl`、`OPEN_LOOPS.json`、`LIVE_STATE.json` 与 6 套全场景通用技能）；内置敏感密钥过滤门禁，写入同时发送 Darwin 跨进程通知实现 `<5ms` 零剪贴板污染即时同步。
+  2. **🤖 真正多轮 Tool-Calling 自主引擎 + 双子智能体（`Shared/GoutouAgentHarness.swift`）**：
+     - 原生 OpenAI `tools` → `tool_calls` → `role: "tool"` 5 跳有界自主循环（中转站返回 HTTP 400/422 不支持 `tools` 时自动切换 JSON-Action 多轮工具协议），调度 10 大真实工具（读档/改档/搜跨周历史/按需加载技能/现实联网/求第三条路/硬约束自审/派发 1:1 数字孪生子智能体/派发去 AI 味口癖克隆子智能体/排程跨天闭环），最终输出必经不可绕过硬约束与停联熔断防火墙。
+  3. **⌨️ 键盘 Goutou Code 终端交互升级（`Keyboard/GoutouDeluxeHubView.swift`、`Keyboard/KeyboardViewController.swift`）**：
+     - `🧠问军师` 升级展示实时连接/硬约束状态条、运行中实时工具流时间线、档案自主更新一键撤回按钮、跨天闭环浮窗卡、1:1 数字孪生压测结论，以及职场汇报/谈判报价/高情商拒绝全场景技能一键入口；保留离线 0ms 完整本地工具链与所有历史 UIKit 契约。
+  4. **💻 主 App 大脑 IDE 与 Time-Sensitive 穿透通知（`App/AgentWorkspaceIDEView.swift`、`App/GoutouMemoryVault.swift`、`App/ContentView.swift`、`App/SettingsView.swift`）**：
+     - 新增开发者级「Goutou Code 大脑 IDE」，支持实时检视/补充/一键撤回人物 `DOSSIER.md`、在线编辑 `SELF.md` 与 `TASTE.md`、管理并新建自定义 Markdown 技能，以及管理跨天闭环并排定 iOS `Time-Sensitive` 穿透提醒。
 - **历史版本**：
+  - **`v5.0.5`**（2026-12-30，[Run #42](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52726081028)，构建提交 `985807b`，`104.90 MiB` / `109,995,819` bytes，IPA SHA-256 `09723BA094BE759EC504F28E124E02A8BDE0B8110CF77E23FE2FF2885369B6BD`）：动态描述文件 App Group/共享 Keychain 零硬编码直连 + 2-Hop 自愈 ReAct + 泛化动态硬约束全 5 出口守卫 + 10.4 万词语义共享经历闭环 + 32 组回溯改字与 System 0 上下文提权（`AgentFull505Check` 79/79 + 35/35 UIKit 测试全绿，已在个人自测真机验证双显式证书安装与 App Group/共享 Keychain/高内存限额挂载成功）。
   - **`v5.0.4`**（2026-12-30，[Run #39](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52665157106)，构建提交 `28c049d`，`104.74 MiB` / `109,823,693` bytes，IPA SHA-256 `D66BE81C1B92011DEF81CB3C26B023376E31145E429C206A17A7BB3598AEECFC`）：键盘原生多步 ReAct 自主智能体 + 第三条路约束求解 + 军师自省纠偏 + 硬约束发前门禁 + 合并 `v5.0.3` 全部私密跟进会话与安全独立配置（`AgentReAct504Check` 54/54 + 33/33 UIKit 模拟器测试全绿）。
   - **`v5.0.2`**（2026-12-30，[Run #35](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52584563207)，构建提交 `1f87be9`，`104.49 MiB` / `109,560,781` bytes，IPA SHA-256 `C8B7E182EC2A4E4F707C76865027738EE497FD3273B31D0FBEDDCF034214C832`）：11 里程碑全合一自主键盘 Agent OS + 零机密安全桥接重构（`AgentOS502Check` 91/91 + 23/23 UIKit 测试全绿，含零密钥白名单 `GTB1:` 胶囊、Keychain 密钥迁移、`GoutouFactLedger` DAG 因果撤销、B1–B4 防污染核心、字节安全 SSE 流式候选、System 0 `<5ms` 本地回看纠错与 44pt 单槽仲裁器）。
   - **`v5.0.1`**（2026-12-29，[Run #32](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52508438968)，构建提交 `0bb6e18`，`104.03 MiB` / `109,087,588` bytes，IPA SHA-256 `FD017E74A76FD451DC0D052742F1B157317D14B04AAC841C5B037F18F9245735`）：系统级打字输入引擎与手感重构——原生 `setMarkedText` 框内实时拼音预览、`260pt`（44+216）黄金人体工学零跳动、根治高频单字毒化整句的习惯词频分层记账 + `GoutouPinyinTable` 后台异步预热、26 键 2~5 字简拼/混合拼/`<0.35ms` 物理邻键纠错/Viterbi 模糊音/英汉混输、九宫格 `ProSpanCache` 10× 提速与上滑 `2–9` 输数字、双键盘 `hitTest` 零死区 + 顶排气泡零裁切 + 3 段加速连删、120 字展开候选网格（「全部/只看单字」快筛）与 6 套机械键盘 `.wav` 音效。
@@ -158,8 +161,7 @@
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 在真机完成 `GoutouInput-v5.0.5-unsigned.ipa` 双显式描述文件重签安装与实测验收（CI 覆盖 293 项 Agent 纯逻辑合约与 35 项 UIKit 模拟器测试，以下真机项需在 iPhone 上确认）：
-     - 使用个人 1 年期 `.p12` + 主包与 `.keyboard` 双显式 `.mobileprovision`（同 App Group + 共享 Keychain + 放宽内存限额）重签安装，确认保留 `GoutouKeyboard.appex` 并开启「允许完全访问」；
-     - 进入主 App「设置 → 实验室与诊断 → App Group 与指标」，确认「App Group ID」已自动动态识别、共享容器显示「✅ 已连通可用」，点「写入测试数据」并在键盘侧读取核对时间戳；
-     - 验证主 App 配置 API Key 后键盘免重配直连、微信内「🧠问军师」输入「记住她乳糖不耐受」后超 300s 仍拦截「请你喝芝士奶茶」并放行「无乳糖燕麦奶」、主 App 切前台自动吸收键盘新记忆，以及 32 组同音回溯改字与上下文词提权手感。
-  2. 后续所有增量优化严格遵循 `+0.0.1` 规则（下一版本 `v5.0.6`）。
+  1. 手机重新插上数据线后，直接本地直装已签名的 `GoutouInput-v5.0.6-signed.ipa` 并实测验收：
+     - 打开主 App 首页「💻 Goutou Code · 智能体大脑 IDE」，确认顶部亮绿灯 `⚡ App Group 共享工作区已连通（<5ms Darwin IPC）`，查看人物 `DOSSIER.md`、`SELF.md`/`TASTE.md`、6 套全场景技能与 `Time-Sensitive` 跨天闭环提醒；
+     - 在微信内点开 `🧠问军师`，测试实时工具执行时间线（如问「帮我结合之前聊过的内容约她周末喝点东西，顺便记一下她花生过敏」或测试职场汇报/谈判/拒绝技能）、验证档案更新后点「↩️ 撤回最近一次档案改动」完整回滚。
+  2. 待用户确认下一阶段方向（纯端侧 `v5.0.7` 原位 Diff + 三模型并发辩论 + 预推演缓存 + 语义检索/因果胜率自学习，或端云一体 `v5.0.8` 私有 `Goutou Brain Server` + MCP 生态），严格按 `+0.0.1` 推进。
