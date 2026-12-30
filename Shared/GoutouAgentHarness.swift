@@ -1685,13 +1685,15 @@ enum GoutouAgentHarness {
     }
 
     private static func mergedActiveConstraints(input: GoutouHarnessInput) -> [GTPlanConstraintSummary] {
-        let dossierConstraints = input.personID.map {
-            input.workspace.loadDossier(personID: $0, fallbackName: input.personName).activeConstraints(at: input.now)
-        } ?? []
+        let dossier = input.personID.map {
+            input.workspace.loadDossier(personID: $0, fallbackName: input.personName)
+        }
+        let dossierConstraints = dossier?.activeConstraints(at: input.now) ?? []
+        let dossierFacts = dossier?.facts ?? []
         let insightConstraints = input.insight?.constraints ?? []
         return GTInsightSynthesizer.extractVerifiableConstraints(
             messages: [],
-            memories: input.memories,
+            memories: input.memories + dossierFacts,
             modelConstraints: dossierConstraints + input.constraints + insightConstraints,
             now: input.now
         )

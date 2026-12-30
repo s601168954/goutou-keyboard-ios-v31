@@ -291,9 +291,9 @@ do {
         now: fixedNow
     )
     let res = runSync {
-        await GoutouAgentHarness.run(input: input, transport: mockTransport) { step in
+        await GoutouAgentHarness.run(input: input, transport: mockTransport, onStepUpdate: { step in
             streamedSteps.append(step)
-        }
+        })
     }
 
     expect(sawNativeToolsCount == 10, "C03.1", "原生请求必须携带全部 10 个 OpenAI tools schema（实得 \(sawNativeToolsCount)）")

@@ -802,9 +802,15 @@ final class GoutouOSWorkspace {
                 dossier.facts.insert(clean, at: 0)
                 mutated = true
             }
-            if let dyn = GTInsightSynthesizer.extractDynamicConstraint(fromMemory: clean, now: now) {
-                if !dossier.constraints.contains(where: { $0.dimension == dyn.dimension && $0.label == dyn.label }) {
-                    dossier.constraints.insert(dyn, at: 0)
+            let inferred = GTInsightSynthesizer.extractVerifiableConstraints(
+                messages: [],
+                memories: [clean],
+                modelConstraints: [],
+                now: now
+            )
+            for item in inferred where !item.isExpired(at: now) {
+                if !dossier.constraints.contains(where: { $0.dimension == item.dimension && $0.label == item.label }) {
+                    dossier.constraints.insert(item, at: 0)
                     mutated = true
                 }
             }
