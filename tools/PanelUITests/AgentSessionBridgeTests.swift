@@ -317,8 +317,14 @@ final class AgentSessionBridgeTests: XCTestCase {
             XCTFail("C05 应拦截未确认第二段的反问")
         }
 
-        // 4. 自省态下打冷淡敷衍句「随便」 → 拦住防止二次误会
-        let coldCue = advisor.review(draft: "随便", owner: personA, sessionID: session, revision: 5, fallback: .silent, now: now.addingTimeInterval(2.5))
+        // 4. 自省态下打冷淡敷衍句「随便」 → 在独立噪音预算窗口下必须拦住防止二次误会
+        let reflSuite = "test.v504.advisor.refl.\(UUID().uuidString)"
+        let reflDefaults = try XCTUnwrap(UserDefaults(suiteName: reflSuite))
+        defer { reflDefaults.removePersistentDomain(forName: reflSuite) }
+        var reflAdvisor = GoutouDraftAdvisor(defaults: reflDefaults)
+        reflAdvisor.updateInsight(insight, for: personA, expiresAt: now.addingTimeInterval(60), now: now)
+        reflAdvisor.didEdit(sessionID: session, now: now)
+        let coldCue = reflAdvisor.review(draft: "随便", owner: personA, sessionID: session, revision: 5, fallback: .silent, now: now.addingTimeInterval(2.5))
         if case .riskAlert(let badge, _, _) = coldCue {
             XCTAssertTrue(badge.contains("降温"), "自省态下应提示避免过冷敷衍")
         } else {
@@ -327,7 +333,7 @@ final class AgentSessionBridgeTests: XCTestCase {
 
         // 5. C08 优质自然长原话 → 压制被动 ghostContinue 保持安静
         let goodOriginal = "周六晚上七点我先订一家清淡安静的小馆子，你下班直接过来就行"
-        let quietCue = advisor.review(
+        let quietCue = reflAdvisor.review(
             draft: goodOriginal,
             owner: personA,
             sessionID: session,

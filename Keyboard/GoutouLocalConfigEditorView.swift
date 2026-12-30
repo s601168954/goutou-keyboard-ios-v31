@@ -511,6 +511,7 @@ final class GoutouLocalConfigEditorView: UIView {
         if cleanEndpoint.isEmpty {
             endpointValueLabel.text = "未粘贴（如 https://api.deepseek.com/v1）"
             endpointValueLabel.textColor = GoutouTheme.secondary
+            endpointTargetLabel.text = nil
             endpointTargetLabel.isHidden = true
             endpointClearButton.isHidden = true
         } else {

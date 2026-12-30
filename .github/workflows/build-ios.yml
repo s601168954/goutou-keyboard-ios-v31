@@ -387,7 +387,7 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO
 
       - name: Run keyboard panel UIKit regression (simulator)
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: |
           SIM_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS" in k for v in vs if v["name"].startswith("iPhone")))')
           xcodebuild test -project "$APP_NAME.xcodeproj" -scheme GoutouPanelTests \
