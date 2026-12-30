@@ -302,7 +302,7 @@ enum GoutouTrueDreamEngine {
 
     private static var decoder: JSONDecoder {
         let d = JSONDecoder()
-        d.dateEncodingStrategy = .iso8601
+        d.dateDecodingStrategy = .iso8601
         return d
     }
 
