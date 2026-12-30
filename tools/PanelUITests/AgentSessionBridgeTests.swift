@@ -877,7 +877,7 @@ final class AgentSessionBridgeTests: XCTestCase {
         var hostInserted: [String] = []
         vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
 
-        let topBar = try XCTUnwrap(vc.topBarViewForTesting)
+        let topBar = try XCTUnwrap(vc.activeTopBarForTesting)
         func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
 
         // 1. 触发共享旧梗幽灵续写 → 44pt 顶栏零跳动浮现「⇥ 补全」按钮
