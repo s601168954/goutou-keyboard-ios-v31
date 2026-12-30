@@ -119,7 +119,10 @@ struct GoutouInitiativeStats: Codable, Equatable {
         var chatOther = 0
         var planMe = 0
         var planOther = 0
-        let planNeedles = ["我来订", "我订好", "挑了两家", "选好了", "发你选", "约在", "我安排", "定好位", "看好了店", "订了位"]
+        let planNeedles = [
+            "我来订", "我订好", "我定好", "挑了两家", "选好了", "发你选", "约在",
+            "我安排", "我来安排", "我来选", "我来挑", "我来定", "定好位", "看好了店", "订了位"
+        ]
 
         for batch in batches {
             let comps = calendar.dateComponents([.year, .month, .day], from: batch.date)
@@ -350,7 +353,7 @@ enum GTInsightSynthesizer {
         for marker in dietMarkers {
             if let r = clean.range(of: marker) {
                 let after = String(clean[r.upperBound...])
-                let stopChars = CharacterSet(charactersIn: "，。！？、；,; \n的了啊呀哦吧呢哈")
+                let stopChars = CharacterSet(charactersIn: "，。！？、；,; \n的了啊呀哦吧呢哈和跟与或及")
                 let item = after.components(separatedBy: stopChars).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if item.count >= 2 && item.count <= 4 && !["辣", "海鲜", "香菜", "酒", "咖啡"].contains(item) {
                     return GTPlanConstraintSummary(
