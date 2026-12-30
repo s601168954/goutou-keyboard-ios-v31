@@ -282,7 +282,7 @@ struct GoutouBridgePayload: Codable, Equatable {
             let candidate = cleaned.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
             return candidate.isEmpty ? nil : String(candidate.prefix(24))
         }
-        let safeInsight: GTAgentInsightCapsule? = (safeSignal?.kind == .stop) ? nil : agentInsight?.sanitized()
+        let safeInsight: GTAgentInsightCapsule? = (safeSignal?.kind == .stop) ? nil : agentInsight?.sanitized(now: issued)
         return GoutouBridgePayload(
             updatedAt: issued,
             smartReply: safeReply,

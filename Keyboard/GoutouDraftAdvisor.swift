@@ -31,7 +31,7 @@ struct GoutouDraftAdvisor {
             recentInsight = nil
             return
         }
-        recentInsight = (person, insight.sanitized(), min(deadline, now.addingTimeInterval(300)))
+        recentInsight = (person, insight.sanitized(now: now), min(deadline, now.addingTimeInterval(300)))
     }
 
     mutating func invalidate() {
@@ -88,7 +88,8 @@ struct GoutouDraftAdvisor {
         draft: String, owner: UUID?, sessionID: UUID, revision: UInt64,
         fallback: GoutouWhisperCue, now: Date = Date(),
         hasUnconfirmedSecondPart: Bool = false,
-        memories: [String] = []
+        memories: [String] = [],
+        persistentConstraints: [GTPlanConstraintSummary] = []
     ) -> GoutouWhisperCue {
         guard !draft.isEmpty else {
             impression = nil
@@ -125,20 +126,22 @@ struct GoutouDraftAdvisor {
             }
         }
 
-        // 2. v5.0.4 硬约束实时碰撞拦截（忌口/某天不行等已核实硬条件）
+        // 2. v5.0.5 硬约束实时碰撞拦截（整合瞬态洞察 + 跨会话持久约束账本 + 记忆动态泛化约束，不受 300s TTL 限制）
         if !triggeredHighCost {
             let insightConstraints: [GTPlanConstraintSummary] = {
                 guard let ri = recentInsight, ri.owner == owner, ri.until > now else { return [] }
                 return ri.insight.constraints
             }()
-            let mergedConstraints: [GTPlanConstraintSummary] = memories.isEmpty
-                ? insightConstraints
+            let combinedModelConstraints = insightConstraints + persistentConstraints.filter { !$0.isExpired(at: now) }
+            let mergedConstraints: [GTPlanConstraintSummary] = (memories.isEmpty && combinedModelConstraints.isEmpty)
+                ? []
                 : GTInsightSynthesizer.extractVerifiableConstraints(
                     messages: [],
                     memories: memories,
-                    modelConstraints: insightConstraints
+                    modelConstraints: combinedModelConstraints,
+                    now: now
                 )
-            if let conflict = GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: draft, constraints: mergedConstraints) {
+            if let conflict = GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: draft, constraints: mergedConstraints, now: now) {
                 category = "hard-constraint"
                 priority = .p3HighCostConflict
                 key = "\(conflict.constraint.dimension)-\(conflict.constraint.label)"

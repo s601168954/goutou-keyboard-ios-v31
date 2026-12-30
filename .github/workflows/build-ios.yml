@@ -59,6 +59,7 @@ jobs:
       - name: Smoke test nine-key logic
         run: |
           swiftc -swift-version 5 \
+            Shared/SharedConstants.swift \
             Keyboard/NineKeyMapper.swift \
             Keyboard/GoutouPinyinTable.swift \
             Keyboard/NineKeyInputEngine.swift \
@@ -100,6 +101,7 @@ jobs:
             Shared/GoutouAgentSession.swift
             Shared/GoutouAgentOS.swift
             Shared/GoutouKeyboardAgentEngine.swift
+            Shared/GoutouFullAgentCore.swift
             Shared/GoutouSmartBridge.swift
             Keyboard/GoutouConfig.swift
             Keyboard/GoutouPrompt.swift
@@ -114,6 +116,9 @@ jobs:
           swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentReAct504Check/main.swift \
             -o "$RUNNER_TEMP/agentreact504check"
           "$RUNNER_TEMP/agentreact504check"
+          swiftc -swift-version 5 "${agent_sources[@]}" tools/AgentFull505Check/main.swift \
+            -o "$RUNNER_TEMP/agentfull505check"
+          "$RUNNER_TEMP/agentfull505check"
 
       # 剪贴板契约（两端共用）+ 版式解析 + 长图分片几何：纯 Foundation，不用模拟器就能验。
       - name: Smoke test chat clipboard codec and layout parser

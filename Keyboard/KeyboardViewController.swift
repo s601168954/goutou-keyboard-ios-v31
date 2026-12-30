@@ -128,6 +128,13 @@ final class KeyboardViewController: UIInputViewController {
     private var goalDefaults: UserDefaults = .standard
     private lazy var goalSession: GTGoalSession = GTGoalSession(defaults: goalDefaults)
     private lazy var draftAdvisor: GoutouDraftAdvisor = GoutouDraftAdvisor(defaults: goalDefaults)
+    /// v5.0.5：按人持久硬约束账本 + 按人持久 ReAct 对话账本 + System 0 上下文提权 + 3 回合品味晋升确认
+    private lazy var keyboardConstraintLedger: GTKeyboardConstraintLedger = GTKeyboardConstraintLedger(defaults: goalDefaults)
+    private lazy var agentChatStore: GTKeyboardAgentChatStore = GTKeyboardAgentChatStore(defaults: goalDefaults)
+    private let contextLexiconBooster = GoutouContextLexiconBooster()
+    private var pendingTastePromotion: GTPendingTastePromotion?
+    private var currentContactLocalMemories: [String] = []
+    private var lastRecordedWhisperKey: String?
     private var boundGoalPersonID: UUID?
     private var activeAgentSignal: GTAgentSignal?
     private var lastObservedSignalToken: String?
@@ -158,12 +165,89 @@ final class KeyboardViewController: UIInputViewController {
     private var smartRequestID = UUID()
     private var lastTextChangeSyncTime: CFTimeInterval = 0
 
+    private static let localPersonMemoriesStorageKey = "goutou.keyboard.local_person_memories.v1"
+
     private var currentPersonName: String {
         activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "默认对象"
     }
 
+    private func currentStoragePersonKey() -> String {
+        (currentEffectivePersonID ?? activeProfileID).uuidString
+    }
+
+    private func loadLocalPersonMemories(for key: String) -> [String] {
+        guard let map = goalDefaults.dictionary(forKey: Self.localPersonMemoriesStorageKey) as? [String: [String]] else {
+            return []
+        }
+        return map[key] ?? []
+    }
+
+    private func appendLocalPersonMemory(_ content: String, for key: String) {
+        let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else { return }
+        var map = (goalDefaults.dictionary(forKey: Self.localPersonMemoriesStorageKey) as? [String: [String]]) ?? [:]
+        var list = map[key] ?? []
+        list.removeAll { $0 == clean }
+        list.insert(clean, at: 0)
+        if list.count > 24 { list = Array(list.prefix(24)) }
+        map[key] = list
+        goalDefaults.set(map, forKey: Self.localPersonMemoriesStorageKey)
+        currentContactLocalMemories = list
+    }
+
+    /// v5.0.5：合并主 App 桥接记忆与键盘内「记住…」本地按人记忆（去重保序），彻底解决识屏后键盘新记忆丢失问题！
     private var currentMemories: [String] {
-        activeSmartPersonName == nil ? memory.map(\.content) : bridgeMemories
+        let base = activeSmartPersonName == nil ? memory.map(\.content) : bridgeMemories
+        var merged: [String] = []
+        var seen = Set<String>()
+        for item in (currentContactLocalMemories + base) {
+            let clean = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, seen.insert(clean).inserted else { continue }
+            merged.append(clean)
+        }
+        return merged
+    }
+
+    private func activeMergedHardConstraints(now: Date = Date()) -> [GTPlanConstraintSummary] {
+        let key = currentStoragePersonKey()
+        let persisted = keyboardConstraintLedger.activeConstraints(for: key, now: now)
+        let insightItems = activeAgentInsight?.constraints ?? []
+        return GTInsightSynthesizer.extractVerifiableConstraints(
+            messages: [],
+            memories: currentMemories,
+            modelConstraints: insightItems + persisted,
+            now: now
+        )
+    }
+
+    private func refreshContextLexiconBooster() {
+        guard !isCurrentContactSuppressed else {
+            contextLexiconBooster.reset()
+            return
+        }
+        let hooks = activeAgentInsight?.sharedMemoryHook.map { [$0] } ?? []
+        contextLexiconBooster.update(
+            memories: currentMemories,
+            constraints: activeMergedHardConstraints(),
+            extraHooks: hooks
+        )
+    }
+
+    /// v5.0.5：全键盘 5 大出句出口统一发前硬约束 + 套话 + 雷区记忆质检。
+    private func vetKeyboardCandidates(_ raw: [String], now: Date = Date()) -> [String] {
+        let cleaned = sanitizeSmartReplies(raw)
+        guard !cleaned.isEmpty else { return [] }
+        let vet = GoutouKeyboardReActEngine.vetCandidateReplies(
+            cleaned,
+            constraints: activeMergedHardConstraints(now: now),
+            memories: currentMemories,
+            isSuppressed: isCurrentContactSuppressed,
+            now: now
+        )
+        if vet.filteredCount > 0 {
+            GoutouAgentMetricsStore.shared.recordHardConstraintBlocked(count: vet.filteredCount)
+        }
+        return vet.accepted
     }
 
     private var currentEffectivePersonID: UUID? {
@@ -261,6 +345,10 @@ final class KeyboardViewController: UIInputViewController {
         activeAgentSignal = nil
         activeAgentInsight = nil
         reflectionAcknowledged = false
+        pendingTastePromotion = nil
+        currentContactLocalMemories = []
+        lastRecordedWhisperKey = nil
+        contextLexiconBooster.reset()
         lastObservedSignalToken = nil
         lastAuthorizedGoalAction = nil
         pendingUntrustedPersonID = nil
@@ -293,11 +381,16 @@ final class KeyboardViewController: UIInputViewController {
             let targetGoalID = (name == nil && id == nil) ? activeProfileID : id
             boundGoalPersonID = targetGoalID
             goalSession.bind(targetGoalID)
+            if let key = targetGoalID?.uuidString {
+                currentContactLocalMemories = loadLocalPersonMemories(for: key)
+                activeAgentChatMessages = agentChatStore.load(for: key)
+            }
             if goalSession.suppressReplies {
                 isContactBlockedByStopBoundary = true
             } else if let pid = targetGoalID, stoppedUnboundPersonIDs.contains(pid) {
                 isContactBlockedByStopBoundary = true
             }
+            refreshContextLexiconBooster()
         } else {
             boundGoalPersonID = nil
             goalSession.bind(nil)
@@ -410,6 +503,9 @@ final class KeyboardViewController: UIInputViewController {
         refreshProfiles()
         segments = GoutouSegmentStore.load()
         memory = GoutouMemoryRepository.getMemories(personID: activeProfileID)
+        currentContactLocalMemories = loadLocalPersonMemories(for: activeProfileID.uuidString)
+        activeAgentChatMessages = agentChatStore.load(for: activeProfileID.uuidString)
+        refreshContextLexiconBooster()
         rebuildKeyboard()
     }
 
@@ -2158,17 +2254,30 @@ extension KeyboardViewController {
     }
 
     private func currentComposingInfo(limit: Int = 28) -> (pinyin: String, candidates: [String])? {
+        let isSecure = (textDocumentProxy.isSecureTextEntry == true)
         switch mode {
         case .chineseNineKey:
             guard !nineKeyEngine.digits.isEmpty else { return nil }
             let state = nineKeyEngine.weTypeState(limit: limit)
             let enriched = enrichWithProLexicon(pinyin: state.pinyinDisplay, baseCandidates: state.candidates)
-            return (state.pinyinDisplay, enriched)
+            let boosted = contextLexiconBooster.boostCandidates(
+                enriched,
+                composingPinyin: state.pinyinDisplay.replacingOccurrences(of: "'", with: ""),
+                isSecure: isSecure,
+                isPrivate: isPrivateAgentInputActive
+            )
+            return (state.pinyinDisplay, boosted)
         case .chineseFullPinyin:
             guard !fullPinyinEngine.isEmpty else { return nil }
             let base = limit > 28 ? fullPinyinEngine.expandedCandidates(limit: limit) : fullPinyinEngine.candidates
             let enriched = enrichWithProLexicon(pinyin: fullPinyinEngine.letters, baseCandidates: base)
-            return (fullPinyinEngine.composingDisplay, enriched)
+            let boosted = contextLexiconBooster.boostCandidates(
+                enriched,
+                composingPinyin: fullPinyinEngine.letters.replacingOccurrences(of: "'", with: ""),
+                isSecure: isSecure,
+                isPrivate: isPrivateAgentInputActive
+            )
+            return (fullPinyinEngine.composingDisplay, boosted)
         case .englishQWERTY:
             return nil
         }
@@ -2282,10 +2391,16 @@ extension KeyboardViewController {
                     revision: turnContext.draftRev,
                     fallback: rawCue,
                     hasUnconfirmedSecondPart: !draftPartLedger.unconfirmedDraftedTexts.isEmpty,
-                    memories: currentMemories
+                    memories: currentMemories,
+                    persistentConstraints: activeMergedHardConstraints()
                 )
                 activeWhisperCue = cue
                 if cue != .silent && dismissedWhisperDraft != rawDraft {
+                    let cueKey = "\(turnContext.sessionID.uuidString)-\(turnContext.draftRev)-\(rawDraft.count)"
+                    if lastRecordedWhisperKey != cueKey {
+                        lastRecordedWhisperKey = cueKey
+                        GoutouAgentMetricsStore.shared.recordProactiveShown()
+                    }
                     switch cue {
                     case .riskAlert(let badge, _, _):
                         weTypeTopBar?.render(.whisper(badge: badge, isRisk: true, accentHex: 0xEF4444))
@@ -2468,7 +2583,9 @@ extension KeyboardViewController {
             suppressReplies: suppressed,
             ephemeralSignalScore: validEphemeralSignalScore,
             agentInsight: suppressed ? nil : activeAgentInsight,
-            reflectionAcknowledged: reflectionAcknowledged
+            reflectionAcknowledged: reflectionAcknowledged,
+            pendingTastePromotion: suppressed ? nil : pendingTastePromotion,
+            activePersistentConstraints: suppressed ? [] : activeMergedHardConstraints()
         )
         hub.render(snap)
     }
@@ -2517,7 +2634,12 @@ extension KeyboardViewController {
             )
             scopedFeedback.save()
             if eligible {
-                deluxeBanner = "常改\(steer.chipTitle)，可点此记为该对象长期习惯"
+                pendingTastePromotion = GTPendingTastePromotion(
+                    steerKey: steer.rawValue,
+                    chipTitle: steer.chipTitle,
+                    ruleText: steer.permanentTasteRule
+                )
+                deluxeBanner = "常改\(steer.chipTitle)，可在工作台一键设为长期习惯"
             }
         }
         if bubbles.count >= 2 {
@@ -2647,12 +2769,25 @@ extension KeyboardViewController {
                 refreshDeluxeHub()
                 return
             }
-            if (try? GoutouMemoryRepository.addMemory(content: text, personID: activeProfileID, sourceType: .manual)) != nil {
+            let personKey = currentStoragePersonKey()
+            appendLocalPersonMemory(text, for: personKey)
+            if activeSmartPersonName == nil {
+                _ = try? GoutouMemoryRepository.addMemory(content: text, personID: activeProfileID, sourceType: .manual)
                 memory = GoutouMemoryRepository.getMemories(personID: activeProfileID)
-                deluxeBanner = "已记住「\(String(text.prefix(18)))…」（当前共 \(memory.count) 条记忆）"
-            } else {
-                deluxeBanner = "保存记忆失败，请重试"
             }
+            var extracted: [GTPlanConstraintSummary] = []
+            if let dyn = GTInsightSynthesizer.extractDynamicConstraint(fromMemory: text) {
+                extracted = [dyn]
+                _ = keyboardConstraintLedger.upsert(extracted, for: personKey)
+            }
+            refreshContextLexiconBooster()
+            _ = GoutouAppGroupDeltaBridge.appendDelta(GoutouKeyboardSyncDelta(
+                personID: currentEffectivePersonID,
+                personName: currentPersonName,
+                addedMemories: [text],
+                addedConstraints: extracted
+            ))
+            deluxeBanner = "已记住「\(String(text.prefix(18)))…」（当前共 \(currentMemories.count) 条记忆）"
             refreshDeluxeHub()
 
         case .setDefaultTone(let tone):
@@ -2766,6 +2901,7 @@ extension KeyboardViewController {
 
         case .clearKeyboardAgentChat:
             activeAgentChatMessages = []
+            agentChatStore.clear(for: currentStoragePersonKey())
             deluxeBanner = nil
             refreshDeluxeHub()
 
@@ -2795,6 +2931,25 @@ extension KeyboardViewController {
                 return
             }
             proposePrivateGoal(goal)
+
+        case .confirmTastePromotion:
+            if let promo = pendingTastePromotion {
+                tasteMemory.addRule(promo.ruleText)
+                tasteMemory.save()
+                _ = GoutouAppGroupDeltaBridge.appendDelta(GoutouKeyboardSyncDelta(
+                    personID: currentEffectivePersonID,
+                    personName: currentPersonName,
+                    confirmedTasteRules: [promo.ruleText]
+                ))
+                pendingTastePromotion = nil
+                deluxeBanner = "✨ 已记为长期品味习惯：「\(promo.chipTitle)」"
+                refreshDeluxeHub()
+            }
+
+        case .dismissTastePromotion:
+            pendingTastePromotion = nil
+            deluxeBanner = nil
+            refreshDeluxeHub()
         }
     }
 
@@ -3056,8 +3211,12 @@ extension KeyboardViewController {
            incomingSignal?.kind != .stop {
             activeAgentInsight = insight
             reflectionAcknowledged = false
+            if !insight.constraints.isEmpty {
+                _ = keyboardConstraintLedger.upsert(insight.constraints, for: boundID.uuidString, now: now)
+            }
             let insightDeadline = payload.expiresAt ?? now.addingTimeInterval(GoutouSmartBridge.maxPasteboardTTLSeconds)
             draftAdvisor.updateInsight(insight, for: boundID, expiresAt: insightDeadline, now: now)
+            refreshContextLexiconBooster()
         }
 
         if payload.smartReply != nil || payload.lovePlaybook != nil || payload.decision == .hold || incomingSignal != nil {
@@ -3428,10 +3587,12 @@ extension KeyboardViewController {
             }
             return ""
         }()
+        let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
         let systemPrompt = """
         你是「狗头军师 AI Agent」——情商 200 的实战私人军师，不是背心理学名词的填表机器！
         \(GoutouAgentCouncilProtocol.internalVettingInstruction)
         【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
+        \(constraintBlock)
         \(intentBlock)
         \(pluginHeader)
         \(activeInvestmentCalibration)
@@ -3674,7 +3835,10 @@ extension KeyboardViewController {
 
         // v5.0.2：键盘直连润色优先走真 SSE 候选行协议（首句 0.3–0.6s 立即点选，绝不传入私密目标/原因/卡片原文！）
         let abstractBound = buildAbstractGoalSteeringDirective()
-        let combinedBounds = abstractBound.isEmpty ? "润色目标风格：\(tone)" : "润色目标风格：\(tone)；\(abstractBound)"
+        let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
+        let combinedBounds = ["润色目标风格：\(tone)", abstractBound, constraintBlock]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
         let prompts = GoutouAIClient.buildCandidateStreamPrompts(
             scopedVisibleEvidence: activePublicSnapshot ?? latestAvailableContext().text,
             verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
@@ -3726,6 +3890,9 @@ extension KeyboardViewController {
             weTypeTopBar?.render(.loading(loadingText))
         }
 
+        let streamStartTime = CACurrentMediaTime()
+        var recordedFirstToken = false
+
         activeStreamHandle = GoutouAIClient.streamCandidates(
             config: config,
             systemPrompt: systemPrompt,
@@ -3737,13 +3904,20 @@ extension KeyboardViewController {
                           self.smartRequestID == reqID,
                           !self.isCurrentContactSuppressed,
                           boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: false) else { return }
+                    if !recordedFirstToken {
+                        recordedFirstToken = true
+                        let elapsedMs = Int(((CACurrentMediaTime() - streamStartTime) * 1000.0).rounded())
+                        GoutouAgentMetricsStore.shared.recordSSEFirstToken(ms: elapsedMs)
+                    }
+                    let safeCandidates = self.vetKeyboardCandidates(all)
+                    guard !safeCandidates.isEmpty || isRewrite else { return }
                     if isRewrite {
                         var list = preserveOriginalFirst.map { [$0] } ?? []
-                        for c in all where !list.contains(c) { list.append(c) }
+                        for c in safeCandidates where !list.contains(c) { list.append(c) }
                         self.activeRewriteReplies = Array(list.prefix(3))
                         self.activeSmartReplies = self.activeRewriteReplies
                     } else {
-                        self.activeSmartReplies = Array(all.prefix(4))
+                        self.activeSmartReplies = Array(safeCandidates.prefix(4))
                         self.activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: self.activeSmartReplies)
                     }
                     if self.activeOverlay == .deluxeHub {
@@ -3784,14 +3958,15 @@ extension KeyboardViewController {
                         break
 
                     case .finished, .usable:
-                        self.deluxeBanner = nil
+                        let safeFinal = self.vetKeyboardCandidates(finalCandidates)
+                        self.deluxeBanner = (safeFinal.isEmpty && !finalCandidates.isEmpty) ? "🛡️ 候选触碰硬约束已自动拦截，点重试换一批" : nil
                         if isRewrite {
                             var list = preserveOriginalFirst.map { [$0] } ?? []
-                            for c in finalCandidates where !list.contains(c) { list.append(c) }
+                            for c in safeFinal where !list.contains(c) { list.append(c) }
                             self.activeRewriteReplies = Array(list.prefix(3))
                             self.activeSmartReplies = self.activeRewriteReplies
                         } else {
-                            self.activeSmartReplies = Array(finalCandidates.prefix(4))
+                            self.activeSmartReplies = Array(safeFinal.prefix(4))
                             self.activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: self.activeSmartReplies)
                         }
                         if self.activeOverlay == .deluxeHub {
@@ -3920,16 +4095,16 @@ extension KeyboardViewController {
                     let parsedOpts = GoutouLovePlaybookEngine.parseReplyOptions(from: d)
                     if !parsedOpts.isEmpty {
                         structuredOptions = parsedOpts.compactMap { opt -> GoutouAgentReplyOption? in
-                            guard let clean = self.sanitizeSmartReplies([opt.text]).first else { return nil }
+                            guard let clean = self.vetKeyboardCandidates([opt.text]).first else { return nil }
                             return GoutouAgentReplyOption(tag: opt.tag, text: clean, expectedReaction: opt.expectedReaction)
                         }
                         replies = structuredOptions.map(\.text)
                     }
                     if replies.isEmpty {
                         if let arr = d["replies"] as? [String] {
-                            replies = self.sanitizeSmartReplies(arr)
+                            replies = self.vetKeyboardCandidates(arr)
                         } else if let result = GoutouAIClient.buildResult(fromText: rawText) {
-                            replies = self.sanitizeSmartReplies(result.replies)
+                            replies = self.vetKeyboardCandidates(result.replies)
                         }
                     }
                     if !isRewrite {
@@ -4084,6 +4259,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         let cue = activeWhisperCue
         if cue != .silent {
             draftAdvisor.accepted()
+            GoutouAgentMetricsStore.shared.recordProactiveAccepted()
         }
         switch cue {
         case .riskAlert(let badge, _, let hint):
@@ -4120,6 +4296,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         dismissedWhisperDraft = rawDraft
         draftAdvisor.dismiss()
+        GoutouAgentMetricsStore.shared.recordProactiveDismissed()
         let nowSec = Int64(Date().timeIntervalSince1970)
         let shouldOfferMute = topBarArbiter.recordExplicitClose(
             category: "whisper",
@@ -4301,6 +4478,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             activeSmartPersonName = name
         }
         goalSession.bind(pid)
+        currentContactLocalMemories = loadLocalPersonMemories(for: pid.uuidString)
+        activeAgentChatMessages = agentChatStore.load(for: pid.uuidString)
         if let sig = pendingSig {
             activeAgentSignal = sig
             lastObservedSignalToken = sig.token
@@ -4323,8 +4502,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         if !isCurrentContactSuppressed, let ins = pendingIns, ins.isSubstantive {
             activeAgentInsight = ins
             reflectionAcknowledged = false
+            if !ins.constraints.isEmpty {
+                _ = keyboardConstraintLedger.upsert(ins.constraints, for: pid.uuidString)
+            }
             draftAdvisor.updateInsight(ins, for: pid, expiresAt: pendingExp, now: Date())
         }
+        refreshContextLexiconBooster()
         deluxeBanner = nil
         refreshDeluxeHub()
         refreshTopBarAndComposing()
@@ -4538,7 +4721,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         let ctx = activePublicSnapshot ?? latestAvailableContext().text
         let abstractBound = buildAbstractGoalSteeringDirective()
-        let combinedBounds = abstractBound.isEmpty ? steer.steeringDirective : "\(steer.steeringDirective)\n\(abstractBound)"
+        let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
+        let combinedBounds = [steer.steeringDirective, abstractBound, constraintBlock]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
         let prompts = GoutouAIClient.buildCandidateStreamPrompts(
             scopedVisibleEvidence: ctx,
             verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
@@ -4570,9 +4756,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             return
         }
         let ctx = latestAvailableContext().text
+        let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
         let system = """
         你是「狗头军师 · 两步自博弈推演引擎」。
         请先 1:1 真实扮演对方「\(currentPersonName)」看到候选句后的第一反应，再站在顶级军师视角给出：如果她这样回，第二步你应该怎么接（以及如果原候选句不够狠，给出更好的精修版）。
+        \(constraintBlock)
         \(selfProfile.promptBlock())
         \(tasteMemory.promptBlock())
         只返回严格 JSON：
@@ -4616,7 +4804,13 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 }
                 let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
                 if let dict = GoutouAIClient.decodePayload(rawText),
-                   let preview = GoutouTwoStepPreview.parse(from: dict, candidate: candidate) {
+                   var preview = GoutouTwoStepPreview.parse(from: dict, candidate: candidate) {
+                    let activeConstraints = self.activeMergedHardConstraints()
+                    if !preview.upgradedCandidate.isEmpty,
+                       GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: preview.upgradedCandidate, constraints: activeConstraints) != nil {
+                        GoutouAgentMetricsStore.shared.recordHardConstraintBlocked()
+                        preview.upgradedCandidate = ""
+                    }
                     self.activeTwoStepPreview = preview
                     self.deluxeBanner = nil
                 } else {
@@ -4634,8 +4828,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             return
         }
         let ctx = latestAvailableContext().text
+        let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
         let system = """
         你是「狗头军师 · 半句无缝续写助手」。用户已经在微信输入框打了前半句，请**保留并顺着用户的前半句**无缝补完后半句，自然埋钩或制造幽默/暧昧张力，输出 3 个完整成句版本（零 AI 味，短口语）。
+        \(constraintBlock)
         \(selfProfile.promptBlock())
         \(tasteMemory.promptBlock())
         只返回严格 JSON：{"replies":["完整句1","完整句2","完整句3"]}
@@ -4662,8 +4858,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                    let msg = choices.first?["message"] as? [String: Any] {
                     let raw = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
                     if let dict = GoutouAIClient.decodePayload(raw), let arr = dict["replies"] as? [String] {
-                        self.activeRewriteReplies = Array(self.sanitizeSmartReplies(arr).prefix(3))
-                        self.deluxeBanner = self.activeRewriteReplies.isEmpty ? "未能生成续写" : "✨ 点一下直接替换成完整句"
+                        self.activeRewriteReplies = Array(self.vetKeyboardCandidates(arr).prefix(3))
+                        self.deluxeBanner = self.activeRewriteReplies.isEmpty ? "未能生成安全续写（已自动避开硬约束）" : "✨ 点一下直接替换成完整句"
                         self.refreshDeluxeHub()
                         return
                     }
@@ -4681,9 +4877,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             return
         }
         let ctx = latestAvailableContext().text
+        let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
         let system = """
         你是「狗头军师 · 想法直变微信原话引擎」。用户在输入框写的是他的【真实内心想法/大白话诉求】（不能直接发给对方！）。
         请直接替他转化成 3 条完全像真人随口发微信、零 AI 味、自然得体的成品原话。
+        \(constraintBlock)
         \(selfProfile.promptBlock())
         \(tasteMemory.promptBlock())
         \(toneDNA.promptInjectionBlock(forContext: rawIntent, multiBubbleEnabled: false))
@@ -4711,8 +4909,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                    let msg = choices.first?["message"] as? [String: Any] {
                     let raw = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
                     if let dict = GoutouAIClient.decodePayload(raw), let arr = dict["replies"] as? [String] {
-                        self.activeRewriteReplies = Array(self.sanitizeSmartReplies(arr).prefix(3))
-                        self.deluxeBanner = self.activeRewriteReplies.isEmpty ? "未能转化" : "🧠 点一下直接替换掉输入框想法"
+                        self.activeRewriteReplies = Array(self.vetKeyboardCandidates(arr).prefix(3))
+                        self.deluxeBanner = self.activeRewriteReplies.isEmpty ? "未能生成安全转化（已自动避开硬约束）" : "🧠 点一下直接替换掉输入框想法"
                         self.refreshDeluxeHub()
                         return
                     }
@@ -4736,24 +4934,42 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             activeAgentChatMessages = Array(activeAgentChatMessages.suffix(16))
         }
 
-        // 支持直接在键盘说「记住…」即时写入本地记忆或品味规则，0 延迟生效！
+        // 支持直接在键盘说「记住…」即时写入按人持久记忆 + 动态硬约束 + App Group 回流，0 延迟全出口生效！
         if query.hasPrefix("记住") || query.hasPrefix("记一下") {
             let content = query
                 .replacingOccurrences(of: "记一下", with: "")
                 .replacingOccurrences(of: "记住", with: "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: " ：:，,。"))
             if content.count >= 2 {
+                var extractedConstraint: GTPlanConstraintSummary? = nil
                 if content.hasPrefix("我") {
                     selfProfile.recentLifeStatus = selfProfile.recentLifeStatus.isEmpty ? content : "\(selfProfile.recentLifeStatus)；\(content)"
                     selfProfile.save()
                 } else {
-                    _ = try? GoutouMemoryRepository.addMemory(content: content, personID: activeProfileID, sourceType: .manual)
-                    memory = GoutouMemoryRepository.getMemories(personID: activeProfileID)
+                    let personKey = currentStoragePersonKey()
+                    appendLocalPersonMemory(content, for: personKey)
+                    if activeSmartPersonName == nil {
+                        _ = try? GoutouMemoryRepository.addMemory(content: content, personID: activeProfileID, sourceType: .manual)
+                        memory = GoutouMemoryRepository.getMemories(personID: activeProfileID)
+                    }
+                    if let dyn = GTInsightSynthesizer.extractDynamicConstraint(fromMemory: content) {
+                        extractedConstraint = dyn
+                        _ = keyboardConstraintLedger.upsert([dyn], for: personKey)
+                    }
+                    refreshContextLexiconBooster()
+                    _ = GoutouAppGroupDeltaBridge.appendDelta(GoutouKeyboardSyncDelta(
+                        personID: currentEffectivePersonID,
+                        personName: currentPersonName,
+                        addedMemories: [content],
+                        addedConstraints: extractedConstraint.map { [$0] } ?? []
+                    ))
                 }
+                let constraintNote = extractedConstraint.map { "（已同步启用硬约束防撞车：🔒 \($0.label)）" } ?? ""
                 activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
                     isUser: false,
-                    text: "✅ 已立刻记进档案：「\(content)」，接下来所有回复都会自动避坑并活用这条情报！"
+                    text: "✅ 已立刻记进「\(currentPersonName)」档案：「\(content)」\(constraintNote)，接下来全键盘出句与护航都会自动避坑！"
                 ))
+                agentChatStore.save(activeAgentChatMessages, for: currentStoragePersonKey())
                 deluxeBanner = nil
                 refreshDeluxeHub()
                 return
@@ -4767,18 +4983,22 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             if card.actions.contains(.resume) { return "跟进已暂停" }
             return "有活跃跟进目标"
         }()
+        let persistedConstraints = activeMergedHardConstraints()
         let effectiveInsightForReAct: GTAgentInsightCapsule? = {
-            guard !isCurrentContactSuppressed, let ins = activeAgentInsight else { return nil }
-            guard reflectionAcknowledged else { return ins }
-            return GTAgentInsightCapsule(
-                subtextIntent: ins.subtextIntent,
-                subtextOneLiner: ins.subtextOneLiner,
-                constraints: ins.constraints,
-                thirdWay: ins.thirdWay,
-                selfReflection: nil,
-                sharedMemoryHook: ins.sharedMemoryHook,
-                generatedAt: ins.generatedAt
-            )
+            guard !isCurrentContactSuppressed else { return nil }
+            if let ins = activeAgentInsight {
+                return GTAgentInsightCapsule(
+                    subtextIntent: ins.subtextIntent,
+                    subtextOneLiner: ins.subtextOneLiner,
+                    constraints: persistedConstraints,
+                    thirdWay: ins.thirdWay,
+                    selfReflection: reflectionAcknowledged ? nil : ins.selfReflection,
+                    sharedMemoryHook: ins.sharedMemoryHook,
+                    generatedAt: ins.generatedAt
+                )
+            }
+            guard !persistedConstraints.isEmpty else { return nil }
+            return GTAgentInsightCapsule(constraints: persistedConstraints)
         }()
         let reactInput = GTKeyboardReActInput(
             query: query,
@@ -4819,11 +5039,18 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             ? (GoutouAgentWebTools.extractSearchQuery(from: query + " " + ctx, city: selfProfile.city) ?? "\(selfProfile.city) \(query)")
             : nil
         let recentHistory = activeAgentChatMessages.suffix(6).map { ($0.isUser ? "用户：" : "军师：") + $0.text }.joined(separator: "\n")
+        let searchProvider = cfg.webSearchProvider
+        let searchKey = cfg.webSearchAPIKey
 
         Task { [weak self] in
             var liveWorld: String? = nil
             if let q = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
-                liveWorld = await GoutouAgentWebTools.fetchLiveSnippet(query: q, timeoutSeconds: 2.0)
+                liveWorld = await GoutouAgentWebTools.fetchLiveSnippet(
+                    query: q,
+                    provider: searchProvider,
+                    apiKey: searchKey,
+                    timeoutSeconds: 2.0
+                )
             }
             await MainActor.run {
                 guard let self, self.smartRequestID == requestID else { return }
@@ -4846,9 +5073,9 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 ) { [weak self] data, _, err in
                     DispatchQueue.main.async {
                         guard let self, self.smartRequestID == requestID else { return }
-                        self.deluxeLoading = false
-                        self.deluxeBanner = nil
                         if let err {
+                            self.deluxeLoading = false
+                            self.deluxeBanner = nil
                             let fallback = GoutouKeyboardReActEngine.runOffline(input: reactInput)
                             self.appendReActResult(fallback, prefixNote: "（在线暂不可用：\(err.localizedDescription)，已切本地多步推理）")
                             return
@@ -4863,13 +5090,115 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                                 input: reactInput,
                                 localExecution: localExec
                             )
+                            if parsed.filteredUnsafeCount > 0 {
+                                GoutouAgentMetricsStore.shared.recordHardConstraintBlocked(count: parsed.filteredUnsafeCount)
+                            }
+                            // v5.0.5：Hop-2 有界自愈重思（当 Hop-1 全部候选因撞硬约束/雷区被拦截，自动触发最多 1 次定点重写）
+                            if parsed.suggestedLines.isEmpty && parsed.filteredUnsafeCount > 0 {
+                                self.runReActSelfHealHop2(
+                                    config: cfg,
+                                    requestID: requestID,
+                                    reactInput: reactInput,
+                                    localExec: localExec,
+                                    hop1Output: parsed
+                                )
+                                return
+                            }
+                            self.deluxeLoading = false
+                            self.deluxeBanner = nil
                             self.appendReActResult(parsed)
                             return
                         }
+                        self.deluxeLoading = false
+                        self.deluxeBanner = nil
                         let fallback = GoutouKeyboardReActEngine.runOffline(input: reactInput)
                         self.appendReActResult(fallback, prefixNote: "（在线返回解析异常，已切本地多步推理）")
                     }
                 }
+            }
+        }
+    }
+
+    private func runReActSelfHealHop2(
+        config cfg: GoutouConfig,
+        requestID: UUID,
+        reactInput: GTKeyboardReActInput,
+        localExec: GTKeyboardReActLocalExecution,
+        hop1Output: GTKeyboardReActOutput
+    ) {
+        deluxeBanner = "🛡️ 拦截到踩雷候选，正在自动自愈重思避坑版…"
+        refreshDeluxeHub()
+        let healPrompts = GoutouKeyboardReActEngine.buildSelfHealPrompts(
+            input: reactInput,
+            localExecution: localExec,
+            blockedReasons: hop1Output.blockedReasons
+        )
+        smartStripTask = GoutouAIClient.performRaw(
+            config: cfg,
+            systemPrompt: healPrompts.system,
+            userMessage: healPrompts.user,
+            temperature: 0.38,
+            timeoutSeconds: 15
+        ) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self, self.smartRequestID == requestID else { return }
+                self.deluxeLoading = false
+                self.deluxeBanner = nil
+                if err == nil,
+                   let data,
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let choices = root["choices"] as? [[String: Any]],
+                   let msg = choices.first?["message"] as? [String: Any] {
+                    let raw = GoutouAIClient.extractText(from: msg)
+                    let healed = GoutouKeyboardReActEngine.parseAndVetOnlineOutput(
+                        rawText: raw,
+                        input: reactInput,
+                        localExecution: localExec
+                    )
+                    if !healed.suggestedLines.isEmpty {
+                        GoutouAgentMetricsStore.shared.recordReactSelfHeal(succeeded: true)
+                        var mergedTrace = hop1Output.trace
+                        mergedTrace.append(GTReActTraceStep(
+                            tool: .auditAndVetReply,
+                            summary: "Hop-2 自愈重思通过：安全放行 \(healed.suggestedLines.count) 条",
+                            succeeded: true
+                        ))
+                        let combined = GTKeyboardReActOutput(
+                            answer: healed.answer,
+                            trace: mergedTrace,
+                            suggestedLines: healed.suggestedLines,
+                            thirdWay: healed.thirdWay,
+                            selfReflection: healed.selfReflection,
+                            worldContextNote: healed.worldContextNote,
+                            suggestedGoal: healed.suggestedGoal,
+                            sandboxBranches: healed.sandboxBranches.isEmpty ? hop1Output.sandboxBranches : healed.sandboxBranches,
+                            filteredUnsafeCount: hop1Output.filteredUnsafeCount + healed.filteredUnsafeCount,
+                            blockedReasons: healed.blockedReasons
+                        )
+                        self.appendReActResult(combined)
+                        return
+                    }
+                }
+                GoutouAgentMetricsStore.shared.recordReactSelfHeal(succeeded: false)
+                let safeOffline = GoutouKeyboardReActEngine.runOffline(input: reactInput)
+                var mergedTrace = hop1Output.trace
+                mergedTrace.append(GTReActTraceStep(
+                    tool: .auditAndVetReply,
+                    summary: "Hop-2 兜底：切用本地零雷区合规原话",
+                    succeeded: true
+                ))
+                let combined = GTKeyboardReActOutput(
+                    answer: hop1Output.answer,
+                    trace: mergedTrace,
+                    suggestedLines: safeOffline.suggestedLines,
+                    thirdWay: hop1Output.thirdWay,
+                    selfReflection: hop1Output.selfReflection,
+                    worldContextNote: hop1Output.worldContextNote,
+                    suggestedGoal: hop1Output.suggestedGoal,
+                    sandboxBranches: hop1Output.sandboxBranches.isEmpty ? safeOffline.sandboxBranches : hop1Output.sandboxBranches,
+                    filteredUnsafeCount: hop1Output.filteredUnsafeCount
+                )
+                self.appendReActResult(combined)
             }
         }
     }
@@ -4887,9 +5216,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             sandboxBranches: isCurrentContactSuppressed ? nil : (output.sandboxBranches.isEmpty ? nil : output.sandboxBranches),
             suggestedGoal: isCurrentContactSuppressed ? nil : output.suggestedGoal
         ))
-        if activeAgentChatMessages.count > 16 {
-            activeAgentChatMessages = Array(activeAgentChatMessages.suffix(16))
+        if activeAgentChatMessages.count > 12 {
+            activeAgentChatMessages = Array(activeAgentChatMessages.suffix(12))
         }
+        agentChatStore.save(activeAgentChatMessages, for: currentStoragePersonKey())
         deluxeBanner = nil
         refreshDeluxeHub()
     }
@@ -5156,6 +5486,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         showingBackCorrectionUndo = ok
         if ok {
+            GoutouAgentMetricsStore.shared.recordBackCorrectionApplied()
             let undoExpire = DispatchWorkItem { [weak self] in
                 self?.showingBackCorrectionUndo = false
                 self?.refreshTopBarAndComposing()
@@ -5169,12 +5500,15 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapUndoBackCorrection(_ bar: WeTypeTopBarView) {
         backCorrectionExpireWorkItem?.cancel()
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        _ = backCorrectionEngine.undoLastAcceptance(currentBeforeCursor: before) { [weak self] deleteCount, restoreText in
+        let undone = backCorrectionEngine.undoLastAcceptance(currentBeforeCursor: before) { [weak self] deleteCount, restoreText in
             guard let self else { return }
             for _ in 0..<deleteCount {
                 self.textDocumentProxy.deleteBackward()
             }
             self.textDocumentProxy.insertText(restoreText)
+        }
+        if undone {
+            GoutouAgentMetricsStore.shared.recordBackCorrectionUndone()
         }
         showingBackCorrectionUndo = false
         refreshTopBarAndComposing()
@@ -5329,19 +5663,38 @@ extension KeyboardViewController {
     var currentSmartRepliesForTesting: [String] { activeSmartReplies }
     var currentConfigForTesting: GoutouConfig? { config }
     var isPrivateInputActiveForTesting: Bool { isPrivateAgentInputActive }
+    var currentMemoriesForTesting: [String] { currentMemories }
+    var currentPersistentConstraintsForTesting: [GTPlanConstraintSummary] { activeMergedHardConstraints() }
+    var currentTasteRulesForTesting: [String] { tasteMemory.rules }
+
+    func triggerTastePromotionForTesting(steerKey: String, chipTitle: String, ruleText: String) {
+        pendingTastePromotion = GTPendingTastePromotion(steerKey: steerKey, chipTitle: chipTitle, ruleText: ruleText)
+        if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+    }
+
+    func askKeyboardAgentForTesting(_ query: String) {
+        runKeyboardAgentChat(query: query)
+    }
 
     func resetGoalSession(defaults: UserDefaults, bindTo personID: UUID? = nil) {
         goalDefaults = defaults
         goalSession = GTGoalSession(defaults: defaults)
         draftAdvisor = GoutouDraftAdvisor(defaults: defaults)
+        keyboardConstraintLedger = GTKeyboardConstraintLedger(defaults: defaults)
+        agentChatStore = GTKeyboardAgentChatStore(defaults: defaults)
         stoppedUnboundPersonIDs.removeAll()
         isContactBlockedByStopBoundary = false
         let targetID = personID ?? activeProfileID
         boundGoalPersonID = targetID
         if let explicit = personID, explicit != activeProfileID {
             bridgePersonID = explicit
+        } else {
+            bridgePersonID = nil
         }
         goalSession.bind(targetID)
+        currentContactLocalMemories = loadLocalPersonMemories(for: targetID.uuidString)
+        activeAgentChatMessages = agentChatStore.load(for: targetID.uuidString)
+        refreshContextLexiconBooster()
         if goalSession.suppressReplies {
             isContactBlockedByStopBoundary = true
         }

@@ -451,4 +451,155 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertTrue(hostInserted.isEmpty, "从 ReAct 转跨天跟进目标绝不能写入宿主")
         XCTAssertTrue(vc.currentGoalCard?.actions.contains(.accept) == true, "新建议目标必须等待用户明确点接受确认")
     }
+
+    @MainActor
+    func testV505MemoryMergePersistentConstraintsDynamicGuardAndPromotionCard() throws {
+        let suite = "test.v505.vc.\(UUID().uuidString)"
+        let bridgeSuite = "test.v505.bridge.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let bridgeDefaults = try XCTUnwrap(UserDefaults(suiteName: bridgeSuite))
+        let savedTaste = UserDefaults.standard.data(forKey: GoutouTasteMemory.storageKey)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            bridgeDefaults.removePersistentDomain(forName: bridgeSuite)
+            if let savedTaste {
+                UserDefaults.standard.set(savedTaste, forKey: GoutouTasteMemory.storageKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: GoutouTasteMemory.storageKey)
+            }
+        }
+
+        let personA = UUID()
+        let vc = KeyboardViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+
+        // 1. 先经桥接切换活跃识屏对象（模拟 activeSmartPersonName != nil）
+        let signal = GTAgentSignal(kind: .none, token: "5050505050505050", previous: nil, reliable: true, repeated: false, score: 70)
+        let payload = GoutouBridgePayload(
+            updatedAt: now,
+            smartReply: GoutouSmartReplyPacket(
+                personName: "林夏", analysis: "聊到下午茶", tone: "轻松",
+                replies: ["下午想喝点什么呀"], messages: [], generatedAt: now, fingerprint: "fp505mem"
+            ),
+            prefs: nil, config: nil, activePersonName: "林夏", activePersonMemories: nil,
+            activePersonID: personA, eventID: UUID(), issuedAt: now,
+            expiresAt: now.addingTimeInterval(300), sessionRef: personA,
+            revision: 30, decision: .offer, agentSignal: signal
+        )
+        let encoded = try XCTUnwrap(GoutouSmartBridge.encodeTextTransfer(payload, now: now))
+        let decoded = try XCTUnwrap(GoutouSmartBridge.decodeTextTransfer(encoded, now: now))
+        XCTAssertTrue(vc.applyBridgePayload(decoded, now: now, bridgeDefaults: bridgeDefaults))
+
+        // 2. 在微信键盘私密输入「记住她乳糖不耐受不能喝牛奶奶茶」→ 必须立即合并进 currentMemories 并沉淀动态持久硬约束
+        vc.askKeyboardAgentForTesting("记住她乳糖不耐受不能喝牛奶奶茶")
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains(where: { $0.contains("乳糖不耐受") }), "识屏后键盘新记记忆必须即时合并可见")
+        XCTAssertTrue(vc.currentPersistentConstraintsForTesting.contains(where: { $0.label == "乳糖不耐受" && $0.isHard }), "应自动泛化沉淀持久硬约束")
+        XCTAssertTrue(hostInserted.isEmpty, "记住指令绝不写入宿主")
+
+        // 3. 即使超过 300s 剪贴板 TTL，且重建新的 KeyboardViewController，持久约束账本依然拦截「请你喝芝士奶茶」并放行「无乳糖燕麦奶」
+        let vc2 = KeyboardViewController()
+        window.rootViewController = vc2
+        vc2.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc2.view.layoutIfNeeded()
+        vc2.resetGoalSession(defaults: defaults, bindTo: personA)
+        let restoredConstraints = vc2.currentPersistentConstraintsForTesting
+        XCTAssertTrue(restoredConstraints.contains(where: { $0.label == "乳糖不耐受" }), "重建键盘实例后持久硬约束必须自动恢复")
+
+        let advisorSuite = "test.v505.advisor.\(UUID().uuidString)"
+        let advisorDefaults = try XCTUnwrap(UserDefaults(suiteName: advisorSuite))
+        defer { advisorDefaults.removePersistentDomain(forName: advisorSuite) }
+        var advisor = GoutouDraftAdvisor(defaults: advisorDefaults)
+        let session = UUID()
+        let afterTTL = now.addingTimeInterval(600) // 远超 300s TTL
+        advisor.didEdit(sessionID: session, now: afterTTL)
+        let milkCue = advisor.review(
+            draft: "今晚请你喝芝士奶茶呀",
+            owner: personA,
+            sessionID: session,
+            revision: 1,
+            fallback: .silent,
+            now: afterTTL.addingTimeInterval(1.0),
+            persistentConstraints: restoredConstraints
+        )
+        if case .riskAlert(let badge, _, _) = milkCue {
+            XCTAssertTrue(badge.contains("乳糖不耐受"), "超 300s TTL 后持久硬约束仍须拦截芝士奶茶")
+        } else {
+            XCTFail("应触发乳糖不耐受持久硬约束拦截")
+        }
+        let oatSafe = advisor.review(
+            draft: "我挑了杯无乳糖燕麦奶给你",
+            owner: personA,
+            sessionID: session,
+            revision: 2,
+            fallback: .silent,
+            now: afterTTL.addingTimeInterval(1.2),
+            persistentConstraints: restoredConstraints
+        )
+        XCTAssertEqual(oatSafe, .silent, "无乳糖燕麦奶应静默放行")
+
+        // 4. 3 独立回合调教达标 → 渲染可点击「长期品味晋升确认卡」，点击「设为长期习惯」立即写入 tasteRules
+        let ruleText = "偏好 6~14 字极简短句，严禁长篇大论"
+        vc2.openDeluxeHubForTesting(tab: .strategy)
+        vc2.triggerTastePromotionForTesting(steerKey: "shorter", chipTitle: "更短一点", ruleText: ruleText)
+        let hub2 = try XCTUnwrap(vc2.activeHubViewForTesting)
+        hub2.layoutIfNeeded()
+        func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
+        let confirmBtn = try XCTUnwrap(
+            allViews(in: hub2).compactMap { $0 as? UIButton }.first {
+                ($0.currentTitle?.contains("设为长期习惯") == true) || ($0.accessibilityLabel?.contains("设为长期习惯") == true)
+            },
+            "应渲染可点击的长期品味晋升按钮"
+        )
+        confirmBtn.sendActions(for: .touchUpInside)
+        hub2.layoutIfNeeded()
+        XCTAssertTrue(vc2.currentTasteRulesForTesting.contains(ruleText), "点击设为长期习惯后应立即持久化到品味铁律")
+    }
+
+    @MainActor
+    func testV505PersistentAgentChatPerPersonIsolationAndNoHostLeak() throws {
+        let suite = "test.v505.chatui.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let personA = UUID()
+        let personB = UUID()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+
+        let vc1 = KeyboardViewController()
+        window.rootViewController = vc1
+        window.makeKeyAndVisible()
+        vc1.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc1.view.layoutIfNeeded()
+        vc1.resetGoalSession(defaults: defaults, bindTo: personA)
+
+        var hostInserted: [String] = []
+        vc1.onHostTextInsertedForTesting = { hostInserted.append($0) }
+        vc1.askKeyboardAgentForTesting("帮我找第三条路")
+        XCTAssertGreaterThanOrEqual(vc1.currentAgentChatMessagesForTesting.count, 2, "离线问军师应产生用户提问与 ReAct 回复")
+        XCTAssertTrue(hostInserted.isEmpty, "问军师全流程绝不写入宿主")
+
+        // 重建键盘实例（模拟 iOS 回收键盘扩展后重开）→ 联系人 A 对话应自动恢复
+        let vc2 = KeyboardViewController()
+        window.rootViewController = vc2
+        vc2.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc2.view.layoutIfNeeded()
+        vc2.resetGoalSession(defaults: defaults, bindTo: personA)
+        XCTAssertGreaterThanOrEqual(vc2.currentAgentChatMessagesForTesting.count, 2, "重开键盘后联系人 A 的 ReAct 对话应持久化恢复")
+
+        // 切至联系人 B → 严禁看到联系人 A 的私密问答
+        vc2.resetGoalSession(defaults: defaults, bindTo: personB)
+        XCTAssertTrue(vc2.currentAgentChatMessagesForTesting.isEmpty, "切至联系人 B 时严禁泄漏联系人 A 对话")
+
+        // 切回联系人 A → 历史完整无损
+        vc2.resetGoalSession(defaults: defaults, bindTo: personA)
+        XCTAssertGreaterThanOrEqual(vc2.currentAgentChatMessagesForTesting.count, 2, "切回联系人 A 应完整恢复其历史对话")
+    }
 }

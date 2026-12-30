@@ -53,18 +53,98 @@ enum GTSubtextIntent: String, Codable, Equatable, CaseIterable {
 }
 
 struct GTPlanConstraintSummary: Codable, Equatable {
-    let dimension: String // "time" | "place" | "diet" | "budget" | "energy"
+    let dimension: String // "time" | "place" | "diet" | "budget" | "energy" | "topic"
     let label: String
     let isHard: Bool
+    /// v5.0.5：泛化动态硬约束触发词/豁免词与可选过期时间（默认 nil，100% 兼容旧版 JSON）
+    let triggerTerms: [String]?
+    let avoidTerms: [String]?
+    let expiresAt: Date?
 
-    init(dimension: String, label: String, isHard: Bool) {
+    init(
+        dimension: String,
+        label: String,
+        isHard: Bool,
+        triggerTerms: [String]? = nil,
+        avoidTerms: [String]? = nil,
+        expiresAt: Date? = nil
+    ) {
         self.dimension = dimension
         self.label = label
         self.isHard = isHard
+        self.triggerTerms = triggerTerms
+        self.avoidTerms = avoidTerms
+        self.expiresAt = expiresAt
+    }
+
+    func isExpired(at now: Date = Date()) -> Bool {
+        guard let exp = expiresAt else { return false }
+        return exp <= now
     }
 
     func toPlanConstraint() -> GoutouPlanConstraint {
         GoutouPlanConstraint(dimension: dimension, label: label, isHard: isHard, source: "verified")
+    }
+}
+
+/// v5.0.5：从真实历史会话计算双方主动度与安排分工统计，取代固定假设值。
+struct GoutouInitiativeStats: Codable, Equatable {
+    var chatInitiatedByMe: Int
+    var chatInitiatedByOther: Int
+    var plansOrganizedByMe: Int
+    var plansOrganizedByOther: Int
+    var distinctObservationDays: Int
+
+    init(
+        chatInitiatedByMe: Int = 0,
+        chatInitiatedByOther: Int = 0,
+        plansOrganizedByMe: Int = 0,
+        plansOrganizedByOther: Int = 0,
+        distinctObservationDays: Int = 0
+    ) {
+        self.chatInitiatedByMe = chatInitiatedByMe
+        self.chatInitiatedByOther = chatInitiatedByOther
+        self.plansOrganizedByMe = plansOrganizedByMe
+        self.plansOrganizedByOther = plansOrganizedByOther
+        self.distinctObservationDays = distinctObservationDays
+    }
+
+    static func compute(
+        fromSessionBatches batches: [(date: Date, messages: [GoutouChatClipboardMessage])],
+        calendar: Calendar = .current
+    ) -> GoutouInitiativeStats {
+        guard !batches.isEmpty else { return GoutouInitiativeStats() }
+        var daySet = Set<String>()
+        var chatMe = 0
+        var chatOther = 0
+        var planMe = 0
+        var planOther = 0
+        let planNeedles = ["我来订", "我订好", "挑了两家", "选好了", "发你选", "约在", "我安排", "定好位", "看好了店", "订了位"]
+
+        for batch in batches {
+            let comps = calendar.dateComponents([.year, .month, .day], from: batch.date)
+            if let y = comps.year, let m = comps.month, let d = comps.day {
+                daySet.insert("\(y)-\(m)-\(d)")
+            }
+            if let first = batch.messages.first(where: { $0.role == .me || $0.role == .other }) {
+                if first.role == .me { chatMe += 1 } else if first.role == .other { chatOther += 1 }
+            }
+            let mePlanned = batch.messages.contains { msg in
+                msg.role == .me && planNeedles.contains { msg.text.contains($0) }
+            }
+            let otherPlanned = batch.messages.contains { msg in
+                msg.role == .other && planNeedles.contains { msg.text.contains($0) }
+            }
+            if mePlanned { planMe += 1 }
+            if otherPlanned { planOther += 1 }
+        }
+        return GoutouInitiativeStats(
+            chatInitiatedByMe: chatMe,
+            chatInitiatedByOther: chatOther,
+            plansOrganizedByMe: planMe,
+            plansOrganizedByOther: planOther,
+            distinctObservationDays: daySet.count
+        )
     }
 }
 
@@ -132,7 +212,7 @@ struct GTAgentInsightCapsule: Codable, Equatable {
     }
 
     /// 白名单脱敏与紧凑裁剪，确保可安全装入 ≤8192B 的公共剪贴板胶囊，绝不泄漏任何凭据、URL 或私密长文。
-    func sanitized() -> GTAgentInsightCapsule {
+    func sanitized(now: Date = Date()) -> GTAgentInsightCapsule {
         func clean(_ raw: String?, limit: Int) -> String? {
             guard let raw else { return nil }
             let trimmed = raw
@@ -147,18 +227,31 @@ struct GTAgentInsightCapsule: Codable, Equatable {
             return String(trimmed.prefix(limit))
         }
 
-        let allowedDimensions: Set<String> = ["time", "place", "diet", "budget", "energy"]
+        let allowedDimensions: Set<String> = ["time", "place", "diet", "budget", "energy", "topic"]
         var dedupConstraints: [GTPlanConstraintSummary] = []
         var seenKeys = Set<String>()
-        for item in constraints {
+        for item in constraints where !item.isExpired(at: now) {
             let dim = item.dimension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard allowedDimensions.contains(dim),
                   let safeLabel = clean(item.label, limit: 16) else { continue }
             let key = "\(dim)::\(safeLabel)"
             guard !seenKeys.contains(key) else { continue }
             seenKeys.insert(key)
-            dedupConstraints.append(GTPlanConstraintSummary(dimension: dim, label: safeLabel, isHard: item.isHard))
-            if dedupConstraints.count >= 4 { break }
+            let safeTriggers = item.triggerTerms.map { arr in
+                Array(arr.compactMap { clean($0, limit: 8) }.prefix(4))
+            }.flatMap { $0.isEmpty ? nil : $0 }
+            let safeAvoids = item.avoidTerms.map { arr in
+                Array(arr.compactMap { clean($0, limit: 8) }.prefix(3))
+            }.flatMap { $0.isEmpty ? nil : $0 }
+            dedupConstraints.append(GTPlanConstraintSummary(
+                dimension: dim,
+                label: safeLabel,
+                isHard: item.isHard,
+                triggerTerms: safeTriggers,
+                avoidTerms: safeAvoids,
+                expiresAt: item.expiresAt
+            ))
+            if dedupConstraints.count >= 6 { break }
         }
 
         let safeThirdWay: GTThirdWayCard? = thirdWay.flatMap { tw in
@@ -210,21 +303,141 @@ struct GTAgentInsightCapsule: Codable, Equatable {
 
 enum GTInsightSynthesizer {
 
+    /// v5.0.5：从任意自然语言记忆中动态泛化提取结构化硬约束（支持任意过敏/忌口/日程冲突/禁忌话题，无需逐条硬编码）。
+    static func extractDynamicConstraint(fromMemory raw: String, now: Date = Date()) -> GTPlanConstraintSummary? {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 3 else { return nil }
+
+        // 1. 乳糖不耐受 / 奶制品过敏高频泛化
+        if ["乳糖不耐", "不能喝牛奶", "牛奶过敏", "喝不了牛奶", "不喝牛奶", "喝不了奶茶"].contains(where: { clean.contains($0) }) {
+            return GTPlanConstraintSummary(
+                dimension: "diet",
+                label: "乳糖不耐受",
+                isHard: true,
+                triggerTerms: ["牛奶", "奶茶", "拿铁", "芝士", "奶油", "冰淇淋"],
+                avoidTerms: ["无乳糖", "燕麦奶", "豆奶", "植物奶", "不含奶"]
+            )
+        }
+
+        // 2. 任意过敏原（如“花生过敏”、“对芒果过敏”、“坚果过敏”、“麸质过敏”）
+        if let range = clean.range(of: "过敏") {
+            let prefix = String(clean[..<range.lowerBound])
+            let stripped = prefix
+                .replacingOccurrences(of: "对方", with: "")
+                .replacingOccurrences(of: "她对", with: "")
+                .replacingOccurrences(of: "他对", with: "")
+                .replacingOccurrences(of: "对", with: "")
+                .replacingOccurrences(of: "严重", with: "")
+                .replacingOccurrences(of: "有点", with: "")
+                .replacingOccurrences(of: "记住", with: "")
+                .replacingOccurrences(of: "她", with: "")
+                .replacingOccurrences(of: "他", with: "")
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            let allergen = String(stripped.suffix(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if allergen.count >= 1 && allergen.count <= 4 && !["海鲜", "酒精", "香菜"].contains(allergen) {
+                return GTPlanConstraintSummary(
+                    dimension: "diet",
+                    label: "\(allergen)过敏",
+                    isHard: true,
+                    triggerTerms: [allergen],
+                    avoidTerms: ["不含\(allergen)", "无\(allergen)", "不要\(allergen)", "避开\(allergen)"]
+                )
+            }
+        }
+
+        // 3. 任意饮食忌口（如“不吃香菇”、“不能吃葱姜蒜”、“忌吃牛羊肉”、“不喝碳酸饮料”）
+        let dietMarkers = ["不能吃", "不吃", "忌吃", "讨厌吃", "不爱吃", "不能喝", "不喝"]
+        for marker in dietMarkers {
+            if let r = clean.range(of: marker) {
+                let after = String(clean[r.upperBound...])
+                let stopChars = CharacterSet(charactersIn: "，。！？、；,; \n的了啊呀哦吧呢哈")
+                let item = after.components(separatedBy: stopChars).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if item.count >= 2 && item.count <= 4 && !["辣", "海鲜", "香菜", "酒", "咖啡"].contains(item) {
+                    return GTPlanConstraintSummary(
+                        dimension: "diet",
+                        label: "\(marker)\(item)",
+                        isHard: true,
+                        triggerTerms: [item],
+                        avoidTerms: ["不含\(item)", "不要\(item)", "无\(item)", "避开\(item)", "\(marker)\(item)"]
+                    )
+                }
+            }
+        }
+
+        // 4. 任意星期日程冲突（如“周四飞北京出差”、“周三晚开会”、“周二考试”）
+        let weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+        let busyKeywords = ["出差", "飞", "开会", "考试", "有课", "值班", "加班", "不行", "没空", "回老家"]
+        for day in weekdays where clean.contains(day) {
+            if let busy = busyKeywords.first(where: { clean.contains($0) }) {
+                let label = "\(day)\(busy == "飞" ? "出差" : busy)"
+                return GTPlanConstraintSummary(
+                    dimension: "time",
+                    label: String(label.prefix(10)),
+                    isHard: true,
+                    triggerTerms: ["\(day)晚", "\(day)见", "\(day)约", "\(day)一起", "\(day)下午", "\(day)吃"],
+                    avoidTerms: ["避开\(day)", "不是\(day)", "\(day)不行", "\(day)没空", "\(day)\(busy)"],
+                    expiresAt: now.addingTimeInterval(14 * 86400)
+                )
+            }
+        }
+
+        // 5. 话题雷区 / 禁忌（如“忌提刚离职”、“别提前任”、“不要提考研”）
+        let topicMarkers = ["忌提", "别提", "不要提", "不能提", "忌聊", "别聊", "别问"]
+        for marker in topicMarkers {
+            if let r = clean.range(of: marker) {
+                let after = String(clean[r.upperBound...])
+                let stopChars = CharacterSet(charactersIn: "，。！？、；,; \n的了啊呀哦吧呢哈")
+                let topic = after.components(separatedBy: stopChars).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if topic.count >= 2 && topic.count <= 6 {
+                    var triggers = [topic]
+                    if topic.hasPrefix("刚") && topic.count >= 3 {
+                        triggers.append(String(topic.dropFirst()))
+                    }
+                    return GTPlanConstraintSummary(
+                        dimension: "topic",
+                        label: "别提\(topic)",
+                        isHard: true,
+                        triggerTerms: triggers,
+                        avoidTerms: ["不提\(topic)", "别提\(topic)", "避开\(topic)"]
+                    )
+                }
+            }
+        }
+
+        return nil
+    }
+
     static func extractVerifiableConstraints(
         messages: [GoutouChatClipboardMessage],
         memories: [String],
-        modelConstraints: [GTPlanConstraintSummary] = []
+        modelConstraints: [GTPlanConstraintSummary] = [],
+        now: Date = Date()
     ) -> [GTPlanConstraintSummary] {
         var result: [GTPlanConstraintSummary] = []
         var seen = Set<String>()
 
-        func add(_ dim: String, _ label: String, hard: Bool) {
+        func add(
+            _ dim: String,
+            _ label: String,
+            hard: Bool,
+            triggerTerms: [String]? = nil,
+            avoidTerms: [String]? = nil,
+            expiresAt: Date? = nil
+        ) {
+            if let exp = expiresAt, exp <= now { return }
             let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { return }
             let key = "\(dim)::\(clean)"
             guard !seen.contains(key) else { return }
             seen.insert(key)
-            result.append(GTPlanConstraintSummary(dimension: dim, label: String(clean.prefix(16)), isHard: hard))
+            result.append(GTPlanConstraintSummary(
+                dimension: dim,
+                label: String(clean.prefix(16)),
+                isHard: hard,
+                triggerTerms: triggerTerms,
+                avoidTerms: avoidTerms,
+                expiresAt: expiresAt
+            ))
         }
 
         let corpus = (memories + messages.map(\.text)).joined(separator: "\n")
@@ -255,6 +468,20 @@ enum GTInsightSynthesizer {
             add("time", rule.label, hard: true)
         }
 
+        // v5.0.5：从每条记忆中泛化抽取任意动态硬约束（乳糖不耐受/花生过敏/周四出差/别提离职等）
+        for mem in memories {
+            if let dyn = extractDynamicConstraint(fromMemory: mem, now: now) {
+                add(
+                    dyn.dimension,
+                    dyn.label,
+                    hard: dyn.isHard,
+                    triggerTerms: dyn.triggerTerms,
+                    avoidTerms: dyn.avoidTerms,
+                    expiresAt: dyn.expiresAt
+                )
+            }
+        }
+
         // 地点与精力软约束
         let softRules: [(dim: String, needles: [String], label: String)] = [
             ("place", ["排队太久", "排队太夸张", "人太多", "怕排队", "不想排队"], "避开排队店"),
@@ -267,12 +494,19 @@ enum GTInsightSynthesizer {
             add(rule.dim, rule.label, hard: false)
         }
 
-        // 合并模型提取的结构化约束
-        for mc in modelConstraints {
-            add(mc.dimension, mc.label, hard: mc.isHard)
+        // 合并模型提取的结构化约束（完整保留动态 triggerTerms/avoidTerms/expiresAt）
+        for mc in modelConstraints where !mc.isExpired(at: now) {
+            add(
+                mc.dimension,
+                mc.label,
+                hard: mc.isHard,
+                triggerTerms: mc.triggerTerms,
+                avoidTerms: mc.avoidTerms,
+                expiresAt: mc.expiresAt
+            )
         }
 
-        return Array(result.prefix(4))
+        return Array(result.prefix(6))
     }
 
     static func synthesize(
@@ -290,6 +524,8 @@ enum GTInsightSynthesizer {
         daysSinceLastObservation: Int = 1,
         hasSharedAnchor: Bool = true,
         isGroupChat: Bool = false,
+        initiativeStats: GoutouInitiativeStats? = nil,
+        preferredSharedHook: String? = nil,
         now: Date = Date()
     ) -> GTAgentInsightCapsule? {
         guard reliable, !isRepeated, !isStopped else { return nil }
@@ -299,7 +535,8 @@ enum GTInsightSynthesizer {
         let constraints = extractVerifiableConstraints(
             messages: messages,
             memories: memories,
-            modelConstraints: modelConstraints
+            modelConstraints: modelConstraints,
+            now: now
         )
 
         // 1. 冲突维度检测 + 真实 GoutouConstraintSolver 求解“第三条路”
@@ -378,15 +615,18 @@ enum GTInsightSynthesizer {
                 adjustmentHint: "收回降温套路，本轮改回你原本更自然暖一点的口吻"
             )
         } else {
-            let myCount = messages.filter { $0.role == .me }.count
-            let otherCount = messages.filter { $0.role == .other }.count
+            let myCount = initiativeStats?.chatInitiatedByMe ?? messages.filter { $0.role == .me }.count
+            let otherCount = initiativeStats?.chatInitiatedByOther ?? messages.filter { $0.role == .other }.count
+            let plansMe = initiativeStats?.plansOrganizedByMe ?? 0
+            let plansOther = initiativeStats?.plansOrganizedByOther ?? 2
+            let obsDays = initiativeStats?.distinctObservationDays ?? max(1, daysSinceLastObservation)
             if latestOther.contains("主动") || latestOther.contains("操心") || latestOther.contains("都是我") {
                 let div = GoutouDivergenceAnalyzer.analyze(
                     chatInitiatedByMe: myCount,
                     chatInitiatedByOther: otherCount,
-                    plansOrganizedByMe: 0,
-                    plansOrganizedByOther: 2,
-                    distinctObservationDays: max(1, daysSinceLastObservation),
+                    plansOrganizedByMe: plansMe,
+                    plansOrganizedByOther: plansOther,
+                    distinctObservationDays: obsDays,
                     explicitObjectionText: latestOther,
                     userAcceptedTask: false
                 )
@@ -401,13 +641,19 @@ enum GTInsightSynthesizer {
             }
         }
 
-        // 3. 真实 GoutouSharedMemoryGuard 安全共享梗（严防私密/群聊/模拟/串人）
+        // 3. 真实 GoutouSharedMemoryGuard 安全共享梗（支持 10.4 万词语义优选，仍严格走安全守门人）
         let safeSharedHook: String? = activePersonID.flatMap { pid in
-            GoutouSharedMemoryGuard.eligibleCallbacks(
+            let eligible = GoutouSharedMemoryGuard.eligibleCallbacks(
                 from: sharedExperiences,
                 activePersonID: pid,
                 isGroupChat: isGroupChat
-            ).first?.summary
+            )
+            if let preferred = preferredSharedHook?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !preferred.isEmpty,
+               let matched = eligible.first(where: { $0.summary == preferred }) {
+                return matched.summary
+            }
+            return eligible.first?.summary
         }
 
         // 4. 潜台词意图综合（模型枚举受本地边界与事实约束）
@@ -461,7 +707,7 @@ enum GTInsightSynthesizer {
             selfReflection: reflection,
             sharedMemoryHook: safeSharedHook,
             generatedAt: now
-        ).sanitized()
+        ).sanitized(now: now)
 
         return capsule.isSubstantive ? capsule : nil
     }
@@ -473,6 +719,7 @@ enum GTInsightSynthesizer {
         case "diet": return "口味"
         case "budget": return "预算"
         case "energy": return "耗时"
+        case "topic": return "话题"
         default: return dim
         }
     }
@@ -597,6 +844,32 @@ struct GTKeyboardReActOutput: Equatable {
     let suggestedGoal: String?
     let sandboxBranches: [String]
     let filteredUnsafeCount: Int
+    /// v5.0.5：被发前自审拦截的具体原因清单，供 Hop-2 自愈重写精准纠偏
+    let blockedReasons: [String]
+
+    init(
+        answer: String,
+        trace: [GTReActTraceStep],
+        suggestedLines: [String],
+        thirdWay: GTThirdWayCard?,
+        selfReflection: GTSelfReflectionAlert?,
+        worldContextNote: String?,
+        suggestedGoal: String?,
+        sandboxBranches: [String],
+        filteredUnsafeCount: Int,
+        blockedReasons: [String] = []
+    ) {
+        self.answer = answer
+        self.trace = trace
+        self.suggestedLines = suggestedLines
+        self.thirdWay = thirdWay
+        self.selfReflection = selfReflection
+        self.worldContextNote = worldContextNote
+        self.suggestedGoal = suggestedGoal
+        self.sandboxBranches = sandboxBranches
+        self.filteredUnsafeCount = filteredUnsafeCount
+        self.blockedReasons = blockedReasons
+    }
 }
 
 enum GoutouKeyboardReActEngine {
@@ -605,7 +878,7 @@ enum GoutouKeyboardReActEngine {
         "保持松弛感", "别暴露需求感", "哈哈确实", "理解你的感受", "抱抱你", "加油哦", "辛苦啦宝贝"
     ]
 
-    // MARK: 硬约束冲突检测（供 ReAct 质检 + GoutouDraftAdvisor 实时护航共用）
+    // MARK: 硬约束冲突检测（供 ReAct 质检 + 全键盘 5 大出句出口 + GoutouDraftAdvisor 共用）
 
     struct HardConstraintConflict: Equatable {
         let constraint: GTPlanConstraintSummary
@@ -614,16 +887,44 @@ enum GoutouKeyboardReActEngine {
         let rewriteHint: String
     }
 
+    /// 供全键盘 5 大出句出口（⚡出句 / SSE流式 / ✍️润色 / ⚔️两步预演 / ReAct问军师）共用的硬约束 Prompt 区块。
+    static func formatConstraintPromptBlock(_ constraints: [GTPlanConstraintSummary], now: Date = Date()) -> String {
+        let active = constraints.filter { !$0.isExpired(at: now) }
+        guard !active.isEmpty else { return "" }
+        let lines = active.prefix(6).map { c -> String in
+            let tag = c.isHard ? "硬约束·绝不可违背" : "软偏好·尽量满足"
+            let trig = (c.triggerTerms?.isEmpty == false) ? "（禁用提及：\(c.triggerTerms!.joined(separator: "/"))）" : ""
+            return "- [\(tag)] (\(c.dimension)) \(c.label)\(trig)"
+        }
+        return "【已核实人物约束（所有建议原话严禁踩中硬约束！）】\n" + lines.joined(separator: "\n")
+    }
+
     static func detectHardConstraintConflict(
         draft: String,
-        constraints: [GTPlanConstraintSummary]
+        constraints: [GTPlanConstraintSummary],
+        now: Date = Date()
     ) -> HardConstraintConflict? {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return nil }
 
-        // 先检查是否已经在明确避开该约束（如“不吃辣的那家” / “避开周五”）
-        let hardConstraints = constraints.filter(\.isHard)
+        // 先过滤已过期约束，仅检查生效中的硬约束
+        let hardConstraints = constraints.filter { $0.isHard && !$0.isExpired(at: now) }
         for c in hardConstraints {
+            // 0. 优先走动态泛化 triggerTerms / avoidTerms 匹配（乳糖不耐受/花生过敏/周四出差/别提离职等任意自定义约束）
+            if let triggers = c.triggerTerms, !triggers.isEmpty {
+                let avoids = (c.avoidTerms ?? []) + ["避开\(c.label)", "不含", "别提", "不提"]
+                if let hit = triggers.first(where: { !$0.isEmpty && trimmed.contains($0) }),
+                   !avoids.contains(where: { !$0.isEmpty && trimmed.contains($0) }) {
+                    let actionVerb = c.dimension == "time" ? "点此换时段" : "点此绕开"
+                    return HardConstraintConflict(
+                        constraint: c,
+                        badge: "⚠️ 撞到硬条件「\(c.label)」· \(actionVerb)",
+                        reason: "记忆里记着硬条件「\(c.label)」，这句踩到了「\(hit)」",
+                        rewriteHint: "严格避开「\(hit)」及硬条件「\(c.label)」，换一个自然省心的安全替代方案"
+                    )
+                }
+            }
+
             switch c.dimension {
             case "diet":
                 if c.label.contains("不吃辣") {
@@ -691,6 +992,20 @@ enum GoutouKeyboardReActEngine {
                             rewriteHint: "避开「\(c.label)」，改提另外两个对方更轻松的备选时段"
                         )
                     }
+                }
+
+            case "topic":
+                let stripped = c.label
+                    .replacingOccurrences(of: "别提", with: "")
+                    .replacingOccurrences(of: "忌提", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if stripped.count >= 2, trimmed.contains(stripped), !trimmed.contains("不提\(stripped)") {
+                    return HardConstraintConflict(
+                        constraint: c,
+                        badge: "⚠️ 撞到忌讳话题「\(c.label)」· 点此绕开",
+                        reason: "记忆里记着对方忌讳提「\(stripped)」",
+                        rewriteHint: "绕开「\(stripped)」，换成轻松不踩痛点的话题"
+                    )
                 }
 
             default:
@@ -777,7 +1092,8 @@ enum GoutouKeyboardReActEngine {
         let extractedConstraints = GTInsightSynthesizer.extractVerifiableConstraints(
             messages: input.publicContext.isEmpty ? [] : [GoutouChatClipboardMessage(role: .other, text: input.publicContext)],
             memories: input.memories,
-            modelConstraints: input.insight?.constraints ?? []
+            modelConstraints: input.insight?.constraints ?? [],
+            now: input.now
         )
         let safeSharedHook: String? = input.insight?.sharedMemoryHook ?? input.personID.flatMap { pid in
             GoutouSharedMemoryGuard.eligibleCallbacks(
@@ -890,7 +1206,8 @@ enum GoutouKeyboardReActEngine {
         _ rawCandidates: [String],
         constraints: [GTPlanConstraintSummary],
         memories: [String],
-        isSuppressed: Bool
+        isSuppressed: Bool,
+        now: Date = Date()
     ) -> (accepted: [String], vetted: [GTReActDraftVetResult], filteredCount: Int) {
         guard !isSuppressed else {
             return ([], rawCandidates.map { GTReActDraftVetResult(candidate: $0, score: 0, blockedReason: "当前对象处于停联状态") }, rawCandidates.count)
@@ -905,7 +1222,7 @@ enum GoutouKeyboardReActEngine {
             guard !clean.isEmpty, !seen.contains(clean) else { continue }
             seen.insert(clean)
 
-            if let conflict = detectHardConstraintConflict(draft: clean, constraints: constraints) {
+            if let conflict = detectHardConstraintConflict(draft: clean, constraints: constraints, now: now) {
                 vetted.append(GTReActDraftVetResult(candidate: clean, score: 15, blockedReason: "撞到硬条件「\(conflict.constraint.label)」"))
                 filtered += 1
                 continue
@@ -1020,7 +1337,8 @@ enum GoutouKeyboardReActEngine {
             ]
         }
 
-        let vet = vetCandidateReplies(rawLines, constraints: exec.constraints, memories: input.memories, isSuppressed: false)
+        let vet = vetCandidateReplies(rawLines, constraints: exec.constraints, memories: input.memories, isSuppressed: false, now: input.now)
+        let reasons = vet.vetted.compactMap(\.blockedReason)
         trace.append(GTReActTraceStep(
             tool: .auditAndVetReply,
             summary: vet.filteredCount > 0
@@ -1037,11 +1355,32 @@ enum GoutouKeyboardReActEngine {
             worldContextNote: exec.worldContextNote,
             suggestedGoal: suggestedGoal,
             sandboxBranches: branches,
-            filteredUnsafeCount: vet.filteredCount
+            filteredUnsafeCount: vet.filteredCount,
+            blockedReasons: reasons
         )
     }
 
-    // MARK: Step 5 — 在线多步 ReAct Prompt 构造 & 返回解析自审
+    // MARK: Step 5 — 在线多步 ReAct Prompt 构造、Hop-2 自愈重思 & 返回解析自审
+
+    /// v5.0.5：当 Hop-1 全部候选句被发前硬约束/套话/雷区拦截时，构造有界 Hop-2 自愈重写 Prompt（最多 1 次，永不死循环）。
+    static func buildSelfHealPrompts(
+        input: GTKeyboardReActInput,
+        localExecution: GTKeyboardReActLocalExecution,
+        blockedReasons: [String]
+    ) -> (system: String, user: String) {
+        let base = buildSynthesisPrompts(input: input, localExecution: localExecution, recentHistory: "")
+        let reasonLines = blockedReasons.isEmpty
+            ? "- 上一轮候选均踩中硬约束或含 AI 套话"
+            : blockedReasons.prefix(5).map { "- \($0)" }.joined(separator: "\n")
+        let repairSystem = base.system + """
+
+        【Hop-2 自愈重写强制纠偏】
+        你上一轮生成的候选句全部未通过本地安全质检，拦截原因如下：
+        \(reasonLines)
+        请彻底避开上述所有禁区与词汇，重新给出 2 条完全合规、零 AI 味、自然像真人的微信原话，并严格只返回合法 JSON！
+        """
+        return (repairSystem, base.user)
+    }
 
     static func buildSynthesisPrompts(
         input: GTKeyboardReActInput,
@@ -1125,8 +1464,10 @@ enum GoutouKeyboardReActEngine {
                 rawLines,
                 constraints: localExecution.constraints,
                 memories: input.memories,
-                isSuppressed: false
+                isSuppressed: false,
+                now: input.now
             )
+            let reasons = vet.vetted.compactMap(\.blockedReason)
             trace.append(GTReActTraceStep(
                 tool: .auditAndVetReply,
                 summary: vet.filteredCount > 0
@@ -1143,7 +1484,8 @@ enum GoutouKeyboardReActEngine {
                 worldContextNote: localExecution.worldContextNote,
                 suggestedGoal: suggestedGoal,
                 sandboxBranches: Array(branches.prefix(2)),
-                filteredUnsafeCount: vet.filteredCount
+                filteredUnsafeCount: vet.filteredCount,
+                blockedReasons: reasons
             )
         }
 

@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+struct GTPendingTastePromotion: Equatable {
+    let steerKey: String
+    let chipTitle: String
+    let ruleText: String
+}
+
 /// 键盘军师工作台：Apple / 微信输入法风格紧凑卡片布局，易点易读、信息分层清晰。
 struct GoutouDeluxeSnapshot {
     var personName: String
@@ -56,6 +62,9 @@ struct GoutouDeluxeSnapshot {
     /// v5.0.4：白名单智囊洞察胶囊（第三条路 + 军师自省 + 潜台词意图 + 结构化硬约束 + 安全共享梗）
     var agentInsight: GTAgentInsightCapsule? = nil
     var reflectionAcknowledged: Bool = false
+    /// v5.0.5：3 独立回合调教达标后的可点击长期品味晋升确认卡 + 持久硬约束展示
+    var pendingTastePromotion: GTPendingTastePromotion? = nil
+    var activePersistentConstraints: [GTPlanConstraintSummary] = []
 }
 
 enum GoutouDeluxeAction {
@@ -97,6 +106,9 @@ enum GoutouDeluxeAction {
     case acknowledgeSelfReflection
     case useSharedMemoryHook(String)
     case promoteReActGoal(String)
+    /// v5.0.5 3 回合调教长期品味显式晋升确认
+    case confirmTastePromotion
+    case dismissTastePromotion
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -471,6 +483,11 @@ final class GoutouDeluxeHubView: UIView {
                 text: "本轮节奏 · \(decisionNote)",
                 accent: GoutouTheme.brand
             ))
+        }
+
+        // v5.0.5：3 独立回合重复微调达标 → 显式可点击晋升为长期品味铁律
+        if let promo = snap.pendingTastePromotion {
+            contentStack.addArrangedSubview(makeTastePromotionCard(promo))
         }
 
         // v5.0.4：军师自省纠偏卡 + 第三条路冲突破局卡 + 安全共享梗快捷接入
@@ -1248,25 +1265,37 @@ final class GoutouDeluxeHubView: UIView {
         refresh.isEnabled = !snap.isLoading
         addActions([scanButton(snap), refresh].compactMap { $0 })
 
-        // 2.2 v5.0.4：白名单智囊洞察（潜台词意图 + 结构化硬/软约束 + 军师自省 + 第三条路）
-        if let insight = snap.agentInsight, insight.isSubstantive {
+        // 2.2 v5.0.5：白名单智囊洞察（潜台词意图 + 跨会话持久硬/软约束 + 军师自省 + 第三条路）
+        let displayedConstraints: [GTPlanConstraintSummary] = {
+            var list = snap.agentInsight?.constraints ?? []
+            var seen = Set(list.map { "\($0.dimension)::\($0.label)" })
+            for c in snap.activePersistentConstraints {
+                let k = "\(c.dimension)::\(c.label)"
+                if seen.insert(k).inserted { list.append(c) }
+            }
+            return list
+        }()
+        if let promo = snap.pendingTastePromotion {
+            contentStack.addArrangedSubview(makeTastePromotionCard(promo))
+        }
+        if (snap.agentInsight?.isSubstantive == true) || !displayedConstraints.isEmpty {
             var insightRows: [(String, String)] = []
-            if insight.subtextIntent != .neutral || insight.subtextOneLiner != nil {
+            if let insight = snap.agentInsight, insight.subtextIntent != .neutral || insight.subtextOneLiner != nil {
                 let badge = insight.subtextIntent.badgeTitle
                 let desc = insight.subtextOneLiner ?? badge
                 insightRows.append(("🔍 潜台词定位 · \(badge)", desc))
             }
-            if !insight.constraints.isEmpty {
-                let tags = insight.constraints.map { "\($0.isHard ? "🔒" : "🔓") \($0.label)" }.joined(separator: "  ·  ")
-                insightRows.append(("🧭 已核实硬/软约束（发前自动防撞车）", tags))
+            if !displayedConstraints.isEmpty {
+                let tags = displayedConstraints.prefix(6).map { "\($0.isHard ? "🔒" : "🔓") \($0.label)" }.joined(separator: "  ·  ")
+                insightRows.append(("🧭 持久硬/软约束（全出口防撞车）", tags))
             }
             if !insightRows.isEmpty {
                 contentStack.addArrangedSubview(makeInfoGroupCard(rows: insightRows))
             }
-            if let reflection = insight.selfReflection, !snap.reflectionAcknowledged {
+            if let reflection = snap.agentInsight?.selfReflection, !snap.reflectionAcknowledged {
                 contentStack.addArrangedSubview(makeSelfReflectionCard(reflection))
             }
-            if let thirdWay = insight.thirdWay {
+            if let thirdWay = snap.agentInsight?.thirdWay {
                 addThirdWayCards(thirdWay)
             }
         }
@@ -2670,6 +2699,71 @@ final class GoutouDeluxeHubView: UIView {
         GoutouHaptics.medium()
         guard let goal = sender.payload, !goal.isEmpty else { return }
         onAction?(.promoteReActGoal(goal))
+    }
+
+    private func makeTastePromotionCard(_ promo: GTPendingTastePromotion) -> UIView {
+        let accent = GoutouTheme.brand
+        let card = makeElevatedCard(cornerRadius: 13)
+        card.layer.borderColor = accent.withAlphaComponent(0.45).cgColor
+        card.layer.borderWidth = 0.9
+
+        let titleLabel = UILabel()
+        titleLabel.text = "✨ 常改「\(promo.chipTitle)」· 是否记为长期习惯？"
+        titleLabel.font = .systemFont(ofSize: 12.5, weight: .bold)
+        titleLabel.textColor = accent
+        titleLabel.numberOfLines = 0
+
+        let detailLabel = UILabel()
+        detailLabel.text = "规则：\(promo.ruleText)"
+        detailLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+        detailLabel.textColor = GoutouTheme.secondary
+        detailLabel.numberOfLines = 0
+
+        let confirmBtn = makeActionChip(
+            title: "设为长期习惯",
+            primary: true,
+            symbol: "checkmark.circle.fill",
+            height: 28,
+            action: #selector(didTapConfirmTastePromotion)
+        )
+        confirmBtn.accessibilityLabel = "设为长期习惯"
+
+        let dismissBtn = makeActionChip(
+            title: "仅本轮",
+            primary: false,
+            symbol: "xmark",
+            height: 28,
+            action: #selector(didTapDismissTastePromotion)
+        )
+        dismissBtn.accessibilityLabel = "仅本轮生效"
+
+        let btnRow = UIStackView(arrangedSubviews: [confirmBtn, dismissBtn])
+        btnRow.axis = .horizontal
+        btnRow.spacing = 8
+        btnRow.distribution = .fillEqually
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, detailLabel, btnRow])
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -11),
+        ])
+        return card
+    }
+
+    @objc private func didTapConfirmTastePromotion() {
+        GoutouHaptics.medium()
+        onAction?(.confirmTastePromotion)
+    }
+
+    @objc private func didTapDismissTastePromotion() {
+        GoutouHaptics.light()
+        onAction?(.dismissTastePromotion)
     }
 
     @objc private func didTapClearAgentChat() {

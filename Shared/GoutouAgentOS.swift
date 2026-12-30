@@ -798,14 +798,53 @@ enum GoutouAgentWebTools {
         return snippet
     }
 
-    /// 极速轻量联网检索（严格 2.2s 超时，断网/代理受限时静默返回 nil 绝不拖慢出句）。
-    static func fetchLiveSnippet(query: String, timeoutSeconds: TimeInterval = 2.2) async -> String? {
+    private static let chinaCityCoords: [(name: String, lat: Double, lon: Double)] = [
+        ("北京", 39.9042, 116.4074), ("上海", 31.2304, 121.4737), ("广州", 23.1291, 113.2644),
+        ("深圳", 22.5431, 114.0579), ("杭州", 30.2741, 120.1551), ("成都", 30.5728, 104.0668),
+        ("南京", 32.0603, 118.7969), ("武汉", 30.5928, 114.3055), ("西安", 34.3416, 108.9398),
+        ("重庆", 29.4316, 106.9123), ("苏州", 31.2989, 120.5853), ("天津", 39.3434, 117.3616),
+        ("长沙", 28.2282, 112.9388), ("青岛", 36.0671, 120.3826), ("厦门", 24.4798, 118.0894),
+        ("郑州", 34.7466, 113.6253), ("大连", 38.9140, 121.6147), ("沈阳", 41.8057, 123.4315),
+        ("哈尔滨", 45.8038, 126.5350), ("昆明", 24.8801, 102.8329), ("合肥", 31.8206, 117.2272),
+        ("福州", 26.0745, 119.2965), ("济南", 36.6512, 117.1201), ("宁波", 29.8683, 121.5440),
+        ("无锡", 31.4912, 120.3119), ("珠海", 22.2707, 113.5767), ("三亚", 18.2528, 109.5120),
+        ("香港", 22.3193, 114.1694),
+    ]
+
+    static func resolveCityCoordinates(in text: String) -> (city: String, lat: Double, lon: Double)? {
+        for item in chinaCityCoords where text.contains(item.name) {
+            return (item.name, item.lat, item.lon)
+        }
+        return nil
+    }
+
+    static func weatherCodeDescription(_ code: Int) -> String {
+        switch code {
+        case 0: return "晴"
+        case 1, 2: return "少云/多云"
+        case 3: return "阴"
+        case 45, 48: return "有雾"
+        case 51, 53, 55: return "毛毛雨"
+        case 61, 63, 65: return "降雨"
+        case 71, 73, 75: return "降雪"
+        case 80, 81, 82: return "阵雨"
+        case 95, 96, 99: return "雷阵雨"
+        default: return "多云"
+        }
+    }
+
+    /// 极速轻量联网检索（v5.0.5：支持博查/Tavily/高德 POI 可选密钥源 + 国内直连 Open-Meteo 实时天气 & 百度百科免 Key 源 + DuckDuckGo/Wiki 兜底；严格 ≤2.2s 超时绝不阻塞）。
+    static func fetchLiveSnippet(
+        query: String,
+        provider: String = "auto",
+        apiKey: String = "",
+        timeoutSeconds: TimeInterval = 2.2
+    ) async -> String? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
         else { return nil }
 
-        // 使用免 Key 公开轻量接口（Wikipedia 中文搜索 + DuckDuckGo Instant Answer 竞速），纯 JSON 极快返回
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeoutSeconds
         cfg.timeoutIntervalForResource = timeoutSeconds + 0.5
@@ -813,7 +852,128 @@ enum GoutouAgentWebTools {
         let session = URLSession(configuration: cfg)
         defer { session.finishTasksAndInvalidate() }
 
-        // 1. 尝试 DuckDuckGo Instant Answer
+        let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 0A. 可选增强源：博查 Bocha AI 中文搜索（国内直连）
+        if cleanProvider == "bocha", !cleanKey.isEmpty,
+           let url = URL(string: "https://api.bochaai.com/v1/web-search") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = timeoutSeconds
+            req.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["query": trimmed, "count": 3, "summary": true])
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dataObj = root["data"] as? [String: Any],
+               let webPages = dataObj["webPages"] as? [String: Any],
+               let values = webPages["value"] as? [[String: Any]] {
+                let items = values.prefix(3).compactMap { v -> String? in
+                    let name = (v["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let snip = ((v["summary"] as? String) ?? (v["snippet"] as? String) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if name.isEmpty && snip.isEmpty { return nil }
+                    return name.isEmpty ? String(snip.prefix(80)) : "\(String(name.prefix(24)))：\(String(snip.prefix(64)))"
+                }
+                if !items.isEmpty { return items.joined(separator: "；") }
+            }
+        }
+
+        // 0B. 可选增强源：Tavily Search
+        if cleanProvider == "tavily", !cleanKey.isEmpty,
+           let url = URL(string: "https://api.tavily.com/search") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = timeoutSeconds
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: [
+                "api_key": cleanKey, "query": trimmed, "max_results": 3, "include_answer": true
+            ])
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let ans = (root["answer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !ans.isEmpty {
+                    return String(ans.prefix(180))
+                }
+                if let results = root["results"] as? [[String: Any]] {
+                    let items = results.prefix(3).compactMap { r -> String? in
+                        let title = (r["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let content = (r["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !title.isEmpty || !content.isEmpty else { return nil }
+                        return "\(String(title.prefix(24)))：\(String(content.prefix(64)))"
+                    }
+                    if !items.isEmpty { return items.joined(separator: "；") }
+                }
+            }
+        }
+
+        // 0C. 可选增强源：高德地图 POI 检索（国内真实餐厅/看展/咖啡馆地址）
+        if cleanProvider == "amap", !cleanKey.isEmpty,
+           let keyEnc = cleanKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let url = URL(string: "https://restapi.amap.com/v3/place/text?key=\(keyEnc)&keywords=\(encoded)&offset=3&extensions=base") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = timeoutSeconds
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let pois = root["pois"] as? [[String: Any]] {
+                let items = pois.prefix(3).compactMap { p -> String? in
+                    guard let name = (p["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+                    let addr = (p["address"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return addr.isEmpty ? name : "\(name)(\(String(addr.prefix(24))))"
+                }
+                if !items.isEmpty { return "真实地点：\(items.joined(separator: "；"))" }
+            }
+        }
+
+        // 1. 国内免 Key 实时天气（Open-Meteo，直连极快）
+        let weatherTriggers = ["天气", "下雨", "气温", "降温", "穿什么", "带伞", "冷不冷", "热不热"]
+        if weatherTriggers.contains(where: { trimmed.contains($0) }),
+           let loc = resolveCityCoordinates(in: trimmed),
+           let weatherURL = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=\(loc.lat)&longitude=\(loc.lon)&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&timezone=Asia%2FShanghai") {
+            var req = URLRequest(url: weatherURL)
+            req.timeoutInterval = timeoutSeconds
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let current = root["current"] as? [String: Any],
+               let temp = current["temperature_2m"] as? Double {
+                let code = (current["weather_code"] as? Int) ?? 0
+                let desc = weatherCodeDescription(code)
+                var line = "\(loc.city)实时天气：\(desc) \(Int(temp.rounded()))°C"
+                if let daily = root["daily"] as? [String: Any],
+                   let tmax = (daily["temperature_2m_max"] as? [Double])?.first,
+                   let tmin = (daily["temperature_2m_min"] as? [Double])?.first {
+                    line += "（今日 \(Int(tmin.rounded()))~\(Int(tmax.rounded()))°C"
+                    if let pop = (daily["precipitation_probability_max"] as? [Int])?.first, pop >= 30 {
+                        line += "，降水概率 \(pop)%"
+                    }
+                    line += "）"
+                }
+                return line
+            }
+        }
+
+        // 2. 国内免 Key 词条摘要（百度百科公开接口，适合电影/剧集/景点/热词）
+        let baikeKeyword = trimmed.split(separator: " ").last.map(String.init) ?? trimmed
+        if let bkEncoded = baikeKeyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let baikeURL = URL(string: "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?scope=103&format=json&appid=379020&bk_key=\(bkEncoded)&bk_length=120") {
+            var req = URLRequest(url: baikeURL)
+            req.timeoutInterval = timeoutSeconds
+            req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let abstract = (root["abstract"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !abstract.isEmpty {
+                let title = (root["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? baikeKeyword
+                return "\(title)：\(String(abstract.prefix(140)))"
+            }
+        }
+
+        // 3. 尝试 DuckDuckGo Instant Answer
         if let url = URL(string: "https://api.duckduckgo.com/?q=\(encoded)&format=json&no_html=1&skip_disambig=1") {
             var req = URLRequest(url: url)
             req.timeoutInterval = timeoutSeconds
@@ -838,7 +998,7 @@ enum GoutouAgentWebTools {
             }
         }
 
-        // 2. 尝试中文维基百科摘要检索（适合剧集/电影/地点/热点名词）
+        // 4. 尝试中文维基百科摘要检索（适合剧集/电影/地点/热点名词）
         if let wikiURL = URL(string: "https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch=\(encoded)&srlimit=2&format=json&utf8=1") {
             var req = URLRequest(url: wikiURL)
             req.timeoutInterval = timeoutSeconds

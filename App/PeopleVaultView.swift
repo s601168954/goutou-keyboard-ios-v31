@@ -267,6 +267,9 @@ struct PersonDetailView: View {
                         if let diff = person.lastTurnDiff, !diff.userActualSent.isEmpty {
                             turnDiffCard(diff)
                         }
+                        if !person.sharedExperiences.isEmpty {
+                            sharedExperiencesCard(person)
+                        }
                         preferencesCard(person)
                         memoriesSection(person)
                         if !person.sessions.isEmpty {
@@ -298,6 +301,15 @@ struct PersonDetailView: View {
                                 showToast("已设为当前默认聊天对象")
                             } label: {
                                 Label("设为当前默认对象", systemImage: "checkmark.circle")
+                            }
+                            if person.lastShotID != nil {
+                                Button {
+                                    let count = vault.retractLastShot(for: person.id)
+                                    AppHaptics.success()
+                                    showToast("已撤回上次误识屏（级联清理 \(count) 条派生判断并同步键盘）")
+                                } label: {
+                                    Label("撤回上次误识屏", systemImage: "arrow.uturn.backward.circle")
+                                }
                             }
                             Divider()
                             Button(role: .destructive) {
@@ -356,12 +368,67 @@ struct PersonDetailView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Color.goutouAmber)
                 }
+                if person.lastShotID != nil {
+                    Button {
+                        let count = vault.retractLastShot(for: person.id)
+                        AppHaptics.success()
+                        showToast("已撤回上次误识屏（清理 \(count) 条派生判断）")
+                    } label: {
+                        Label("撤回上次误识屏", systemImage: "arrow.uturn.backward")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.14))
+                            .foregroundStyle(.orange)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             Spacer(minLength: 0)
         }
         .padding(16)
         .background(Color.goutouCard)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func sharedExperiencesCard(_ person: VaultPerson) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("✨ 双方共同经历（可跨周自然接梗）")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                Text("\(person.sharedExperiences.count) 条")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(person.sharedExperiences.prefix(6)) { item in
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.caption)
+                        .foregroundStyle(Color.goutouAmber)
+                    Text(item.summary)
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button(role: .destructive) {
+                        vault.removeSharedExperience(id: item.id, for: person.id)
+                        AppHaptics.light()
+                        showToast("已移除该共享经历")
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func lovePlaybookCard(_ person: VaultPerson) -> some View {

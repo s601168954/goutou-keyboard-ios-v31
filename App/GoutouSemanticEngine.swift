@@ -239,6 +239,54 @@ final class GoutouSemanticEngine {
             .map(\.1)
     }
 
+    /// v5.0.5：基于 10.4 万词 512 维离线语义向量，从安全放行的「双方共享经历」中跨周择优召回最相关旧梗。
+    /// 严格设最低阈值（默认 0.52），不相关时宁可返回 nil 绝不生硬硬扯旧梗！
+    func bestSharedCallback(
+        from candidates: [GoutouSharedExperienceCandidate],
+        forQuery query: String,
+        minScore: Float = 0.52
+    ) -> GoutouSharedExperienceCandidate? {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !candidates.isEmpty else { return nil }
+
+        if isAvailable {
+            let qVec = embed(clean)
+            var best: (Float, GoutouSharedExperienceCandidate)? = nil
+            for item in candidates {
+                let sim = cosine(qVec, embed(item.summary))
+                if sim >= minScore, (best == nil || sim > best!.0) {
+                    best = (sim, item)
+                }
+            }
+            if let hit = best { return hit.1 }
+        }
+
+        // 离线向量文件缺失时的保守双字重叠兜底（阈值 >= 0.25）
+        func bigrams(_ s: String) -> Set<String> {
+            let chars = Array(s.filter { !$0.isWhitespace && !$0.isNewline })
+            guard chars.count >= 2 else { return [] }
+            var set = Set<String>()
+            for i in 0..<(chars.count - 1) {
+                set.insert(String(chars[i...(i + 1)]))
+            }
+            return set
+        }
+        let qBigrams = bigrams(clean)
+        guard !qBigrams.isEmpty else { return nil }
+        var bestLex: (Float, GoutouSharedExperienceCandidate)? = nil
+        for item in candidates {
+            let cBigrams = bigrams(item.summary)
+            guard !cBigrams.isEmpty else { continue }
+            let overlap = Float(qBigrams.intersection(cBigrams).count)
+            let denom = Float(min(qBigrams.count, cBigrams.count))
+            let ratio = denom > 0 ? (overlap / denom) : 0
+            if ratio >= 0.25, (bestLex == nil || ratio > bestLex!.0) {
+                bestLex = (ratio, item)
+            }
+        }
+        return bestLex?.1
+    }
+
     // MARK: - 8 维离线关系情绪雷达诊断
 
     func diagnoseOffline(

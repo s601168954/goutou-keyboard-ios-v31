@@ -61,8 +61,13 @@ struct GoutouConfig: Codable, Equatable {
     var visionEnabled: Bool = true
     /// v5.0.0：现实世界联网检索（聊到餐厅/电影/天气/热点时自动查真实世界，2s 超时不阻塞）
     var liveWebSearchEnabled: Bool = true
+    /// v5.0.5：现实世界联网增强提供方（auto / bocha / tavily / amap；默认 auto 走国内免 Key 免费源）
+    var webSearchProvider: String = "auto"
+    /// v5.0.5：可选联网检索 API Key（生产环境仅存于系统 Keychain，绝不落明文 UserDefaults 或剪贴板）
+    var webSearchAPIKey: String = ""
 
     static let storageKey = "goutou.ai.config"
+    private static let updatedAtKey = "goutou.ai.config.updatedAt"
     /// 导出文本的第一行，导入时用它认领剪贴板里的内容，避免误吃别的文本。
     static let marker = "GOUTOU-AI/1"
 
@@ -74,7 +79,9 @@ struct GoutouConfig: Codable, Equatable {
         apiKey: String,
         reasoningEffort: GoutouReasoningEffort = .auto,
         visionEnabled: Bool = true,
-        liveWebSearchEnabled: Bool = true
+        liveWebSearchEnabled: Bool = true,
+        webSearchProvider: String = "auto",
+        webSearchAPIKey: String = ""
     ) {
         self.baseURL = baseURL
         self.model = model
@@ -82,6 +89,8 @@ struct GoutouConfig: Codable, Equatable {
         self.reasoningEffort = reasoningEffort
         self.visionEnabled = visionEnabled
         self.liveWebSearchEnabled = liveWebSearchEnabled
+        self.webSearchProvider = webSearchProvider
+        self.webSearchAPIKey = webSearchAPIKey
     }
 
     init(from decoder: Decoder) throws {
@@ -92,6 +101,8 @@ struct GoutouConfig: Codable, Equatable {
         reasoningEffort = (try? c.decode(GoutouReasoningEffort.self, forKey: .reasoningEffort)) ?? .auto
         visionEnabled = (try? c.decode(Bool.self, forKey: .visionEnabled)) ?? true
         liveWebSearchEnabled = (try? c.decode(Bool.self, forKey: .liveWebSearchEnabled)) ?? true
+        webSearchProvider = (try? c.decode(String.self, forKey: .webSearchProvider)) ?? "auto"
+        webSearchAPIKey = (try? c.decode(String.self, forKey: .webSearchAPIKey)) ?? ""
     }
 
     var isReady: Bool {
@@ -241,10 +252,11 @@ struct GoutouConfig: Codable, Equatable {
         return config.isReady ? config : nil
     }
 
-    // MARK: - 存取（v5.0.3：.standard 生产环境原子更新 Keychain，写失败绝不回落明文且不误删有效旧配置）
+    // MARK: - 存取（v5.0.5：支持动态共享 Keychain + App Group 非敏感配置镜像；写失败绝不回落明文且不误删有效旧配置）
 
     private static let keychainService = "com.example.goutouinput.credentials.v2"
     private static let keychainAccount = "goutou.ai.apiKey"
+    private static let webSearchKeychainAccount = "goutou.web.searchKey"
 
     struct KeychainBackend {
         var write: (String) -> Bool
@@ -252,21 +264,44 @@ struct GoutouConfig: Codable, Equatable {
         var delete: () -> Bool
 
         static let live = KeychainBackend(
-            write: GoutouConfig.defaultSaveKeychainSecret,
-            read: GoutouConfig.defaultReadKeychainSecret,
-            delete: GoutouConfig.defaultDeleteKeychainSecret
+            write: { GoutouConfig.defaultSaveKeychainSecret($0, account: GoutouConfig.keychainAccount) },
+            read: { GoutouConfig.defaultReadKeychainSecret(account: GoutouConfig.keychainAccount) },
+            delete: { GoutouConfig.defaultDeleteKeychainSecret(account: GoutouConfig.keychainAccount) }
+        )
+
+        static let liveWebSearch = KeychainBackend(
+            write: { GoutouConfig.defaultSaveKeychainSecret($0, account: GoutouConfig.webSearchKeychainAccount) },
+            read: { GoutouConfig.defaultReadKeychainSecret(account: GoutouConfig.webSearchKeychainAccount) },
+            delete: { GoutouConfig.defaultDeleteKeychainSecret(account: GoutouConfig.webSearchKeychainAccount) }
         )
     }
 
     /// 生产环境默认使用 `.live` 系统 Keychain；仅限测试隔离场景临时替换并在 defer 中恢复 `.live`。
     static var keychainBackend: KeychainBackend = .live
+    static var webSearchKeychainBackend: KeychainBackend = .liveWebSearch
+
+    private static func sharedMirrorDefaultsIfAvailable() -> UserDefaults? {
+        guard SharedConstants.isSharedContainerAvailable else { return nil }
+        return UserDefaults(suiteName: SharedConstants.appGroupID)
+    }
 
     static func load(from defaults: UserDefaults = .standard) -> GoutouConfig? {
-        guard let data = defaults.data(forKey: storageKey),
+        var rawData = defaults.data(forKey: storageKey)
+        if defaults === UserDefaults.standard, let shared = sharedMirrorDefaultsIfAvailable() {
+            let localTS = defaults.double(forKey: updatedAtKey)
+            let sharedTS = shared.double(forKey: updatedAtKey)
+            if let sharedData = shared.data(forKey: storageKey),
+               (rawData == nil || sharedTS > localTS) {
+                rawData = sharedData
+                defaults.set(sharedData, forKey: storageKey)
+                defaults.set(sharedTS, forKey: updatedAtKey)
+            }
+        }
+        guard let data = rawData,
               var cfg = try? JSONDecoder().decode(GoutouConfig.self, from: data) else {
             return nil
         }
-        // 仅使用 .standard 时启用进程级 Keychain 凭据保护与旧版明文原地迁移（测试用独立 suiteName 保持隔离行为）
+        // 仅使用 .standard 时启用进程/共享 Keychain 凭据保护与旧版明文原地迁移（测试用独立 suiteName 保持隔离行为）
         if defaults === UserDefaults.standard {
             let legacyPlainKey = cfg.apiKey.trimmed
             if !legacyPlainKey.isEmpty {
@@ -276,6 +311,7 @@ struct GoutouConfig: Codable, Equatable {
                 if keychainBackend.write(legacyPlainKey), keychainBackend.read() == legacyPlainKey {
                     var scrubbed = cfg
                     scrubbed.apiKey = ""
+                    scrubbed.webSearchAPIKey = ""
                     if let scrubbedData = try? JSONEncoder().encode(scrubbed) {
                         defaults.set(scrubbedData, forKey: storageKey)
                     }
@@ -285,15 +321,28 @@ struct GoutouConfig: Codable, Equatable {
             } else {
                 cfg.apiKey = ""
             }
+
+            let legacySearchKey = cfg.webSearchAPIKey.trimmed
+            if !legacySearchKey.isEmpty {
+                cfg.webSearchAPIKey = legacySearchKey
+                _ = webSearchKeychainBackend.write(legacySearchKey)
+            } else if let savedSearchKey = webSearchKeychainBackend.read()?.trimmed, !savedSearchKey.isEmpty {
+                cfg.webSearchAPIKey = savedSearchKey
+            } else {
+                cfg.webSearchAPIKey = ""
+            }
         }
         return cfg
     }
 
-    /// 保存配置到本地存储。
-    /// - 生产环境（`defaults === UserDefaults.standard`）：
-    ///   - 有密钥时先原子更新 Keychain 并回读核验，失败时直接返回 `false`，绝不回落明文到 `UserDefaults` 且不覆盖/误删已有有效配置；
-    ///   - 无密钥时先安全清空旧 Keychain 密钥，失败时不覆盖 `UserDefaults` 以免旧密钥被无密钥配置静默沿用。
-    /// - 测试隔离 suite（`defaults !== UserDefaults.standard`）：保持纯 suite 读写兼容，不触碰生产 Keychain。
+    /// 读取当前生效的现实联网检索凭据（绝不打印或外传）。
+    static func loadSharedWebSearchCredentials(from defaults: UserDefaults = .standard) -> (provider: String, apiKey: String) {
+        let cfg = load(from: defaults) ?? .empty
+        let provider = cfg.webSearchProvider.trimmed.lowercased()
+        return (provider.isEmpty ? "auto" : provider, cfg.webSearchAPIKey.trimmed)
+    }
+
+    /// 保存配置到本地存储（当动态 App Group 容器真实可用时，自动同步脱敏元配置到 App Group + 密钥到共享 Keychain）。
     @discardableResult
     func save(to defaults: UserDefaults = .standard) -> Bool {
         if defaults !== UserDefaults.standard {
@@ -303,11 +352,14 @@ struct GoutouConfig: Codable, Equatable {
         }
 
         let normalizedKey = apiKey.trimmed
+        let normalizedSearchKey = webSearchAPIKey.trimmed
         var toPersist = self
         toPersist.baseURL = baseURL.trimmed
         toPersist.model = model.trimmed
-        // 生产环境 UserDefaults.standard 永远不存明文 apiKey
+        toPersist.webSearchProvider = webSearchProvider.trimmed.isEmpty ? "auto" : webSearchProvider.trimmed.lowercased()
+        // 生产环境 UserDefaults 永远不存明文 apiKey / webSearchAPIKey
         toPersist.apiKey = ""
+        toPersist.webSearchAPIKey = ""
         guard let data = try? JSONEncoder().encode(toPersist) else { return false }
 
         if !normalizedKey.isEmpty {
@@ -329,7 +381,19 @@ struct GoutouConfig: Codable, Equatable {
             }
         }
 
+        if !normalizedSearchKey.isEmpty {
+            _ = Self.webSearchKeychainBackend.write(normalizedSearchKey)
+        } else {
+            _ = Self.webSearchKeychainBackend.delete()
+        }
+
+        let nowTS = Date().timeIntervalSince1970
         defaults.set(data, forKey: Self.storageKey)
+        defaults.set(nowTS, forKey: Self.updatedAtKey)
+        if let shared = Self.sharedMirrorDefaultsIfAvailable() {
+            shared.set(data, forKey: Self.storageKey)
+            shared.set(nowTS, forKey: Self.updatedAtKey)
+        }
         return true
     }
 
@@ -337,21 +401,30 @@ struct GoutouConfig: Codable, Equatable {
     static func clear(from defaults: UserDefaults = .standard) -> Bool {
         if defaults === UserDefaults.standard {
             let deletedKeychain = keychainBackend.delete()
+            _ = webSearchKeychainBackend.delete()
             defaults.removeObject(forKey: storageKey)
+            defaults.removeObject(forKey: updatedAtKey)
+            if let shared = sharedMirrorDefaultsIfAvailable() {
+                shared.removeObject(forKey: storageKey)
+                shared.removeObject(forKey: updatedAtKey)
+            }
             return deletedKeychain
         }
         defaults.removeObject(forKey: storageKey)
         return true
     }
 
-    private static func defaultSaveKeychainSecret(_ secret: String) -> Bool {
+    private static func saveKeychainItem(_ secret: String, account: String, accessGroup: String?) -> OSStatus {
         #if canImport(Security)
-        guard let data = secret.data(using: .utf8) else { return false }
-        let query: [String: Any] = [
+        guard let data = secret.data(using: .utf8) else { return errSecParam }
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
         ]
+        if let accessGroup, !accessGroup.isEmpty {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         let attributesToUpdate: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -366,10 +439,9 @@ struct GoutouConfig: Codable, Equatable {
             }
             return status
         }
-        // 优先原地原子更新，严禁先 SecItemDelete 再 SecItemAdd，避免写入失败时误删有效旧密钥
         let updateStatus = updateExisting()
         if updateStatus == errSecSuccess {
-            return true
+            return errSecSuccess
         }
         if updateStatus == errSecItemNotFound {
             var addQuery = query
@@ -377,28 +449,31 @@ struct GoutouConfig: Codable, Equatable {
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             if addStatus == errSecSuccess {
-                return true
+                return errSecSuccess
             }
             if addStatus == errSecDuplicateItem {
-                return updateExisting() == errSecSuccess
+                return updateExisting()
             }
-            return false
+            return addStatus
         }
-        return false
+        return updateStatus
         #else
-        return false
+        return -1
         #endif
     }
 
-    private static func defaultReadKeychainSecret() -> String? {
+    private static func readKeychainItem(account: String, accessGroup: String?) -> String? {
         #if canImport(Security)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        if let accessGroup, !accessGroup.isEmpty {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else { return nil }
@@ -408,15 +483,64 @@ struct GoutouConfig: Codable, Equatable {
         #endif
     }
 
-    private static func defaultDeleteKeychainSecret() -> Bool {
+    private static func deleteKeychainItem(account: String, accessGroup: String?) -> OSStatus {
         #if canImport(Security)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
         ]
-        let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        if let accessGroup, !accessGroup.isEmpty {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+        return SecItemDelete(query as CFDictionary)
+        #else
+        return -1
+        #endif
+    }
+
+    private static func defaultSaveKeychainSecret(_ secret: String, account: String) -> Bool {
+        #if canImport(Security)
+        if let sharedGroup = SharedConstants.sharedKeychainAccessGroup {
+            let sharedStatus = saveKeychainItem(secret, account: account, accessGroup: sharedGroup)
+            if sharedStatus == errSecSuccess {
+                // 同时保持进程本地备份，确保任何重签场景都不丢密钥
+                _ = saveKeychainItem(secret, account: account, accessGroup: nil)
+                return true
+            }
+        }
+        return saveKeychainItem(secret, account: account, accessGroup: nil) == errSecSuccess
+        #else
+        return false
+        #endif
+    }
+
+    private static func defaultReadKeychainSecret(account: String) -> String? {
+        #if canImport(Security)
+        if let sharedGroup = SharedConstants.sharedKeychainAccessGroup {
+            if let sharedValue = readKeychainItem(account: account, accessGroup: sharedGroup), !sharedValue.isEmpty {
+                return sharedValue
+            }
+            // 本地有旧密钥时无缝镜像升格进共享 Keychain，让主 App 与键盘开箱免重配
+            if let localValue = readKeychainItem(account: account, accessGroup: nil), !localValue.isEmpty {
+                _ = saveKeychainItem(localValue, account: account, accessGroup: sharedGroup)
+                return localValue
+            }
+            return nil
+        }
+        return readKeychainItem(account: account, accessGroup: nil)
+        #else
+        return nil
+        #endif
+    }
+
+    private static func defaultDeleteKeychainSecret(account: String) -> Bool {
+        #if canImport(Security)
+        if let sharedGroup = SharedConstants.sharedKeychainAccessGroup {
+            _ = deleteKeychainItem(account: account, accessGroup: sharedGroup)
+        }
+        let localStatus = deleteKeychainItem(account: account, accessGroup: nil)
+        return localStatus == errSecSuccess || localStatus == errSecItemNotFound
         #else
         return false
         #endif

@@ -12,6 +12,8 @@ struct APIConfigView: View {
     @State private var reasoningEffort: GoutouReasoningEffort = .auto
     @State private var visionEnabled: Bool = true
     @State private var liveWebSearchEnabled: Bool = true
+    @State private var webSearchProvider: String = "auto"
+    @State private var webSearchAPIKey: String = ""
     @State private var revealKey = false
 
     @State private var fetchedModels: [String] = []
@@ -29,7 +31,9 @@ struct APIConfigView: View {
             apiKey: apiKey.trimmed,
             reasoningEffort: reasoningEffort,
             visionEnabled: visionEnabled,
-            liveWebSearchEnabled: liveWebSearchEnabled
+            liveWebSearchEnabled: liveWebSearchEnabled,
+            webSearchProvider: webSearchProvider,
+            webSearchAPIKey: webSearchAPIKey.trimmed
         )
     }
 
@@ -72,6 +76,14 @@ struct APIConfigView: View {
         .onChange(of: liveWebSearchEnabled) { _ in
             saved = false
             persistConfig()
+        }
+        .onChange(of: webSearchProvider) { _ in
+            saved = false
+            persistConfig()
+        }
+        .onChange(of: webSearchAPIKey) { _ in
+            saved = false
+            saveError = nil
         }
         .sheet(isPresented: $showsModelPicker) {
             ModelPickerSheet(
@@ -293,6 +305,20 @@ struct APIConfigView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            if liveWebSearchEnabled {
+                Picker("联网数据源", selection: $webSearchProvider) {
+                    Text("自动免费源（天气/百科）").tag("auto")
+                    Text("博查 Bocha（中文联网）").tag("bocha")
+                    Text("Tavily（通用联网）").tag("tavily")
+                    Text("高德 POI（真实餐厅/展馆）").tag("amap")
+                }
+                if webSearchProvider != "auto" {
+                    SecureField("联网服务 API Key（仅存本机安全 Keychain）", text: $webSearchAPIKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+            }
         } header: {
             Text("智能体大脑能力（视觉 / 联网 / 思考强度）")
         } footer: {
@@ -346,10 +372,17 @@ struct APIConfigView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Divider()
-                Label("键盘微信内直连：需在键盘独立配置", systemImage: "keyboard")
+                Label(
+                    SharedConstants.isSharedContainerAvailable ? "App Group 共享通道已就绪" : "键盘微信内直连：需在键盘独立配置",
+                    systemImage: SharedConstants.isSharedContainerAvailable ? "checkmark.shield.fill" : "keyboard"
+                )
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text("免费侧载无共享容器，主 App 不会也不应把密钥同步给键盘。如需键盘内直连 AI，请切到「狗头军师」键盘 → 点 🐶 → ⚙ 设置 →「配置键盘本机接口」逐项粘贴保存。")
+                    .foregroundStyle(SharedConstants.isSharedContainerAvailable ? Color.green : Color.primary)
+                Text(
+                    SharedConstants.isSharedContainerAvailable
+                        ? "当前签名已挂载共享容器（\(SharedConstants.appGroupID)）与共享 Keychain，在此保存后键盘扩展可自动直连使用，无需重复配置。"
+                        : "免费侧载无共享容器，主 App 不会也不应把密钥同步给键盘。如需键盘内直连 AI，请切到「狗头军师」键盘 → 点 🐶 → ⚙ 设置 →「配置键盘本机接口」逐项粘贴保存。"
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -369,6 +402,8 @@ struct APIConfigView: View {
             reasoningEffort = config.reasoningEffort
             visionEnabled = config.visionEnabled
             liveWebSearchEnabled = config.liveWebSearchEnabled
+            webSearchProvider = config.webSearchProvider
+            webSearchAPIKey = config.webSearchAPIKey
         }
     }
 

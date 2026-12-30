@@ -363,6 +363,7 @@ final class GoutouMemoryVault: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("memory_vault_v3.json")
         load()
+        _ = absorbKeyboardDeltas()
     }
 
     var activePerson: VaultPerson? {
@@ -789,7 +790,7 @@ final class GoutouMemoryVault: ObservableObject {
             nextBridgeRevision(for: p.id, ledgerRev: p.factLedger?.rev, bump: shouldBumpRevision)
         }
 
-        let safeInsight: GTAgentInsightCapsule? = (safeSignal?.kind == .stop) ? nil : agentInsight?.sanitized()
+        let safeInsight: GTAgentInsightCapsule? = (safeSignal?.kind == .stop) ? nil : agentInsight?.sanitized(now: now)
         // App Group（受保护共享容器）专用包：也不放明文 API Key！
         let payload = GoutouBridgePayload(
             updatedAt: now,
@@ -909,6 +910,19 @@ final class GoutouMemoryVault: ObservableObject {
         if let p = targetPerson, !isTemporary {
             var adviceCopy = p.adviceHistory
             let daysGap = max(0, Calendar.current.dateComponents([.day], from: p.updatedAt, to: Date()).day ?? 0)
+            let stats = GoutouInitiativeStats.compute(
+                fromSessionBatches: p.sessions.map { (date: $0.createdAt, messages: $0.messages) }
+            )
+            let eligibleHooks = GoutouSharedMemoryGuard.eligibleCallbacks(
+                from: p.sharedExperiences,
+                activePersonID: p.id,
+                isGroupChat: false
+            )
+            let queryText = currentForSignal.suffix(4).map(\.text).joined(separator: " ")
+            let semanticHook = GoutouSemanticEngine.shared.bestSharedCallback(
+                from: eligibleHooks,
+                forQuery: queryText
+            )?.summary
             degradedInsight = GTInsightSynthesizer.synthesize(
                 messages: currentForSignal,
                 memories: p.activeMemories.map(\.content),
@@ -922,7 +936,9 @@ final class GoutouMemoryVault: ObservableObject {
                 modelSubtextLine: nil,
                 modelConstraints: [],
                 daysSinceLastObservation: daysGap,
-                hasSharedAnchor: true
+                hasSharedAnchor: true,
+                initiativeStats: p.sessions.isEmpty ? nil : stats,
+                preferredSharedHook: semanticHook
             )
             if !isRepeated, adviceCopy != p.adviceHistory,
                let idx = people.firstIndex(where: { $0.id == p.id }) {
@@ -1087,6 +1103,67 @@ final class GoutouMemoryVault: ObservableObject {
             allowActivePersonFallback: false
         )
         return invalidated.count
+    }
+
+    /// v5.0.5：删除单条双方共享经历记录。
+    func removeSharedExperience(id: UUID, for personID: UUID) {
+        guard let idx = people.firstIndex(where: { $0.id == personID }) else { return }
+        people[idx].sharedExperiences.removeAll { $0.id == id }
+        people[idx].updatedAt = Date()
+        save()
+        syncPrefsAndPersonToKeyboard(person: people[idx])
+    }
+
+    /// v5.0.5：吸收键盘回流增量（用户在微信内「记住…」的新记忆、确认的长期品味规则、动态约束），实现 App ↔ 键盘真正双向闭环。
+    @discardableResult
+    func absorbKeyboardDeltas() -> Int {
+        let deltas = GoutouAppGroupDeltaBridge.consumeAll()
+        guard !deltas.isEmpty else { return 0 }
+        var totalApplied = 0
+        for delta in deltas {
+            totalApplied += absorbKeyboardDelta(delta)
+        }
+        return totalApplied
+    }
+
+    @discardableResult
+    func absorbKeyboardDelta(_ rawDelta: GoutouKeyboardSyncDelta) -> Int {
+        let delta = rawDelta.sanitized()
+        guard !delta.isEmpty else { return 0 }
+        var applied = 0
+
+        if !delta.confirmedTasteRules.isEmpty {
+            for rule in delta.confirmedTasteRules {
+                tasteMemory.addRule(rule)
+                applied += 1
+            }
+            tasteMemory.save()
+        }
+
+        let targetIdx: Int? = {
+            if let pid = delta.personID, let idx = people.firstIndex(where: { $0.id == pid }) {
+                return idx
+            }
+            if let name = delta.personName, !name.isEmpty {
+                let norm = GoutouContactNameSanitizer.clean(name).lowercased()
+                if let idx = people.firstIndex(where: { GoutouContactNameSanitizer.clean($0.name).lowercased() == norm }) {
+                    return idx
+                }
+            }
+            return nil
+        }()
+
+        if let idx = targetIdx, !delta.addedMemories.isEmpty {
+            let pid = people[idx].id
+            let candidates = delta.addedMemories.map { (content: $0, category: VaultMemoryCategory.preference, importance: 4, ttlDays: Optional<Int>.none) }
+            let added = mergeAutoMemories(candidates, for: pid)
+            applied += added.count
+        }
+
+        if applied > 0 {
+            save()
+        }
+        return applied
     }
 
     // MARK: - JSON 备份导出 / 恢复
@@ -1390,7 +1467,7 @@ final class GoutouMemoryVault: ObservableObject {
            - `stop`：对方本人明确要求停止联系/别再找我（转述别人说过的不算 stop）
            - `unclear`：对话稀疏、含糊或反问（如“那就算了/嗯/再说”）
            - `none`：普通闲聊，与约定/边界无关
-        9. `subtext_intent`（可选受限枚举，只能取 `genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral`）及 `constraints`（最多 4 条对方明确提过的硬/软条件，如 `[{"dimension":"diet|time|place|budget|energy","label":"不吃辣","hard":true}]`，无则 `[]`）。
+        9. `subtext_intent`（可选受限枚举，只能取 `genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral`）、`constraints`（最多 4 条对方明确提过的硬/软条件，支持泛化任意忌口/过敏/日程/话题禁忌，格式 `[{"dimension":"diet|time|place|budget|energy|topic","label":"乳糖不耐受","hard":true,"trigger_terms":["牛奶","奶茶"],"avoid_terms":["无乳糖","燕麦奶"],"ttl_days":0}]`，无则 `[]`）及 `shared_moments`（仅当聊天中双方共同参与过的公开具体经历，如 `[{"summary":"上次一起逛胶片展","both_participated":true}]`，最多 2 条，无则 `[]`）。
 
         必须只返回严格合法 JSON，不要输出任何额外解释或 Markdown 代码块：
         {
@@ -1399,7 +1476,8 @@ final class GoutouMemoryVault: ObservableObject {
           "subtext": "对方最新这句话背后的真实内心潜台词",
           "signal_intent": "confirm|reschedule|changePlace|declinePlan|stop|unclear|none",
           "subtext_intent": "genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral",
-          "constraints": [{"dimension":"diet","label":"不吃辣","hard":true}],
+          "constraints": [{"dimension":"diet","label":"不吃辣","hard":true,"trigger_terms":[],"avoid_terms":[],"ttl_days":0}],
+          "shared_moments": [],
           "reply_options": [
             {"tag": "推拉接梗", "text": "可直接发的零AI味短句", "expected_reaction": "预期对方怎么回"},
             {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
@@ -1418,6 +1496,41 @@ final class GoutouMemoryVault: ObservableObject {
         category 只能取：事实 / 偏好 / 关系 / 沟通 / 事件 / 近况 / 其他。
         """
 
+        _ = absorbKeyboardDeltas()
+        let prevScreenItems = previousValidMessages.map {
+            GoutouScreenMessageItem(role: $0.role == .me ? .me : .other, text: $0.text)
+        }
+        let curScreenItems = messages.map {
+            GoutouScreenMessageItem(
+                role: $0.role == .me ? .me : .other,
+                text: $0.text,
+                isQuotedOrPlaceholder: $0.text.contains("[语音") || $0.text.contains("语音条")
+            )
+        }
+        let multiScreenMerge = GoutouMultiScreenMerger.merge(
+            previous: prevScreenItems,
+            incoming: curScreenItems,
+            hasDistinctAnchors: !capturedTimestamps.isEmpty
+        )
+        if let jpg = visionJPEGData, !jpg.isEmpty {
+            let intake = multimodalIntake.ingest(GoutouMultimodalInput(
+                modality: .imageObservation,
+                personID: temporary ? nil : person.id,
+                content: latestTurnTranscript,
+                contentFingerprint: "img-\(jpg.count)-\(SharedChatFingerprint.make(messages: messages))"
+            ))
+            _ = intake
+        }
+        let hasUnverifiedVoiceOnly = latestTurnMsgs.allSatisfy { $0.text.contains("[语音") || $0.text.contains("语音条") }
+        if hasUnverifiedVoiceOnly {
+            _ = multimodalIntake.ingest(GoutouMultimodalInput(
+                modality: .voiceTranscript,
+                personID: temporary ? nil : person.id,
+                content: nil,
+                contentFingerprint: "voice-\(sourceShotID.uuidString)",
+                audioTranscriptionAvailable: false
+            ))
+        }
         let turnDiff = GoutouTurnDiffEngine.compute(
             previousMessages: previousValidMessages,
             previousSuggestedReplies: temporary ? [] : (person.latestChatSession?.replies ?? []),
@@ -1433,11 +1546,19 @@ final class GoutouMemoryVault: ObservableObject {
         var liveWorldNote: String? = nil
         if config.liveWebSearchEnabled,
            let query = GoutouAgentWebTools.extractSearchQuery(from: latestTurnTranscript, city: selfProfile.city) {
-            liveWorldNote = await GoutouAgentWebTools.fetchLiveSnippet(query: query, timeoutSeconds: 2.0)
+            liveWorldNote = await GoutouAgentWebTools.fetchLiveSnippet(
+                query: query,
+                provider: config.webSearchProvider,
+                apiKey: config.webSearchAPIKey,
+                timeoutSeconds: 2.0
+            )
             guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
                 throw CancellationError()
             }
         }
+        let multiScreenNote = (multiScreenMerge.distinctTurn == .yes && !multiScreenMerge.newlyAppended.isEmpty && !previousValidMessages.isEmpty)
+            ? "【跨屏去重确认】本屏新增 \(multiScreenMerge.newlyAppended.count) 条新消息。"
+            : ""
         let visionInstruction = (config.visionEnabled && visionJPEGData != nil)
             ? "【👁️ 多模态视觉直读已开启】我同时附上了裁剪后的真实微信聊天截图！请直接看图识别她发的自拍/美食/宠物/表情包含义/语音条秒数/撤回与拍一拍，并写进 `visual_cue`。"
             : ""
@@ -1448,6 +1569,7 @@ final class GoutouMemoryVault: ObservableObject {
         \(tasteMemory.promptBlock())
         \(person.storyline?.promptBlock() ?? "")
         \(turnDiff?.promptBlock() ?? previousReferenceBlock)
+        \(multiScreenNote)
         \(liveWorldNote.map { "【🌐 现实世界实时检索情报（可直接自然融入回复细节，告别编空气！）】\n\($0)" } ?? "")
         \(visionInstruction)
         【期望回复风格】\(toneStyle.rawValue)：\(toneStyle.instruction)
@@ -1586,7 +1708,40 @@ final class GoutouMemoryVault: ObservableObject {
                 }
                 updatedPerson.factLedger = ledger
                 updatedPerson.lastShotID = sourceShotID
+                // v5.0.5：核验并写入真实双方共享经历（必须双方都在当前有效对话里出现 + 非重复/停联/模拟）
+                let hasBothParticipants = currentMessagesForSignal.contains(where: { $0.role == .me }) &&
+                    currentMessagesForSignal.contains(where: { $0.role == .other })
+                if effectiveAllowLearning && hasBothParticipants && !parsed.sharedMoments.isEmpty {
+                    var seenSummaries = Set(updatedPerson.sharedExperiences.map { Self.normalizeMemory($0.summary) })
+                    for moment in parsed.sharedMoments where moment.bothParticipated {
+                        let cleanSum = moment.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let normSum = Self.normalizeMemory(cleanSum)
+                        guard cleanSum.count >= 4, cleanSum.count <= 24, !normSum.isEmpty, !seenSummaries.contains(normSum) else { continue }
+                        seenSummaries.insert(normSum)
+                        updatedPerson.sharedExperiences.insert(GoutouSharedExperienceCandidate(
+                            personID: updatedPerson.id,
+                            summary: cleanSum,
+                            participantActors: ["me", "other"],
+                            visibility: .sharedVisible,
+                            isSimulation: false
+                        ), at: 0)
+                    }
+                    updatedPerson.sharedExperiences = Array(updatedPerson.sharedExperiences.prefix(20))
+                }
+
                 let daysGap = max(0, Calendar.current.dateComponents([.day], from: updatedPerson.updatedAt, to: Date()).day ?? 0)
+                let realStats = GoutouInitiativeStats.compute(
+                    fromSessionBatches: updatedPerson.sessions.map { (date: $0.createdAt, messages: $0.messages) } + [(date: Date(), messages: currentMessagesForSignal)]
+                )
+                let eligibleCallbacks = GoutouSharedMemoryGuard.eligibleCallbacks(
+                    from: updatedPerson.sharedExperiences,
+                    activePersonID: updatedPerson.id,
+                    isGroupChat: false
+                )
+                let semanticPreferredHook = GoutouSemanticEngine.shared.bestSharedCallback(
+                    from: eligibleCallbacks,
+                    forQuery: latestTurnTranscript
+                )?.summary
                 synthesizedInsight = GTInsightSynthesizer.synthesize(
                     messages: currentMessagesForSignal,
                     memories: updatedPerson.activeMemories.map(\.content) + added.map(\.content),
@@ -1600,7 +1755,9 @@ final class GoutouMemoryVault: ObservableObject {
                     modelSubtextLine: parsed.subtext,
                     modelConstraints: parsed.constraints,
                     daysSinceLastObservation: daysGap,
-                    hasSharedAnchor: true
+                    hasSharedAnchor: true,
+                    initiativeStats: realStats,
+                    preferredSharedHook: semanticPreferredHook
                 )
                 if effectiveAllowLearning,
                    let timing = parsed.playbook.agentPlan?.timing,
@@ -1864,6 +2021,30 @@ final class GoutouMemoryVault: ObservableObject {
         let latestTurnTranscript = formatCompact(latestTurnMsgs)
         let latestIsFromOther = latestTurnMsgs.last?.role == .other
 
+        _ = absorbKeyboardDeltas()
+        if let jpg = visionJPEGData, !jpg.isEmpty {
+            _ = multimodalIntake.ingest(GoutouMultimodalInput(
+                modality: .imageObservation,
+                personID: temporary ? nil : person.id,
+                content: latestTurnTranscript,
+                contentFingerprint: "fast-img-\(jpg.count)-\(SharedChatFingerprint.make(messages: messages))"
+            ))
+        }
+        let fastPrevItems = previousValidMessages.map {
+            GoutouScreenMessageItem(role: $0.role == .me ? .me : .other, text: $0.text)
+        }
+        let fastCurItems = messages.map {
+            GoutouScreenMessageItem(
+                role: $0.role == .me ? .me : .other,
+                text: $0.text,
+                isQuotedOrPlaceholder: $0.text.contains("[语音") || $0.text.contains("语音条")
+            )
+        }
+        _ = GoutouMultiScreenMerger.merge(
+            previous: fastPrevItems,
+            incoming: fastCurItems,
+            hasDistinctAnchors: !capturedTimestamps.isEmpty
+        )
         // 1. 跨屏自动差分：还原用户上轮到底发了什么 & 她真实反应是升温还是变冷！
         let turnDiff = GoutouTurnDiffEngine.compute(
             previousMessages: previousValidMessages,
@@ -1882,7 +2063,12 @@ final class GoutouMemoryVault: ObservableObject {
         var liveWorldNote: String? = nil
         if config.liveWebSearchEnabled,
            let query = GoutouAgentWebTools.extractSearchQuery(from: latestTurnTranscript, city: selfProfile.city) {
-            liveWorldNote = await GoutouAgentWebTools.fetchLiveSnippet(query: query, timeoutSeconds: 1.8)
+            liveWorldNote = await GoutouAgentWebTools.fetchLiveSnippet(
+                query: query,
+                provider: config.webSearchProvider,
+                apiKey: config.webSearchAPIKey,
+                timeoutSeconds: 1.8
+            )
             guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
                 throw CancellationError()
             }
@@ -1949,7 +2135,7 @@ final class GoutouMemoryVault: ObservableObject {
         \(liveVoiceBlock)
         \(dnaBlock)
         只返回严格合法 JSON（不要解释和 Markdown 代码块）：
-        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指她真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字她真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","signal_intent":"confirm|reschedule|changePlace|declinePlan|stop|unclear|none","subtext_intent":"genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral","constraints":[{"dimension":"diet|time|place|budget|energy","label":"≤12字","hard":true}],"intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳杀招","text":"微信原话","expected_reaction":"≤16字预期她怎么回"},{"tag":"轻推拉","text":"...","expected_reaction":"..."},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮剧情进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段推进目标","goal_progress":\(person.storyline?.goalProgress ?? 20),"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
+        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指她真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字她真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","signal_intent":"confirm|reschedule|changePlace|declinePlan|stop|unclear|none","subtext_intent":"genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral","constraints":[{"dimension":"diet|time|place|budget|energy|topic","label":"≤12字","hard":true,"trigger_terms":[],"avoid_terms":[],"ttl_days":0}],"shared_moments":[{"summary":"≤18字双方共同经历(无则[])","both_participated":true}],"intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳杀招","text":"微信原话","expected_reaction":"≤16字预期她怎么回"},{"tag":"轻推拉","text":"...","expected_reaction":"..."},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮剧情进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段推进目标","goal_progress":\(person.storyline?.goalProgress ?? 20),"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
         """
 
         let userPrompt = """
@@ -2089,7 +2275,38 @@ final class GoutouMemoryVault: ObservableObject {
                 }
                 updatedPerson.factLedger = ledger
                 updatedPerson.lastShotID = sourceShotID
+                let fastBothParticipants = currentMessagesForSignal.contains(where: { $0.role == .me }) &&
+                    currentMessagesForSignal.contains(where: { $0.role == .other })
+                if effectiveAllowLearning && fastBothParticipants && !parsed.sharedMoments.isEmpty {
+                    var seenSummaries = Set(updatedPerson.sharedExperiences.map { Self.normalizeMemory($0.summary) })
+                    for moment in parsed.sharedMoments where moment.bothParticipated {
+                        let cleanSum = moment.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let normSum = Self.normalizeMemory(cleanSum)
+                        guard cleanSum.count >= 4, cleanSum.count <= 24, !normSum.isEmpty, !seenSummaries.contains(normSum) else { continue }
+                        seenSummaries.insert(normSum)
+                        updatedPerson.sharedExperiences.insert(GoutouSharedExperienceCandidate(
+                            personID: updatedPerson.id,
+                            summary: cleanSum,
+                            participantActors: ["me", "other"],
+                            visibility: .sharedVisible,
+                            isSimulation: false
+                        ), at: 0)
+                    }
+                    updatedPerson.sharedExperiences = Array(updatedPerson.sharedExperiences.prefix(20))
+                }
                 let daysGap = max(0, Calendar.current.dateComponents([.day], from: updatedPerson.updatedAt, to: Date()).day ?? 0)
+                let fastStats = GoutouInitiativeStats.compute(
+                    fromSessionBatches: updatedPerson.sessions.map { (date: $0.createdAt, messages: $0.messages) } + [(date: Date(), messages: currentMessagesForSignal)]
+                )
+                let fastEligible = GoutouSharedMemoryGuard.eligibleCallbacks(
+                    from: updatedPerson.sharedExperiences,
+                    activePersonID: updatedPerson.id,
+                    isGroupChat: false
+                )
+                let fastPreferredHook = GoutouSemanticEngine.shared.bestSharedCallback(
+                    from: fastEligible,
+                    forQuery: latestTurnTranscript
+                )?.summary
                 fastSynthesizedInsight = GTInsightSynthesizer.synthesize(
                     messages: currentMessagesForSignal,
                     memories: updatedPerson.activeMemories.map(\.content) + added.map(\.content),
@@ -2103,7 +2320,9 @@ final class GoutouMemoryVault: ObservableObject {
                     modelSubtextLine: parsed.subtext,
                     modelConstraints: parsed.constraints,
                     daysSinceLastObservation: daysGap,
-                    hasSharedAnchor: true
+                    hasSharedAnchor: true,
+                    initiativeStats: fastStats,
+                    preferredSharedHook: fastPreferredHook
                 )
                 if effectiveAllowLearning,
                    let timing = parsed.playbook.agentPlan?.timing,
@@ -2492,6 +2711,7 @@ final class GoutouMemoryVault: ObservableObject {
         let isExplicitHold: Bool
         let subtextIntent: GTSubtextIntent?
         let constraints: [GTPlanConstraintSummary]
+        let sharedMoments: [(summary: String, bothParticipated: Bool)]
     }
 
     private func parseSmartJSON(
@@ -2544,7 +2764,35 @@ final class GoutouMemoryVault: ObservableObject {
                     if let b = item["is_hard"] as? Bool { return b }
                     return true
                 }()
-                parsedConstraints.append(GTPlanConstraintSummary(dimension: dim, label: String(label.prefix(16)), isHard: isHard))
+                let rawTriggers = (item["trigger_terms"] as? [String])?
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let rawAvoids = (item["avoid_terms"] as? [String])?
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let ttlExp: Date? = {
+                    if let d = item["ttl_days"] as? Int, d > 0 {
+                        return Date().addingTimeInterval(TimeInterval(d) * 86400)
+                    }
+                    return nil
+                }()
+                parsedConstraints.append(GTPlanConstraintSummary(
+                    dimension: dim,
+                    label: String(label.prefix(16)),
+                    isHard: isHard,
+                    triggerTerms: (rawTriggers?.isEmpty == false) ? Array(rawTriggers!.prefix(4)) : nil,
+                    avoidTerms: (rawAvoids?.isEmpty == false) ? Array(rawAvoids!.prefix(3)) : nil,
+                    expiresAt: ttlExp
+                ))
+            }
+        }
+        var parsedSharedMoments: [(summary: String, bothParticipated: Bool)] = []
+        if let rawMoments = dict["shared_moments"] as? [[String: Any]] {
+            for item in rawMoments {
+                guard let sum = (item["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !sum.isEmpty else { continue }
+                let both = (item["both_participated"] as? Bool) ?? false
+                parsedSharedMoments.append((summary: String(sum.prefix(24)), bothParticipated: both))
             }
         }
         let rawReplies = ((dict["replies"] as? [String]) ?? [])
@@ -2608,7 +2856,8 @@ final class GoutouMemoryVault: ObservableObject {
             signalIntent: signalIntent,
             isExplicitHold: isExplicitHold,
             subtextIntent: subtextIntent,
-            constraints: Array(parsedConstraints.prefix(4))
+            constraints: Array(parsedConstraints.prefix(6)),
+            sharedMoments: Array(parsedSharedMoments.prefix(2))
         )
     }
 
