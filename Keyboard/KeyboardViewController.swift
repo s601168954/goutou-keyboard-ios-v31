@@ -171,7 +171,7 @@ final class KeyboardViewController: UIInputViewController {
     private var dismissedGhostTabDraft: String?
     /// v5.0.9：每联系人内存缓存（杜绝每次按键读 App Group 磁盘 JSON，0ms 响应）+ 剪贴板 changeCount 门禁 + 快捷指令 loading 自动超时回收
     private var cachedDossierPersonID: UUID?
-    private var cachedDossier: GoutouContactDossier?
+    private var cachedDossier: GoutouPersonDossier?
     private var cachedCallbacksPersonID: UUID?
     private var cachedCallbacks: [GoutouSharedCallbackItem] = []
     private var cachedConstraintsKey: String?
@@ -233,7 +233,7 @@ final class KeyboardViewController: UIInputViewController {
         cachedConstraints = []
     }
 
-    private func cachedDossierForCurrentContact() -> GoutouContactDossier? {
+    private func cachedDossierForCurrentContact() -> GoutouPersonDossier? {
         guard let pid = currentEffectivePersonID else { return nil }
         if cachedDossierPersonID == pid, let hit = cachedDossier {
             return hit
