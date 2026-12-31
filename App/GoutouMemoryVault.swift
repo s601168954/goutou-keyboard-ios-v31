@@ -1237,8 +1237,12 @@ final class GoutouMemoryVault: ObservableObject {
         guard let idx = people.firstIndex(where: { $0.id == personID }),
               let shotID = people[idx].lastShotID else { return 0 }
         var ledger = people[idx].factLedger ?? GoutouFactLedger()
-        let invalidated = ledger.retract(sourceID: shotID)
-        let retractedSummaries = Set(invalidated.map(\.summary))
+        let invalidatedIDs = Set(ledger.retract(sourceID: shotID))
+        let retractedSummaries = Set(
+            ledger.claims
+                .filter { invalidatedIDs.contains($0.id) }
+                .map { String($0.summary.prefix(22)) }
+        )
         people[idx].factLedger = ledger
         people[idx].lastShotID = nil
         if let latest = people[idx].sessions.first {
@@ -1261,7 +1265,7 @@ final class GoutouMemoryVault: ObservableObject {
             agentSignal: nil,
             allowActivePersonFallback: false
         )
-        return max(1, invalidated.count)
+        return max(1, invalidatedIDs.count)
     }
 
     /// v5.0.5：删除单条双方共享经历记录。
@@ -3203,7 +3207,7 @@ extension GTSignalBuilder {
         case "declineplan", "decline_plan": return .declinePlan
         case "stop": return .stop
         case "unclear": return .unclear
-        case "none": return .none
+        case "none": return GTSignalKind.none
         default: return nil
         }
     }
