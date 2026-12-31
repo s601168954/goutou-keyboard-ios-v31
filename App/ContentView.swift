@@ -1,35 +1,37 @@
 import SwiftUI
 import UIKit
 
-/// 狗头军师 v5.0 AI Agent OS 极简三标签旗舰界面（大脑 / 关系 / 我的）。
-/// 所有智能体验 95% 原地落在微信键盘内，主 App 极致清爽聚焦。
+/// 狗头军师 v5.0.19 极简三标签主界面：
+/// - Tab 1「状态」：三盏就绪灯（键盘权限 / AI 模型 / PC 微信伴侣）+ PC 实聊实时预览 + 手感测试框
+/// - Tab 2「对象」：人物记忆库 + PC 实聊同步标识 + 截图导入
+/// - Tab 3「设置」：明确分区「直接控制键盘」vs「控制 AI 与电脑大脑」+ 折叠旧版归档
 struct ContentView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
-    @State private var selectedTab: Tab = .home
+    @State private var selectedTab: Tab = .status
 
     enum Tab: Hashable {
-        case home
+        case status
         case people
         case settings
     }
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            HomeDashboardView(selectedTab: $selectedTab)
+            StatusDashboardView(selectedTab: $selectedTab)
                 .tabItem {
-                    Label("军师", systemImage: "brain.head.profile")
+                    Label("状态", systemImage: "dot.radiowaves.left.and.right")
                 }
-                .tag(Tab.home)
+                .tag(Tab.status)
 
             PeopleVaultView()
                 .tabItem {
-                    Label("关系", systemImage: "person.2.fill")
+                    Label("对象", systemImage: "person.2.fill")
                 }
                 .tag(Tab.people)
 
             SettingsView()
                 .tabItem {
-                    Label("我的", systemImage: "person.crop.circle.fill")
+                    Label("设置", systemImage: "slider.horizontal.3")
                 }
                 .tag(Tab.settings)
         }
@@ -37,51 +39,64 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Tab 1：旗舰工作台
+// MARK: - Tab 1：连接与实聊状态总览（30 秒看懂，零营销广告与重复入口）
 
-private struct HomeDashboardView: View {
+private struct StatusDashboardView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
     @Binding var selectedTab: ContentView.Tab
 
-    @State private var sampleText = ""
     @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
-    @State private var showingBackTapGuide = false
+    @State private var brainHealth: GoutouBrainHealthStatus?
+    @State private var liveInbox: GoutouLiveInboxSnapshot?
+    @State private var isProbingPC = false
+    @State private var pcStatusMessage: String?
+    @State private var isSyncingLLMToPC = false
+
+    @State private var sampleText = ""
     @State private var copiedReminderID: String?
     @State private var reminderIndex: Int = 0
-    @AppStorage("goutou.onboarding.shortcutDone") private var shortcutGuideDone = false
-    @AppStorage("goutou.onboarding.dismissed") private var onboardingDismissed = false
     @FocusState private var isTryingKeyboard: Bool
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.19"
+    }
 
     private var isGoutouKeyboardEnabled: Bool {
         let active = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") ?? []
         return active.contains { $0.lowercased().contains("keyboard") || $0.lowercased().contains("goutou") }
     }
 
-    private var shouldShowOnboardingChecklist: Bool {
-        !onboardingDismissed && (!config.isReady || !shortcutGuideDone || !isGoutouKeyboardEnabled)
+    private var isPCOnline: Bool {
+        brainHealth?.ok == true
+    }
+
+    private var isPCModelSynced: Bool {
+        let healthHasModel = !(brainHealth?.modelsConfigured.isEmpty ?? true)
+        let inboxHasModel = liveInbox?.llmConfigured == true
+        return healthHasModel || inboxHasModel
+    }
+
+    private var allReady: Bool {
+        isGoutouKeyboardEnabled && config.isReady && (!config.hasBrainServer || (isPCOnline && isPCModelSynced))
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
-                    heroAuroraCard
-                    if shouldShowOnboardingChecklist {
-                        onboardingChecklistCard
-                    }
-                    agentCommanderHeroEntry
-                    voiceAndPrivacyBanner
-                    agentWorkspaceIDEBanner
-                    superHubEntryBanner
+                VStack(spacing: 14) {
+                    readinessDashboardCard
+                    pcLiveInboxCard
+
                     let reminders = vault.todayReminders
                     if !reminders.isEmpty {
                         let safeIdx = reminderIndex % reminders.count
                         memoryReminderBanner(reminders[safeIdx], index: safeIdx, total: reminders.count)
                     }
-                    backTapShortcutBanner
+
                     if let active = vault.activePerson {
                         activePersonCard(active)
                     }
+
                     keyboardSandboxCard
                 }
                 .padding(.horizontal, 16)
@@ -94,468 +109,354 @@ private struct HomeDashboardView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         AppHaptics.light()
-                        showingBackTapGuide = true
+                        Task { await refreshStatus(autoSyncLLM: true) }
                     } label: {
-                        Image(systemName: "bolt.circle.fill")
-                            .foregroundStyle(Color.goutouAmber)
+                        if isProbingPC {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                        }
                     }
-                    .accessibilityLabel("无感识屏快捷配置")
+                    .accessibilityLabel("刷新连接与 PC 实聊状态")
                 }
+            }
+            .refreshable {
+                await refreshStatus(autoSyncLLM: true)
             }
             .onAppear {
                 config = GoutouConfig.load() ?? .empty
-            }
-            .sheet(isPresented: $showingBackTapGuide) {
-                BackTapGuideSheet()
+                Task { await refreshStatus(autoSyncLLM: true) }
             }
         }
     }
 
-    // MARK: - 动态流光 Hero 卡
+    // MARK: - ① 三灯就绪总控卡
 
-    private var heroAuroraCard: some View {
-        ZStack(alignment: .bottomLeading) {
-            BreathingAuroraBackground()
-
-            Image("HeroBannerArt")
-                .resizable()
-                .scaledToFill()
-                .opacity(0.68)
-                .overlay(
-                    LinearGradient(
-                        colors: [.black.opacity(0.08), .black.opacity(0.72)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    NavigationLink {
-                        APIConfigView(config: $config)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(config.isReady ? Color.green : Color.orange)
-                                .frame(width: 7, height: 7)
-                            Text(config.isReady ? config.model : "点击配置 AI 模型 ›")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer()
-
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.9")")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.14))
-                        .clipShape(Capsule())
-                }
-
-                Spacer(minLength: 36)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Goutou Sovereign OS · 端云主权智能体")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.white)
-                    Text("斜杠终端托盘 · 语义幽灵补全 · 2轮动态蜂群 · 本地 PII 脱敏 · 深度做梦")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.86))
-                }
-
-                HStack(spacing: 8) {
-                    heroStatPill(value: "\(vault.people.count)", label: "人物")
-                    heroStatPill(value: "\(vault.totalMemoryCount)", label: "本地记忆")
-                    heroStatPill(value: "\(vault.totalAssistCount)", label: "累计助聊")
-                }
-            }
-            .padding(16)
-        }
-        .frame(height: 204)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
-    }
-
-    private func heroStatPill(value: String, label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(value)
-                .font(.caption.weight(.bold))
-            Text(label)
-                .font(.caption2)
-                .opacity(0.82)
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.16))
-        .clipShape(Capsule())
-    }
-
-    // MARK: - 3 步极速上手就绪清单（全部完成后自动折叠，不占首页空间）
-
-    private var onboardingChecklistCard: some View {
-        let step1Done = isGoutouKeyboardEnabled
-        let step2Done = config.isReady
-        let step3Done = shortcutGuideDone
-        let doneCount = [step1Done, step2Done, step3Done].filter { $0 }.count
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("3 步极速上手（\(doneCount)/3）", systemImage: "checklist")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.primary)
+    private var readinessDashboardCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(allReady ? Color(hex: 0x07C160) : Color.goutouAmber)
+                    .frame(width: 9, height: 9)
+                Text(allReady ? "常驻游戏模式 · 已就绪" : "3 步连通状态")
+                    .font(.headline)
                 Spacer()
-                Button("先收起") {
-                    withAnimation { onboardingDismissed = true }
-                }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+                Text("v\(appVersion)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.goutouGroupedBg)
+                    .clipShape(Capsule())
             }
 
+            // 灯 1：键盘权限
             Button {
                 AppHaptics.light()
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
                 }
             } label: {
-                checklistRow(
-                    done: step1Done,
-                    step: "1",
-                    title: "在系统设置开启「狗头军师」键盘与完全访问",
-                    actionLabel: step1Done ? "已开启" : "去开启"
+                readinessLightRow(
+                    icon: "keyboard.fill",
+                    title: "狗头键盘与完全访问",
+                    subtitle: isGoutouKeyboardEnabled ? "已启用 · 切微信输入框即可使用" : "点击前往系统设置开启键盘与完全访问",
+                    state: isGoutouKeyboardEnabled ? .green : .amber,
+                    badge: isGoutouKeyboardEnabled ? "已开启" : "去开启"
                 )
             }
             .buttonStyle(.plain)
 
+            Divider().opacity(0.45)
+
+            // 灯 2：AI 模型接口
             NavigationLink {
                 APIConfigView(config: $config)
             } label: {
-                checklistRow(
-                    done: step2Done,
-                    step: "2",
-                    title: "配置 AI 模型接口并测通（支持 DeepSeek / OpenAI 等）",
-                    actionLabel: step2Done ? "已就绪" : "去配置"
+                readinessLightRow(
+                    icon: "cpu.fill",
+                    title: "AI 模型接口",
+                    subtitle: config.isReady ? "当前模型：\(config.model)" : "点击填入 API 地址、Key 并选取模型",
+                    state: config.isReady ? .green : .amber,
+                    badge: config.isReady ? "已就绪" : "去配置"
                 )
             }
             .buttonStyle(.plain)
 
-            Button {
-                AppHaptics.light()
-                showingBackTapGuide = true
-                shortcutGuideDone = true
-            } label: {
-                checklistRow(
-                    done: step3Done,
-                    step: "3",
-                    title: "建一条「狗头识屏」4 步快捷指令（点键盘 ⚡ 秒出句）",
-                    actionLabel: step3Done ? "查看" : "看步骤"
-                )
+            Divider().opacity(0.45)
+
+            // 灯 3：PC 微信伴侣（常驻游戏模式）
+            if config.hasBrainServer && isPCOnline && !isPCModelSynced && config.isReady {
+                Button {
+                    AppHaptics.light()
+                    Task { await pushLLMConfigToPC() }
+                } label: {
+                    readinessLightRow(
+                        icon: "desktopcomputer",
+                        title: "PC 微信伴侣（常驻后端）",
+                        subtitle: isSyncingLLMToPC ? "正在把手机模型下发给电脑…" : "电脑已在线 · 点一下自动下发模型激活预生成",
+                        state: .amber,
+                        badge: isSyncingLLMToPC ? "同步中" : "一键同步"
+                    )
+                }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink {
+                    APIConfigView(config: $config)
+                } label: {
+                    let pcState: LightState = {
+                        if !config.hasBrainServer { return .neutral }
+                        if isPCOnline && isPCModelSynced { return .green }
+                        if isPCOnline { return .amber }
+                        return .amber
+                    }()
+                    let pcSubtitle: String = {
+                        if !config.hasBrainServer {
+                            return "未配置电脑地址（纯手机模式可用，连接 PC 可零截屏自动出候选）"
+                        }
+                        if isProbingPC && brainHealth == nil {
+                            return "正在探测 PC 私有大脑与微信伴侣…"
+                        }
+                        if isPCOnline {
+                            let count = liveInbox?.activeContacts.count ?? 0
+                            let modelName = brainHealth?.modelsConfigured.first ?? config.model
+                            return "在线 · 已同步 \(count) 位会话 · 预生成模型 \(modelName)"
+                        }
+                        return pcStatusMessage ?? "暂未连上 PC 后端，请确认电脑已启动伴侣与内网穿透"
+                    }()
+                    let pcBadge: String = {
+                        if !config.hasBrainServer { return "选配" }
+                        if isPCOnline && isPCModelSynced { return "在线" }
+                        if isPCOnline { return "待配模型" }
+                        return "离线"
+                    }()
+                    readinessLightRow(
+                        icon: "desktopcomputer",
+                        title: "PC 微信伴侣（常驻后端）",
+                        subtitle: pcSubtitle,
+                        state: pcState,
+                        badge: pcBadge
+                    )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+
+            if allReady {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color(hex: 0x07C160))
+                    Text("切到微信聊天收到消息，键盘顶栏会自动浮出 3 条候选；点选修改发送即自动学你的口癖。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 2)
+            }
         }
         .padding(14)
         .background(Color.goutouCard)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.goutouAmber.opacity(0.28), lineWidth: 1)
-        )
     }
 
-    private func checklistRow(done: Bool, step: String, title: String, actionLabel: String) -> some View {
-        HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(done ? Color(hex: 0x07C160) : Color.goutouAmber.opacity(0.18))
-                    .frame(width: 22, height: 22)
-                if done {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                } else {
-                    Text(step)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(Color.goutouAmber)
-                }
+    private enum LightState {
+        case green
+        case amber
+        case neutral
+
+        var color: Color {
+            switch self {
+            case .green: return Color(hex: 0x07C160)
+            case .amber: return Color.goutouAmber
+            case .neutral: return Color.secondary
             }
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(done ? .secondary : .primary)
-                .strikethrough(done, color: .secondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Text(actionLabel)
+        }
+    }
+
+    private func readinessLightRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        state: LightState,
+        badge: String
+    ) -> some View {
+        HStack(spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(state.color.opacity(0.14))
+                    .frame(width: 34, height: 34)
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(state.color)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 6)
+            Text(badge)
                 .font(.caption2.weight(.bold))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background((done ? Color.green : Color.accentColor).opacity(0.14))
-                .foregroundStyle(done ? Color.green : Color.accentColor)
+                .background(state.color.opacity(0.14))
+                .foregroundStyle(state.color)
                 .clipShape(Capsule())
         }
-        .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 
-    // MARK: - 🎙️ 语音嘴替提词室 & 🛡️ 本地 PII 脱敏网关（首页直达核心入口）
+    // MARK: - ② PC 微信实聊实时预览卡
 
-    private var voiceAndPrivacyBanner: some View {
-        NavigationLink {
-            VoiceIntentStudioView()
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color(hex: 0x6366F1), Color(hex: 0x10B981)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ))
-                        .frame(width: 48, height: 48)
-                    Image(systemName: "waveform.and.mic")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("🎙️ 语音嘴替 & 🛡️ 隐私脱敏网关")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Text("直推键盘")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(hex: 0x10B981).opacity(0.16))
-                            .foregroundStyle(Color(hex: 0x10B981))
-                            .clipShape(Capsule())
+    private var pcLiveInboxCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("📡 PC 微信实聊预览", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                if let snap = liveInbox, !snap.activeContacts.isEmpty {
+                    Text("\(snap.activeContacts.count) 位活跃")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color(hex: 0x07C160))
+                } else if config.hasBrainServer {
+                    Button("刷新") {
+                        AppHaptics.light()
+                        Task { await refreshStatus(autoSyncLLM: false) }
                     }
-                    Text("随口说大白话 1 秒变微信原话直推键盘 · 管理本地敏感词绝不发云端")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    .font(.caption2.weight(.semibold))
                 }
-
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
             }
-            .padding(14)
-            .background(Color.goutouCard)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(PressScaleButtonStyle())
-    }
 
-    // MARK: - 🐶 超级智能体总参谋总入口（首页第 1 位：ReAct 对话指挥 + 全盘主动巡检 + 节奏定时任务）
-
-    private var agentCommanderHeroEntry: some View {
-        let pendingMissions = vault.agentMissions.filter { !$0.isCompleted }
-        return VStack(spacing: 10) {
-            NavigationLink {
-                AgentCommanderView(initialMode: .chat)
-            } label: {
-                HStack(spacing: 14) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(LinearGradient(
-                                colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ))
-                            .frame(width: 48, height: 48)
-                        Image(systemName: "brain.head.profile")
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.white)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text("🐶 狗头超级智能体 · 总参谋")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(.primary)
-                            Text("ReAct 9工具+识图")
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color(hex: 0x07C160).opacity(0.16))
-                                .foregroundStyle(Color(hex: 0x07C160))
-                                .clipShape(Capsule())
-                        }
-                        Text("自然语言下指令：调档 · 对抗模拟她怎么回 · 写记忆 · 改方针 · 推键盘")
+            if !config.hasBrainServer {
+                NavigationLink {
+                    APIConfigView(config: $config)
+                } label: {
+                    HStack(spacing: 10) {
+                        Text("连接 PC 微信伴侣后，此处会实时显示正在同步的对象与预生成候选；未连电脑也可在「设置」查看手机识屏兜底。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(14)
-                .background(Color.goutouCard)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .buttonStyle(PressScaleButtonStyle())
-
-            NavigationLink {
-                AgentCommanderView(initialMode: .patrol)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: pendingMissions.isEmpty ? "antenna.radiowaves.left.and.right" : "bell.badge.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Color.goutouAmber)
-                    if let first = pendingMissions.first {
-                        Text("\(first.countdownText()) · [\(first.personName)] \(first.title)")
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    } else {
-                        Text("🛰️ 一键全盘关系主动巡检 · 排定今日最该联系谁 / 晾谁 / 发什么朋友圈")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                            .foregroundStyle(.tertiary)
                     }
-                    Spacer(minLength: 4)
-                    Text(pendingMissions.isEmpty ? "去巡检" : "\(pendingMissions.count) 项")
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.goutouAmber.opacity(0.16))
-                        .foregroundStyle(Color.goutouAmber)
-                        .clipShape(Capsule())
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Color.goutouCard)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(PressScaleButtonStyle())
-        }
-    }
-
-    // MARK: - 💻 Goutou Code 智能体大脑 IDE（SELF.md / DOSSIER.md 撤销 / 全场景 SKILLS / 时效闭环）
-
-    private var agentWorkspaceIDEBanner: some View {
-        let connected = GoutouOSWorkspace.shared.isUsingAppGroupContainer || SharedConstants.isSharedContainerAvailable
-        return NavigationLink {
-            AgentWorkspaceIDEView()
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color(hex: 0x0EA5E9), Color(hex: 0x6366F1)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ))
-                        .frame(width: 48, height: 48)
-                    Image(systemName: "terminal.fill")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("💻 Goutou Code · 智能体大脑 IDE")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Text(connected ? "直连" : "工作区")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background((connected ? Color.green : Color.blue).opacity(0.16))
-                            .foregroundStyle(connected ? Color.green : Color.blue)
-                            .clipShape(Capsule())
+                .buttonStyle(.plain)
+            } else if let snap = liveInbox, !snap.activeContacts.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(snap.activeContacts.prefix(3)) { contact in
+                        let isFocused = (snap.activeContact == contact.contactName)
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(contact.hasReplies ? Color(hex: 0x07C160) : Color.goutouAmber)
+                                .frame(width: 7, height: 7)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(contact.contactName)
+                                        .font(.subheadline.weight(isFocused ? .bold : .semibold))
+                                        .lineLimit(1)
+                                    if isFocused {
+                                        Text("当前焦点")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.accentColor.opacity(0.14))
+                                            .foregroundStyle(Color.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+                                    if contact.unreadCount > 0 {
+                                        Text("+\(contact.unreadCount)")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.red.opacity(0.14))
+                                            .foregroundStyle(.red)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Text(contact.latestPreview.isEmpty ? "已捕获会话" : contact.latestPreview)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Text(contact.hasReplies ? "候选就绪" : "待回复")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(contact.hasReplies ? Color(hex: 0x07C160) : .secondary)
+                        }
+                        .padding(.vertical, 2)
                     }
-                    Text("检视/撤回人物活体 DOSSIER · 编辑 SELF/TASTE · 职场谈判技能 · 时效提醒")
+                }
+
+                if let thread = snap.activeThread, !thread.replies.isEmpty {
+                    Divider().opacity(0.45)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("预生成候选（\(thread.contactName)）")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            if let score = thread.intimacyScore {
+                                Text("\(score)°\(thread.stage.isEmpty ? "" : " · \(thread.stage)")")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.goutouAmber.opacity(0.15))
+                                    .foregroundStyle(Color.goutouAmber)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        ForEach(Array(thread.replies.prefix(2).enumerated()), id: \.offset) { idx, reply in
+                            Text("\(idx + 1). \(reply)")
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.goutouGroupedBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+            } else if isPCOnline {
+                Text("PC 微信伴侣已在线，在电脑打开微信聊天窗口后会自动同步到这里和键盘顶栏。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack {
+                    Text(pcStatusMessage ?? "暂未连上 PC 微信伴侣，下拉刷新或点击前往检查连接。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .background(Color.goutouCard)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(PressScaleButtonStyle())
-    }
-
-    // MARK: - 17 合 1 超级兵器库总入口
-
-    private var superHubEntryBanner: some View {
-        NavigationLink {
-            SuperHubView()
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color(hex: 0x6366F1), Color(hex: 0xEC4899)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ))
-                        .frame(width: 48, height: 48)
-                    Image(systemName: "square.grid.2x2.fill")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("🚀 军师超级兵器库（19 合 1）")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Text("全功能")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(hex: 0x6366F1).opacity(0.16))
-                            .foregroundStyle(Color(hex: 0x6366F1))
-                            .clipShape(Capsule())
+                    Spacer()
+                    NavigationLink("检查") {
+                        APIConfigView(config: $config)
                     }
-                    Text("关系星图 · 博弈3步树 · 危机72h急救 · 无限技能工坊 · Boss道场 · 战报")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                }
             }
-            .padding(14)
-            .background(Color.goutouCard)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
-        .buttonStyle(PressScaleButtonStyle())
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: - 今日记忆锚点主动提醒（完整多行展示，不再截断成半句）
+    // MARK: - ③ 今日记忆锚点提醒（仅在有提醒时展示）
 
     private func memoryReminderBanner(_ reminder: GoutouMemoryReminder, index: Int, total: Int) -> some View {
         let isCopied = (copiedReminderID == reminder.id)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color(hex: 0x07C160).opacity(0.15))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                     Image(systemName: reminder.icon)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color(hex: 0x07C160))
@@ -565,49 +466,29 @@ private struct HomeDashboardView: View {
                         Text(reminder.badge)
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
+                            .padding(.vertical, 2)
                             .background(Color(hex: 0x07C160).opacity(0.16))
                             .foregroundStyle(Color(hex: 0x07C160))
                             .clipShape(Capsule())
                         Text(reminder.personName)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
-                    Text("本地记忆锚点提醒")
-                        .font(.caption2)
+                    Text(reminder.title)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
                 Spacer(minLength: 4)
                 if total > 1 {
-                    Button {
+                    Button("\(index + 1)/\(total)") {
                         AppHaptics.light()
                         withAnimation(.easeInOut(duration: 0.2)) {
                             reminderIndex = (index + 1) % total
                         }
-                    } label: {
-                        Text("\(index + 1)/\(total) 换一条")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.goutouGroupedBg)
-                            .foregroundStyle(.secondary)
-                            .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("记忆依据：\(reminder.title)")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let detail = reminder.detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 }
             }
 
@@ -616,110 +497,51 @@ private struct HomeDashboardView: View {
                 copiedReminderID = reminder.id
                 AppHaptics.success()
             } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(isCopied ? "已复制开场话术，可直接粘贴发送" : "推荐跟进开场（点此一键复制）")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color(hex: 0x07C160))
-                        Text(reminder.suggestedOpener)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 6)
-                    Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc.fill")
-                        .font(.callout)
+                HStack(spacing: 8) {
+                    Text(isCopied ? "已复制：\(reminder.suggestedOpener)" : reminder.suggestedOpener)
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(.caption)
                         .foregroundStyle(Color(hex: 0x07C160))
-                        .padding(.top, 2)
                 }
-                .padding(11)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
                 .background(Color(hex: 0x07C160).opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
-            .buttonStyle(PressScaleButtonStyle(scale: 0.98))
+            .buttonStyle(.plain)
         }
         .padding(14)
         .background(Color.goutouCard)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: - 方案 A 背面轻点核心入口
-
-    private var backTapShortcutBanner: some View {
-        Button {
-            AppHaptics.medium()
-            showingBackTapGuide = true
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color.goutouAmber, Color(hex: 0xEA580C)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ))
-                        .frame(width: 48, height: 48)
-                    Image(systemName: "hand.tap.fill")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("操作按钮双合一 · 2 秒零跳转识屏")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Text("极速版")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.goutouAmber.opacity(0.16))
-                            .foregroundStyle(Color.goutouAmber)
-                            .clipShape(Capsule())
-                    }
-                    Text("保留静音键 + 微信内按直接视觉识屏 · 零切屏、2 秒原地弹出 4 行高杀伤原话")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .background(Color.goutouCard)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(PressScaleButtonStyle())
-    }
-
-    // MARK: - 当前焦点联系人卡
+    // MARK: - ④ 当前关注对象
 
     private func activePersonCard(_ person: VaultPerson) -> some View {
         Button {
             AppHaptics.light()
             selectedTab = .people
         } label: {
-            HStack(spacing: 14) {
-                WarmthRingView(score: person.latestWarmthScore, size: 52, lineWidth: 5)
-                VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                WarmthRingView(score: person.latestWarmthScore, size: 46, lineWidth: 4.5)
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("当前关注：\(person.name)")
+                        Text(person.name)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Text(person.toneStyle.shortLabel)
                             .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 7)
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.accentColor.opacity(0.12))
                             .foregroundStyle(Color.accentColor)
                             .clipShape(Capsule())
                     }
-                    Text(person.activeMemories.first?.content ?? "还没有记忆，识屏一次会自动记录 TA 的喜好与近况")
+                    Text(person.activeMemories.first?.content ?? "还没有记忆，聊几句后会自动沉淀 TA 的偏好与雷区")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -736,12 +558,12 @@ private struct HomeDashboardView: View {
         .buttonStyle(PressScaleButtonStyle())
     }
 
-    // MARK: - 键盘体验沙盒
+    // MARK: - ⑤ 键盘手感测试框
 
     private var keyboardSandboxCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("键盘手感沙盒", systemImage: "keyboard")
+                Label("键盘手感测试", systemImage: "keyboard")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if !sampleText.isEmpty {
@@ -760,19 +582,71 @@ private struct HomeDashboardView: View {
                 }
             }
 
-            TextField("点这里体验：九键 / 26 键全拼 / 空格滑移光标 / 顶栏下一句", text: $sampleText, axis: .vertical)
+            TextField("点这里试打字：九宫格 / 26 键全拼 / 顶栏 📡 实聊候选", text: $sampleText, axis: .vertical)
                 .lineLimit(2...4)
                 .focused($isTryingKeyboard)
                 .padding(12)
                 .background(Color.goutouGroupedBg)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            Text("小技巧：26 键字母上滑直接打数字/符号，删除键左滑清空拼音，空格键左右滑动移光标，左上角 🐶 打开快捷中控。")
+            Text("提示：键盘已压至 \(vault.keyboardPrefs.compactHeightEnabled ? "236pt 紧凑高度" : "252pt 标准高度")，点左上角 🐶 打开同高 2×4 极简军师菜单。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .padding(14)
         .background(Color.goutouCard)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    // MARK: - 自动探测 PC 伴侣并在需要时静默下发 LLM 配置
+
+    @MainActor
+    private func refreshStatus(autoSyncLLM: Bool) async {
+        let cfg = GoutouConfig.load() ?? .empty
+        config = cfg
+        guard cfg.hasBrainServer else {
+            brainHealth = nil
+            liveInbox = nil
+            pcStatusMessage = nil
+            return
+        }
+        isProbingPC = true
+        defer { isProbingPC = false }
+
+        async let healthTask = GoutouBrainServerClient.checkHealth(config: cfg, timeoutSeconds: 4.5)
+        async let inboxTask = GoutouSovereignBrainClient.fetchLiveInboxDetailed(config: cfg, sinceRevision: 0, timeoutSeconds: 5.0)
+        var health = await healthTask
+        let inboxRes = await inboxTask
+
+        if autoSyncLLM, let h = health, h.ok, h.modelsConfigured.isEmpty, cfg.isReady {
+            let syncRes = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: cfg, timeoutSeconds: 5.0)
+            if syncRes.ok {
+                health = await GoutouBrainServerClient.checkHealth(config: cfg, timeoutSeconds: 4.0) ?? h
+            }
+        }
+
+        brainHealth = health
+        liveInbox = inboxRes.snapshot
+        if health?.ok == true {
+            pcStatusMessage = nil
+        } else if inboxRes.statusCode == 401 {
+            pcStatusMessage = "PC 私有大脑连接密码不匹配（HTTP 401），请点上方核对 Token。"
+        } else {
+            pcStatusMessage = "暂未连上 PC 伴侣（不影响手机本地模式）。"
+        }
+    }
+
+    @MainActor
+    private func pushLLMConfigToPC() async {
+        guard config.hasBrainServer, config.isReady else { return }
+        isSyncingLLMToPC = true
+        defer { isSyncingLLMToPC = false }
+        let res = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: config)
+        if res.ok {
+            AppHaptics.success()
+            await refreshStatus(autoSyncLLM: false)
+        } else {
+            pcStatusMessage = "模型同步失败：\(res.detail)"
+        }
     }
 }

@@ -1,13 +1,28 @@
 import SwiftUI
 import UIKit
 
-/// Tab 2：本地人物档案与记忆管理中心（支持按人隔离、自动 AI 提炼 + 手动维护、情绪复盘、一键同步键盘）。
+/// Tab 2：对象档案与记忆中心（v5.0.19：联动 PC 微信实聊同步标识 + 一键建档 + 截图导入）。
 struct PeopleVaultView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
 
     @State private var searchText = ""
     @State private var selectedTag: RelationshipTag? = nil
     @State private var showingAddPerson = false
+    @State private var liveContacts: [GoutouLiveContactSummary] = []
+    @State private var pcOnline = false
+    @State private var vaultToast: String?
+
+    private var liveContactNameSet: Set<String> {
+        Set(liveContacts.map { GoutouContactNameSanitizer.clean($0.contactName).lowercased() })
+    }
+
+    private var unarchivedLiveContacts: [GoutouLiveContactSummary] {
+        let existing = Set(vault.people.map { GoutouContactNameSanitizer.clean($0.name).lowercased() })
+        return liveContacts.filter { c in
+            let key = GoutouContactNameSanitizer.clean(c.contactName).lowercased()
+            return !key.isEmpty && !existing.contains(key)
+        }
+    }
 
     private var filteredPeople: [VaultPerson] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -26,6 +41,9 @@ struct PeopleVaultView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     vaultOverviewCard
+                    if !unarchivedLiveContacts.isEmpty {
+                        pcLiveQuickImportBar
+                    }
                     tagFilterStrip
 
                     if filteredPeople.isEmpty {
@@ -48,10 +66,18 @@ struct PeopleVaultView: View {
                 .padding(.bottom, 28)
             }
             .background(Color.goutouGroupedBg.ignoresSafeArea())
-            .navigationTitle("人物记忆库")
+            .navigationTitle("对象")
             .searchable(text: $searchText, prompt: "搜联系人、备注或记忆关键词")
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    NavigationLink {
+                        ChatOCRView()
+                    } label: {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.body.weight(.semibold))
+                    }
+                    .accessibilityLabel("导入聊天截图")
+
                     Button {
                         AppHaptics.light()
                         showingAddPerson = true
@@ -59,6 +85,24 @@ struct PeopleVaultView: View {
                         Image(systemName: "person.badge.plus")
                             .font(.body.weight(.semibold))
                     }
+                    .accessibilityLabel("新建对象档案")
+                }
+            }
+            .refreshable {
+                await refreshLiveContacts()
+            }
+            .onAppear {
+                Task { await refreshLiveContacts() }
+            }
+            .overlay(alignment: .bottom) {
+                if let vaultToast {
+                    Text(vaultToast)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Capsule())
+                        .padding(.bottom, 16)
                 }
             }
             .sheet(isPresented: $showingAddPerson) {
@@ -84,8 +128,12 @@ struct PeopleVaultView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
-                    Label("\(vault.people.count) 位联系人", systemImage: "person.2.fill")
+                    Label("\(vault.people.count) 位对象", systemImage: "person.2.fill")
                     Label("\(vault.totalMemoryCount) 条记忆", systemImage: "brain.head.profile")
+                    if pcOnline {
+                        Label("PC 实聊在线", systemImage: "antenna.radiowaves.left.and.right")
+                            .foregroundStyle(Color(hex: 0x07C160))
+                    }
                 }
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(Color.goutouAmber)
@@ -96,6 +144,68 @@ struct PeopleVaultView: View {
         .padding(14)
         .background(Color.goutouCard)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var pcLiveQuickImportBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("📡 PC 微信正在聊（点一下一键建档）")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color(hex: 0x07C160))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(unarchivedLiveContacts.prefix(6)) { contact in
+                        Button {
+                            AppHaptics.success()
+                            _ = vault.findOrCreatePerson(named: contact.contactName)
+                            vault.save()
+                            vault.syncPrefsAndPersonToKeyboard()
+                            showVaultToast("已为「\(contact.contactName)」建档并同步键盘")
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.caption2)
+                                Text(contact.contactName)
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(hex: 0x07C160).opacity(0.14))
+                            .foregroundStyle(Color(hex: 0x07C160))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @MainActor
+    private func refreshLiveContacts() async {
+        guard let cfg = GoutouConfig.load(), cfg.hasBrainServer else {
+            pcOnline = false
+            liveContacts = []
+            return
+        }
+        let res = await GoutouSovereignBrainClient.fetchLiveInboxDetailed(config: cfg, sinceRevision: 0, timeoutSeconds: 4.5)
+        if let snap = res.snapshot {
+            pcOnline = true
+            liveContacts = snap.activeContacts
+        } else {
+            pcOnline = false
+        }
+    }
+
+    private func showVaultToast(_ text: String) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            vaultToast = text
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            withAnimation { vaultToast = nil }
+        }
     }
 
     private var tagFilterStrip: some View {
@@ -174,6 +284,15 @@ struct PeopleVaultView: View {
                             .padding(.vertical, 2)
                             .background(Color.goutouAmber.opacity(0.16))
                             .foregroundStyle(Color.goutouAmber)
+                            .clipShape(Capsule())
+                    }
+                    if liveContactNameSet.contains(GoutouContactNameSanitizer.clean(person.name).lowercased()) {
+                        Text("📡 实聊")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(hex: 0x07C160).opacity(0.14))
+                            .foregroundStyle(Color(hex: 0x07C160))
                             .clipShape(Capsule())
                     }
                 }

@@ -1,7 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// Tab 4：设置中心（模型接口 + 键盘 5 套皮肤与手感 + 本地记忆备份恢复 + 快捷指令 + 实验室）。
+/// Tab 3：极简清晰设置中心（v5.0.19）：
+/// - 区块 1「直接控制键盘」：明确标注保存即实时同步键盘（皮肤/236pt或252pt高度/核心手感/词库音效）
+/// - 区块 2「控制 AI 与电脑大脑」：模型与 PC 连接、我的画像与自动口癖、军师秘籍
+/// - 区块 3「无 PC 备选、权限与数据」：手机识屏向导（全局唯一入口）、系统权限、JSON 备份
+/// - 区块 4「旧版工具与实验室归档（保留）」：默认折叠，零删除旧代码，零干扰日常使用
 struct SettingsView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
 
@@ -9,124 +13,15 @@ struct SettingsView: View {
     @State private var showingBackTapGuide = false
     @State private var showingImportSheet = false
     @State private var showingConfirmImportAlert = false
-    @State private var showsAdvancedKeyboardPrefs = false
+    @State private var showsLegacyArchive = false
+    @State private var showsLegacyScanPrefs = false
     @State private var importJSONText = ""
     @State private var toastMessage: String?
 
     var body: some View {
         NavigationStack {
             List {
-                // 0. 我的真实档案（Self OS）与品味铁律
-                Section {
-                    NavigationLink {
-                        AgentWorkspaceIDEView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("terminal.fill", color: Color(hex: 0x0EA5E9))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("💻 Goutou Code 智能体大脑 IDE")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("SELF.md · 人物活体 DOSSIER 快照撤销 · 全场景技能 · 时效闭环")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        SelfProfileView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("person.text.rectangle.fill", color: Color(hex: 0x07C160))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("🪪 我的真实档案（Self OS）& 品味")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(vault.selfProfile.completionSummary)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("我是谁 & 调教品味")
-                }
-
-                // 1. 模型接口 & Pro 词库引擎
-                Section {
-                    NavigationLink {
-                        APIConfigView(config: $config)
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("cpu.fill", color: .blue)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("AI 模型接口")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(config.isReady ? config.summary : "点击配置 API 地址、Key 与模型")
-                                    .font(.caption)
-                                    .foregroundStyle(config.isReady ? Color.secondary : Color.orange)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            Circle()
-                                .fill(config.isReady ? Color.green : Color.orange)
-                                .frame(width: 8, height: 8)
-                        }
-                    }
-
-                    NavigationLink {
-                        ToneDNATrainerView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("waveform.and.person.filled", color: Color(hex: 0x07C160))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Tone DNA 个人口癖克隆")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("\(vault.toneDNA.maturityLevel.level) · 支持批量导入/截图/打字自学习")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        SkillLibraryView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("books.vertical.fill", color: Color.goutouAmber)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("狗头军师典籍 (73 篇实战 Skill)")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("30 篇全网严选高手实战 + 43 篇典籍 + 自定义导入，键盘 AI 实时调用")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        LexiconCenterView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("character.book.closed.fill", color: Color(hex: 0x07C160))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Pro 词库、模糊音与机械音效")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("30 万 Pro 词库 · 10.4 万离线语义 · 6 套按键音效")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("智能引擎与词库")
-                }
-
-                // 2. 键盘外观皮肤与原生手感
+                // 1. 直接控制键盘
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("键盘主题皮肤")
@@ -143,7 +38,7 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("键盘高度（直接控制键盘）")
+                        Text("键盘高度")
                             .font(.subheadline.weight(.semibold))
                         Picker("键盘高度", selection: $vault.keyboardPrefs.compactHeightEnabled) {
                             Text("紧凑 236pt（推荐）").tag(true)
@@ -161,107 +56,143 @@ struct SettingsView: View {
                     }
                     Toggle(isOn: $vault.keyboardPrefs.multiBubbleEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("真人短句拆条连发模式")
-                            Text("AI 自动拆成 2～3 个短气泡，键盘顶栏逐条一键连发")
+                            Text("真人短句拆条连发")
+                            Text("把回复拆成 2～3 个短气泡，键盘顶栏逐条一键发")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Toggle(isOn: $vault.keyboardPrefs.autoOpenRepliesAfterScan) {
+                    Toggle(isOn: $vault.keyboardPrefs.localBackCorrectionEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("识屏完成后自动弹出多行回复页")
-                            Text("每行一条完整回复带策略定位，选完即发更省心")
+                            Text("打错字自动回溯轻修正")
+                            Text("继续打字发现前字选错（如 想→像）顶栏轻提示一键改回")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
 
-                    DisclosureGroup("高级识屏与传输参数（8 项）", isExpanded: $showsAdvancedKeyboardPrefs) {
-                        Toggle(isOn: $vault.keyboardPrefs.proactiveWhisperEnabled) {
+                    NavigationLink {
+                        LexiconCenterView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("character.book.closed.fill", color: Color(hex: 0x07C160))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("✨ 打字停顿自动弹出顶栏 AI 耳语")
-                                Text("默认关闭以保持纯净打字；开启后停顿约 1 秒会在顶栏主动给续写/防踩雷提示")
-                                    .font(.caption2)
+                                Text("词库、模糊音与按键音效")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("30 万 Pro 词库 · 习惯词频 · 6 套机械按键音效")
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                        }
-                        Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
-                            Label("顶栏自动监听并弹出识屏回复", systemImage: "sparkles.rectangle.stack")
-                        }
-                        Toggle(isOn: $vault.keyboardPrefs.fastScanModeEnabled) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("⚡ 极速 2 秒识屏模式（推荐）")
-                                Text("2 秒直出 4 条高杀伤原话与节奏判决；需要完整三步路线时再点「AI 深度操盘」")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Toggle(isOn: $vault.keyboardPrefs.sseStreamingEnabled) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("🌊 首句秒出流式加速")
-                                Text("第一条完整回复生成好就立刻能点，无需干等全部完成")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Toggle(isOn: $vault.keyboardPrefs.localBackCorrectionEnabled) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("✏️ 打错字自动回溯轻修正")
-                                Text("继续打字发现前字选错（如 想→像）顶栏轻提示一键改回并可撤销")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Toggle(isOn: $vault.keyboardPrefs.clipboardBridgeTransferEnabled) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("🛡️ 剪贴板安全传句（免费侧载兜底）")
-                                Text("仅传当前放行的回复胶囊（5 分钟过期，绝不含 API 密钥与私密档案）")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Toggle(isOn: $vault.keyboardPrefs.keepKeyboardOpenOnScan) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("识屏时保持键盘焦点")
-                                Text("自动裁剪键盘区只扫聊天气泡，识屏完切回微信直接弹出回复")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Toggle(isOn: $vault.keyboardPrefs.shortcutScanEnabled) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("点键盘 ⚡ 一键唤起快捷指令识屏")
-                                Text("自动运行下方指定名称的快捷指令完成识屏")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        HStack {
-                            Text("快捷指令名称")
-                                .font(.subheadline)
-                            Spacer()
-                            TextField("狗头识屏", text: $vault.keyboardPrefs.shortcutScanName)
-                                .multilineTextAlignment(.trailing)
-                                .foregroundStyle(.secondary)
                         }
                     }
-                    .font(.subheadline.weight(.medium))
 
                     Button {
                         AppHaptics.success()
                         vault.syncPrefsAndPersonToKeyboard()
-                        showToast("皮肤与手感设置已同步到键盘")
+                        showToast("键盘外观与手感设置已同步")
                     } label: {
-                        Label("立即应用并同步到键盘", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                        Label("立即同步到键盘", systemImage: "arrow.triangle.2.circlepath.circle.fill")
                             .font(.subheadline.weight(.semibold))
                     }
                 } header: {
-                    Text("键盘手感与皮肤")
+                    Text("⌨️ 直接控制键盘（保存即同步）")
                 } footer: {
-                    Text("微信输入法级极简布局（九宫格 + 26 键上滑快输 + 剪贴板 + 全屏候选 + 5 套皮肤）。")
+                    Text("此处所有选项直接作用于微信里的狗头键盘：九宫格、26 键全拼、236pt 紧凑高度与 5 套皮肤。")
                 }
 
-                // 3. 系统入口与快捷指令
+                // 2. 控制 AI 与电脑大脑
+                Section {
+                    NavigationLink {
+                        APIConfigView(config: $config)
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("cpu.fill", color: .blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("AI 模型与 PC 微信伴侣")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(aiBrainSubtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(config.isReady ? Color.secondary : Color.orange)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Circle()
+                                .fill(config.isReady ? Color.green : Color.orange)
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+
+                    NavigationLink {
+                        SelfProfileView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("person.text.rectangle.fill", color: Color(hex: 0x07C160))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("我的画像与聊天原则")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(vault.selfProfile.completionSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
+                        ToneDNATrainerView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("waveform.and.person.filled", color: Color(hex: 0x10B981))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("个人口癖与自动学习")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("\(vault.toneDNA.maturityLevel.level) · 键盘选词删改发送后自动吸收你的语气")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
+                        SkillLibraryView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("books.vertical.fill", color: Color.goutouAmber)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("军师秘籍（73 篇实战典籍）")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("30 篇高手实战 + 43 篇典籍 + 我的秘籍，PC 后端与键盘共用")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
+                        SkillStudioView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIcon("wand.and.stars", color: Color(hex: 0x6366F1))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("自定义技能插件")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("按需开关私人人设与自定义策略指令")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("🧠 控制 AI 与电脑大脑")
+                } footer: {
+                    Text("保存 AI 接口时会自动同步给 PC 私有大脑，用于常驻后台预生成顶栏候选。")
+                }
+
+                // 3. 无 PC 备选、权限与数据
                 Section {
                     Button {
                         AppHaptics.light()
@@ -270,9 +201,9 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             settingsIcon("hand.tap.fill", color: Color.goutouAmber)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("轻点背面 · 无感出下一句向导")
+                                Text("无 PC 备选：手机识屏快捷指令向导")
                                     .foregroundStyle(.primary)
-                                Text("绑定快捷指令，微信内敲两下背面秒出回复")
+                                Text("出门没开电脑时，点键盘 ⚡ 或背面轻点识屏兜底")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -286,9 +217,9 @@ struct SettingsView: View {
                         }
                     } label: {
                         HStack(spacing: 12) {
-                            settingsIcon("keyboard.fill", color: .green)
+                            settingsIcon("gearshape.fill", color: .gray)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("前往系统设置开启键盘与粘贴权限")
+                                Text("系统设置：键盘完全访问与粘贴权限")
                                     .foregroundStyle(.primary)
                                 Text("开启「允许完全访问」与「从其他 App 粘贴：允许」")
                                     .font(.caption)
@@ -296,17 +227,12 @@ struct SettingsView: View {
                             }
                         }
                     }
-                } header: {
-                    Text("快捷与权限")
-                }
 
-                // 4. 本地记忆隐私与备份
-                Section {
                     Button {
                         if let json = vault.exportBackupJSON() {
                             UIPasteboard.general.string = json
                             AppHaptics.success()
-                            showToast("已复制全部 \(vault.people.count) 位联系人与 \(vault.totalMemoryCount) 条记忆备份（JSON）")
+                            showToast("已复制 \(vault.people.count) 位对象与 \(vault.totalMemoryCount) 条记忆备份")
                         }
                     } label: {
                         Label("复制本地记忆库备份（JSON）", systemImage: "square.and.arrow.up")
@@ -319,85 +245,98 @@ struct SettingsView: View {
                         Label("从备份 JSON 恢复记忆库", systemImage: "square.and.arrow.down")
                     }
                 } header: {
-                    Text("数据与隐私")
+                    Text("📱 无 PC 备选、权限与数据")
                 } footer: {
-                    Text("人物档案、记忆与模型 API Key 均仅保存在你的手机本地，不上传任何第三方中转服务器。")
+                    Text("人物档案、记忆与 API Key 均仅保存在你的手机与私有电脑本地，不经过任何第三方服务器。")
                 }
 
-                // 5. 实验室、经典工具箱与关于
+                // 4. 旧版工具与实验室归档（默认折叠，保留旧代码不删除）
                 Section {
-                    NavigationLink {
-                        SuperHubView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("square.grid.2x2.fill", color: Color(hex: 0x6366F1))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("经典工具箱（19 合 1 兵器库）")
-                                Text("语音嘴替、星图、博弈树、危机急救、Boss 道场与技能工坊")
-                                    .font(.caption)
+                    DisclosureGroup("旧版工具与实验室归档（保留）", isExpanded: $showsLegacyArchive) {
+                        NavigationLink {
+                            AgentCommanderView(initialMode: .chat)
+                        } label: {
+                            archiveRow("🐶 旧版总参谋对话与巡检", detail: "主 App 内多轮对话与定时任务")
+                        }
+
+                        NavigationLink {
+                            AgentWorkspaceIDEView()
+                        } label: {
+                            archiveRow("💻 极客大脑文件 IDE", detail: "查看 SELF.md / DOSSIER.md / 目标 DAG")
+                        }
+
+                        NavigationLink {
+                            VoiceIntentStudioView()
+                        } label: {
+                            archiveRow("🎙️ 语音嘴替 & PII 敏感词管理", detail: "口语转原话与本地自定义脱敏词")
+                        }
+
+                        NavigationLink {
+                            SuperHubView()
+                        } label: {
+                            archiveRow("🚀 旧版 19 合 1 兵器库", detail: "星图 / 博弈树 / 危机急救 / Boss 道场等独立工具")
+                        }
+
+                        NavigationLink {
+                            MentorDojoView()
+                        } label: {
+                            archiveRow("📈 旧版截图复盘道场", detail: "导入长截图复盘或手动润色")
+                        }
+
+                        NavigationLink {
+                            InspirationHubView()
+                        } label: {
+                            archiveRow("🎨 旧版灵感库 & 狗头斗图", detail: "表情包与静态话术参考")
+                        }
+
+                        NavigationLink {
+                            LabsDiagnosticView()
+                        } label: {
+                            archiveRow("🧪 实验室与 App Group 诊断", detail: "共享容器诊断与旧版录屏实验")
+                        }
+
+                        DisclosureGroup("高级识屏与打字辅助开关（旧版兼容）", isExpanded: $showsLegacyScanPrefs) {
+                            Toggle("打字停顿弹出顶栏耳语（默认关）", isOn: $vault.keyboardPrefs.proactiveWhisperEnabled)
+                            Toggle("识屏后自动弹出多行回复页", isOn: $vault.keyboardPrefs.autoOpenRepliesAfterScan)
+                            Toggle("顶栏自动监听识屏回传", isOn: $vault.keyboardPrefs.smartBarAutoDetect)
+                            Toggle("极速 2 秒识屏模式", isOn: $vault.keyboardPrefs.fastScanModeEnabled)
+                            Toggle("首句流式加速", isOn: $vault.keyboardPrefs.sseStreamingEnabled)
+                            Toggle("剪贴板安全传句（免费侧载兜底）", isOn: $vault.keyboardPrefs.clipboardBridgeTransferEnabled)
+                            Toggle("识屏时保持键盘焦点", isOn: $vault.keyboardPrefs.keepKeyboardOpenOnScan)
+                            Toggle("点键盘 ⚡ 唤起快捷指令识屏", isOn: $vault.keyboardPrefs.shortcutScanEnabled)
+                            HStack {
+                                Text("快捷指令名称")
+                                Spacer()
+                                TextField("狗头识屏", text: $vault.keyboardPrefs.shortcutScanName)
+                                    .multilineTextAlignment(.trailing)
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .font(.caption.weight(.medium))
                     }
-                    NavigationLink {
-                        MentorDojoView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("waveform.path.ecg", color: Color(hex: 0xF59E0B))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("聊天截图复盘 & 实时润色台")
-                                Text("导入长截图复盘或手动润色")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    NavigationLink {
-                        InspirationHubView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("wand.and.stars", color: Color(hex: 0xEC4899))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("灵感库 & 狗头斗图")
-                                Text("高清表情包与话术灵感")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    NavigationLink {
-                        LabsDiagnosticView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("flask.fill", color: .purple)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("实验室与诊断")
-                                Text("实时录屏 OCR 实验、App Group 通信探测")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    .font(.subheadline.weight(.medium))
 
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.9")
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.19")
                             .foregroundStyle(.secondary)
                     }
                     HStack {
-                        Text("离线 Pro 引擎")
+                        Text("核心规格")
                         Spacer()
-                        Text("43 篇 Skill + 30 万词库 + 10.4 万语义")
+                        Text("73 篇 Skill · 30 万词库 · 常驻模式")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("更多")
+                    Text("📦 归档与关于")
+                } footer: {
+                    Text("旧版功能已统一折叠收拢至此，日常使用只需关注「状态 / 对象 / 设置」前三个区块。")
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("我的")
+            .navigationTitle("设置")
             .onAppear {
                 config = GoutouConfig.load() ?? .empty
             }
@@ -459,7 +398,7 @@ struct SettingsView: View {
                             if let count = vault.importBackupJSON(importJSONText) {
                                 AppHaptics.success()
                                 showingImportSheet = false
-                                showToast("已成功恢复 \(count) 位联系人档案与个人配置")
+                                showToast("已成功恢复 \(count) 位对象档案与个人配置")
                             } else {
                                 showToast("JSON 格式无效，请检查内容")
                             }
@@ -472,6 +411,25 @@ struct SettingsView: View {
         }
     }
 
+    private var aiBrainSubtitle: String {
+        if !config.isReady {
+            return "未配置模型 · 点击填写 API 与 PC 伴侣"
+        }
+        let pcTag = config.hasBrainServer ? " · 已配置 PC 伴侣" : " · 纯手机模式"
+        return "\(config.model)\(pcTag)"
+    }
+
+    private func archiveRow(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.subheadline)
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 1)
+    }
+
     private func skinPreviewCard(_ skin: GoutouKeyboardSkin) -> some View {
         let selected = vault.keyboardPrefs.skin == skin
         return Button {
@@ -482,7 +440,6 @@ struct SettingsView: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                // 迷你键帽缩略预览
                 VStack(spacing: 3) {
                     HStack(spacing: 3) {
                         RoundedRectangle(cornerRadius: 3).fill(Color(hex: skin.previewAccentHex).opacity(0.25))
@@ -560,7 +517,7 @@ private struct LabsDiagnosticView: View {
                 NavigationLink {
                     LiveScreenCaptureView()
                 } label: {
-                    Label("实时屏幕识别（实验）", systemImage: "record.circle")
+                    Label("实时屏幕识别（旧版实验）", systemImage: "record.circle")
                 }
                 NavigationLink {
                     AppGroupDiagnosticView()
@@ -568,9 +525,9 @@ private struct LabsDiagnosticView: View {
                     Label("App Group 共享通道诊断", systemImage: "wrench.and.screwdriver")
                 }
             } header: {
-                Text("高级工具")
+                Text("开发与通道诊断")
             } footer: {
-                Text("免费 Apple ID 侧载推荐使用「轻点背面 · 无感识屏出下一句」，无需 App Group 权限即可秒传键盘。")
+                Text("优先推荐使用 PC 微信常驻伴侣；出门无电脑时可使用设置页的「手机识屏向导」。")
             }
         }
         .listStyle(.insetGrouped)

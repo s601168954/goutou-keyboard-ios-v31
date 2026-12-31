@@ -750,7 +750,7 @@ final class TypingStabilityTests: XCTestCase {
 
         // 8d. 常驻游戏模式闭环：选候选 -> 自由增删修改 -> 微信绿色发送清空输入框 -> 精准上报原候选与最终实发文本
         let doc1 = UUID()
-        vc.setDocumentIdentifierForTesting(doc1)
+        vc.simulateDocumentSwitchForTesting(doc1)
         let personID = UUID()
         let liveSnap = GoutouLiveInboxSnapshot(
             unchanged: false,
