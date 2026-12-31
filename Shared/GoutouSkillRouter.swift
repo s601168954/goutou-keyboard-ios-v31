@@ -465,9 +465,9 @@ final class GoutouSkillRouter {
 
             guard score > 0 else { continue }
 
-            // 3. 类别实战优先权（用户自定义 > 高手实战 > 实战指南 > 专业知识）
+            // 3. 类别实战优先权（命中关键词的用户自建秘籍最高优先 > 高手实战 > 实战指南 > 专业知识）
             switch doc.category {
-            case "custom": score += 7
+            case "custom": score += 40
             case "combat": score += 5
             case "practical": score += 2
             default: break
