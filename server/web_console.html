@@ -100,6 +100,16 @@
     <!-- 左栏：作战雷达 & 锻造工具库 -->
     <section>
       <div class="card">
+        <h2><span>📲 PC 微信无感实时收件箱 (v5.0.10)</span><span class="muted" id="liveStateTag">待命</span></h2>
+        <div id="liveStatusBox" class="muted" style="margin-bottom:8px">等待伴侣心跳…</div>
+        <div id="liveContactsBox" class="row" style="margin-bottom:8px"></div>
+        <div class="row">
+          <input id="simContact" value="林夏" placeholder="联系人" style="width:84px" />
+          <input id="simMsg" value="刚下班好累，周末想去逛逛展" placeholder="模拟微信来信测试手机自动切人" style="flex:1" />
+          <button class="secondary" onclick="simulateLiveIncoming()">⚡ 推手机测试</button>
+        </div>
+      </div>
+      <div class="card">
         <h2><span>📡 全盘作战雷达</span><button class="secondary" onclick="runCompact()">🌙 睡眠压缩</button></h2>
         <div id="radarBox" class="muted">加载中…</div>
       </div>
@@ -266,7 +276,45 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
       refreshAll();
     }
 
+    async function refreshLiveInbox() {
+      try {
+        const res = await fetch("/v1/live/inbox", { headers: authHeaders() });
+        const d = await res.json();
+        const st = d.companion_status || {};
+        document.getElementById("liveStateTag").textContent = (st.state || "idle") + " · rev " + (d.revision || 0);
+        document.getElementById("liveStatusBox").textContent = st.detail || "已就绪，等待 PC 微信 UIA 伴侣或模拟推送";
+        const box = document.getElementById("liveContactsBox");
+        const list = d.active_contacts || [];
+        box.innerHTML = list.length ? list.map(c => {
+          const active = c.contact_name === d.active_contact;
+          return `<button class="${active ? '' : 'secondary'}" onclick="focusLiveContact('${c.contact_name.replace(/'/g, "\\'")}')">${active ? '🟢 ' : ''}${c.contact_name}${c.unread_count ? ' (' + c.unread_count + ')' : ''}</button>`;
+        }).join("") : '<span class="muted">暂无实时活跃会话</span>';
+      } catch (e) {}
+    }
+
+    async function focusLiveContact(name) {
+      await fetch("/v1/live/focus", { method: "POST", headers: authHeaders(), body: JSON.stringify({ contact_name: name }) });
+      refreshLiveInbox();
+    }
+
+    async function simulateLiveIncoming() {
+      const cname = document.getElementById("simContact").value.trim() || "林夏";
+      const text = document.getElementById("simMsg").value.trim();
+      if (!text) return;
+      await fetch("/v1/live/ingest", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          companion_status: { state: "ok", detail: "Web 控制台模拟推送成功（手机键盘 1 秒内自动追焦）", running: true },
+          open_chat: { contact_name: cname, is_foreground: true, messages: [{ role: "other", text }] }
+        })
+      });
+      refreshLiveInbox();
+    }
+
     refreshAll();
+    refreshLiveInbox();
+    setInterval(refreshLiveInbox, 4000);
   </script>
 </body>
 </html>

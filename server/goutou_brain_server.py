@@ -23,6 +23,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 try:
     from server.code_sandbox import run_python_sandbox
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
+    from server.live_inbox import LiveInboxManager
     from server.mcp_bridge import MCPToolRegistry
     from server.swarm_engine import (
         DynamicSwarmOrchestrator,
@@ -38,9 +40,11 @@ try:
         run_true_deep_dream,
     )
     from server.tool_forge import ToolForgeManager
+    from server.wechat_companion import WeChatCompanionLoop
 except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
+    from live_inbox import LiveInboxManager
     from mcp_bridge import MCPToolRegistry
     from swarm_engine import (
         DynamicSwarmOrchestrator,
@@ -49,8 +53,9 @@ except ImportError:
         run_true_deep_dream,
     )
     from tool_forge import ToolForgeManager
+    from wechat_companion import WeChatCompanionLoop
 
-VERSION = "5.0.9"
+VERSION = "5.0.10"
 
 # Hard-constraint deterministic triggers (matches iOS GoutouKeyboardReActEngine firewall)
 HARD_CONSTRAINT_TRIGGERS: List[Tuple[str, List[str], List[str]]] = [
@@ -804,6 +809,8 @@ class GoutouBrainServer:
         vision_model: str = "",
         allow_network: bool = True,
         enable_dream_daemon: bool = False,
+        enable_wechat_companion: bool = False,
+        keep_wechat_bottom: bool = False,
     ) -> None:
         self.host = host
         self.port = port
@@ -843,6 +850,16 @@ class GoutouBrainServer:
             deep_model=deep_model,
         )
         self._llm_json_fn = llm_fn
+        self.live_inbox = LiveInboxManager(
+            store=self.store,
+            reply_generator=(self.orchestrator.run_parallel_debate if llm_base_url else None),
+        )
+        self.wechat_companion = WeChatCompanionLoop(
+            ingest_fn=self.live_inbox.ingest_snapshot,
+            interval_seconds=1.8,
+            keep_bottom=keep_wechat_bottom,
+        )
+        self._enable_wechat_companion = enable_wechat_companion
         self.dream_daemon = DreamDaemon(self.store.run_dream_compaction, interval_seconds=1800.0)
         self._enable_dream_daemon = enable_dream_daemon
         self._httpd: Optional[http.server.ThreadingHTTPServer] = None
@@ -946,8 +963,10 @@ class GoutouBrainServer:
                                 "true_dream",
                                 "dynamic_dag",
                                 "inline_tab",
+                                "live_inbox",
                             ],
                             "models": app.orchestrator.configured_models(),
+                            "companion_status": app.live_inbox.get_status(),
                             "uptime_seconds": round(time.time() - app.started_at, 2),
                         },
                     )
@@ -969,6 +988,20 @@ class GoutouBrainServer:
                             "taste_rules": app.store.get_meta("taste_rules") or [],
                         },
                     )
+                    return
+
+                if path == "/v1/live/status":
+                    self._send_json(200, {"ok": True, **app.live_inbox.get_status()})
+                    return
+
+                if path == "/v1/live/inbox":
+                    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    try:
+                        since_rev = int((qs.get("since_rev") or ["0"])[0])
+                    except ValueError:
+                        since_rev = 0
+                    preferred = str((qs.get("contact") or [""])[0])
+                    self._send_json(200, app.live_inbox.get_inbox(since_rev=since_rev, preferred_contact=preferred))
                     return
 
                 if path == "/v1/warroom/overview":
@@ -1024,6 +1057,20 @@ class GoutouBrainServer:
 
                     app.orchestrator.run_parallel_debate(body, event_cb=push_sse)
                     self.close_connection = True
+                    return
+
+                if path == "/v1/live/ingest":
+                    res = app.live_inbox.ingest_snapshot(body)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/v1/live/focus":
+                    cname = str(body.get("contact_name") or body.get("contact") or "").strip()
+                    if not cname:
+                        self._send_json(400, {"ok": False, "error": "Missing contact_name"})
+                        return
+                    res = app.live_inbox.set_focus(cname)
+                    self._send_json(200 if res.get("ok") else 404, res)
                     return
 
                 if path == "/v1/sync/push":
@@ -1193,9 +1240,12 @@ class GoutouBrainServer:
         self.port = int(self._httpd.server_address[1])
         if self._enable_dream_daemon:
             self.dream_daemon.start()
+        if self._enable_wechat_companion:
+            self.wechat_companion.start()
         print(f"🐶 Goutou OS Ultra Brain Server v{VERSION} listening on http://{self.host}:{self.port}")
         print(f"   Web War-Room Console : http://{self.host}:{self.port}/")
         print(f"   Health Check         : http://{self.host}:{self.port}/v1/health")
+        print(f"   Live WeChat Inbox    : http://{self.host}:{self.port}/v1/live/inbox ({'COMPANION ACTIVE' if self._enable_wechat_companion else 'passive ingest ready'})")
         print(f"   MCP JSON-RPC 2.0     : http://{self.host}:{self.port}/v1/mcp/rpc ({len(self.mcp.list_tools())} tools)")
         print(f"   Auth Protection      : {'Bearer Token ENABLED' if self.auth_token else 'Open (loopback dev mode)'}")
         if self._token_autogenerated:
@@ -1208,6 +1258,7 @@ class GoutouBrainServer:
             self.stop()
 
     def stop(self) -> None:
+        self.wechat_companion.stop()
         self.dream_daemon.stop()
         if self._httpd:
             self._httpd.shutdown()
@@ -1216,11 +1267,13 @@ class GoutouBrainServer:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Goutou OS Ultra Private Brain Server (v5.0.9)")
+    parser = argparse.ArgumentParser(description="Goutou OS Ultra Private Brain Server (v5.0.10)")
     parser.add_argument("--host", default=os.environ.get("GOUTOU_BRAIN_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("GOUTOU_BRAIN_PORT", "8765")))
     parser.add_argument("--data-dir", default=os.environ.get("GOUTOU_BRAIN_DATA", ""))
     parser.add_argument("--token", default=os.environ.get("GOUTOU_BRAIN_TOKEN", ""))
+    parser.add_argument("--with-wechat-companion", action="store_true", help="Run built-in Windows UIA WeChat companion thread")
+    parser.add_argument("--keep-bottom", action="store_true", help="Keep PC WeChat unobtrusively at HWND_BOTTOM")
     args = parser.parse_args()
 
     srv = GoutouBrainServer(
@@ -1235,6 +1288,8 @@ def main() -> None:
         vision_model=os.environ.get("VISION_MODEL", ""),
         allow_network=True,
         enable_dream_daemon=True,
+        enable_wechat_companion=args.with_wechat_companion,
+        keep_wechat_bottom=args.keep_bottom,
     )
     srv.serve_forever()
 

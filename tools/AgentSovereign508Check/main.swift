@@ -425,6 +425,41 @@ do {
     expect(workLine.act != .stop && jokeLine.act != .stop && realStop.act == .stop, "S11.9", "工作/玩笑语境不可误触发 .stop，真实绝交必须严格命中 .stop")
 }
 
+// ============================================================================
+// S12: v5.0.10 PC 微信无感伴侣实时收件箱解析与多联系人自动切换合约
+// ============================================================================
+do {
+    let rawInbox: [String: Any] = [
+        "ok": true,
+        "unchanged": false,
+        "revision": 7,
+        "active_contact": "林夏",
+        "companion_status": ["state": "ok", "detail": "监听 2 位联系人"],
+        "active_contacts": [
+            ["contact_name": "林夏", "person_id": "", "unread_count": 2, "latest_preview": "周末去静安看展呀", "latest_role": "other", "has_replies": true, "revision": 7],
+            ["contact_name": "王总", "person_id": "", "unread_count": 0, "latest_preview": "方案已发您", "latest_role": "me", "has_replies": false, "revision": 5]
+        ],
+        "active_thread": [
+            "contact_name": "林夏",
+            "person_id": "",
+            "messages": [
+                ["role": "other", "text": "周末去静安看展呀"],
+                ["role": "me", "text": "好呀，周六下午两点？"]
+            ],
+            "replies": ["我提前买好票，看完顺便去旁边吃寿喜烧？"],
+            "analysis": "对方主动约展，顺势敲定细节",
+            "replies_fingerprint": "fp-live-07"
+        ]
+    ]
+    let parsed = GoutouLiveInboxSnapshot.parse(from: rawInbox)
+    expect(parsed != nil && parsed?.revision == 7 && parsed?.activeContact == "林夏", "S12.1", "应准确解析实时收件箱焦点联系人与版本号")
+    expect(parsed?.activeContacts.count == 2 && parsed?.activeContacts.first?.unreadCount == 2, "S12.2", "应保留全部活跃联系人列表与未读计数供秒切")
+    expect(parsed?.activeThread?.messages.count == 2 && parsed?.activeThread?.replies.count == 1, "S12.3", "应解析完整多轮消息与预生成候选回复")
+
+    let unchangedSnap = GoutouLiveInboxSnapshot.parse(from: ["ok": true, "unchanged": true, "revision": 7, "active_contact": "林夏"])
+    expect(unchangedSnap?.unchanged == true && unchangedSnap?.activeThread == nil, "S12.4", "增量无变更回包应解析为 unchanged=true 且零冗余负载")
+}
+
 print("AgentSovereign508Check: \(passedCount) passed, \(failedCount) failed")
 if failedCount > 0 {
     exit(1)

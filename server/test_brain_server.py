@@ -10,6 +10,8 @@ import urllib.request
 from pathlib import Path
 
 from server.goutou_brain_server import GoutouBrainServer, _strip_reasoning_blocks, violates_hard_constraints
+from server.live_inbox import merge_incremental_messages
+from server.wechat_companion import classify_bubble_role, convert_raw_uia_probe, parse_session_item_text
 
 
 class GoutouBrainServerTests(unittest.TestCase):
@@ -54,7 +56,8 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.9")
+        self.assertEqual(data["version"], "5.0.10")
+        self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
         self.assertIn("tool_forge", data["capabilities"])
@@ -527,6 +530,106 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertTrue(sbx["ok"])
         self.assertEqual(sbx["result"]["years"], 20)
         self.assertAlmostEqual(sbx["result"]["rate_pct"], 3.5, places=2)
+
+    def test_13_live_inbox_auto_switch_and_companion_parsers(self) -> None:
+        # 1. Pure cross-platform WeChat 3.9/4.x UIA session & bubble parsers
+        s1 = parse_session_item_text("林夏\n15:30\n今晚去看展吗\n2条未读")
+        self.assertIsNotNone(s1)
+        self.assertEqual(s1["contact_name"], "林夏")
+        self.assertEqual(s1["latest_preview"], "今晚去看展吗")
+        self.assertEqual(s1["latest_role"], "other")
+        self.assertEqual(s1["unread_count"], 2)
+
+        s_me = parse_session_item_text("", ["王总", "刚刚", "你: 方案已发您邮箱"])
+        self.assertEqual(s_me["contact_name"], "王总")
+        self.assertEqual(s_me["latest_role"], "me")
+        self.assertEqual(s_me["latest_preview"], "方案已发您邮箱")
+
+        self.assertIsNone(parse_session_item_text("微信团队\n12:00\n系统通知"))
+        self.assertIsNone(parse_session_item_text("林夏\n[草稿]还没发出去"))
+
+        # Bubble geometry classifier
+        self.assertEqual(classify_bubble_role(bubble_x=40, bubble_width=180, pane_x=0, pane_width=600), "other")
+        self.assertEqual(classify_bubble_role(bubble_x=380, bubble_width=180, pane_x=0, pane_width=600), "me")
+
+        # Overlap-aware incremental message merge
+        merged, added = merge_incremental_messages(
+            [{"role": "other", "text": "在吗"}, {"role": "me", "text": "在的"}],
+            [{"role": "me", "text": "在的"}, {"role": "other", "text": "周末去吃寿喜烧呀"}],
+        )
+        self.assertEqual(added, 1)
+        self.assertEqual(len(merged), 3)
+        self.assertEqual(merged[-1]["text"], "周末去吃寿喜烧呀")
+
+        # 2. Multi-contact automatic focus switching over /v1/live/ingest + /v1/live/inbox + /v1/live/focus
+        # Incoming message from A -> automatically switches active_contact to A
+        status, _, raw1 = self._req(
+            "POST",
+            "/v1/live/ingest",
+            convert_raw_uia_probe(
+                {
+                    "status": "ok",
+                    "detail": "监听中",
+                    "wechat_version": "4.2.1.11",
+                    "sessions": [{"raw_name": "林夏\n15:31\n周六有空吗\n1条未读"}],
+                    "open_chats": [
+                        {
+                            "title": "林夏",
+                            "is_foreground": True,
+                            "pane_x": 0,
+                            "pane_w": 600,
+                            "bubbles": [
+                                {"text": "15:30", "x": 260, "w": 80},
+                                {"text": "周六有空吗", "x": 40, "w": 160},
+                            ],
+                        }
+                    ],
+                }
+            ),
+        )
+        self.assertEqual(status, 200)
+        d1 = json.loads(raw1)
+        self.assertEqual(d1["active_contact"], "林夏")
+        rev1 = d1["revision"]
+
+        # Delta poll with since_rev == rev1 returns unchanged=True (<2KB bandwidth!)
+        _, _, unchanged_raw = self._req("GET", f"/v1/live/inbox?since_rev={rev1}")
+        self.assertTrue(json.loads(unchanged_raw)["unchanged"])
+
+        # Incoming message from B automatically switches focus to B while preserving A in active_contacts
+        _, _, raw2 = self._req(
+            "POST",
+            "/v1/live/ingest",
+            {
+                "sessions": [
+                    {"contact_name": "王总", "latest_preview": "周报发一下", "latest_role": "other", "unread_count": 1},
+                    {"contact_name": "林夏", "latest_preview": "周六有空吗", "latest_role": "other", "unread_count": 1},
+                ]
+            },
+        )
+        d2 = json.loads(raw2)
+        self.assertEqual(d2["active_contact"], "王总")
+
+        # User sends outgoing message to 林夏 -> focus automatically switches back to 林夏!
+        _, _, raw3 = self._req(
+            "POST",
+            "/v1/live/ingest",
+            {
+                "sessions": [
+                    {"contact_name": "林夏", "latest_preview": "周六下午两点刚好空", "latest_role": "me", "unread_count": 0},
+                    {"contact_name": "王总", "latest_preview": "周报发一下", "latest_role": "other", "unread_count": 1},
+                ]
+            },
+        )
+        self.assertEqual(json.loads(raw3)["active_contact"], "林夏")
+
+        # Manual 1-tap focus pin from iPhone Keyboard switches immediately to 王总
+        _, _, focus_raw = self._req("POST", "/v1/live/focus", {"contact_name": "王总"})
+        focus_data = json.loads(focus_raw)
+        self.assertTrue(focus_data["ok"])
+        self.assertEqual(focus_data["active_contact"], "王总")
+        self.assertEqual(len(focus_data["active_contacts"]), 2)
+        self.assertEqual(focus_data["active_thread"]["contact_name"], "王总")
 
 
 if __name__ == "__main__":

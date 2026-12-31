@@ -163,7 +163,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 def _http_get_json(url: str, timeout: float = 5.0) -> Optional[Dict[str, Any]]:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "GoutouBrainServer/5.0.9 (+local-mcp)"},
+        headers={"User-Agent": "GoutouBrainServer/5.0.10 (+local-mcp)"},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -177,7 +177,7 @@ def _http_get_json(url: str, timeout: float = 5.0) -> Optional[Dict[str, Any]]:
 def _http_get_text(url: str, timeout: float = 5.0, max_bytes: int = 120_000) -> Optional[str]:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "GoutouBrainServer/5.0.9 (+local-mcp)"},
+        headers={"User-Agent": "GoutouBrainServer/5.0.10 (+local-mcp)"},
     )
     opener = urllib.request.build_opener(_SafeRedirectHandler())
     try:
@@ -280,7 +280,7 @@ class MCPToolRegistry:
                 "id": rpc_id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.9"},
+                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.10"},
                     "capabilities": {"tools": {"listChanged": True}},
                 },
             }

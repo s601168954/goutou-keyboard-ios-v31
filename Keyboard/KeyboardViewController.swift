@@ -179,6 +179,12 @@ final class KeyboardViewController: UIInputViewController {
     private var lastRecordedPasteboardChangeCount: Int = -1
     private var shortcutLoadingResetWorkItem: DispatchWorkItem?
     private var suppressSelectionInvalidationUntil: CFTimeInterval = 0
+    /// v5.0.10：PC 微信无感伴侣实时收件箱状态（樱花内网穿透 / 局域网零截屏自动切人 + 预生成回复同步）
+    private var lastLiveInboxRevision: Int = 0
+    private var lastLiveInboxPollAt: CFTimeInterval = 0
+    private var activeLiveContacts: [GoutouLiveContactSummary] = []
+    private var activeLiveCompanionDetail: String?
+    private var lastAutoStreamedLiveFingerprint: String = ""
     private var activeLiveSpecialists: [GoutouSpecialistVerdict] = []
     private var activePrefetchMatch: GoutouPrefetchMatch?
     private var activeTimingAdvice: String = ""
@@ -1221,6 +1227,7 @@ final class KeyboardViewController: UIInputViewController {
         if keyboardPrefs.smartBarAutoDetect {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
             startBridgeWatcher()
+            syncLiveInboxFromBrainServer(force: false)
         }
         guard isPanelVisible else { return }
         checkForSharedChatUpdate()
@@ -2880,7 +2887,9 @@ extension KeyboardViewController {
             liveSpecialistVerdicts: activeLiveSpecialists,
             activeGoalDAG: suppressed ? nil : currentEffectivePersonID.flatMap { GoutouGoalDAGStore.load(for: $0, workspace: workspaceForAgent) },
             prefetchMatch: suppressed ? nil : activePrefetchMatch,
-            isBrainServerConnected: config?.hasBrainServer ?? false
+            isBrainServerConnected: config?.hasBrainServer ?? false,
+            liveContacts: activeLiveContacts,
+            liveCompanionDetail: activeLiveCompanionDetail
         )
         hub.render(snap)
     }
@@ -2899,6 +2908,12 @@ extension KeyboardViewController {
         backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
         showingBackCorrectionUndo = false
         invalidateInlineTabAndRewriteState()
+        // v5.0.10：发送消息后 1 秒异步复查 PC 微信实时焦点，自动跟随你正在发消息的对象
+        if hasFullAccess, keyboardPrefs.smartBarAutoDetect, config?.hasBrainServer == true {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.syncLiveInboxFromBrainServer(force: true)
+            }
+        }
     }
 
     /// v5.0.2 (B2)：插入拆条首段仅把实插的第 1 泡标为 `.drafted`，绝不把未发出的后续泡提前写入 `.me` 实发历史！
@@ -3320,7 +3335,147 @@ extension KeyboardViewController {
         case .runSpokenIntentTransform:
             let draft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             runSpokenIntentConvert(rawText: draft.isEmpty ? activeRewriteDraft : draft)
+
+        case .switchLiveContact(let contactName):
+            switchLiveContactFromBrainServer(contactName)
         }
+    }
+
+    // MARK: - v5.0.10 PC 微信无感伴侣实时收件箱（自动追焦切换联系人 + 零截屏出句）
+
+    private func syncLiveInboxFromBrainServer(force: Bool) {
+        guard hasFullAccess,
+              keyboardPrefs.smartBarAutoDetect,
+              let cfg = config,
+              cfg.hasBrainServer else { return }
+        if textDocumentProxy.isSecureTextEntry == true { return }
+        let nowMono = CACurrentMediaTime()
+        if !force && (nowMono - lastLiveInboxPollAt) < 1.5 { return }
+        lastLiveInboxPollAt = nowMono
+        let sinceRev = force ? 0 : lastLiveInboxRevision
+
+        Task { [weak self] in
+            guard let snap = await GoutouSovereignBrainClient.fetchLiveInbox(
+                config: cfg,
+                sinceRevision: sinceRev,
+                timeoutSeconds: 3.0
+            ) else { return }
+            await MainActor.run {
+                self?.applyLiveInboxSnapshot(snap)
+            }
+        }
+    }
+
+    private func switchLiveContactFromBrainServer(_ contactName: String) {
+        guard hasFullAccess, let cfg = config, cfg.hasBrainServer else { return }
+        deluxeBanner = "📡 正在切换到「\(contactName)」…"
+        refreshDeluxeHub()
+        Task { [weak self] in
+            guard let snap = await GoutouSovereignBrainClient.setLiveFocus(
+                config: cfg,
+                contactName: contactName,
+                timeoutSeconds: 3.0
+            ) else { return }
+            await MainActor.run {
+                self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true)
+            }
+        }
+    }
+
+    @MainActor
+    private func applyLiveInboxSnapshot(_ snap: GoutouLiveInboxSnapshot, userInitiatedSwitch: Bool = false) {
+        if !snap.companionDetail.isEmpty {
+            activeLiveCompanionDetail = snap.companionDetail
+        }
+        guard !snap.unchanged else { return }
+        lastLiveInboxRevision = max(lastLiveInboxRevision, snap.revision)
+        activeLiveContacts = snap.activeContacts
+
+        guard let thread = snap.activeThread else {
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            return
+        }
+
+        let targetName = GoutouContactNameSanitizer.clean(snap.activeContact ?? thread.contactName)
+        let resolvedName = targetName.isEmpty ? thread.contactName : targetName
+        let matchedID: UUID? = {
+            if let explicit = UUID(uuidString: thread.personID) { return explicit }
+            if let prof = profiles.first(where: { GoutouContactNameSanitizer.clean($0.name).lowercased() == resolvedName.lowercased() }) {
+                return prof.id
+            }
+            if let dos = workspaceForAgent.listAllDossiers().first(where: { GoutouContactNameSanitizer.clean($0.name).lowercased() == resolvedName.lowercased() }) {
+                return dos.personID
+            }
+            return nil
+        }()
+
+        let isDifferentContact = (activeSmartPersonName?.lowercased() != resolvedName.lowercased())
+            || (matchedID != nil && matchedID != bridgePersonID)
+        if isDifferentContact {
+            switchSmartContact(name: resolvedName, id: matchedID, bindGoal: matchedID != nil)
+        }
+
+        if let pid = matchedID, !thread.messages.isEmpty {
+            _ = workspaceForAgent.appendSessionMessages(thread.messages, for: pid, source: "pc_live_uia")
+        }
+
+        // 停联红线守卫：检查对方最新一句话是否明确要求停止联系
+        if let lastOther = thread.messages.last(where: { $0.role == .other })?.text {
+            let priorMe = thread.messages.last(where: { $0.role == .me })?.text
+            let sem = GoutouSemanticEvaluator.evaluate(priorMessage: priorMe, incomingMessage: lastOther)
+            if sem.act == .stop {
+                isContactBlockedByStopBoundary = true
+                clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确表达拒绝继续联系，已自动暂停出句。")
+                if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+                refreshTopBarAndComposing()
+                return
+            }
+        }
+        isContactBlockedByStopBoundary = false
+
+        if !thread.messages.isEmpty {
+            let chatSnap = SharedChatSnapshot(messages: thread.messages, updatedAt: Date())
+            _ = recognizedChat.adoptActive(chatSnap)
+            knownSharedChatFingerprint = SharedChatFingerprint.make(messages: thread.messages)
+            activeTimingAdvice = GoutouPreSendGuard.timingAdvice(
+                forIncoming: thread.messages.last?.text ?? ""
+            )
+        }
+
+        let cleanedReplies = sanitizeSmartReplies(thread.replies)
+        if !cleanedReplies.isEmpty {
+            activeSmartReplies = cleanedReplies
+            activeReplyOptions = thread.replyOptions.isEmpty
+                ? GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: cleanedReplies)
+                : thread.replyOptions
+            activeSmartHeadline = thread.analysis.isEmpty ? "📡 PC 微信实时已同步「\(resolvedName)」" : thread.analysis
+            hasUnreadSmartReply = false
+            deluxeBanner = userInitiatedSwitch ? "📡 已秒切至「\(resolvedName)」" : nil
+            refreshTopBarAndComposing()
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            return
+        }
+
+        // 若 PC 侧未配 LLM Key（仅在手机端配置了 API Key），拿到最新对方来信后自动用本机流式模型极速出 3 句！
+        let isIdleForAutoStream = !isPrivateAgentInputActive && nineKeyEngine.digits.isEmpty && fullPinyinEngine.isEmpty
+        if let lastMsg = thread.messages.last,
+           lastMsg.role == .other,
+           config?.isReady == true,
+           isIdleForAutoStream {
+            let liveFP = "\(resolvedName)::\(SharedChatFingerprint.make(messages: thread.messages))"
+            if liveFP != lastAutoStreamedLiveFingerprint {
+                lastAutoStreamedLiveFingerprint = liveFP
+                activeSmartHeadline = "📡 已无感同步「\(resolvedName)」最新来信，正在生成回复…"
+                refreshTopBarAndComposing()
+                if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+                runQuickNextSentence(skipDraftDirectives: true)
+                return
+            }
+        }
+
+        deluxeBanner = userInitiatedSwitch ? "📡 已切至「\(resolvedName)」" : nil
+        refreshTopBarAndComposing()
+        if activeOverlay == .deluxeHub { refreshDeluxeHub() }
     }
 
     private func runParallelExpertDebate(customQuery: String? = nil) {

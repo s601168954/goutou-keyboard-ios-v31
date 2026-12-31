@@ -1,7 +1,9 @@
 param(
-    [string]$BindHost = "0.0.0.0",
+    [string]$BindHost = "127.0.0.1",
     [int]$Port = 8765,
-    [string]$Token = ""
+    [string]$Token = "",
+    [switch]$WithWeChatCompanion,
+    [switch]$KeepBottom
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,6 +14,11 @@ if ($Token -ne "") {
     $env:GOUTOU_BRAIN_TOKEN = $Token
 }
 
-Write-Host "Starting Goutou OS Ultra Brain Server v5.0.7 (zero pip dependencies)..." -ForegroundColor Yellow
+Write-Host "Starting Goutou OS Ultra Brain Server v5.0.10 (zero pip dependencies)..." -ForegroundColor Yellow
 Write-Host "PC Web War-Room Console: http://127.0.0.1:$Port/" -ForegroundColor Green
-python $serverPy --host $BindHost --port $Port
+Write-Host "SakuraFrp Tip: map 127.0.0.1:$Port via domestic HTTPS tunnel and pass -Token <secret>" -ForegroundColor Cyan
+
+$pyArgs = @($serverPy, "--host", $BindHost, "--port", "$Port")
+if ($WithWeChatCompanion) { $pyArgs += "--with-wechat-companion" }
+if ($KeepBottom) { $pyArgs += "--keep-bottom" }
+python @pyArgs

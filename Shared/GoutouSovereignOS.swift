@@ -1644,4 +1644,183 @@ enum GoutouSovereignBrainClient {
         }
         return await performJSON(req, timeout: timeoutSeconds)
     }
+
+    // MARK: - v5.0.10 PC 微信无感伴侣实时收件箱（零截屏自动切换联系人 + 增量拉取）
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func fetchLiveInbox(
+        config: GoutouConfig,
+        sinceRevision: Int = 0,
+        preferredContact: String? = nil,
+        timeoutSeconds: TimeInterval = 3.0
+    ) async -> GoutouLiveInboxSnapshot? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        var comps = URLComponents(url: base.appendingPathComponent("v1/live/inbox"), resolvingAgainstBaseURL: false)
+        var items: [URLQueryItem] = [URLQueryItem(name: "since_rev", value: "\(max(0, sinceRevision))")]
+        if let pref = preferredContact?.trimmingCharacters(in: .whitespacesAndNewlines), !pref.isEmpty {
+            items.append(URLQueryItem(name: "contact", value: pref))
+        }
+        comps?.queryItems = items
+        guard let url = comps?.url,
+              let req = makeRequest(url: url, method: "GET", token: config.brainServerToken, body: nil, timeout: timeoutSeconds),
+              let dict = await performJSON(req, timeout: timeoutSeconds) else {
+            return nil
+        }
+        return GoutouLiveInboxSnapshot.parse(from: dict)
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func setLiveFocus(
+        config: GoutouConfig,
+        contactName: String,
+        timeoutSeconds: TimeInterval = 3.0
+    ) async -> GoutouLiveInboxSnapshot? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        let clean = contactName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let req = makeRequest(
+                url: base.appendingPathComponent("v1/live/focus"),
+                method: "POST",
+                token: config.brainServerToken,
+                body: ["contact_name": clean],
+                timeout: timeoutSeconds
+              ),
+              let dict = await performJSON(req, timeout: timeoutSeconds) else {
+            return nil
+        }
+        return GoutouLiveInboxSnapshot.parse(from: dict)
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func fetchLiveStatus(
+        config: GoutouConfig,
+        timeoutSeconds: TimeInterval = 3.0
+    ) async -> (state: String, detail: String, trackedContacts: Int)? {
+        guard let base = config.resolvedBrainServerBaseURL,
+              let req = makeRequest(url: base.appendingPathComponent("v1/live/status"), method: "GET", token: config.brainServerToken, body: nil, timeout: timeoutSeconds),
+              let dict = await performJSON(req, timeout: timeoutSeconds),
+              (dict["ok"] as? Bool) == true else {
+            return nil
+        }
+        let state = (dict["state"] as? String) ?? "idle"
+        let detail = (dict["detail"] as? String) ?? ""
+        let tracked = (dict["tracked_contacts"] as? Int) ?? 0
+        return (state, detail, tracked)
+    }
+}
+
+// MARK: - 8. v5.0.10 PC 微信无感实时收件箱模型（纯 Foundation，App / 键盘 / CI 共用）
+
+struct GoutouLiveContactSummary: Codable, Equatable, Identifiable {
+    var id: String { contactName }
+    let contactName: String
+    let personID: String
+    let unreadCount: Int
+    let latestPreview: String
+    let latestRole: String
+    let hasReplies: Bool
+    let revision: Int
+}
+
+struct GoutouLiveThreadPayload: Equatable {
+    let contactName: String
+    let personID: String
+    let messages: [GoutouChatClipboardMessage]
+    let replies: [String]
+    let replyOptions: [GoutouAgentReplyOption]
+    let analysis: String
+    let repliesFingerprint: String
+}
+
+struct GoutouLiveInboxSnapshot: Equatable {
+    let unchanged: Bool
+    let revision: Int
+    let activeContact: String?
+    let activeContacts: [GoutouLiveContactSummary]
+    let activeThread: GoutouLiveThreadPayload?
+    let companionState: String
+    let companionDetail: String
+
+    static func parse(from dict: [String: Any]) -> GoutouLiveInboxSnapshot? {
+        guard (dict["ok"] as? Bool) != false else { return nil }
+        let unchanged = (dict["unchanged"] as? Bool) ?? false
+        let revision = (dict["revision"] as? Int) ?? 0
+        let activeContact = (dict["active_contact"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let comp = (dict["companion_status"] as? [String: Any]) ?? [:]
+        let compState = (comp["state"] as? String) ?? "idle"
+        let compDetail = (comp["detail"] as? String) ?? ""
+
+        if unchanged {
+            return GoutouLiveInboxSnapshot(
+                unchanged: true,
+                revision: revision,
+                activeContact: activeContact?.isEmpty == true ? nil : activeContact,
+                activeContacts: [],
+                activeThread: nil,
+                companionState: compState,
+                companionDetail: compDetail
+            )
+        }
+
+        let rawContacts = (dict["active_contacts"] as? [[String: Any]]) ?? []
+        let contacts: [GoutouLiveContactSummary] = rawContacts.compactMap { item in
+            guard let name = (item["contact_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+                return nil
+            }
+            return GoutouLiveContactSummary(
+                contactName: name,
+                personID: (item["person_id"] as? String) ?? "",
+                unreadCount: (item["unread_count"] as? Int) ?? 0,
+                latestPreview: (item["latest_preview"] as? String) ?? "",
+                latestRole: (item["latest_role"] as? String) ?? "other",
+                hasReplies: (item["has_replies"] as? Bool) ?? false,
+                revision: (item["revision"] as? Int) ?? 0
+            )
+        }
+
+        var thread: GoutouLiveThreadPayload? = nil
+        if let rawThread = dict["active_thread"] as? [String: Any],
+           let cname = (rawThread["contact_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cname.isEmpty {
+            let rawMsgs = (rawThread["messages"] as? [[String: Any]]) ?? []
+            let msgs: [GoutouChatClipboardMessage] = rawMsgs.compactMap { m in
+                guard let txt = (m["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !txt.isEmpty else {
+                    return nil
+                }
+                let roleStr = ((m["role"] as? String) ?? "other").lowercased()
+                return GoutouChatClipboardMessage(role: roleStr == "me" ? .me : .other, text: txt)
+            }
+            let replies = ((rawThread["replies"] as? [String]) ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let rawOpts = (rawThread["reply_options"] as? [[String: Any]]) ?? []
+            let opts: [GoutouAgentReplyOption] = rawOpts.compactMap { o in
+                guard let t = (o["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+                return GoutouAgentReplyOption(
+                    tag: (o["tag"] as? String) ?? "PC伴侣精选",
+                    text: t,
+                    expectedReaction: (o["expected_reaction"] as? String) ?? ""
+                )
+            }
+            thread = GoutouLiveThreadPayload(
+                contactName: cname,
+                personID: (rawThread["person_id"] as? String) ?? "",
+                messages: msgs,
+                replies: replies,
+                replyOptions: opts,
+                analysis: (rawThread["analysis"] as? String) ?? "",
+                repliesFingerprint: (rawThread["replies_fingerprint"] as? String) ?? ""
+            )
+        }
+
+        return GoutouLiveInboxSnapshot(
+            unchanged: false,
+            revision: revision,
+            activeContact: activeContact?.isEmpty == true ? nil : activeContact,
+            activeContacts: contacts,
+            activeThread: thread,
+            companionState: compState,
+            companionDetail: compDetail
+        )
+    }
 }

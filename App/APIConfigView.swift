@@ -372,34 +372,45 @@ struct APIConfigView: View {
                         .autocorrectionDisabled()
 
                     Divider()
-                    Text("☁️ 个人私有大脑后端（Goutou Brain Server · 可选）")
+                    Text("☁️ 个人私有大脑 & PC 微信无感伴侣（v5.0.10 · 支持樱花内网穿透）")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
-                    TextField("http://你的电脑或VPS地址:8765（留空走纯手机模式）", text: $brainServerURL)
+                    TextField("https://你的樱花穿透域名（或 http://内网IP:8765，留空走纯手机）", text: $brainServerURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                     if !brainServerURL.trimmed.isEmpty {
-                        SecureField("私有大脑 Bearer Token（仅存 Keychain）", text: $brainServerToken)
+                        SecureField("私有大脑 Bearer Token（公网穿透必填，仅存 Keychain）", text: $brainServerToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
 
                         Button {
                             Task {
                                 isTestingBrain = true
-                                let status = await GoutouBrainServerClient.checkHealth(config: currentConfig)
+                                let cfg = currentConfig
+                                async let healthTask = GoutouBrainServerClient.checkHealth(config: cfg)
+                                async let liveTask = GoutouSovereignBrainClient.fetchLiveStatus(config: cfg)
+                                let status = await healthTask
+                                let live = await liveTask
                                 await MainActor.run {
                                     isTestingBrain = false
                                     if let status, status.ok {
-                                        brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线"
+                                        let liveSuffix: String = {
+                                            guard let live else { return "" }
+                                            if live.state == "ok" {
+                                                return "\n📡 PC 微信伴侣在线 · 已跟踪 \(live.trackedContacts) 位活跃联系人（零截屏自动切人已就绪）"
+                                            }
+                                            return "\n📡 PC 微信伴侣状态：\(live.detail.isEmpty ? live.state : live.detail)"
+                                        }()
+                                        brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线\(liveSuffix)"
                                     } else {
-                                        brainHealthMessage = "⚠️ 暂未连通（不影响本机离线/直连模式，检查地址或 Token）"
+                                        brainHealthMessage = "⚠️ 暂未连通（检查樱花 HTTPS 域名与 Bearer Token，不影响纯手机模式）"
                                     }
                                 }
                             }
                         } label: {
                             HStack {
-                                Label(isTestingBrain ? "正在探测私有大脑…" : "测试私有大脑连通与 MCP 工具", systemImage: "network")
+                                Label(isTestingBrain ? "正在探测私有大脑与微信伴侣…" : "测试私有大脑连通 & PC 微信伴侣", systemImage: "network")
                                 Spacer()
                                 if isTestingBrain { ProgressView() }
                             }
