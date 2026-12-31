@@ -1621,6 +1621,122 @@ expectEqual(v512Engine.digits, "8426", "多段锁音点「聊」后保留 8426")
 expect(v512Engine.lockedSyllables == ["tian"], "多段锁音点「聊」后保留后续 tian 锁")
 expectEqual(v512Engine.weTypeState(limit: 12).candidates.first ?? "", "天", "剩余 8426 锁 tian 首选为「天」")
 
+print("== v5.0.15：原生 T9 (GTD9) + 2-gram 统计语言模型 (GTLM) 金标整句回归与不变量 Fuzz ==")
+let lexProDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    .appendingPathComponent("Keyboard/Resources/LexiconPro")
+let proLM = GoutouLexiconPro.loadFromDirectory(lexProDir)
+expect(proLM.entryKeyCount > 150_000, "GTLX 现代全拼词库应加载 >150k 拼音键（实得 \(proLM.entryKeyCount)）")
+expect(proLM.t9KeyCount > 100_000, "GTD9 原生 T9 索引应加载 >100k 数字键（实得 \(proLM.t9KeyCount)）")
+expect(proLM.lmLeadCount > 20_000, "GTLM 统计 2-gram 模型应加载 >20k 转移前导词（实得 \(proLM.lmLeadCount)）")
+expect(proLM.lmTransitionScore(from: "越", to: "来") >= 60, "GTLM 应含高置信度 越→来 转移概率")
+expect(proLM.lmTransitionScore(from: "今天", to: "晚上") >= 50, "GTLM 应含 今天→晚上 词级转移概率")
+
+let lmTable = GoutouPinyinTable()
+lmTable.load(charsText: charsText, wordsText: wordsText)
+lmTable.externalExactLookup = { proLM.exactWords(forPinyin: $0) }
+lmTable.externalPrefixLookup = { proLM.prefixWords(forPinyin: $0, limit: $1) }
+lmTable.externalNextWordLookup = { proLM.nextWordPredictions(after: $0, limit: $1) }
+lmTable.externalT9Lookup = { proLM.t9Words(forDigits: $0) }
+lmTable.externalLMTransitionScore = { proLM.lmTransitionScore(from: $0, to: $1) }
+
+let lmProvider = GoutouStatisticalIMEProvider(table: lmTable)
+expectEqual(lmProvider.providerID, "goutou.statistical-lm.v1", "IMEProvider 应声明统计语言模型引擎标识")
+expect(lmProvider.supportsWholeSentenceLM, "IMEProvider 应声明支持整句语言模型")
+
+// 1. 录屏同款核心回归：983966498374867468 -> 首候选「越用越顺手」，绝不出现「学用一致 / 饿顺手」
+let yyyss = lmProvider.decodeNineKey(
+    digits: "983966498374867468",
+    lockedSyllables: [],
+    lockedPrefix: nil,
+    boundaries: [],
+    precedingContext: "",
+    limit: 12
+)
+expectEqual(yyyss.candidates.first ?? "", "越用越顺手", "录屏同款 T9 序列 983966498374867468 首候选必须为「越用越顺手」（实得 \(yyyss.candidates.prefix(5))）")
+expectEqual(yyyss.pinyinDisplay, "yue yong yue shun shou", "录屏同款 T9 序列拼音显示应为 yue yong yue shun shou（实得 \(yyyss.pinyinDisplay)）")
+
+// 2. 前缀 9839664：前 3 必须包含「越用」，不再被「学用/月用」锁死
+let yyPrefix = lmProvider.decodeNineKey(
+    digits: "9839664",
+    lockedSyllables: [],
+    lockedPrefix: nil,
+    boundaries: [],
+    precedingContext: "",
+    limit: 12
+)
+expect(yyPrefix.candidates.prefix(3).contains("越用"), "9839664 前 3 候选必须包含「越用」（实得 \(yyPrefix.candidates.prefix(5))）")
+
+// 3. 18 条真实高频微信口语 T9 整句金标（含「越X越Y」与「A不A」泛化构式）
+let goldenTop1Cases: [(String, String)] = [
+    ("983524983426", "越来越好"),
+    ("983526983944826", "越看越喜欢"),
+    ("9835426983524946", "越聊越开心"),
+    ("426746474264", "高情商"),
+    ("7482649426423638", "双向奔赴"),
+    ("649244266263", "你在干嘛呢"),
+    ("926264266364", "晚安好梦"),
+    ("9468669685664", "周末有空"),
+    ("2443265362", "吃饭了吗"),
+    ("926342694894", "早点休息"),
+    ("942646453", "想你了"),
+    ("58742649426946", "路上小心"),
+    ("969426478", "我想去"),
+    ("42628426", "好不好"),
+    ("6364286364", "能不能"),
+    ("9839689839826", "越走越远"),
+]
+var goldenHits = 0
+for (digs, expectedWord) in goldenTop1Cases {
+    let out = lmProvider.decodeNineKey(
+        digits: digs,
+        lockedSyllables: [],
+        lockedPrefix: nil,
+        boundaries: [],
+        precedingContext: "",
+        limit: 12
+    )
+    let hit = out.candidates.prefix(2).contains(expectedWord)
+    if hit { goldenHits += 1 }
+    expect(hit, "T9 金标 \(digs) 前 2 候选应命中「\(expectedWord)」（实得 \(out.candidates.prefix(4))）")
+}
+expect(goldenHits == goldenTop1Cases.count, "T9 金标全部命中（\(goldenHits)/\(goldenTop1Cases.count)）")
+
+// 4. 前文语境条件消歧：前文是「今天」时打 92674264，首选「晚上」
+let ctxOut = lmProvider.decodeNineKey(
+    digits: "92674264",
+    lockedSyllables: [],
+    lockedPrefix: nil,
+    boundaries: [],
+    precedingContext: "今天",
+    limit: 8
+)
+expect(ctxOut.candidates.prefix(2).contains("晚上"), "前文「今天」语境下 92674264 应命中「晚上」（实得 \(ctxOut.candidates.prefix(4))）")
+
+// 5. 纯字母 markedText 硬不变量 + 25 组确定性随机 T9 压力 Fuzz（绝不泄漏任何数字）
+expectEqual(GoutouIMEInvariantGuard.sanitizePinyinPreview("8e'9mo 7x"), "e mo x", "markedText 白名单必须过滤所有数字")
+expectEqual(GoutouIMEInvariantGuard.extractPrecedingChineseContext(from: "越用越顺手，"), "用越顺手", "应跳过紧贴光标的中文逗号提取最近 4 个汉字前文")
+let fuzzSeeds = [
+    "9", "98", "983", "9839", "98396", "983966", "9839664", "9839664983",
+    "983966498374867468", "64426", "969426464", "222333444", "777888999",
+    "546842692674264", "948666968566462", "24432653634", "3265425362",
+    "942646453", "63493684", "284269474", "74867468", "968426486",
+    "842674246", "52634269464", "426426426",
+]
+let allowedPreviewChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz ")
+for seed in fuzzSeeds {
+    let out = lmProvider.decodeNineKey(
+        digits: seed,
+        lockedSyllables: [],
+        lockedPrefix: nil,
+        boundaries: [],
+        precedingContext: "",
+        limit: 12
+    )
+    let onlyLetters = out.pinyinDisplay.unicodeScalars.allSatisfy { allowedPreviewChars.contains($0) }
+    expect(onlyLetters, "Fuzz \(seed) 的 markedText 预览必须严格纯字母（实得 '\(out.pinyinDisplay)'）")
+    expect(out.candidates.allSatisfy { GoutouIMEInvariantGuard.isValidChineseCandidate($0) }, "Fuzz \(seed) 候选不得含纯数字残串")
+}
+
 print("")
 if failures == 0 {
     print("全部通过：\(checks) 项检查")

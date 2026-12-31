@@ -35,11 +35,11 @@ enum GoutouHaptics {
 enum GoutouTheme {
     static var activeSkin: GoutouKeyboardSkin = .apple
 
-    /// 键盘底色（微信输入法浅灰/深炭质感 + 5 套精选皮肤）
+    /// 键盘底色（微信输入法高对比浅灰/深炭质感 + 5 套精选皮肤）
     static var background: UIColor {
         switch activeSkin {
         case .apple:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1B1B1D) : UIColor(goutouHex: 0xECEEF1) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x161618) : UIColor(goutouHex: 0xECEEF1) }
         case .amber:
             return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1D1914) : UIColor(goutouHex: 0xEFE8DD) }
         case .aurora:
@@ -71,35 +71,35 @@ enum GoutouTheme {
         }
     }
 
-    /// 键盘主键帽（微信输入法纯白清透微立体键帽）
+    /// 键盘主键帽（微信输入法高对比圆润微立体键帽）
     static var key: UIColor {
         switch activeSkin {
         case .apple:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x3A3A3D) : UIColor(goutouHex: 0xFFFFFF) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x424247) : UIColor(goutouHex: 0xFFFFFF) }
         case .amber:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x352E25) : UIColor(goutouHex: 0xFFFDF9) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x3D352B) : UIColor(goutouHex: 0xFFFDF9) }
         case .aurora:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x1E293B) : UIColor(goutouHex: 0xF8FBFF) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x243248) : UIColor(goutouHex: 0xF8FBFF) }
         case .midnight:
-            return UIColor(goutouHex: 0x262938)
+            return UIColor(goutouHex: 0x2B2F42)
         case .sakura:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x3A2732) : UIColor(goutouHex: 0xFFF9FC) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x422C39) : UIColor(goutouHex: 0xFFF9FC) }
         }
     }
 
-    /// 键盘功能键帽（微信输入法柔和浅蓝灰/深灰功能键）
+    /// 键盘功能键帽（微信输入法清晰分层功能键）
     static var function: UIColor {
         switch activeSkin {
         case .apple:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2B2B2E) : UIColor(goutouHex: 0xDCE0E6) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2C2C30) : UIColor(goutouHex: 0xDCE0E6) }
         case .amber:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x28221B) : UIColor(goutouHex: 0xDDD0BC) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2A241C) : UIColor(goutouHex: 0xDDD0BC) }
         case .aurora:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x162032) : UIColor(goutouHex: 0xC4D6E8) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x182336) : UIColor(goutouHex: 0xC4D6E8) }
         case .midnight:
-            return UIColor(goutouHex: 0x1B1D28)
+            return UIColor(goutouHex: 0x1D202D)
         case .sakura:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2D1E26) : UIColor(goutouHex: 0xE7CAD9) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x302029) : UIColor(goutouHex: 0xE7CAD9) }
         }
     }
 
@@ -141,20 +141,27 @@ enum GoutouTheme {
     static var pressed: UIColor {
         switch activeSkin {
         case .midnight:
-            return UIColor(goutouHex: 0x383C52)
+            return UIColor(goutouHex: 0x424763)
         default:
-            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x525256) : UIColor(goutouHex: 0xD2D6DC) }
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x5E5E66) : UIColor(goutouHex: 0xD2D6DC) }
         }
     }
 
     /// 首候选胶囊底色
     static var candidatePrimary: UIColor {
-        blue.withAlphaComponent(0.15)
+        blue.withAlphaComponent(0.18)
     }
 
-    /// 首候选文字色
+    /// 首候选文字色（深色模式采用高亮度翡翠色，确保对比度 ≥ 7:1 一眼可辨）
     static var candidatePrimaryText: UIColor {
-        activeSkin == .midnight ? UIColor(goutouHex: 0xA5B4FC) : blue
+        switch activeSkin {
+        case .midnight:
+            return UIColor(goutouHex: 0xA5B4FC)
+        case .apple:
+            return UIColor { $0.userInterfaceStyle == .dark ? UIColor(goutouHex: 0x2EE58A) : UIColor(goutouHex: 0x07C160) }
+        default:
+            return blue
+        }
     }
 
     /// 警示色
@@ -312,10 +319,12 @@ final class NineKeyKeyboardView: UIView {
     private var isComposingState = false
     /// 缓存主键盘所有可点击键帽，供零死区最近键路由（O(16) 微秒级几何吸附，彻底消灭键缝漏按）
     private var hitTargetKeys: [UIControl] = []
-    /// 记录每个 T9 键帽触点起始 Y，支持 0ms 按下即入字 + 上滑 ≥24pt 立即替换成对应数字 2~9！
-    private var t9TouchStartY: [ObjectIdentifier: CGFloat] = [:]
+    /// 记录每个 T9 键帽触点起始坐标（仅空闲非拼写态允许严格垂直上滑 ≥44pt 直出数字 2~9，拼写连打期间彻底禁用防误触 `8e`/`9mo`！）
+    private var t9TouchStartPoint: [ObjectIdentifier: CGPoint] = [:]
     private var t9SwipedUp: Set<ObjectIdentifier> = []
     private var lastTouchDownKeyID: ObjectIdentifier?
+    /// 供测试与内部核验：触发此次按键时是否已经处于拼写缓冲态（用于彻底隔离拼写态误滑）
+    private var t9StartedWhileComposing: Set<ObjectIdentifier> = []
 
     private let leftPunctuations = ["，", "。", "？", "！", "/", "、", "：", "；", "…", "～", "「", "」", "（", "）"]
 
@@ -340,8 +349,13 @@ final class NineKeyKeyboardView: UIView {
         deleteRepeatTimer?.invalidate()
     }
 
-    func setReturnTitle(_ title: String) {
+    func setReturnTitle(_ title: String, emphasized: Bool = false) {
         returnButton.setTitle(title, for: .normal)
+        if emphasized {
+            returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 8.5, foreground: .white)
+        } else {
+            returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 8.5, foreground: GoutouTheme.text)
+        }
     }
 
     func render(
@@ -436,7 +450,7 @@ final class NineKeyKeyboardView: UIView {
 
         returnButton.setTitle("换行", for: .normal)
         returnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 7.5, foreground: .white)
+        returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 8.5, foreground: GoutouTheme.text)
         returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)
 
         rightCol.addArrangedSubview(deleteKey)
@@ -627,11 +641,11 @@ final class NineKeyKeyboardView: UIView {
                 }
                 btn.payload = row.payload
             }
-            btn.titleLabel?.font = .systemFont(ofSize: row.title.count >= 5 ? 12 : 14, weight: row.isSelected ? .bold : .medium)
+            btn.titleLabel?.font = .systemFont(ofSize: row.title.count >= 5 ? 12.5 : 14.5, weight: row.isSelected ? .bold : .medium)
             btn.applyStyle(
-                background: row.isUndoChip ? GoutouTheme.brand.withAlphaComponent(0.16) : (row.isSelected ? GoutouTheme.candidatePrimary : .clear),
+                background: row.isUndoChip ? GoutouTheme.brand.withAlphaComponent(0.20) : (row.isSelected ? GoutouTheme.candidatePrimary : .clear),
                 cornerRadius: 0,
-                foreground: row.isSelected ? GoutouTheme.brand : GoutouTheme.text
+                foreground: row.isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
             )
         }
         if syllableScroll.contentOffset.y != 0 {
@@ -779,8 +793,13 @@ final class NineKeyKeyboardView: UIView {
         let keyID = ObjectIdentifier(sender)
         lastTouchDownKeyID = keyID
         t9SwipedUp.remove(keyID)
+        if isComposingState {
+            t9StartedWhileComposing.insert(keyID)
+        } else {
+            t9StartedWhileComposing.remove(keyID)
+        }
         if let touch = event?.touches(for: sender)?.first {
-            t9TouchStartY[keyID] = touch.location(in: self).y
+            t9TouchStartPoint[keyID] = touch.location(in: self)
         }
         GoutouHaptics.light()
         WeTypeSoundPlayer.shared.play(.key)
@@ -788,16 +807,21 @@ final class NineKeyKeyboardView: UIView {
         delegate?.nineKeyKeyboardView(self, didTrigger: key == "1" ? .boundary : .digit(key))
     }
 
+    /// v5.0.15：彻底根治连打 `8e`/`9mo`/莫名提交——
+    /// 1. 按键开始时若已处于拼写态，严禁上滑替换数字（大拇指从 8/9 抬手去按 3/6 绝不再误触）；
+    /// 2. 即使空闲起手，也必须严格垂直上滑 `dy >= 44pt` 且水平偏移 `abs(dx) <= dy * 0.45` 才触发直出数字！
     @objc private func didDragDigit(_ sender: NineKeyButton, forEvent event: UIEvent?) {
         guard let swipeDigit = sender.swipeUpPayload else { return }
         let keyID = ObjectIdentifier(sender)
-        // 双拇指保护：仅当前最后按下的键才允许替换末位数字，防止误删另一根手指刚打入的字
         guard keyID == lastTouchDownKeyID,
               !t9SwipedUp.contains(keyID),
-              let startY = t9TouchStartY[keyID],
+              !t9StartedWhileComposing.contains(keyID),
+              let start = t9TouchStartPoint[keyID],
               let touch = event?.touches(for: sender)?.first else { return }
-        let dy = startY - touch.location(in: self).y
-        if dy >= 24 {
+        let cur = touch.location(in: self)
+        let dy = start.y - cur.y
+        let dx = abs(cur.x - start.x)
+        if dy >= 44 && dx <= dy * 0.45 {
             t9SwipedUp.insert(keyID)
             GoutouHaptics.medium()
             WeTypeSoundPlayer.shared.play(.space)
@@ -807,8 +831,15 @@ final class NineKeyKeyboardView: UIView {
 
     @objc private func didFinishDigit(_ sender: NineKeyButton) {
         let keyID = ObjectIdentifier(sender)
-        t9TouchStartY.removeValue(forKey: keyID)
+        t9TouchStartPoint.removeValue(forKey: keyID)
         t9SwipedUp.remove(keyID)
+        t9StartedWhileComposing.remove(keyID)
+    }
+
+    /// 供自动化测试验证上滑出数字防误触门禁。
+    static func shouldTriggerSwipeUpDigit(startedWhileComposing: Bool, dy: CGFloat, dx: CGFloat) -> Bool {
+        guard !startedWhileComposing else { return false }
+        return dy >= 44 && abs(dx) <= dy * 0.45
     }
 
     @objc private func didTapSyllable(_ sender: NineKeyButton) {

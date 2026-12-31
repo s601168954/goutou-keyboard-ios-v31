@@ -72,6 +72,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var localBackCorrectionEnabled: Bool = true
     /// v5.0.2：是否允许经通用剪贴板回传白名单候选胶囊（关闭后不写通用剪贴板）
     var clipboardBridgeTransferEnabled: Bool = true
+    /// v5.0.15：打字停顿自动在顶栏弹出 AI 耳语/续写钩子（默认关闭，把顶栏 100% 让给纯净打字，按需开启）
+    var proactiveWhisperEnabled: Bool = false
 
     static let storageKey = "goutou.keyboard.prefs.v3"
 
@@ -95,7 +97,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         activeTargetMBTI: String = "未知",
         sseStreamingEnabled: Bool = true,
         localBackCorrectionEnabled: Bool = true,
-        clipboardBridgeTransferEnabled: Bool = true
+        clipboardBridgeTransferEnabled: Bool = true,
+        proactiveWhisperEnabled: Bool = false
     ) {
         self.skin = skin
         self.hapticsEnabled = hapticsEnabled
@@ -117,6 +120,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.sseStreamingEnabled = sseStreamingEnabled
         self.localBackCorrectionEnabled = localBackCorrectionEnabled
         self.clipboardBridgeTransferEnabled = clipboardBridgeTransferEnabled
+        self.proactiveWhisperEnabled = proactiveWhisperEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -141,6 +145,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         sseStreamingEnabled = (try? c.decode(Bool.self, forKey: .sseStreamingEnabled)) ?? true
         localBackCorrectionEnabled = (try? c.decode(Bool.self, forKey: .localBackCorrectionEnabled)) ?? true
         clipboardBridgeTransferEnabled = (try? c.decode(Bool.self, forKey: .clipboardBridgeTransferEnabled)) ?? true
+        proactiveWhisperEnabled = (try? c.decode(Bool.self, forKey: .proactiveWhisperEnabled)) ?? false
     }
 
     private static let v409AutoScanMigratedKey = "goutou.keyboard.prefs.v409.autoscan.migrated"

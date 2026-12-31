@@ -84,8 +84,13 @@ final class FullPinyinKeyboardView: UIView {
         deleteTimer?.invalidate()
     }
 
-    func setReturnTitle(_ title: String) {
+    func setReturnTitle(_ title: String, emphasized: Bool = false) {
         returnButton.setTitle(title, for: .normal)
+        if emphasized {
+            returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 6.5, foreground: .white)
+        } else {
+            returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5, foreground: GoutouTheme.text)
+        }
     }
 
     func setShift(_ on: Bool) {
@@ -310,7 +315,7 @@ final class FullPinyinKeyboardView: UIView {
 
         returnButton.setTitle(isChineseMode ? "换行" : "return", for: .normal)
         returnButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 6.5, foreground: .white)
+        returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5, foreground: GoutouTheme.text)
         returnButton.widthAnchor.constraint(equalToConstant: 62).isActive = true
         returnButton.removeTarget(nil, action: nil, for: .allEvents)
         returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)

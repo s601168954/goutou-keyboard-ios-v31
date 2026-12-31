@@ -73,32 +73,71 @@ final class GoutouLexiconPro {
     private let bigramCount: Int
     private let bigramPayloadOffset: Int
 
+    /// v5.0.15：原生 T9 九键 2..5 字零拷贝 mmap 词表 (`GTD9`) + 真实语料 2-gram 统计语言模型 (`GTLM`)
+    private let t9Data: Data?
+    private let t9Count: Int
+    private let t9PayloadOffset: Int
+
+    private let lmData: Data?
+    private let lmCount: Int
+    private let lmPayloadOffset: Int
+
     /// 高速内存缓存：避免快速连打时反复二分 mmap 二进制词库
     private let cacheLock = NSLock()
     private var exactCache: [String: [(bucket: Int, word: String)]] = [:]
     private var bigramCache: [String: [String]] = [:]
+    private var t9Cache: [String: [(bucket: Int, word: String, syllables: [String])]] = [:]
+    private var lmRowCache: [String: [String: Int]] = [:]
 
     /// 供设置页「词库中心」展示实时规模
     var entryKeyCount: Int { lexiconCount }
     var bigramLeadCount: Int { bigramCount }
-    var totalBinaryBytes: Int { (lexiconData?.count ?? 0) + (bigramData?.count ?? 0) }
+    var t9KeyCount: Int { t9Count }
+    var lmLeadCount: Int { lmCount }
+    var totalBinaryBytes: Int {
+        (lexiconData?.count ?? 0) + (bigramData?.count ?? 0) + (t9Data?.count ?? 0) + (lmData?.count ?? 0)
+    }
     var isAvailable: Bool { lexiconCount > 0 }
 
-    private init() {
-        let lex = Self.openBinary(resource: "goutou_lexicon_pro", expectedMagic: "GTLX")
+    private convenience init() {
+        self.init(directoryURL: nil)
+    }
+
+    /// 供 macOS CI 基准测试与离线工具直接从指定目录加载生产级零拷贝二进制词库与语言模型。
+    static func loadFromDirectory(_ directoryURL: URL) -> GoutouLexiconPro {
+        GoutouLexiconPro(directoryURL: directoryURL)
+    }
+
+    private init(directoryURL: URL?) {
+        let lex = Self.openBinary(resource: "goutou_lexicon_pro", expectedMagic: "GTLX", directoryURL: directoryURL)
         self.lexiconData = lex?.data
         self.lexiconCount = lex?.count ?? 0
         self.lexiconPayloadOffset = lex?.payloadOffset ?? 0
 
-        let bg = Self.openBinary(resource: "goutou_bigram_pro", expectedMagic: "GTBG")
+        let bg = Self.openBinary(resource: "goutou_bigram_pro", expectedMagic: "GTBG", directoryURL: directoryURL)
         self.bigramData = bg?.data
         self.bigramCount = bg?.count ?? 0
         self.bigramPayloadOffset = bg?.payloadOffset ?? 0
+
+        let t9 = Self.openBinary(resource: "goutou_t9_pro", expectedMagic: "GTD9", directoryURL: directoryURL)
+        self.t9Data = t9?.data
+        self.t9Count = t9?.count ?? 0
+        self.t9PayloadOffset = t9?.payloadOffset ?? 0
+
+        let lm = Self.openBinary(resource: "goutou_lm_pro", expectedMagic: "GTLM", directoryURL: directoryURL)
+        self.lmData = lm?.data
+        self.lmCount = lm?.count ?? 0
+        self.lmPayloadOffset = lm?.payloadOffset ?? 0
     }
 
-    private static func openBinary(resource: String, expectedMagic: String) -> (data: Data, count: Int, payloadOffset: Int)? {
-        let url = Bundle.main.url(forResource: resource, withExtension: "bin")
-            ?? Bundle.main.url(forResource: resource, withExtension: "bin", subdirectory: "LexiconPro")
+    private static func openBinary(resource: String, expectedMagic: String, directoryURL: URL? = nil) -> (data: Data, count: Int, payloadOffset: Int)? {
+        let url: URL?
+        if let dir = directoryURL {
+            url = dir.appendingPathComponent("\(resource).bin")
+        } else {
+            url = Bundle.main.url(forResource: resource, withExtension: "bin")
+                ?? Bundle.main.url(forResource: resource, withExtension: "bin", subdirectory: "LexiconPro")
+        }
         guard let fileURL = url,
               let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe),
               data.count >= 16
@@ -313,6 +352,101 @@ final class GoutouLexiconPro {
             }
         }
         return variants
+    }
+
+    /// v5.0.15：原生 T9 九键 2..5 字整词 O(log N) 零拷贝查询（携带精确音节边界与校准词频分桶）。
+    func t9Words(forDigits digits: String) -> [(bucket: Int, word: String, syllables: [String])] {
+        guard let data = t9Data, t9Count > 0, digits.count >= 4, digits.count <= 24 else { return [] }
+        cacheLock.lock()
+        if let hit = t9Cache[digits] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let idx = Self.lowerBound(for: digits, data: data, count: t9Count, payloadOffset: t9PayloadOffset)
+        let decoded: [(bucket: Int, word: String, syllables: [String])]
+        if idx < t9Count,
+           let entry = Self.entryAt(idx, data: data, payloadOffset: t9PayloadOffset),
+           entry.key == digits {
+            decoded = Self.decodeT9WordList(entry.value)
+        } else {
+            decoded = []
+        }
+
+        cacheLock.lock()
+        if t9Cache.count > 1024 { t9Cache.removeAll(keepingCapacity: true) }
+        t9Cache[digits] = decoded
+        cacheLock.unlock()
+        return decoded
+    }
+
+    /// v5.0.15：真实语料 2-gram 统计语言模型转移分（0..94；先查完整词对，再退化至末字→首字 HMM 概率转移）。
+    func lmTransitionScore(from previous: String, to next: String) -> Int {
+        guard let data = lmData, lmCount > 0, !previous.isEmpty, !next.isEmpty else { return 0 }
+        var best = 0
+
+        func row(for key: String) -> [String: Int] {
+            cacheLock.lock()
+            if let hit = lmRowCache[key] {
+                cacheLock.unlock()
+                return hit
+            }
+            cacheLock.unlock()
+
+            let idx = Self.lowerBound(for: key, data: data, count: lmCount, payloadOffset: lmPayloadOffset)
+            var parsed: [String: Int] = [:]
+            if idx < lmCount,
+               let entry = Self.entryAt(idx, data: data, payloadOffset: lmPayloadOffset),
+               entry.key == key {
+                for token in entry.value.split(separator: "|") {
+                    let parts = token.split(separator: "~", maxSplits: 1)
+                    if parts.count == 2, let sc = Int(parts[1]) {
+                        parsed[String(parts[0])] = sc
+                    }
+                }
+            }
+            cacheLock.lock()
+            if lmRowCache.count > 2048 { lmRowCache.removeAll(keepingCapacity: true) }
+            lmRowCache[key] = parsed
+            cacheLock.unlock()
+            return parsed
+        }
+
+        // 1. 词级精确转移（prevWord -> nextWord 或 prevWord -> nextFirstChar）
+        let wordRow = row(for: previous)
+        if let sc = wordRow[next] {
+            best = max(best, sc)
+        }
+        if next.count > 1, let firstCh = next.first, let sc = wordRow[String(firstCh)] {
+            best = max(best, Int(Double(sc) * 0.72))
+        }
+
+        // 2. 字级 HMM 转移（prevLastChar -> nextWord / nextFirstChar），保证任意词边界都有统计平滑！
+        if previous.count > 1, let prevLast = previous.last {
+            let charRow = row(for: String(prevLast))
+            if let sc = charRow[next] {
+                best = max(best, Int(Double(sc) * 0.90))
+            }
+            if let nextFirst = next.first, let sc = charRow[String(nextFirst)] {
+                best = max(best, Int(Double(sc) * 0.68))
+            }
+        }
+        return best
+    }
+
+    private static func decodeT9WordList(_ raw: String) -> [(bucket: Int, word: String, syllables: [String])] {
+        var out: [(bucket: Int, word: String, syllables: [String])] = []
+        for token in raw.split(separator: "|") {
+            let parts = token.split(separator: "~")
+            guard parts.count == 3,
+                  let bucket = Int(parts[2]) else { continue }
+            let word = String(parts[0])
+            let syls = parts[1].split(separator: "'").map(String.init)
+            guard !word.isEmpty, syls.count == word.count else { continue }
+            out.append((bucket, word, syls))
+        }
+        return out
     }
 
     private static func decodeWordList(_ raw: String) -> [(bucket: Int, word: String)] {

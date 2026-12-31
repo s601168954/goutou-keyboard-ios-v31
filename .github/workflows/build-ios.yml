@@ -60,6 +60,8 @@ jobs:
         run: |
           swiftc -swift-version 5 \
             Shared/SharedConstants.swift \
+            Shared/GoutouLexiconPro.swift \
+            Shared/GoutouIMEProvider.swift \
             Keyboard/NineKeyMapper.swift \
             Keyboard/GoutouPinyinTable.swift \
             Keyboard/NineKeyInputEngine.swift \
@@ -87,6 +89,7 @@ jobs:
             Shared/SharedConstants.swift
             Shared/GoutouChatClipboard.swift
             Shared/GoutouLexiconPro.swift
+            Shared/GoutouIMEProvider.swift
             Shared/GoutouSkillRouter.swift
             Shared/GoutouToneDNA.swift
             Shared/GoutouPreSendGuard.swift

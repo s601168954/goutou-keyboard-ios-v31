@@ -312,9 +312,9 @@ final class WeTypeTopBarView: UIView {
     private func setupComposingContainer() {
         composingContainer.isHidden = true
 
-        // 顶部 13pt 拼音预览条（纯字母，纯联想态自动折叠让候选占满整栏 38pt）
-        pinyinLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
-        pinyinLabel.textColor = GoutouTheme.brand
+        // 顶部 14pt 拼音预览条（纯字母高对比亮色，纯联想态自动折叠让候选占满整栏 38pt）
+        pinyinLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        pinyinLabel.textColor = GoutouTheme.candidatePrimaryText
         pinyinLabel.lineBreakMode = .byTruncatingHead
         pinyinLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -482,7 +482,7 @@ final class WeTypeTopBarView: UIView {
         clipButton.tintColor = GoutouTheme.text
         emojiButton.tintColor = GoutouTheme.text
         dismissButton.tintColor = GoutouTheme.secondary
-        pinyinLabel.textColor = GoutouTheme.brand
+        pinyinLabel.textColor = GoutouTheme.candidatePrimaryText
         smartMentorButton.applyStyle(background: GoutouTheme.brand, cornerRadius: 13, foreground: .white)
         lastCandidateSignature = ""
         render(currentState)
@@ -554,25 +554,34 @@ final class WeTypeTopBarView: UIView {
             )
 
         case .composing(let pinyin, let candidates, let expanded):
+            let isAssociationOnly = (pinyin == "联想")
+            let visibleCandidates = candidates.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            // 硬不变量：绝不渲染「联想 ×」空白栏！
+            if isAssociationOnly && visibleCandidates.isEmpty {
+                heightConstraint?.constant = Self.idleHeight
+                toolbarContainer.isHidden = false
+                composingContainer.isHidden = true
+                smartContainer.isHidden = true
+                return
+            }
             heightConstraint?.constant = Self.composingHeight
             toolbarContainer.isHidden = true
             composingContainer.isHidden = false
             smartContainer.isHidden = true
-            let isAssociationOnly = (pinyin == "联想")
             pinyinLabel.isHidden = isAssociationOnly
             pinyinDivider.isHidden = isAssociationOnly
-            pinyinHeightConstraint?.constant = isAssociationOnly ? 0 : 14
+            pinyinHeightConstraint?.constant = isAssociationOnly ? 0 : 15
             pinyinDividerHeightConstraint?.constant = isAssociationOnly ? 0 : 0.5
-            pinyinLabel.text = isAssociationOnly ? "" : pinyin
+            pinyinLabel.text = isAssociationOnly ? "" : GoutouIMEInvariantGuard.sanitizePinyinPreview(pinyin)
             let imgName = isAssociationOnly ? "xmark" : (expanded ? "chevron.up" : "chevron.down")
             let cfg = UIImage.SymbolConfiguration(pointSize: isAssociationOnly ? 12 : 14, weight: .semibold)
             expandButton.setImage(UIImage(systemName: imgName, withConfiguration: cfg), for: .normal)
             expandButton.accessibilityLabel = isAssociationOnly ? "关闭联想" : "展开更多候选词"
 
-            let sig = pinyin + "#" + candidates.joined(separator: "|")
+            let sig = pinyin + "#" + visibleCandidates.joined(separator: "|")
             if sig != lastCandidateSignature {
                 lastCandidateSignature = sig
-                rebuildCandidates(candidates, isAssociation: isAssociationOnly)
+                rebuildCandidates(visibleCandidates, isAssociation: isAssociationOnly)
             }
 
         case .loading(let text):
@@ -1082,9 +1091,9 @@ final class WeTypeTopBarView: UIView {
                 }
                 btn.payload = word
             }
-            btn.titleLabel?.font = .systemFont(ofSize: idx == 0 ? 18 : 17, weight: idx == 0 ? .semibold : .regular)
+            btn.titleLabel?.font = .systemFont(ofSize: idx == 0 ? 19 : 17.5, weight: idx == 0 ? .semibold : .medium)
             btn.contentEdgeInsets = insets
-            // 首候选不再带背景填充，仅用品牌主色加粗，清爽利落不突兀
+            // 首候选高对比亮翠加粗，其余候选纯白/纯黑清晰可读
             btn.applyStyle(
                 background: .clear,
                 cornerRadius: 6,

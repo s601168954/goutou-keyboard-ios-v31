@@ -165,7 +165,15 @@ struct SettingsView: View {
                         }
                     }
 
-                    DisclosureGroup("高级识屏与传输参数（7 项）", isExpanded: $showsAdvancedKeyboardPrefs) {
+                    DisclosureGroup("高级识屏与传输参数（8 项）", isExpanded: $showsAdvancedKeyboardPrefs) {
+                        Toggle(isOn: $vault.keyboardPrefs.proactiveWhisperEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("✨ 打字停顿自动弹出顶栏 AI 耳语")
+                                Text("默认关闭以保持纯净打字；开启后停顿约 1 秒会在顶栏主动给续写/防踩雷提示")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
                             Label("顶栏自动监听并弹出识屏回复", systemImage: "sparkles.rectangle.stack")
                         }

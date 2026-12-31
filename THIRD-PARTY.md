@@ -10,6 +10,8 @@
 | [fxsjy/jieba](https://github.com/fxsjy/jieba)（`jieba/dict.txt`） | 词语 + 词频 —— 候选的**常用度排序**全靠它 | MIT |
 | [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data)（`pinyin.txt`） | 单个汉字 → 拼音（含多音字） | MIT |
 | [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data)（`pinyin.txt`） | 词语 → 拼音，修正多音字（银行 yín háng） | MIT |
+| [letiantian/Pinyin2Hanzi](https://github.com/letiantian/Pinyin2Hanzi)（`hmm_transition.json`、`dag_phrase.json`） | `v5.0.15` 统计 2-gram 汉字转移概率矩阵与短语补充（编译为 `goutou_lm_pro.bin`） | MIT |
+| [amzxyz/rime-wanxiang](https://github.com/amzxyz/rime-wanxiang)（`dicts/jichu.dict.yaml`） | `v5.0.15` 现代中文词频库与原生 T9 九键索引（编译为 `goutou_lexicon_pro.bin`、`goutou_t9_pro.bin`） | CC-BY-4.0 |
 
 生成脚本做了三件事：去声调统一成 ASCII 拼音；用词频给候选排序；把结果压成两份 TSV
 （`#rank` 行是全局常用度排序，用来把不同音节的候选字混排）。

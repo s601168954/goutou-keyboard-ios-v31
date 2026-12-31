@@ -120,10 +120,13 @@ final class GoutouPinyinTable {
         "m", "n", "ng", "hm", "hng", "fiao", "den", "kei", "nou", "nun", "tei"
     ]
 
-    /// 可选挂载的 30 万 Pro 词库 & Bigram & 模糊音 & 个人打字高频自学习钩子（保持纯 Foundation 零外部依赖）
+    /// 可选挂载的 30 万 Pro 词库 & 原生 T9 索引 & 统计 2-gram 语言模型 & Bigram & 模糊音 & 个人打字高频自学习钩子（保持纯 Foundation 零外部依赖）
     var externalExactLookup: ((String) -> [(bucket: Int, word: String)])?
     var externalPrefixLookup: ((String, Int) -> [(bucket: Int, word: String)])?
     var externalNextWordLookup: ((String, Int) -> [String])?
+    var externalT9Lookup: ((String) -> [(bucket: Int, word: String, syllables: [String])])?
+    var externalLMTransitionScore: ((String, String) -> Int)?
+    var externalPrecedingContextProvider: (() -> String)?
     var externalFuzzyVariants: ((String) -> [String])?
     var externalUserBoostLookup: ((String, [String]) -> [String])?
     /// 控制 Viterbi 网格内是否启用音节级模糊音（默认开启，精确拼音始终优先于模糊音）
@@ -1076,6 +1079,7 @@ final class GoutouPinyinTable {
         "kai": "开凯慨", "yong": "用永拥泳勇", "zhong": "中种重终钟", "chu": "出除初处厨",
         "chuan": "穿传船串喘", "bei": "杯被北备倍背",
         "lv": "绿旅率律滤驴", "nv": "女暖", "lve": "略掠", "nve": "虐",
+        "yue": "越月约乐悦阅", "xue": "学雪血靴穴", "shun": "顺瞬吮",
     ]
 
     /// 26 键中文模式下高频中英混输热词表（不用切英文键盘即可直出 OK / WiFi / App / PPT / AI / MBTI / emo 等）
@@ -1498,13 +1502,15 @@ final class GoutouPinyinTable {
             )
         }
 
-        // 2. 多音节 / 多段锁定 / 未打完前缀快路径：一次 O(N) 联合非重叠 Viterbi + 30万 Pro 词库网格解码
+        // 2. 多音节 / 多段锁定 / 未打完前缀快路径：一次 O(N) 联合非重叠 Viterbi + 原生 T9 词表 + 2-gram 统计语言模型解码
+        let precedingContext = GoutouIMEInvariantGuard.extractPrecedingChineseContext(from: externalPrecedingContextProvider?())
         let lattice = decodeNineKeyLattice(
             digits: chars,
             lockedSyllables: validLocked,
             lockedPrefix: activePrefix,
             boundaries: boundaries,
-            beamWidth: 12
+            beamWidth: 20,
+            precedingContext: precedingContext
         )
 
         let bestHyp = lattice.hypotheses.first
@@ -2138,11 +2144,13 @@ final class GoutouPinyinTable {
             )
         }
 
-        // 2. 多音节 / 带人工分词 / 未打完前缀：联合非重叠 Viterbi 网格解码
+        // 2. 多音节 / 带人工分词 / 未打完前缀：联合非重叠 Viterbi + 2-gram 统计语言模型网格解码
+        let precedingContext = GoutouIMEInvariantGuard.extractPrecedingChineseContext(from: externalPrecedingContextProvider?())
         let lattice = decodeFullPinyinLattice(
             letters: lettersArr,
             boundaries: letterBoundaries,
-            beamWidth: 10
+            beamWidth: 14,
+            precedingContext: precedingContext
         )
 
         let bestHyp = lattice.hypotheses.first
@@ -2822,13 +2830,14 @@ final class GoutouPinyinTable {
         bucket = pruned
     }
 
-    /// 九宫格联合非重叠 Viterbi 网格解码（v4.0.14：支持多段音节锁定 + 全音节代表字保底 + 30万 Pro 词库直入中间词转移）。
+    /// 九宫格联合非重叠 Viterbi + 统计 2-gram 语言模型网格解码（v5.0.15：原生 T9 2..5 字 O(log N) 查词 + 真实语料 2-gram 转移概率 + 中文构式语法 + 前文语境衔接）。
     private func decodeNineKeyLattice(
         digits: [Character],
         lockedSyllables: [String],
         lockedPrefix: String?,
         boundaries: Set<Int>,
-        beamWidth: Int
+        beamWidth: Int,
+        precedingContext: String = ""
     ) -> (hypotheses: [LatticeHypothesis], bestPos: Int) {
         let n = min(digits.count, 36)
         guard n > 0 else { return ([], 0) }
@@ -2863,8 +2872,12 @@ final class GoutouPinyinTable {
             return true
         }
 
+        let initialContextWord: String = {
+            if precedingContext.count >= 2 { return String(precedingContext.suffix(2)) }
+            return precedingContext
+        }()
         var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
-        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: "", segments: [])]
+        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: initialContextWord, segments: [])]
         var bgCache: [String: Set<String>] = [:]
 
         func bigramSet(after word: String) -> Set<String> {
@@ -2874,9 +2887,51 @@ final class GoutouPinyinTable {
             return preds
         }
 
-        // 轻量按需查 30 万 Pro 词库（v5.0.1：单次解码内按数字串记忆化缓存 + 放宽至 Top 4 音节覆盖 liao/jiao/zhao，提速 10 倍且零遗漏）
+        func transitionBonus(prevLastWord: String, prevText: String, nextToken: String, isMultiCharWord: Bool) -> Int {
+            var total = 0
+            if !prevLastWord.isEmpty {
+                if let lmScore = externalLMTransitionScore?(prevLastWord, nextToken), lmScore > 0 {
+                    // 真实统计 2-gram 对数概率转移（首词接前文语境时加权减半防止强覆写新意）
+                    total += prevText.isEmpty ? (lmScore / 2) : lmScore
+                } else {
+                    let bg = bigramSet(after: prevLastWord)
+                    if bg.contains(nextToken) {
+                        total += isMultiCharWord ? 55 : 45
+                    }
+                }
+            }
+            total += GoutouChineseGrammarScorer.patternBonus(
+                prefixText: prevText,
+                nextToken: nextToken,
+                precedingContext: precedingContext
+            )
+            return total
+        }
+
+        // 轻量按需查 30 万 Pro 词库（若已挂载 GTD9 原生 T9 索引则优先走 O(log N) 全长度直查；无 GTD9 时回退旧 2 字切分缓存）
         var proSpanCache: [String: [LatticeWordEntry]] = [:]
         func proWordsForNineKeySpan(_ subDigits: String, start: Int, end: Int) -> [LatticeWordEntry] {
+            if let t9Lookup = externalT9Lookup {
+                let m = subDigits.count
+                guard m >= 4 && m <= 24 else { return [] }
+                let cachedAll: [LatticeWordEntry]
+                if let hit = proSpanCache[subDigits] {
+                    cachedAll = hit
+                } else {
+                    let rawHits = t9Lookup(subDigits)
+                    let mapped = rawHits.map { LatticeWordEntry(bucket: $0.bucket, word: $0.word, syllables: $0.syllables) }
+                    proSpanCache[subDigits] = mapped
+                    cachedAll = mapped
+                }
+                guard !cachedAll.isEmpty else { return [] }
+                return cachedAll.filter { entry in
+                    guard matchesLocks(syllables: entry.syllables, start: start) else { return false }
+                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: start, end: end, cuts: cuts) {
+                        return false
+                    }
+                    return true
+                }
+            }
             guard externalExactLookup != nil else { return [] }
             let m = subDigits.count
             guard m >= 4 && m <= 10 else { return [] }
@@ -2953,14 +3008,18 @@ final class GoutouPinyinTable {
                     }
                     guard !opts.isEmpty else { continue }
                     for prev in states {
-                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
-                        for (idx, opt) in opts.prefix(8).enumerated() {
+                        for (idx, opt) in opts.prefix(10).enumerated() {
                             let s = String(opt.ch)
-                            let bgBonus = bg.contains(s) ? 45 : 0
+                            let lmBonus = transitionBonus(
+                                prevLastWord: prev.lastWord,
+                                prevText: prev.text,
+                                nextToken: s,
+                                isMultiCharWord: false
+                            )
                             let nextScore = prev.score
                                 + latticeCharScore(ch: opt.ch, syllableLen: opt.syllable.count, atStart: i == 0)
-                                - idx * 5
-                                + bgBonus
+                                - idx * 4
+                                + lmBonus
                             dp[end].append(LatticeHypothesis(
                                 score: nextScore,
                                 text: prev.text + s,
@@ -2972,8 +3031,8 @@ final class GoutouPinyinTable {
                 }
             }
 
-            // 2. 多音节词组转移（O(1) latticeWordsByDigits + 按需 30万 Pro 词库补齐）
-            let maxWordEnd = min(n, i + 18)
+            // 2. 多音节词组转移（优先融合 GTD9 原生 T9 现代词库 + 内置高频口语词，全覆盖 2..5 字整词！）
+            let maxWordEnd = min(n, i + (externalT9Lookup != nil ? 24 : 18))
             if maxWordEnd >= i + 2 {
                 var sub = String(digits[i])
                 for end in (i + 2)...maxWordEnd {
@@ -2989,24 +3048,38 @@ final class GoutouPinyinTable {
                             if matchedWords.count >= 4 { break }
                         }
                     }
-                    // 若内置词库没有高分词（bucket >= 5），用 30 万 Pro 词库补齐 2 字常用词，彻底打通任意词句连打！
-                    let hasHighBuiltIn = matchedWords.contains { $0.bucket >= 5 }
-                    if !hasHighBuiltIn && matchedWords.count < 3 {
+                    // 始终融合原生 GTD9 现代词库（按校准词频排序，让如「越用(7)」自然击败旧词表「学用(3)」！）
+                    if externalT9Lookup != nil || (!matchedWords.contains(where: { $0.bucket >= 5 }) && matchedWords.count < 3) {
                         let proHits = proWordsForNineKeySpan(sub, start: i, end: end)
-                        for hit in proHits where !matchedWords.contains(where: { $0.word == hit.word }) {
-                            matchedWords.append(hit)
-                            if matchedWords.count >= 4 { break }
+                        for hit in proHits {
+                            if let existIdx = matchedWords.firstIndex(where: { $0.word == hit.word }) {
+                                if hit.bucket > matchedWords[existIdx].bucket {
+                                    matchedWords[existIdx] = hit
+                                }
+                            } else {
+                                matchedWords.append(hit)
+                            }
+                        }
+                        if matchedWords.count > 1 {
+                            matchedWords.sort { $0.bucket > $1.bucket }
+                        }
+                        if matchedWords.count > 6 {
+                            matchedWords = Array(matchedWords.prefix(6))
                         }
                     }
                     guard !matchedWords.isEmpty else { continue }
                     for prev in states {
-                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
                         for (idx, entry) in matchedWords.enumerated() {
-                            let bgBonus = bg.contains(entry.word) ? 55 : 0
+                            let lmBonus = transitionBonus(
+                                prevLastWord: prev.lastWord,
+                                prevText: prev.text,
+                                nextToken: entry.word,
+                                isMultiCharWord: true
+                            )
                             let nextScore = prev.score
                                 + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
-                                - idx * 8
-                                + bgBonus
+                                - idx * 6
+                                + lmBonus
                             dp[end].append(LatticeHypothesis(
                                 score: nextScore,
                                 text: prev.text + entry.word,
@@ -3042,20 +3115,25 @@ final class GoutouPinyinTable {
         return (out, bestPos)
     }
 
-    /// 26 键全拼联合非重叠 Viterbi 网格解码（v5.0.1：接入音节级模糊音 + 30万 Pro 词库中间词转移，任意长句都能丝滑连打）。
+    /// 26 键全拼联合非重叠 Viterbi + 2-gram 统计语言模型网格解码（v5.0.15：音节级模糊音 + 现代 20万 Pro 词库 + 真实语料 2-gram 转移概率 + 构式语法）。
     private func decodeFullPinyinLattice(
         letters: [Character],
         boundaries: Set<Int>,
         beamWidth: Int,
-        allowFuzzy: Bool? = nil
+        allowFuzzy: Bool? = nil,
+        precedingContext: String = ""
     ) -> (hypotheses: [LatticeHypothesis], bestPos: Int) {
         let useFuzzy = allowFuzzy ?? fuzzyPinyinEnabled
         let n = min(letters.count, 48)
         guard n > 0 else { return ([], 0) }
         let cuts = boundaries.filter { $0 > 0 && $0 < n }.sorted()
 
+        let initialContextWord: String = {
+            if precedingContext.count >= 2 { return String(precedingContext.suffix(2)) }
+            return precedingContext
+        }()
         var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
-        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: "", segments: [])]
+        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: initialContextWord, segments: [])]
         var bgCache: [String: Set<String>] = [:]
 
         func bigramSet(after word: String) -> Set<String> {
@@ -3063,6 +3141,26 @@ final class GoutouPinyinTable {
             let preds = Set(externalNextWordLookup?(word, 12) ?? [])
             bgCache[word] = preds
             return preds
+        }
+
+        func transitionBonus(prevLastWord: String, prevText: String, nextToken: String, isMultiCharWord: Bool) -> Int {
+            var total = 0
+            if !prevLastWord.isEmpty {
+                if let lmScore = externalLMTransitionScore?(prevLastWord, nextToken), lmScore > 0 {
+                    total += prevText.isEmpty ? (lmScore / 2) : lmScore
+                } else {
+                    let bg = bigramSet(after: prevLastWord)
+                    if bg.contains(nextToken) {
+                        total += isMultiCharWord ? 55 : 45
+                    }
+                }
+            }
+            total += GoutouChineseGrammarScorer.patternBonus(
+                prefixText: prevText,
+                nextToken: nextToken,
+                precedingContext: precedingContext
+            )
+            return total
         }
 
         for i in 0..<n {
@@ -3080,14 +3178,18 @@ final class GoutouPinyinTable {
                     let chars = spokenPrimaryChars(forSyllable: sub)
                     guard !chars.isEmpty else { continue }
                     for prev in states {
-                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
                         for (idx, ch) in chars.prefix(5).enumerated() {
                             let s = String(ch)
-                            let bgBonus = bg.contains(s) ? 45 : 0
+                            let lmBonus = transitionBonus(
+                                prevLastWord: prev.lastWord,
+                                prevText: prev.text,
+                                nextToken: s,
+                                isMultiCharWord: false
+                            )
                             let nextScore = prev.score
                                 + latticeCharScore(ch: ch, syllableLen: sub.count, atStart: i == 0)
                                 - idx * 14
-                                + bgBonus
+                                + lmBonus
                             dp[end].append(LatticeHypothesis(
                                 score: nextScore,
                                 text: prev.text + s,
@@ -3100,11 +3202,16 @@ final class GoutouPinyinTable {
                             for altSyl in fuzzyAlts.prefix(2) {
                                 guard let topFuzzyCh = spokenPrimaryChars(forSyllable: altSyl).first else { continue }
                                 let s = String(topFuzzyCh)
-                                let bgBonus = bg.contains(s) ? 45 : 0
+                                let lmBonus = transitionBonus(
+                                    prevLastWord: prev.lastWord,
+                                    prevText: prev.text,
+                                    nextToken: s,
+                                    isMultiCharWord: false
+                                )
                                 let nextScore = prev.score
                                     + latticeCharScore(ch: topFuzzyCh, syllableLen: sub.count, atStart: i == 0)
                                     - 36
-                                    + bgBonus
+                                    + lmBonus
                                 dp[end].append(LatticeHypothesis(
                                     score: nextScore,
                                     text: prev.text + s,
@@ -3133,18 +3240,28 @@ final class GoutouPinyinTable {
                             if matchedWords.count >= 4 { break }
                         }
                     }
-                    // 直接融合 30 万 Pro 词库（exactCache 命中 O(1)），让全拼连打支持任意 2~4 字流行词/专有名词！
-                    if !matchedWords.contains(where: { $0.entry.bucket >= 5 }),
-                       sub.count >= 3 && sub.count <= 16,
+                    // 直接融合现代 20 万 Pro 词库（exactCache 命中 O(1)），让全拼连打支持任意 2~5 字流行词/专有名词！
+                    if sub.count >= 3 && sub.count <= 18,
                        let ext = externalExactLookup?(sub), !ext.isEmpty {
-                        for item in ext.prefix(3) where item.bucket >= 2 && item.word.count >= 2 && item.word.count <= 5 {
-                            guard !matchedWords.contains(where: { $0.entry.word == item.word }),
-                                  let segs = exactSyllables(of: sub, targetCount: item.word.count) else { continue }
+                        for item in ext.prefix(4) where item.bucket >= 2 && item.word.count >= 2 && item.word.count <= 5 {
+                            if let existIdx = matchedWords.firstIndex(where: { $0.entry.word == item.word }) {
+                                if item.bucket > matchedWords[existIdx].entry.bucket {
+                                    let old = matchedWords[existIdx]
+                                    matchedWords[existIdx] = (LatticeWordEntry(bucket: item.bucket, word: old.entry.word, syllables: old.entry.syllables), old.penalty)
+                                }
+                                continue
+                            }
+                            guard let segs = exactSyllables(of: sub, targetCount: item.word.count) else { continue }
                             if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: segs, start: i, end: end, cuts: cuts) {
                                 continue
                             }
                             matchedWords.append((LatticeWordEntry(bucket: item.bucket, word: item.word, syllables: segs), 0))
-                            if matchedWords.count >= 4 { break }
+                        }
+                        if matchedWords.count > 1 {
+                            matchedWords.sort { $0.entry.bucket > $1.entry.bucket }
+                        }
+                        if matchedWords.count > 6 {
+                            matchedWords = Array(matchedWords.prefix(6))
                         }
                     }
                     // 模糊音高频双字词扩展（如 wosi → 我是、buxin → 不行、zhenme → 怎么、kendin → 肯定）
@@ -3171,15 +3288,19 @@ final class GoutouPinyinTable {
                     }
                     guard !matchedWords.isEmpty else { continue }
                     for prev in states {
-                        let bg = prev.lastWord.isEmpty ? Set<String>() : bigramSet(after: prev.lastWord)
                         for (idx, item) in matchedWords.enumerated() {
                             let entry = item.entry
-                            let bgBonus = bg.contains(entry.word) ? 55 : 0
+                            let lmBonus = transitionBonus(
+                                prevLastWord: prev.lastWord,
+                                prevText: prev.text,
+                                nextToken: entry.word,
+                                isMultiCharWord: true
+                            )
                             let nextScore = prev.score
                                 + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
-                                - idx * 8
+                                - idx * 6
                                 - item.penalty
-                                + bgBonus
+                                + lmBonus
                             dp[end].append(LatticeHypothesis(
                                 score: nextScore,
                                 text: prev.text + entry.word,
@@ -3232,5 +3353,71 @@ final class GoutouPinyinTable {
             }
         }
         return out
+    }
+}
+
+/// v5.0.15 默认统计语言模型 IMEProvider 实现（对标系统级优化方案 §4.3 可替换引擎边界）。
+final class GoutouStatisticalIMEProvider: GoutouIMEProvider {
+    let providerID: String = "goutou.statistical-lm.v1"
+    let supportsWholeSentenceLM: Bool = true
+    private let table: GoutouPinyinTable
+
+    init(table: GoutouPinyinTable = .shared) {
+        self.table = table
+    }
+
+    func decodeNineKey(
+        digits: String,
+        lockedSyllables: [String],
+        lockedPrefix: String?,
+        boundaries: Set<Int>,
+        precedingContext: String,
+        limit: Int
+    ) -> GoutouIMENineKeyOutput {
+        let cleanDigits = GoutouIMEInvariantGuard.sanitizeNineKeyDigits(digits)
+        let prevProvider = table.externalPrecedingContextProvider
+        if !precedingContext.isEmpty {
+            table.externalPrecedingContextProvider = { precedingContext }
+        }
+        defer {
+            if !precedingContext.isEmpty {
+                table.externalPrecedingContextProvider = prevProvider
+            }
+        }
+        let res = table.weTypeNineKeyState(
+            digits: cleanDigits,
+            lockedSyllables: lockedSyllables,
+            lockedPrefix: lockedPrefix,
+            boundaries: boundaries,
+            limit: limit
+        )
+        return GoutouIMENineKeyOutput(
+            pinyinDisplay: GoutouIMEInvariantGuard.sanitizePinyinPreview(res.pinyinDisplay),
+            candidates: res.candidates.filter { GoutouIMEInvariantGuard.isValidChineseCandidate($0) },
+            syllableOptions: res.syllableOptions,
+            bestSegments: res.bestSegments
+        )
+    }
+
+    func decodeFullPinyin(
+        rawPinyin: String,
+        precedingContext: String,
+        limit: Int
+    ) -> GoutouIMEFullPinyinOutput {
+        let prevProvider = table.externalPrecedingContextProvider
+        if !precedingContext.isEmpty {
+            table.externalPrecedingContextProvider = { precedingContext }
+        }
+        defer {
+            if !precedingContext.isEmpty {
+                table.externalPrecedingContextProvider = prevProvider
+            }
+        }
+        let res = table.weTypeFullPinyinState(rawPinyin: rawPinyin, limit: limit)
+        return GoutouIMEFullPinyinOutput(
+            pinyinDisplay: GoutouIMEInvariantGuard.sanitizePinyinPreview(res.pinyinDisplay),
+            candidates: res.candidates.filter { GoutouIMEInvariantGuard.isValidChineseCandidate($0) },
+            bestSegments: res.bestSegments
+        )
     }
 }

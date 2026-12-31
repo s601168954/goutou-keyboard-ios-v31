@@ -694,6 +694,12 @@ final class KeyboardViewController: UIInputViewController {
         GoutouPinyinTable.shared.externalExactLookup = { GoutouLexiconPro.shared.exactWords(forPinyin: $0) }
         GoutouPinyinTable.shared.externalPrefixLookup = { GoutouLexiconPro.shared.prefixWords(forPinyin: $0, limit: $1) }
         GoutouPinyinTable.shared.externalNextWordLookup = { GoutouLexiconPro.shared.nextWordPredictions(after: $0, limit: $1) }
+        GoutouPinyinTable.shared.externalT9Lookup = { GoutouLexiconPro.shared.t9Words(forDigits: $0) }
+        GoutouPinyinTable.shared.externalLMTransitionScore = { GoutouLexiconPro.shared.lmTransitionScore(from: $0, to: $1) }
+        GoutouPinyinTable.shared.externalPrecedingContextProvider = { [weak self] in
+            guard let self, !self.isPrivateAgentInputActive, self.textDocumentProxy.isSecureTextEntry != true else { return "" }
+            return self.effectiveHostDraftBeforeInput
+        }
         GoutouPinyinTable.shared.externalFuzzyVariants = { [weak self] py in
             (self?.keyboardPrefs.fuzzyPinyinEnabled ?? true) ? GoutouLexiconPro.fuzzyVariants(of: py) : []
         }
@@ -2004,15 +2010,15 @@ final class KeyboardViewController: UIInputViewController {
         refreshTopBarAndComposing()
     }
 
-    /// 同步原生 iOS 内联拼音高亮（setMarkedText）：相同文档下相同内联拼音不重复调用，切框绝不把旧标记误写到新输入框；私密问军师态严格静默！
+    /// 同步原生 iOS 内联拼音高亮（setMarkedText）：经纯字母白名单硬不变量清洗（绝不泄漏数字 8e/9mo），相同文档下相同内联拼音不重复调用；私密问军师态严格静默！
     private func syncInlineMarkedText(_ preview: String?) {
         if isPrivateAgentInputActive {
             clearInlineMarkedText()
             return
         }
         let docID = effectiveDocumentID
-        if let raw = preview, !raw.isEmpty {
-            let display = raw.replacingOccurrences(of: "'", with: " ")
+        let display = GoutouIMEInvariantGuard.sanitizePinyinPreview(preview)
+        if !display.isEmpty {
             guard typingSessionGuard.markedTextTracker.beginSetMarkedText(display, documentID: docID) else {
                 return
             }
@@ -2240,9 +2246,11 @@ final class KeyboardViewController: UIInputViewController {
             refreshNineKeyView()
 
         case .replaceLastDigitWithLiteral(let digit):
+            // 仅当当前缓冲只剩刚按下的那 1 位数字时才允许上滑替换直出，拼写多字中途绝不强行提交半截错词！
+            guard nineKeyEngine.digits.count <= 1 else { break }
             activeAssociations = []
             _ = nineKeyEngine.deleteBackward()
-            flushComposing()
+            refreshNineKeyView()
             emitTypedText(digit)
 
         case .boundary:
@@ -2625,18 +2633,19 @@ extension KeyboardViewController {
 
     private func updateReturnKeyTitle() {
         let title: String
+        let emphasized: Bool
         switch textDocumentProxy.returnKeyType {
-        case .send: title = "发送"
-        case .search: title = "搜索"
-        case .go: title = "前往"
-        case .done: title = "完成"
-        case .next: title = "下一项"
-        case .join: title = "加入"
-        case .route: title = "路线"
-        default: title = (mode == .englishQWERTY) ? "return" : "换行"
+        case .send: title = "发送"; emphasized = true
+        case .search: title = "搜索"; emphasized = true
+        case .go: title = "前往"; emphasized = true
+        case .done: title = "完成"; emphasized = true
+        case .next: title = "下一项"; emphasized = false
+        case .join: title = "加入"; emphasized = true
+        case .route: title = "路线"; emphasized = true
+        default: title = (mode == .englishQWERTY) ? "return" : "换行"; emphasized = false
         }
-        nineKeyView?.setReturnTitle(title)
-        fullKeyboardView?.setReturnTitle(title)
+        nineKeyView?.setReturnTitle(title, emphasized: emphasized)
+        fullKeyboardView?.setReturnTitle(title, emphasized: emphasized)
         numberPadView?.setReturnTitle(title)
     }
 
@@ -2883,7 +2892,7 @@ extension KeyboardViewController {
                 return
             }
 
-            if !isCurrentContactSuppressed && !isSecureEntry {
+            if !isCurrentContactSuppressed && !isSecureEntry && keyboardPrefs.proactiveWhisperEnabled {
                 // v5.0.9：保留已到达且仍匹配当前草稿尾部的在线语义 Tab 提案，防止 0.95s 停顿复检反手擦除！
                 if let diff = activeInlineDiffProposal, !showingInlineDiffUndo,
                    !diff.expectedTailSnapshot.isEmpty, rawFullBefore.hasSuffix(diff.expectedTailSnapshot) {

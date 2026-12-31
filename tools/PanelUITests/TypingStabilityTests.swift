@@ -663,4 +663,40 @@ final class TypingStabilityTests: XCTestCase {
         XCTAssertEqual(state.candidateItems.first?.consumedInputCount, 2)
         XCTAssertEqual(state.candidateItems.first?.source, .exactSingleSyllable)
     }
+
+    /// 回归 7（v5.0.15）：根治九宫格上滑 24pt 误触强提交 `8e`/`9mo`、禁止空「联想 ×」栏、markedText 纯字母白名单与默认静默主动耳语。
+    @MainActor
+    func testV5015SwipeUpDigitGuardAndPureTypingInvariants() throws {
+        // 7a. 上滑出数字硬门禁：拼写期 100% 禁止；空闲期 24pt 轻微抬手与斜向滑动均禁止，仅严格垂直 >=44pt 放行
+        XCTAssertFalse(NineKeyKeyboardView.shouldTriggerSwipeUpDigit(startedWhileComposing: true, dy: 24, dx: 0))
+        XCTAssertFalse(NineKeyKeyboardView.shouldTriggerSwipeUpDigit(startedWhileComposing: true, dy: 64, dx: 0))
+        XCTAssertFalse(NineKeyKeyboardView.shouldTriggerSwipeUpDigit(startedWhileComposing: false, dy: 24, dx: 0))
+        XCTAssertFalse(NineKeyKeyboardView.shouldTriggerSwipeUpDigit(startedWhileComposing: false, dy: 46, dx: 28))
+        XCTAssertTrue(NineKeyKeyboardView.shouldTriggerSwipeUpDigit(startedWhileComposing: false, dy: 48, dx: 6))
+
+        // 7b. 控制器二次保险：多数字拼写中途收到 replaceLastDigitWithLiteral 绝不强行 flush 提交半截词或漏出裸数字
+        let (vc, window) = makeController(table: makeSyntheticTable())
+        defer { window.isHidden = true }
+        vc.switchTypingModeForTesting(fullPinyin: false)
+        var inserted: [String] = []
+        vc.onHostTextInsertedForTesting = { inserted.append($0) }
+        for ch in "98396648" {
+            vc.triggerNineKeyActionForTesting(.digit(ch))
+        }
+        vc.triggerNineKeyActionForTesting(.replaceLastDigitWithLiteral("8"))
+        XCTAssertTrue(inserted.isEmpty, "多数字拼写中途严禁强行提交半截词或插入裸数字 8")
+        XCTAssertEqual(vc.currentNineKeyDigitsForTesting, "98396648", "拼写中途被拦掉的上滑不得破坏当前数字缓冲")
+
+        // 7c. 空联想数组绝不渲染「联想 ×」空白栏
+        let topBar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: WeTypeTopBarView.fixedHeight))
+        topBar.render(.composing(pinyin: "联想", candidates: [], expanded: false))
+        topBar.layoutIfNeeded()
+        func walk(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(walk) }
+        let assocLabels = walk(topBar).compactMap { $0 as? UILabel }.filter { ($0.text ?? "").contains("联想") && !$0.isHidden }
+        XCTAssertTrue(assocLabels.isEmpty || assocLabels.allSatisfy { $0.superview?.isHidden == true || $0.superview?.superview?.isHidden == true }, "候选为空时严禁显示空「联想」顶栏")
+
+        // 7d. markedText 白名单与默认关闭主动耳语打扰
+        XCTAssertEqual(GoutouIMEInvariantGuard.sanitizePinyinPreview("8e'9mo"), "e mo")
+        XCTAssertFalse(GoutouKeyboardPrefs().proactiveWhisperEnabled, "默认应关闭停顿自动顶栏耳语，保持纯净打字心流")
+    }
 }
