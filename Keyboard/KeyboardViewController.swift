@@ -209,9 +209,33 @@ final class KeyboardViewController: UIInputViewController {
     private var lastTextChangeSyncTime: CFTimeInterval = 0
 
     private static let localPersonMemoriesStorageKey = "goutou.keyboard.local_person_memories.v1"
+    private let fallbackDocumentID = UUID()
+    private var lastObservedProxyDocumentID: UUID?
+    private static let documentIdentifierSelector = NSSelectorFromString("documentIdentifier")
+
+    /// 安全读取 `UITextDocumentProxy.documentIdentifier`：
+    /// UIKit 头文件将该属性标为 nonnull `NSUUID *`，但在独立测试宿主或键盘冷启动 XPC 尚未就绪时
+    /// `_UITextDocumentInterface.documentIdentifier` 会返回 `nil`，直接属性访问会触发 Swift 强解包崩溃。
+    /// 通过 `NSObject.perform(_:)` 按可空 ObjC 返回值安全读取，零崩溃且兼容真实宿主与 ARM64e PAC。
+    private func liveProxyDocumentID() -> UUID? {
+        guard let proxyObject = textDocumentProxy as? NSObject,
+              proxyObject.responds(to: Self.documentIdentifierSelector),
+              let raw = proxyObject.perform(Self.documentIdentifierSelector)?.takeUnretainedValue() else {
+            return nil
+        }
+        if let uuid = raw as? UUID { return uuid }
+        if let nsuuid = raw as? NSUUID { return nsuuid as UUID }
+        return nil
+    }
 
     private var effectiveDocumentID: UUID {
-        documentIdentifierOverrideForTesting ?? textDocumentProxy.documentIdentifier
+        if let override = documentIdentifierOverrideForTesting {
+            return override
+        }
+        if let live = liveProxyDocumentID() {
+            return live
+        }
+        return lastObservedProxyDocumentID ?? fallbackDocumentID
     }
 
     private var effectiveHostDraftBeforeInput: String {
@@ -264,6 +288,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func syncDocumentContextIfNeeded() {
+        if documentIdentifierOverrideForTesting == nil, let live = liveProxyDocumentID() {
+            lastObservedProxyDocumentID = live
+        }
         let docID = effectiveDocumentID
         guard typingSessionGuard.switchDocumentIfNeeded(to: docID) else { return }
         // 切入新输入框：清空旧拼字缓冲与旧文档异步请求，绝不把旧 markedText 写入或误清到新输入框！
@@ -674,7 +701,11 @@ final class KeyboardViewController: UIInputViewController {
             GoutouUserFrequencyStore.shared.boostCandidates(forPinyin: py, candidates: cands)
         }
         GoutouPinyinTable.shared.fuzzyPinyinEnabled = keyboardPrefs.fuzzyPinyinEnabled
-        typingSessionGuard = GoutouTypingInterruptionGuard(documentID: effectiveDocumentID)
+        if documentIdentifierOverrideForTesting == nil, let live = liveProxyDocumentID() {
+            lastObservedProxyDocumentID = live
+        }
+        let initialDocID = effectiveDocumentID
+        typingSessionGuard = GoutouTypingInterruptionGuard(documentID: initialDocID)
         turnContext.sessionID = typingSessionGuard.sessionID
         turnContext.draftRev = typingSessionGuard.draftRevision
         GoutouPinyinTable.shared.preloadAsync { [weak self] in
