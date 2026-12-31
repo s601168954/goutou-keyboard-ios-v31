@@ -1174,14 +1174,15 @@ enum GoutouAgentHarness {
             let topic = (args["topic"] as? String) ?? input.query
             let domain = (args["domain"] as? String) ?? input.sceneHint
             let wsSkills = input.workspace.resolveSkills(matching: topic, domainHint: domain, limit: 2)
-            let routerHits = GoutouSkillRouter.shared.route(for: topic, limit: 1)
+            let routerHits = GoutouSkillRouter.shared.route(for: topic, warmthScore: input.currentScore, limit: 2)
             var blocks: [[String: Any]] = wsSkills.map { s in
-                ["id": s.id, "name": s.name, "domain": s.domainLabel, "guidance": String(s.markdownBody.prefix(420))]
+                ["id": s.id, "name": s.name, "domain": s.domainLabel, "guidance": String(s.markdownBody.prefix(460))]
             }
             for doc in routerHits {
-                blocks.append(["id": doc.id, "name": doc.title, "domain": doc.categoryLabel, "guidance": String(doc.promptExcerpt.prefix(380))])
+                let clipped = GoutouSkillRouter.clipAtLineBoundary(doc.promptExcerpt, maxLength: 580)
+                blocks.append(["id": doc.id, "name": doc.title, "domain": doc.categoryLabel, "guidance": clipped])
             }
-            let names = blocks.compactMap { $0["name"] as? String }.prefix(2).joined(separator: " + ")
+            let names = blocks.compactMap { $0["name"] as? String }.prefix(3).joined(separator: " + ")
             return ToolExecutionResult(
                 toolResultJSON: encodeJSONString(["skills": blocks]),
                 traceItem: GoutouHarnessTraceItem(toolName: call.name, displayTitle: title, detail: names.isEmpty ? "已载入通用策略" : "按需加载：\(names)", status: .done, hop: hop)

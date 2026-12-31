@@ -755,6 +755,7 @@ final class KeyboardViewController: UIInputViewController {
             },
             GoutouDarwinIPC.observe(.dossierChanged) { [weak self] in
                 guard let self, !self.isActivelyComposingOrSelecting else { return }
+                GoutouSkillRouter.shared.reloadCustomDocuments()
                 self.refreshContextLexiconBooster()
                 self.invalidateComposingSnapshot()
                 if self.activeOverlay == .deluxeHub {
@@ -1801,7 +1802,7 @@ final class KeyboardViewController: UIInputViewController {
         }
 
 
-        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: userMessage, maxDocs: 2)
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: userMessage, warmthScore: currentScore, maxDocs: 2)
         let enrichedSkill = routed.promptBlock.isEmpty ? skillText : "\(skillText)\n\n\(routed.promptBlock)"
 
         recognizedChatTask = GoutouAIClient.analyzeChat(
@@ -1855,7 +1856,7 @@ final class KeyboardViewController: UIInputViewController {
         refreshPanel()
 
         let rawJoined = segments.map(\.text).joined(separator: "\n")
-        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: rawJoined, maxDocs: 2)
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: rawJoined, warmthScore: currentScore, maxDocs: 2)
         let enrichedSkill = routed.promptBlock.isEmpty ? skillText : "\(skillText)\n\n\(routed.promptBlock)"
         let systemPrompt = GoutouPrompt.systemPrompt(skill: enrichedSkill)
         // 只把「和这次聊天最相关」的 Top-K 发给模型；筛选出任何问题就退回少量高重要度记忆
@@ -4726,7 +4727,7 @@ extension KeyboardViewController {
             return
         }
 
-        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: contextText, maxDocs: 2)
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: contextText, warmthScore: currentScore, maxDocs: 2)
         activeSmartGuides = routed.titles
         activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: contextText)
         let myRecentTexts = (recognizedChat.active?.messages ?? []).filter { $0.role == .me }.map(\.text)
@@ -5021,14 +5022,19 @@ extension KeyboardViewController {
             return
         }
 
-        // v5.0.2：键盘直连润色优先走真 SSE 候选行协议（首句 0.3–0.6s 立即点选，绝不传入私密目标/原因/卡片原文！）
+        // v5.0.2 / v5.0.13：键盘直连润色优先走真 SSE 候选行协议（首句 0.3–0.6s 立即点选），同步挂载紧凑版高手实战招式与去 AI 味口语闸门！
         let abstractBound = buildAbstractGoalSteeringDirective()
         let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
-        let combinedBounds = ["润色目标风格：\(tone)", abstractBound, constraintBlock]
+        let visibleEvidence = activePublicSnapshot ?? latestAvailableContext().text
+        let compactSkillCue = GoutouSkillRouter.shared.routedCompactStyleCue(
+            for: visibleEvidence.isEmpty ? targetDraft : "\(visibleEvidence)\n\(targetDraft)",
+            warmthScore: currentScore
+        )
+        let combinedBounds = ["润色目标风格：\(tone)", compactSkillCue, abstractBound, constraintBlock]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
         let prompts = GoutouAIClient.buildCandidateStreamPrompts(
-            scopedVisibleEvidence: activePublicSnapshot ?? latestAvailableContext().text,
+            scopedVisibleEvidence: visibleEvidence,
             verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
             approvedAbstractBounds: combinedBounds,
             ephemeralTweak: scopedFeedback.activeEphemeralSteer ?? "",

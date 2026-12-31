@@ -473,6 +473,62 @@ struct GoutouWorkspaceSkill: Codable, Equatable, Identifiable {
             """,
             isBuiltIn: true
         ),
+        GoutouWorkspaceSkill(
+            id: "builtin.dating.shittest_tease",
+            name: "废物测试拆招与故意曲解推拉",
+            domain: "dating",
+            triggers: ["海王", "每个女生", "自恋", "你猜", "我是不是胖", "觉得我怎么样", "曲解", "套路", "送命题"],
+            summary: "绝不站上被告席自证清白，用幽默夸张顺接与善意反差掌控框架。",
+            markdownBody: """
+            # 废物测试拆招与故意曲解推拉
+            1. 面对「你对每个女生都这样吧/好会撩/我是不是胖了」绝不急着辩解或玻璃心。
+            2. 善用 Matthew Hussey 故意曲解与幽默夸张反框架（推1分可爱特质 + 拉2分真诚细节）。
+            3. 微信长度控制在 10~24 字，删多余句末句号，绝不油腻说教。
+            """,
+            isBuiltIn: true
+        ),
+        GoutouWorkspaceSkill(
+            id: "builtin.dating.bids_selfie",
+            name: "自拍分享欲承接与多线接梗",
+            domain: "dating",
+            triggers: ["自拍", "照片", "好看吗", "选照片", "新发型", "晚霞", "小猫", "奶茶", "哈哈", "去洗澡"],
+            summary: "接住 Gottman 情感连接邀请，夸具体细节或抽情绪线顺藤摸瓜，遇敷衍潇洒留白。",
+            markdownBody: """
+            # 自拍分享欲承接与多线接梗
+            1. 接自拍/穿搭/美食：抓1个具体小细节夸 + 轻反差调侃，严禁泛夸「仙女好美」或干瘪回「挺好」。
+            2. 日常接话用多线话题提取（从上句话拆情绪最浓的线延伸）或 Chris Voss 镜像复述，杜绝查户口。
+            3. 遇单字「嗯/哈哈/去洗澡了」绝不追问，轻幽默收尾或大度放行。
+            """,
+            isBuiltIn: true
+        ),
+        GoutouWorkspaceSkill(
+            id: "builtin.dating.subtext_game",
+            name: "潜台词解码、破吊着与回避型沟通",
+            domain: "dating",
+            triggers: ["再说吧", "看情况", "有空再约", "放鸽子", "爽约", "吊着", "不用你管", "转你钱", "回避", "随便"],
+            summary: "按 Grice 语用光谱与 Spence 成本信号判真心，破模糊吊着与追逃循环。",
+            markdownBody: """
+            # 潜台词解码、破吊着与回避型沟通
+            1. 区分 Costly Signal（主动约/兑现承诺）与 Cheap Talk（下次一定/最近忙不给新日期）。
+            2. 被鸽子不发火不倒贴，表达1分小遗憾后潇洒切回自己生活，不二次追约。
+            3. 嘴硬或回避型后撤时绝不连环追问，用异步零压力沟通 + 公平小交换消解人情压力。
+            """,
+            isBuiltIn: true
+        ),
+        GoutouWorkspaceSkill(
+            id: "builtin.dating.dtr_close",
+            name: "峰终节奏收尾与自然确认关系",
+            domain: "dating",
+            triggers: ["确认关系", "转正", "表白", "算什么关系", "先做朋友", "不想谈恋爱", "约会后", "二约", "睡不着"],
+            summary: "聊在8分满高点收尾埋钩子，绿灯齐备时水到渠成定名分，遇缓兵大度留白。",
+            markdownBody: """
+            # 峰终节奏收尾与自然确认关系
+            1. 峰终定律 + 蔡格尼克留白：在氛围最愉快的8分满主动优雅收尾，约后回味1个共同小细节埋二约伏笔。
+            2. 表白是凯旋仪式而非冲锋试探：绿灯充分时笃定真诚亮态度，绝不写500字卑微表白小作文。
+            3. 遇「先做朋友/不想谈恋爱」大度接受、不追问不施压，守住高价值风度。
+            """,
+            isBuiltIn: true
+        ),
     ]
 }
 

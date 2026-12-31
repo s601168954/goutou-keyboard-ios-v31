@@ -1591,7 +1591,11 @@ final class GoutouMemoryVault: ObservableObject {
         let topMemories = chosenMemories
             .map { "- [\($0.category.rawValue)] \($0.content)" }
             .joined(separator: "\n")
-        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: latestTurnTranscript + "\n" + transcript, maxDocs: 2)
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(
+            for: latestTurnTranscript + "\n" + transcript,
+            warmthScore: person.latestWarmthScore,
+            maxDocs: 2
+        )
         // v5.0.2 (B4)：严格经过来源过滤器，原样照抄 AI 建议绝不喂回 Tone DNA 或实时口吻镜像！
         let priorSuggested = person.latestChatSession?.replies ?? []
         let myRecentTexts = recentSlice.filter { $0.role == .me }.map(\.text)

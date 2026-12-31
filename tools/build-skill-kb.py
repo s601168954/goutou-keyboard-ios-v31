@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """
-Bundle upstream shengjidaguai-china/goutoujunshi (43 reference guides + routing tags)
-into App/Resources/SkillKB/goutou-skill-kb.json and Keyboard/Resources/SkillKB/goutou-skill-kb.json.
+Bundle 20 deeply-researched Master Combat Skills (tools/master_skills/*.md)
++ 43 upstream shengjidaguai-china/goutoujunshi reference guides
+into App/Resources/SkillKB/goutou-skill-kb.json (full reader + AI KB)
+and Keyboard/Resources/SkillKB/goutou-skill-kb.json (memory-lean AI routing index).
 """
 import json
 import pathlib
 import re
 
-UPSTREAM = pathlib.Path(
-    r"C:\Users\Administrator\.t3\scratch\2026-12-26-https-github-com-wennnjieee-goutou-2cce249f\goutoujunshi_upstream\goutoujunshi-main\references"
-)
-REPO = pathlib.Path(
-    r"C:\Users\Administrator\.t3\scratch\2026-12-26-https-github-com-wennnjieee-goutou-2cce249f\repo"
-)
+REPO = pathlib.Path(__file__).resolve().parent.parent
+MASTER_DIR = REPO / "tools" / "master_skills"
+UPSTREAM = REPO.parent / "goutoujunshi_upstream" / "goutoujunshi-main" / "references"
 
 KEYWORD_MAP = {
     "实战话术编排器": ["怎么回", "回复", "开场", "邀约", "约会", "演练", "分支", "下一句", "冷场", "已读不回"],
@@ -31,7 +30,7 @@ KEYWORD_MAP = {
     "11-婚姻家庭与生命周期": ["结婚", "婚姻", "彩礼", "见家长", "同居", "异地", "长期关系"],
     "12-金钱家务育儿与双方家庭": ["钱", "AA", "花钱", "家务", "父母", "婆媳", "买单", "礼物"],
     "15-分手背叛与关系修复": ["分手", "前任", "复合", "出轨", "背叛", "劈腿", "绿", "挽回", "断联"],
-    "17-中国法律安全与危机转介": ["家暴", "跟踪", "威胁", "勒索", "报警", "隐私", "威胁", "自伤", "伤害", "骚扰"],
+    "17-中国法律安全与危机转介": ["家暴", "跟踪", "威胁", "勒索", "报警", "隐私", "自伤", "伤害", "骚扰"],
     "万能夸人的话术技巧": ["夸", "赞美", "好看", "照片", "朋友圈", "欣赏", "拍马屁"],
     "为他人提供情绪价值": ["难过", "累", "加班", "哭", "压力", "安慰", "情绪价值", "倾诉", "烦", "崩"],
     "化解尴尬": ["尴尬", "说错话", "冷场", "救场", "社死", "接不住"],
@@ -54,10 +53,10 @@ KEYWORD_MAP = {
 }
 
 
-def make_summary_and_excerpt(text: str) -> tuple[str, str]:
+def make_upstream_summary_and_excerpt(text: str) -> tuple[str, str]:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    # Skip title line
     body_lines = lines[1:] if lines and lines[0].startswith("#") else lines
+
     summary_parts = []
     for ln in body_lines:
         clean = re.sub(r"^[#>*\-\d\.\s]+", "", ln).strip()
@@ -67,65 +66,139 @@ def make_summary_and_excerpt(text: str) -> tuple[str, str]:
             break
     summary = " ".join(summary_parts)[:110]
 
-    # Prompt-ready condensed excerpt (~550 chars): keep headings + key bullets
+    # Skip pure "## 定位" boilerplate when substantive headings exist later
+    filtered = []
+    skipping_intro = False
+    for ln in body_lines:
+        if ln.startswith("## 定位"):
+            skipping_intro = True
+            continue
+        if skipping_intro and ln.startswith("## "):
+            skipping_intro = False
+        if not skipping_intro:
+            filtered.append(ln)
+    candidate_lines = filtered if len(filtered) >= 4 else body_lines
+
     picked = []
     total = 0
-    for ln in body_lines:
+    for ln in candidate_lines:
         if ln.startswith("|") and "---" in ln:
             continue
         compact = re.sub(r"\s+", " ", ln)
         if len(compact) > 180:
             compact = compact[:178] + "…"
+        if total + len(compact) + 1 > 560 and picked:
+            break
         picked.append(compact)
         total += len(compact) + 1
-        if total >= 580:
-            break
     return summary, "\n".join(picked)
 
 
-def main():
+def parse_master_skill(md: pathlib.Path) -> dict:
+    raw = md.read_text(encoding="utf-8").strip()
+    lines = raw.splitlines()
+    title = lines[0].lstrip("#").strip() if lines else md.stem
+
+    kw_match = re.search(r"<!--\s*KEYWORDS:\s*(.*?)\s*-->", raw)
+    keywords = [k.strip() for k in kw_match.group(1).split(",") if k.strip()] if kw_match else []
+
+    stage_match = re.search(r"<!--\s*STAGES:\s*(.*?)\s*-->", raw)
+    stages = [s.strip() for s in stage_match.group(1).split(",") if s.strip()] if stage_match else []
+
+    stream_match = re.search(r"##\s*STREAM_CUE\s*\n(.*?)(?=\n##\s|\Z)", raw, flags=re.S)
+    stream_cue = stream_match.group(1).strip() if stream_match else ""
+
+    card_match = re.search(r"##\s*PROMPT_CARD\s*\n(.*?)(?=\n##\s|\Z)", raw, flags=re.S)
+    prompt_card = card_match.group(1).strip() if card_match else ""
+
+    # Summary: prefer 【核心心法】 or 【适用信号】
+    summary = ""
+    m_core = re.search(r"【核心心法】(.+)", prompt_card)
+    if m_core:
+        summary = m_core.group(1).strip()[:112]
+    elif stream_cue:
+        summary = stream_cue[:112]
+
+    # Build clean reader body (remove HTML metadata comments & STREAM_CUE section, rename PROMPT_CARD heading)
+    reader_body = re.sub(r"<!--\s*(?:KEYWORDS|STAGES):.*?-->\s*\n?", "", raw)
+    reader_body = re.sub(r"##\s*STREAM_CUE\s*\n.*?(?=\n##\s)", "", reader_body, flags=re.S)
+    reader_body = reader_body.replace("## PROMPT_CARD", "## 实战速查卡（AI 实时调用摘要）")
+    reader_body = re.sub(r"\n{3,}", "\n\n", reader_body).strip()
+
+    return {
+        "id": f"combat/{md.stem}",
+        "category": "combat",
+        "categoryLabel": "高手实战",
+        "title": title,
+        "summary": summary,
+        "keywords": keywords,
+        "stages": stages,
+        "streamCue": stream_cue,
+        "promptExcerpt": prompt_card,
+        "body": reader_body,
+    }
+
+
+def load_upstream_docs(existing_app_json: pathlib.Path) -> list[dict]:
     docs = []
-    for cat_key, cat_label in [("practical", "实战指南"), ("knowledge", "专业知识")]:
-        folder = UPSTREAM / cat_key
-        for md in sorted(folder.glob("*.md")):
-            raw = md.read_text(encoding="utf-8").strip()
-            lines = raw.splitlines()
-            title = lines[0].lstrip("#").strip() if lines else md.stem
-            summary, excerpt = make_summary_and_excerpt(raw)
-            keywords = []
-            for prefix, kws in KEYWORD_MAP.items():
-                if prefix in md.stem or prefix in title:
-                    keywords.extend(kws)
-            # Deduplicate keywords while preserving order
-            seen = set()
-            uniq_kws = []
-            for k in keywords:
-                if k not in seen:
-                    seen.add(k)
-                    uniq_kws.append(k)
-            docs.append({
-                "id": f"{cat_key}/{md.stem}",
-                "category": cat_key,
-                "categoryLabel": cat_label,
-                "title": title,
-                "summary": summary,
-                "keywords": uniq_kws,
-                "promptExcerpt": excerpt,
-                "body": raw,
-            })
+    if UPSTREAM.exists():
+        for cat_key, cat_label in [("practical", "实战指南"), ("knowledge", "专业知识")]:
+            folder = UPSTREAM / cat_key
+            for md in sorted(folder.glob("*.md")):
+                raw = md.read_text(encoding="utf-8").strip()
+                lines = raw.splitlines()
+                title = lines[0].lstrip("#").strip() if lines else md.stem
+                summary, excerpt = make_upstream_summary_and_excerpt(raw)
+                keywords = []
+                for prefix, kws in KEYWORD_MAP.items():
+                    if prefix in md.stem or prefix in title:
+                        keywords.extend(kws)
+                seen = set()
+                uniq_kws = []
+                for k in keywords:
+                    if k not in seen:
+                        seen.add(k)
+                        uniq_kws.append(k)
+                docs.append({
+                    "id": f"{cat_key}/{md.stem}",
+                    "category": cat_key,
+                    "categoryLabel": cat_label,
+                    "title": title,
+                    "summary": summary,
+                    "keywords": uniq_kws,
+                    "promptExcerpt": excerpt,
+                    "body": raw,
+                })
+        return docs
+
+    if existing_app_json.exists():
+        old = json.loads(existing_app_json.read_text(encoding="utf-8"))
+        for d in old.get("documents", []):
+            if d.get("category") in ("practical", "knowledge"):
+                docs.append(d)
+    return docs
+
+
+def main():
+    app_out = REPO / "App" / "Resources" / "SkillKB" / "goutou-skill-kb.json"
+    kb_out = REPO / "Keyboard" / "Resources" / "SkillKB" / "goutou-skill-kb.json"
+
+    master_docs = [parse_master_skill(md) for md in sorted(MASTER_DIR.glob("*.md"))]
+    upstream_docs = load_upstream_docs(app_out)
+    docs = master_docs + upstream_docs
 
     payload = {
-        "version": "1.0.0",
-        "source": "shengjidaguai-china/goutoujunshi",
+        "version": "2.0.0",
+        "source": "goutou-master-skills + shengjidaguai-china/goutoujunshi",
         "count": len(docs),
         "documents": docs,
     }
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
-    # Keyboard gets a lightweight index (without huge full `body`, only `promptExcerpt`) to stay ultra memory-lean!
+    # Keyboard gets a lightweight routing index (promptExcerpt + streamCue + stages + keywords, empty full body)
     kb_light_docs = []
     for d in docs:
-        kb_light_docs.append({
+        light = {
             "id": d["id"],
             "category": d["category"],
             "categoryLabel": d["categoryLabel"],
@@ -134,11 +207,17 @@ def main():
             "keywords": d["keywords"],
             "promptExcerpt": d["promptExcerpt"],
             "body": "",
-        })
+        }
+        if d.get("stages"):
+            light["stages"] = d["stages"]
+        if d.get("streamCue"):
+            light["streamCue"] = d["streamCue"]
+        kb_light_docs.append(light)
+
     encoded_light = json.dumps(
         {
-            "version": "1.0.0",
-            "source": "shengjidaguai-china/goutoujunshi",
+            "version": "2.0.0",
+            "source": "goutou-master-skills + shengjidaguai-china/goutoujunshi",
             "count": len(kb_light_docs),
             "documents": kb_light_docs,
         },
@@ -146,14 +225,19 @@ def main():
         separators=(",", ":"),
     ).encode("utf-8")
 
-    app_out = REPO / "App" / "Resources" / "SkillKB" / "goutou-skill-kb.json"
-    kb_out = REPO / "Keyboard" / "Resources" / "SkillKB" / "goutou-skill-kb.json"
     app_out.parent.mkdir(parents=True, exist_ok=True)
     kb_out.parent.mkdir(parents=True, exist_ok=True)
     app_out.write_bytes(encoded)
     kb_out.write_bytes(encoded_light)
 
-    print(f"Built {len(docs)} skill docs -> App: {len(encoded)/1024:.1f} KB, Keyboard (light): {len(encoded_light)/1024:.1f} KB")
+    max_card = max(len(d["promptExcerpt"]) for d in master_docs)
+    min_card = min(len(d["promptExcerpt"]) for d in master_docs)
+    max_cue = max(len(d["streamCue"]) for d in master_docs)
+    print(
+        f"Built {len(docs)} skill docs ({len(master_docs)} combat + {len(upstream_docs)} upstream) -> "
+        f"App: {len(encoded)/1024:.1f} KB, Keyboard (light): {len(encoded_light)/1024:.1f} KB | "
+        f"combat card len: {min_card}..{max_card}, streamCue max: {max_cue}"
+    )
 
 
 if __name__ == "__main__":

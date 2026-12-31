@@ -460,6 +460,72 @@ do {
     expect(unchangedSnap?.unchanged == true && unchangedSnap?.activeThread == nil, "S12.4", "增量无变更回包应解析为 unchanged=true 且零冗余负载")
 }
 
+// ============================================================================
+// S13: v5.0.13 全网严选 20 篇高手实战 Skill + 四维智能路由 + 流式紧凑招式 + 自定义秘籍合约
+// ============================================================================
+do {
+    let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    let appKBURL = cwd.appendingPathComponent("App/Resources/SkillKB/goutou-skill-kb.json")
+    let kbKBURL = cwd.appendingPathComponent("Keyboard/Resources/SkillKB/goutou-skill-kb.json")
+    let appData = try? Data(contentsOf: appKBURL)
+    let kbData = try? Data(contentsOf: kbKBURL)
+    expect(appData != nil && kbData != nil, "S13.1", "主 App 与键盘扩展均应存在构建好的 goutou-skill-kb.json 离线包")
+
+    if let kbData {
+        let suite13 = "test.skill5013.\(UUID().uuidString)"
+        let defaults13 = UserDefaults(suiteName: suite13)!
+        defer { defaults13.removePersistentDomain(forName: suite13) }
+
+        let router = GoutouSkillRouter()
+        let loadedCount = router.loadFromBundleData(kbData, customDefaults: defaults13)
+        expect(loadedCount == 63, "S13.2", "应完整装载 63 篇典籍（20 篇高手实战 + 43 篇原版指南），当前=\(loadedCount)")
+        expect(router.combatDocs.count == 20 && router.practicalDocs.count == 23 && router.knowledgeDocs.count == 20, "S13.3", "三类典籍数量应为 20/23/20")
+        expect(router.combatDocs.allSatisfy { !$0.promptExcerpt.isEmpty && !($0.streamCue ?? "").isEmpty }, "S13.4", "全部 20 篇高手实战 Skill 均须携带非空实战速查卡与流式紧凑口诀")
+
+        // 隐性微信微信号精准路由（即使不含字面分类词也能精准命中对应高手实战卡）
+        let hitShort = router.route(for: "对方: 哈哈", warmthScore: 40, limit: 2)
+        expect(hitShort.first?.id.hasPrefix("combat/06-") == true, "S13.5", "敷衍短句「哈哈」应精准命中 combat/06 敷衍短句破局卡，实际=\(hitShort.first?.id ?? "nil")")
+
+        let hitShitTest = router.route(for: "对方: 你是不是对每个女生都这么说啊", warmthScore: 55, limit: 2)
+        expect(hitShitTest.first?.id.hasPrefix("combat/08-") == true, "S13.6", "废物测试应精准命中 combat/08 废物测试拆招卡，实际=\(hitShitTest.first?.id ?? "nil")")
+
+        let hitSelfie = router.route(for: "对方: 刚剪了新发型帮我选哪张好看吗", warmthScore: 50, limit: 2)
+        expect(hitSelfie.first?.id.hasPrefix("combat/05-") == true, "S13.7", "自拍选照 Bid 应精准命中 combat/05 自拍分享欲承接卡，实际=\(hitSelfie.first?.id ?? "nil")")
+
+        let hitAvoidant = router.route(for: "对方: 不用你管，多少钱我转你", warmthScore: 60, limit: 2)
+        expect(hitAvoidant.first?.id.hasPrefix("combat/13-") == true, "S13.8", "嘴硬/回避表达应精准命中 combat/13 嘴硬回避沟通卡，实际=\(hitAvoidant.first?.id ?? "nil")")
+
+        let hitConflict = router.route(for: "对方: 你别理我了，每次吵架都这样", warmthScore: 70, limit: 2)
+        expect(hitConflict.first?.id.hasPrefix("combat/15-") == true, "S13.9", "冲突/冷战 repairing 信号应最高优先级命中 combat/15 Gottman 修复卡，实际=\(hitConflict.first?.id ?? "nil")")
+
+        let hitTrap = router.route(for: "对方: 再说吧，最近比较忙有空再约", warmthScore: 35, limit: 2)
+        expect(hitTrap.first?.id.hasPrefix("combat/01-") == true, "S13.10", "中文模糊语软拒应精准命中 combat/01 语用学潜台词光谱卡，实际=\(hitTrap.first?.id ?? "nil")")
+
+        // 零拦腰截断 + 表达闸门 + 紧凑流式润色招式
+        let sup = router.routedPromptSupplement(for: "对方: 你好会撩啊是不是海王", warmthScore: 58, maxDocs: 2)
+        expect(sup.promptBlock.contains("【活人正例】") && sup.promptBlock.contains("【表达闸门（必守）】"), "S13.11", "实战卡注入必须保留完整活人正例（绝不拦腰截断）并附带表达闸门")
+
+        let streamCue = router.routedCompactStyleCue(for: "对方: 临时加班明天去不了改天吧", warmthScore: 48)
+        expect(streamCue.contains("实战招式：") && streamCue.count <= 210, "S13.12", "流式润色紧凑招式提示应非空且严格控制在 210 字以内，当前=\(streamCue.count)")
+
+        // 用户自定义秘籍保存、重载持久化与优先路由
+        let created = router.saveCustomDocument(
+            title: "上海探店专属破冰法",
+            keywords: ["安福路", "乌鲁木齐中路", "咖啡探店"],
+            body: "聊到安福路或乌鲁木齐中路时，直接用排队吐槽+隐藏小店切入，15字以内轻约。",
+            defaults: defaults13
+        )
+        expect(created != nil && router.customDocs.count == 1, "S13.13", "用户自建专属秘籍应成功入库")
+        let routerReloaded = GoutouSkillRouter()
+        _ = routerReloaded.loadFromBundleData(kbData, customDefaults: defaults13)
+        let customHit = routerReloaded.route(for: "对方: 周末想去安福路喝咖啡", warmthScore: 45, limit: 1)
+        expect(customHit.first?.id == created?.id, "S13.14", "重载后的自定义秘籍应在命中关键词时最高优先级路由给 AI")
+
+        // GoutouOSWorkspace 内置通用技能已扩充至 10 套（保留旧 6 套 + 新增 4 套恋爱实战技能）
+        expect(GoutouWorkspaceSkill.builtInUniversalSkills.count == 10, "S13.15", "工作区内置通用技能应升级为 10 套且兼容全部原有触发")
+    }
+}
+
 print("AgentSovereign508Check: \(passedCount) passed, \(failedCount) failed")
 if failedCount > 0 {
     exit(1)
