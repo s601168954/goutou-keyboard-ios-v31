@@ -1576,6 +1576,51 @@ let selectionAfterDelete = MemorySelector.select(
 expect(!selectionAfterDelete.items.contains { $0.id == junkMemory.id }, "删掉的那条不会再进 Top-K")
 expect(!selectionAfterDelete.items.isEmpty, "删除之后 Top-K 仍然能选")
 
+print("== v5.0.12：九键候选跨度元数据、多段锁音、不同首音节扣位与残尾保留 ==")
+let v512Engine = NineKeyInputEngine(table: table)
+// 1. 完整多音节：wo'xiang'qu (969426478) → 点「我想」精确消费 7 位留 78 → 「去」
+press(v512Engine, "969426478")
+let v512State = v512Engine.weTypeState(limit: 28)
+expect(v512State.candidateItems.map(\.text) == v512State.candidates, "candidateItems 与 candidates 严格一一对应")
+expect(v512State.candidateItems.allSatisfy { $0.consumedInputCount >= 1 && $0.consumedInputCount <= v512Engine.digits.count }, "每条候选的消费跨度均在合法范围内")
+let wxItem = v512State.candidateItems.first { $0.text == "我想" }
+expect(wxItem?.consumedInputCount == 7, "「我想」应精确绑定 7 位数字跨度")
+expect(wxItem?.consumesAllInput == false, "「我想」应标记为部分消费")
+let consumedWx = v512Engine.commitCandidate("我想")
+expectEqual(consumedWx.pinyinKey, "woxiang", "部分提交「我想」返回精确拼音键")
+expectEqual(consumedWx.digitKey ?? "", "d:9694264", "部分提交「我想」返回精确数字键")
+expectEqual(v512Engine.digits, "78", "选完「我想」后保留未消费尾部 78")
+expectEqual(v512Engine.weTypeState(limit: 12).candidates.first ?? "", "去", "剩余 78 首选为「去」")
+
+// 2. 未完成尾部保留：96942647 (wo'xiang'q) 点「我想」只消费 7 位保留 7
+v512Engine.clear()
+press(v512Engine, "96942647")
+_ = v512Engine.commitCandidate("我想")
+expectEqual(v512Engine.digits, "7", "未完成尾部 96942647 选「我想」后必须保留尾巴 7")
+
+// 3. 不同首音节切分扣位：54268426 中「里」来自 li(2位)，不能错按 bestSegments 首段 liao/jian(4位) 误吃 4 位！
+v512Engine.clear()
+press(v512Engine, "54268426")
+let altState = v512Engine.weTypeState(limit: 60)
+if let liItem = altState.candidateItems.first(where: { $0.text == "里" }) {
+    expectEqual(liItem.consumedInputCount, 2, "54268426 中「里」应绑定 li 的 2 位跨度而非 4 位")
+    _ = v512Engine.commitCandidateItem(liItem)
+    expectEqual(v512Engine.digits, "268426", "点选「里」仅消费前 2 位，保留剩余 268426")
+} else {
+    expect(false, "54268426 展开候选应包含来自首音节 li 的「里」")
+}
+
+// 4. 多段锁音部分上屏：54268426 锁 liao + tian 后点「聊」应保留 tian 锁和 8426
+v512Engine.clear()
+press(v512Engine, "54268426")
+v512Engine.toggleLockedSyllable("liao")
+v512Engine.toggleLockedSyllable("tian")
+expect(v512Engine.lockedSyllables == ["liao", "tian"], "连续锁定 liao 与 tian")
+_ = v512Engine.commitCandidate("聊")
+expectEqual(v512Engine.digits, "8426", "多段锁音点「聊」后保留 8426")
+expect(v512Engine.lockedSyllables == ["tian"], "多段锁音点「聊」后保留后续 tian 锁")
+expectEqual(v512Engine.weTypeState(limit: 12).candidates.first ?? "", "天", "剩余 8426 锁 tian 首选为「天」")
+
 print("")
 if failures == 0 {
     print("全部通过：\(checks) 项检查")

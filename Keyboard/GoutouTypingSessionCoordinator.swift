@@ -1,0 +1,443 @@
+import Foundation
+
+// MARK: - v5.0.12 统一输入候选快照、可核验跨度构建与防打断会话护栏（纯 Foundation，零 Timer / 零 UIKit）
+
+/// 绑定单次输入修订与文档身份的统一候选快照：顶栏展示、展开网格、点选与空格上屏一律共享同一份快照。
+struct GoutouComposingSnapshot: Equatable {
+    let revision: UInt64
+    let documentID: UUID
+    let modeTag: String
+    let rawInput: String
+    let pinyinDisplay: String
+    let items: [GoutouCandidateItem]
+    let syllableOptions: [String]
+    let limit: Int
+
+    var candidates: [String] {
+        items.map(\.text)
+    }
+
+    var primaryItem: GoutouCandidateItem? {
+        items.first
+    }
+
+    func item(matchingText word: String) -> GoutouCandidateItem? {
+        items.first(where: { $0.text == word })
+    }
+}
+
+/// 将底层引擎候选、快捷短语/内置模板优先级规则与联系人上下文轻提权合并为单一快照，全程保留每条候选的消费跨度与来源元数据。
+enum GoutouComposingSnapshotBuilder {
+
+    static func compose(
+        revision: UInt64,
+        documentID: UUID,
+        modeTag: String,
+        rawInput: String,
+        pinyinDisplay: String,
+        shortcutMatchKey: String,
+        totalInputUnits: Int,
+        engineItems: [GoutouCandidateItem],
+        syllableOptions: [String] = [],
+        customPhrases: [GoutouCustomPhrase],
+        contextBooster: (([String]) -> [String])? = nil,
+        limit: Int = 28
+    ) -> GoutouComposingSnapshot {
+        let safeTotal = max(0, totalInputUnits)
+        let cap = max(limit, 1)
+
+        // 1. 规范化底层引擎候选并确保每条跨度在合法区间 0...safeTotal 内
+        var normalizedEngine: [GoutouCandidateItem] = []
+        var seen = Set<String>()
+        for item in engineItems where !item.text.isEmpty && !seen.contains(item.text) {
+            seen.insert(item.text)
+            let clamped = max(0, min(item.consumedInputCount, safeTotal))
+            normalizedEngine.append(GoutouCandidateItem(
+                text: item.text,
+                consumedInputCount: clamped,
+                consumedSegments: item.consumedSegments,
+                source: item.source,
+                consumesAllInput: item.consumesAllInput || (safeTotal > 0 && clamped >= safeTotal),
+                allowsFrequencyLearning: item.allowsFrequencyLearning,
+                learnPinyinKey: item.learnPinyinKey,
+                learnDigitKey: item.learnDigitKey,
+                uiBoostedByContext: item.uiBoostedByContext,
+                uiBoostedByHabit: item.uiBoostedByHabit,
+                matchedShortcut: item.matchedShortcut
+            ))
+        }
+
+        // 2. 分离用户自定义快捷短语（可预期最高优先级）与内置默认模板（合法精确/常用中文词后展示，绝不抢占 wa → 哇 首选）
+        let cleanShortcut = shortcutMatchKey.lowercased().filter { $0 >= "a" && $0 <= "z" }
+        var userPhraseItems: [GoutouCandidateItem] = []
+        var builtInTemplateItems: [GoutouCandidateItem] = []
+        if !cleanShortcut.isEmpty && !customPhrases.isEmpty {
+            var phraseSeen = Set<String>()
+            for phrase in customPhrases where phrase.shortcut == cleanShortcut && !phrase.text.isEmpty {
+                guard phraseSeen.insert(phrase.text).inserted else { continue }
+                let item = GoutouCandidateItem(
+                    text: phrase.text,
+                    consumedInputCount: safeTotal,
+                    consumedSegments: [],
+                    source: phrase.isBuiltInTemplate ? .builtInTemplate : .userCustomPhrase,
+                    consumesAllInput: true,
+                    allowsFrequencyLearning: false,
+                    learnPinyinKey: "",
+                    learnDigitKey: nil,
+                    matchedShortcut: cleanShortcut
+                )
+                if phrase.isBuiltInTemplate {
+                    builtInTemplateItems.append(item)
+                } else {
+                    userPhraseItems.append(item)
+                }
+            }
+        }
+
+        var merged: [GoutouCandidateItem] = []
+        var mergedSeen = Set<String>()
+
+        // 2a. 用户自建快捷短语置顶（与旧配置完全兼容，点选与空格均严格对齐）
+        for item in userPhraseItems where mergedSeen.insert(item.text).inserted {
+            merged.append(item)
+        }
+        let pinnedUserPrefixCount = merged.count
+
+        // 2b. 融入底层引擎候选
+        for item in normalizedEngine where mergedSeen.insert(item.text).inserted {
+            merged.append(item)
+        }
+
+        // 2c. 内置默认模板：若存在合法精确/高频中文候选，放到前排精确候选之后（最多让位 4 项以便顶栏仍可见并可显式点选）
+        if !builtInTemplateItems.isEmpty {
+            let uninsertedTemplates = builtInTemplateItems.filter { !mergedSeen.contains($0.text) }
+            if !uninsertedTemplates.isEmpty {
+                var insertAt = pinnedUserPrefixCount
+                let engineSlice = merged[pinnedUserPrefixCount...]
+                if engineSlice.contains(where: { $0.isLegitimateChineseMatch }) {
+                    var protectedCount = 0
+                    for item in engineSlice {
+                        if item.isLegitimateChineseMatch && protectedCount < 4 {
+                            insertAt += 1
+                            protectedCount += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if protectedCount == 0 {
+                        insertAt = min(pinnedUserPrefixCount + 1, merged.count)
+                    }
+                }
+                for (offset, item) in uninsertedTemplates.enumerated() {
+                    mergedSeen.insert(item.text)
+                    merged.insert(item, at: min(insertAt + offset, merged.count))
+                }
+            }
+        }
+
+        // 3. 联系人上下文词库轻提权（保留用户快捷短语置顶，且完整保留每条候选的跨度与来源元数据！）
+        if let contextBooster, merged.count > pinnedUserPrefixCount + 1 {
+            let pinnedHead = Array(merged.prefix(pinnedUserPrefixCount))
+            let reorderable = Array(merged.dropFirst(pinnedUserPrefixCount))
+            let boostedTexts = contextBooster(reorderable.map(\.text))
+
+            var lookup: [String: (index: Int, item: GoutouCandidateItem)] = [:]
+            for (idx, item) in reorderable.enumerated() where lookup[item.text] == nil {
+                lookup[item.text] = (idx, item)
+            }
+
+            var reordered: [GoutouCandidateItem] = []
+            reordered.reserveCapacity(reorderable.count)
+            var reorderedSeen = Set<String>()
+            for (newIdx, word) in boostedTexts.enumerated() where !reorderedSeen.contains(word) {
+                if var hit = lookup[word] {
+                    reorderedSeen.insert(word)
+                    if newIdx < hit.index {
+                        hit.item.uiBoostedByContext = true
+                    }
+                    reordered.append(hit.item)
+                }
+            }
+            for item in reorderable where !reorderedSeen.contains(item.text) {
+                reorderedSeen.insert(item.text)
+                reordered.append(item)
+            }
+            merged = pinnedHead + reordered
+        }
+
+        let finalItems = Array(merged.prefix(cap))
+        return GoutouComposingSnapshot(
+            revision: revision,
+            documentID: documentID,
+            modeTag: modeTag,
+            rawInput: rawInput,
+            pinyinDisplay: pinyinDisplay,
+            items: finalItems,
+            syllableOptions: syllableOptions,
+            limit: limit
+        )
+    }
+}
+
+// MARK: - 内联高亮拼音（setMarkedText）去重与跨输入框防误写追踪器
+
+struct GoutouMarkedTextTracker: Equatable {
+    private(set) var isMarked: Bool = false
+    private(set) var lastMarkedText: String? = nil
+    private(set) var markedDocumentID: UUID? = nil
+
+    /// 相同文档下相同内联拼音不重复调用 `setMarkedText`。
+    mutating func beginSetMarkedText(_ text: String, documentID: UUID) -> Bool {
+        if isMarked && lastMarkedText == text && markedDocumentID == documentID {
+            return false
+        }
+        isMarked = true
+        lastMarkedText = text
+        markedDocumentID = documentID
+        return true
+    }
+
+    /// 仅当标记确实属于当前文档时才向宿主 proxy 发送清空/取消标记，杜绝把旧框标记误写/误清到新输入框。
+    mutating func beginClearMarkedText(forDocumentID documentID: UUID) -> Bool {
+        let shouldTouchProxy = isMarked && (markedDocumentID == nil || markedDocumentID == documentID)
+        isMarked = false
+        lastMarkedText = nil
+        markedDocumentID = nil
+        return shouldTouchProxy
+    }
+
+    mutating func didCommitTextIntoHost() {
+        isMarked = false
+        lastMarkedText = nil
+        markedDocumentID = nil
+    }
+
+    /// 宿主切换输入框时仅本地清零，严禁触碰新输入框的 markedText。
+    mutating func didSwitchDocument(to newDocumentID: UUID) {
+        if markedDocumentID != newDocumentID {
+            isMarked = false
+            lastMarkedText = nil
+            markedDocumentID = nil
+        }
+    }
+}
+
+// MARK: - 手机输入会话、文档/修订追踪与外部异步回传防打断守卫
+
+struct GoutouDeferredLiveInboxUpdate: Equatable {
+    let snapshot: GoutouLiveInboxSnapshot
+    let documentID: UUID
+    let receivedAt: Date
+    let ttlSeconds: TimeInterval
+
+    func isExpired(at now: Date) -> Bool {
+        now.timeIntervalSince(receivedAt) > ttlSeconds
+    }
+}
+
+struct GoutouDeferredBridgeUpdate {
+    let payload: GoutouBridgePayload
+    let documentID: UUID
+    let receivedAt: Date
+    let bridgeDefaults: UserDefaults
+
+    func isExpired(at now: Date) -> Bool {
+        if let exp = payload.expiresAt, now > exp {
+            return true
+        }
+        return now.timeIntervalSince(receivedAt) > GoutouSmartBridge.maxPasteboardTTLSeconds
+    }
+}
+
+enum GoutouLiveInboxDeliveryDecision: Equatable {
+    case dropUnchanged
+    case dropStaleRevision
+    case dropWrongDocument
+    case deferUntilIdle
+    case retainOtherContactPassive
+    case applyStopProtectionOnly
+    case applyNow
+}
+
+enum GoutouBridgeDeliveryDecision: Equatable {
+    case dropDuplicateDeferred
+    case deferUntilIdle
+    case applyStopProtectionOnly
+    case applyNow
+}
+
+struct GoutouTypingInterruptionGuard {
+    private(set) var sessionID: UUID
+    private(set) var documentID: UUID
+    private(set) var draftRevision: UInt64 = 0
+    private(set) var lastAppliedLiveInboxRevision: Int = 0
+    var markedTextTracker = GoutouMarkedTextTracker()
+
+    private(set) var deferredLiveInbox: GoutouDeferredLiveInboxUpdate? = nil
+    private(set) var deferredBridge: GoutouDeferredBridgeUpdate? = nil
+
+    init(documentID: UUID = UUID(), sessionID: UUID = UUID()) {
+        self.documentID = documentID
+        self.sessionID = sessionID
+    }
+
+    mutating func bumpDraftRevision() {
+        draftRevision &+= 1
+    }
+
+    /// 检测宿主输入框切换：更新文档与会话 ID、递增修订号、清空旧文档暂存更新并重置标记追踪（不写新框）。
+    @discardableResult
+    mutating func switchDocumentIfNeeded(to newDocumentID: UUID) -> Bool {
+        guard newDocumentID != documentID else { return false }
+        documentID = newDocumentID
+        sessionID = UUID()
+        draftRevision &+= 1
+        markedTextTracker.didSwitchDocument(to: newDocumentID)
+        deferredLiveInbox = nil
+        deferredBridge = nil
+        return true
+    }
+
+    /// 当前是否处于用户正在输入/选词/编辑草稿的受保护窗口。
+    static func isInputBusy(
+        isComposing: Bool,
+        isSelectingCandidates: Bool,
+        isPrivateInput: Bool,
+        hasNonEmptyHostDraft: Bool,
+        isTypingToolOverlayOpen: Bool
+    ) -> Bool {
+        isComposing || isSelectingCandidates || isPrivateInput || hasNonEmptyHostDraft || isTypingToolOverlayOpen
+    }
+
+    /// 校验异步任务回包是否仍属于当前会话、文档与（可选）草稿修订号。
+    func isValidAsyncContext(
+        capturedSessionID: UUID,
+        capturedDocumentID: UUID,
+        capturedDraftRevision: UInt64? = nil
+    ) -> Bool {
+        guard capturedSessionID == sessionID, capturedDocumentID == documentID else {
+            return false
+        }
+        if let expectedDraft = capturedDraftRevision, expectedDraft != draftRevision {
+            return false
+        }
+        return true
+    }
+
+    /// 仲裁 PC 微信无感伴侣回传快照：
+    /// - 错文档 / 旧修订直接丢弃；
+    /// - 正在拼字、选词或编辑草稿时仅暂存（同一明确联系人遇明确停联红线仍保留停联保护）；
+    /// - 空闲时仅同一明确联系人或用户主动切人可立即展示，其他联系人仅被动留存列表，绝不抢切当前对象！
+    mutating func evaluateLiveInbox(
+        _ snap: GoutouLiveInboxSnapshot,
+        capturedDocumentID: UUID,
+        userInitiatedSwitch: Bool,
+        isBusy: Bool,
+        isSameExplicitContact: Bool,
+        isExplicitStop: Bool,
+        now: Date = Date()
+    ) -> GoutouLiveInboxDeliveryDecision {
+        guard capturedDocumentID == documentID else { return .dropWrongDocument }
+        guard !snap.unchanged else { return .dropUnchanged }
+        if !userInitiatedSwitch && snap.revision <= lastAppliedLiveInboxRevision {
+            return .dropStaleRevision
+        }
+        if userInitiatedSwitch {
+            lastAppliedLiveInboxRevision = max(lastAppliedLiveInboxRevision, snap.revision)
+            if deferredLiveInbox?.snapshot.revision ?? 0 <= snap.revision {
+                deferredLiveInbox = nil
+            }
+            return .applyNow
+        }
+
+        if isBusy {
+            if isSameExplicitContact && isExplicitStop {
+                lastAppliedLiveInboxRevision = max(lastAppliedLiveInboxRevision, snap.revision)
+                return .applyStopProtectionOnly
+            }
+            let existingRev = deferredLiveInbox?.snapshot.revision ?? 0
+            if snap.revision > existingRev {
+                deferredLiveInbox = GoutouDeferredLiveInboxUpdate(
+                    snapshot: snap,
+                    documentID: documentID,
+                    receivedAt: now,
+                    ttlSeconds: 180
+                )
+            }
+            return .deferUntilIdle
+        }
+
+        // 空闲态：绝不把 PC 侧其他联系人的最新来信擅自切换为 iOS 当前聊天对象
+        if !isSameExplicitContact {
+            lastAppliedLiveInboxRevision = max(lastAppliedLiveInboxRevision, snap.revision)
+            return .retainOtherContactPassive
+        }
+
+        lastAppliedLiveInboxRevision = max(lastAppliedLiveInboxRevision, snap.revision)
+        return .applyNow
+    }
+
+    /// 仲裁识屏 / App Group / 剪贴板桥接包：
+    /// - 用户主动操作或完全空闲时立即应用；
+    /// - 拼字/选词/编辑草稿期间：同人明确停联立即执行停联保护（不碰手动输入），其余有效包按文档暂存待空闲释放。
+    mutating func evaluateBridgePayload(
+        _ payload: GoutouBridgePayload,
+        bridgeDefaults: UserDefaults,
+        userInitiated: Bool,
+        isBusy: Bool,
+        isSameBoundContact: Bool,
+        isExplicitStop: Bool,
+        now: Date = Date()
+    ) -> GoutouBridgeDeliveryDecision {
+        if userInitiated || !isBusy {
+            if let existing = deferredBridge, let incID = payload.eventID, existing.payload.eventID == incID {
+                deferredBridge = nil
+            }
+            return .applyNow
+        }
+        if isSameBoundContact && isExplicitStop {
+            return .applyStopProtectionOnly
+        }
+        if let existing = deferredBridge, let incID = payload.eventID, existing.payload.eventID == incID {
+            return .dropDuplicateDeferred
+        }
+        let existingRev = deferredBridge?.payload.revision ?? 0
+        let incomingRev = payload.revision ?? 0
+        if deferredBridge == nil || incomingRev >= existingRev {
+            deferredBridge = GoutouDeferredBridgeUpdate(
+                payload: payload,
+                documentID: documentID,
+                receivedAt: now,
+                bridgeDefaults: bridgeDefaults
+            )
+        }
+        return .deferUntilIdle
+    }
+
+    /// 空闲安全释放暂存的桥接包（单次弹出，过期或错文档直接丢弃，绝不重复应用）。
+    mutating func popReleasableDeferredBridge(now: Date = Date()) -> GoutouDeferredBridgeUpdate? {
+        guard let item = deferredBridge else { return nil }
+        deferredBridge = nil
+        guard item.documentID == documentID, !item.isExpired(at: now) else {
+            return nil
+        }
+        return item
+    }
+
+    /// 空闲安全释放暂存的 PC 收件箱快照（单次弹出，过期/错文档/旧修订直接丢弃，绝不重复应用）。
+    mutating func popReleasableDeferredLiveInbox(now: Date = Date()) -> GoutouLiveInboxSnapshot? {
+        guard let item = deferredLiveInbox else { return nil }
+        deferredLiveInbox = nil
+        guard item.documentID == documentID,
+              !item.isExpired(at: now),
+              item.snapshot.revision > lastAppliedLiveInboxRevision else {
+            return nil
+        }
+        return item.snapshot
+    }
+
+    mutating func clearDeferredUpdates() {
+        deferredLiveInbox = nil
+        deferredBridge = nil
+    }
+}

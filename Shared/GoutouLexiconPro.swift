@@ -6,18 +6,51 @@ struct GoutouCustomPhrase: Codable, Equatable, Identifiable {
     let id: UUID
     var shortcut: String
     var text: String
+    /// v5.0.12：显式区分内置模板与用户自建快捷短语；旧配置 JSON 无此字段时按 `(shortcut, text)` 兼容识别。
+    var isBuiltIn: Bool? = nil
 
-    init(id: UUID = UUID(), shortcut: String, text: String) {
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case shortcut
+        case text
+        case isBuiltIn
+    }
+
+    init(id: UUID = UUID(), shortcut: String, text: String, isBuiltIn: Bool? = false) {
         self.id = id
         self.shortcut = shortcut.lowercased().filter { $0 >= "a" && $0 <= "z" }
         self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isBuiltIn = isBuiltIn
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        let rawShortcut = (try? c.decode(String.self, forKey: .shortcut)) ?? ""
+        self.shortcut = rawShortcut.lowercased().filter { $0 >= "a" && $0 <= "z" }
+        let rawText = (try? c.decode(String.self, forKey: .text)) ?? ""
+        self.text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isBuiltIn = try? c.decodeIfPresent(Bool.self, forKey: .isBuiltIn)
+    }
+
+    private static let builtInSignatureSet: Set<String> = [
+        "gt\u{0}狗头军师已上线，这局稳了",
+        "wa\u{0}晚安好梦，明天见呀",
+        "zm\u{0}周末有空吗，一起出来喝杯东西呀",
+        "sd\u{0}收到啦，辛苦你了！",
+    ]
+
+    /// 是否为内置默认模板（旧配置未携带 `isBuiltIn` 字段时，仅匹配默认模板条目；用户新增条目默认为 `false`）。
+    var isBuiltInTemplate: Bool {
+        if let explicit = isBuiltIn { return explicit }
+        return Self.builtInSignatureSet.contains("\(shortcut)\u{0}\(text)")
     }
 
     static let defaults: [GoutouCustomPhrase] = [
-        GoutouCustomPhrase(shortcut: "gt", text: "狗头军师已上线，这局稳了"),
-        GoutouCustomPhrase(shortcut: "wa", text: "晚安好梦，明天见呀"),
-        GoutouCustomPhrase(shortcut: "zm", text: "周末有空吗，一起出来喝杯东西呀"),
-        GoutouCustomPhrase(shortcut: "sd", text: "收到啦，辛苦你了！"),
+        GoutouCustomPhrase(shortcut: "gt", text: "狗头军师已上线，这局稳了", isBuiltIn: true),
+        GoutouCustomPhrase(shortcut: "wa", text: "晚安好梦，明天见呀", isBuiltIn: true),
+        GoutouCustomPhrase(shortcut: "zm", text: "周末有空吗，一起出来喝杯东西呀", isBuiltIn: true),
+        GoutouCustomPhrase(shortcut: "sd", text: "收到啦，辛苦你了！", isBuiltIn: true),
     ]
 }
 

@@ -31,6 +31,9 @@ final class NineKeyInputEngine {
     /// 左侧栏撤回最后一段锁定的特殊指令标记
     static let undoLockToken = "__undo_lock__"
 
+    /// v5.0.12：每次输入状态变更单调递增的修订号，用于绑定顶栏/点选/空格共享候选快照。
+    private(set) var inputRevision: UInt64 = 0
+
     /// 实时解码结果缓存：避免同一按键下 `refreshNineKeyView` / `currentComposingInfo` / `commitCandidate` 重复解码 2~4 次造成卡顿！
     private var cachedStateKey: (digits: String, locked: [String], prefix: String?, boundaries: Set<Int>, limit: Int)?
     private var cachedStateResult: GoutouPinyinTable.WeTypeNineKeyResult?
@@ -38,6 +41,7 @@ final class NineKeyInputEngine {
     private func invalidateCache() {
         cachedStateKey = nil
         cachedStateResult = nil
+        inputRevision &+= 1
     }
 
     /// 顶部显示的输入串：人工边界处补一个 `'`（`64'426`）。
@@ -91,7 +95,8 @@ final class NineKeyInputEngine {
                 pinyinDisplay: cached.pinyinDisplay,
                 candidates: Array(cached.candidates.prefix(limit)),
                 syllableOptions: cached.syllableOptions,
-                bestSegments: cached.bestSegments
+                bestSegments: cached.bestSegments,
+                candidateItems: Array(cached.candidateItems.prefix(limit))
             )
         }
         let result = table.weTypeNineKeyState(
@@ -207,54 +212,108 @@ final class NineKeyInputEngine {
         invalidateCache()
     }
 
-    /// 微信输入法逐词/逐字上屏：精确返回本词消耗的拼音与九键数字键（供习惯引擎精准记账，绝不把长句拼音误记给单字！）。
+    /// 词库冷加载完成后失效缓存以便立即重算候选（绝不改动用户输入串）。
+    func reloadAfterTableReady() {
+        guard !digits.isEmpty else { return }
+        invalidateCache()
+    }
+
+    /// v5.0.12：按候选自身可核验的原始数字跨度精确上屏，绝不套用其他切分的 `bestSegments` 或无条件清尾！
+    @discardableResult
+    func commitCandidateItem(_ item: GoutouCandidateItem) -> (pinyinKey: String, digitKey: String?, shouldLearn: Bool) {
+        guard !digits.isEmpty else { return ("", nil, false) }
+        let totalDigits = digits.count
+        let consumedDigits = max(0, min(item.consumedInputCount, totalDigits))
+        let shouldLearn = item.allowsFrequencyLearning
+
+        // 覆盖全部数字串（或整串替换词/快捷短语/简拼/前缀补全）→ 清空全部缓冲
+        if item.consumesAllInput || consumedDigits <= 0 || consumedDigits >= totalDigits {
+            let fullDig = item.learnDigitKey ?? "d:\(digits)"
+            let fullPy = item.learnPinyinKey
+            clear()
+            return (shouldLearn ? fullPy : "", shouldLearn ? fullDig : nil, shouldLearn)
+        }
+
+        // 部分上屏：严格按本候选自身消费的 `consumedDigits` 扣除数字、平移人工边界并按数字位数精确弹出已锁音节！
+        let consumedPrefixDigits = String(digits.prefix(consumedDigits))
+        let digKey = item.learnDigitKey ?? "d:\(consumedPrefixDigits)"
+        let pyKey = item.learnPinyinKey.isEmpty ? item.consumedSegments.joined() : item.learnPinyinKey
+
+        digits = String(digits.dropFirst(consumedDigits))
+        boundaries = Set(boundaries.compactMap { idx in
+            let shifted = idx - consumedDigits
+            return shifted > 0 && shifted < digits.count ? shifted : nil
+        })
+
+        var remToDrop = consumedDigits
+        while remToDrop > 0, let firstLock = lockedSyllables.first {
+            if firstLock.count <= remToDrop {
+                remToDrop -= firstLock.count
+                lockedSyllables.removeFirst()
+            } else {
+                // 若消费跨度落在已锁音节内部，清空失效锁链避免错位
+                lockedSyllables.removeAll()
+                remToDrop = 0
+                break
+            }
+        }
+        if remToDrop > 0 || lockedPrefix != nil {
+            if remToDrop > 0 {
+                lockedPrefix = nil
+            }
+        }
+        trimLocksToFitDigits()
+        invalidateCache()
+        return (shouldLearn ? pyKey : "", shouldLearn ? digKey : nil, shouldLearn)
+    }
+
+    /// 微信输入法逐词/逐字上屏：优先按当前候选快照中的精确跨度条目提交，兼容旧字符串调用方。
     @discardableResult
     func commitCandidate(_ word: String) -> (pinyinKey: String, digitKey: String?) {
         guard !digits.isEmpty else { return ("", nil) }
         let state = weTypeState(limit: 28)
+        if let matched = state.candidateItems.first(where: { $0.text == word }) {
+            let res = commitCandidateItem(matched)
+            return (res.pinyinKey, res.digitKey)
+        }
+        let expanded = weTypeState(limit: 120)
+        if let matched = expanded.candidateItems.first(where: { $0.text == word }) {
+            let res = commitCandidateItem(matched)
+            return (res.pinyinKey, res.digitKey)
+        }
+        // 兜底：若外部传入非候选列表词条，仍按最优切分保守计算
         let segs = state.bestSegments
         let wordCharCount = word.count
-
-        // 点选词长度覆盖全部音节（或前缀联想整词）→ 整段清空
         if segs.isEmpty || wordCharCount >= segs.count {
             let fullPy = state.pinyinDisplay.replacingOccurrences(of: "'", with: "")
             let fullDig = "d:\(digits)"
             clear()
             return (fullPy, fullDig)
         }
-
-        // 部分上屏：消耗前 wordCharCount 个音节对应的数字位数，并同步弹出对应数量的已锁音节，保留后续锁定！
         let consumedSegs = Array(segs.prefix(wordCharCount))
-        let consumedPy = consumedSegs.joined()
         let consumedDigits = consumedSegs.reduce(0) { $0 + $1.count }
-        if consumedDigits > 0 && consumedDigits < digits.count {
-            let consumedDigKey = "d:\(digits.prefix(consumedDigits))"
-            digits = String(digits.dropFirst(consumedDigits))
-            boundaries = Set(boundaries.compactMap { idx in
-                let shifted = idx - consumedDigits
-                return shifted > 0 && shifted < digits.count ? shifted : nil
-            })
-            if wordCharCount >= lockedSyllables.count {
-                lockedSyllables = []
-                lockedPrefix = nil
-            } else {
-                lockedSyllables.removeFirst(wordCharCount)
-            }
-            trimLocksToFitDigits()
-            invalidateCache()
-            return (consumedPy, consumedDigKey)
-        } else {
-            let fullPy = state.pinyinDisplay.replacingOccurrences(of: "'", with: "")
-            let fullDig = "d:\(digits)"
-            clear()
-            return (fullPy, fullDig)
-        }
+        let fallbackItem = GoutouCandidateItem(
+            text: word,
+            consumedInputCount: consumedDigits,
+            consumedSegments: consumedSegs,
+            source: .prefixPhrase,
+            consumesAllInput: consumedDigits >= digits.count,
+            allowsFrequencyLearning: true,
+            learnPinyinKey: consumedSegs.joined(),
+            learnDigitKey: "d:\(digits.prefix(min(consumedDigits, digits.count)))"
+        )
+        let res = commitCandidateItem(fallbackItem)
+        return (res.pinyinKey, res.digitKey)
     }
 
-    /// 微信输入法空格/提交上屏：优先取 weType 候选首词，无候选才回退原串。
+    /// 微信输入法空格/提交上屏：优先按首候选自身跨度提交（保留未消费尾部），无候选才回退原串。
     func flushWeTypeText() -> String? {
         guard !digits.isEmpty else { return nil }
         let state = weTypeState(limit: 28)
+        if let first = state.candidateItems.first {
+            _ = commitCandidateItem(first)
+            return first.text
+        }
         let text = state.candidates.first ?? (state.pinyinDisplay.isEmpty ? digits : state.pinyinDisplay.replacingOccurrences(of: "'", with: ""))
         clear()
         return text

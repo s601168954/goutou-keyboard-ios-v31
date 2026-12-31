@@ -71,8 +71,11 @@ final class KeyboardViewController: UIInputViewController {
     private let deluxeHubHeight: CGFloat = 332
     private let mentorPanelHeight: CGFloat = 302
     private var nineKeyHeight: CGFloat { weTypeIdleHeight }
-    /// 原生 iOS 内联拼音高亮（setMarkedText）状态标记 + 英文双击空格句号时间戳
-    private var hasMarkedComposingText: Bool = false
+    /// 原生 iOS 内联拼音高亮（setMarkedText）状态标记 + 英文双击空格句号时间戳 + v5.0.12 输入会话/防打断守卫
+    private var typingSessionGuard = GoutouTypingInterruptionGuard()
+    private var hasMarkedComposingText: Bool { typingSessionGuard.markedTextTracker.isMarked }
+    private var activeComposingSnapshot: GoutouComposingSnapshot?
+    private var composingSnapshotCacheKey: String = ""
     private var lastEnglishSpaceTime: CFTimeInterval = 0
 
     private let bridgeWatcher = GoutouSmartBridgeWatcher()
@@ -80,8 +83,8 @@ final class KeyboardViewController: UIInputViewController {
     private var mode: Mode = .chineseNineKey
     private var lastChineseMode: Mode = .chineseNineKey
     private var page: NineKeyPage = .nineKey
-    private let nineKeyEngine = NineKeyInputEngine()
-    private let fullPinyinEngine = FullPinyinInputEngine()
+    private var nineKeyEngine = NineKeyInputEngine()
+    private var fullPinyinEngine = FullPinyinInputEngine()
     private weak var weTypeTopBar: WeTypeTopBarView?
     private weak var contentAreaView: UIView?
     private weak var nineKeyView: NineKeyKeyboardView?
@@ -149,8 +152,13 @@ final class KeyboardViewController: UIInputViewController {
     private var ephemeralSignalScore: Int?
     private var ephemeralSignalScorePersonID: UUID?
     private var stoppedUnboundPersonIDs: Set<UUID> = []
-    /// 仅供 UIKit 集成测试观察宿主文本写入与 v5.0.4 智囊状态（生产默认 nil，零开销）
+    /// 仅供 UIKit 集成测试观察宿主文本写入、内联标记、词频学习与 v5.0.4/v5.0.12 控制器状态（生产默认 nil，零开销）
     var onHostTextInsertedForTesting: ((String) -> Void)?
+    var onSetMarkedTextForTesting: ((String, UUID) -> Void)?
+    var onUnmarkTextForTesting: ((UUID) -> Void)?
+    var onFrequencyRecordForTesting: ((String, String, String?) -> Void)?
+    var documentIdentifierOverrideForTesting: UUID?
+    var hostDraftOverrideForTesting: String?
     var currentAgentInsightForTesting: GTAgentInsightCapsule? { activeAgentInsight }
     /// v5.0.6：Goutou Code 共享工作区、<5ms Darwin IPC 监听与实时工具流轨迹
     private var workspaceForAgent: GoutouOSWorkspace = .shared
@@ -201,6 +209,86 @@ final class KeyboardViewController: UIInputViewController {
     private var lastTextChangeSyncTime: CFTimeInterval = 0
 
     private static let localPersonMemoriesStorageKey = "goutou.keyboard.local_person_memories.v1"
+
+    private var effectiveDocumentID: UUID {
+        documentIdentifierOverrideForTesting ?? textDocumentProxy.documentIdentifier
+    }
+
+    private var effectiveHostDraftBeforeInput: String {
+        hostDraftOverrideForTesting ?? (textDocumentProxy.documentContextBeforeInput ?? "")
+    }
+
+    private var isActivelyComposingOrSelecting: Bool {
+        !nineKeyEngine.digits.isEmpty
+            || !fullPinyinEngine.isEmpty
+            || hasMarkedComposingText
+            || activeOverlay == .candidates
+            || !activeAssociations.isEmpty
+            || isPrivateAgentInputActive
+    }
+
+    private var isTypingOrEditingDraft: Bool {
+        let isComposing = !nineKeyEngine.digits.isEmpty || !fullPinyinEngine.isEmpty || hasMarkedComposingText
+        let isSelecting = activeOverlay == .candidates
+        let hasDraft = !effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (hostDraftOverrideForTesting == nil && (
+                !(textDocumentProxy.documentContextAfterInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !(textDocumentProxy.selectedText ?? "").isEmpty
+            ))
+        let isTypingTool = (activeOverlay == .symbols || activeOverlay == .numbers || activeOverlay == .emoji || activeOverlay == .clipboard)
+        return GoutouTypingInterruptionGuard.isInputBusy(
+            isComposing: isComposing,
+            isSelectingCandidates: isSelecting,
+            isPrivateInput: isPrivateAgentInputActive,
+            hasNonEmptyHostDraft: hasDraft,
+            isTypingToolOverlayOpen: isTypingTool
+        )
+    }
+
+    /// 当前明确绑定的联系人。默认档案与仅识别到姓名的记录无法证明身份。
+    private var currentExplicitContactID: UUID? {
+        if let bridgePersonID { return bridgePersonID }
+        if activeSmartPersonName != nil { return boundGoalPersonID }
+        if let prof = profiles.first(where: { $0.id == activeProfileID }) {
+            let cleaned = GoutouContactNameSanitizer.clean(prof.name)
+            if !cleaned.isEmpty && cleaned != "默认" && cleaned != "默认对象" {
+                return prof.id
+            }
+        }
+        return nil
+    }
+
+    private func invalidateComposingSnapshot() {
+        activeComposingSnapshot = nil
+        composingSnapshotCacheKey = ""
+    }
+
+    private func syncDocumentContextIfNeeded() {
+        let docID = effectiveDocumentID
+        guard typingSessionGuard.switchDocumentIfNeeded(to: docID) else { return }
+        // 切入新输入框：清空旧拼字缓冲与旧文档异步请求，绝不把旧 markedText 写入或误清到新输入框！
+        nineKeyEngine.clear()
+        fullPinyinEngine.clear()
+        activeAssociations = []
+        invalidateComposingSnapshot()
+        invalidateInlineTabAndRewriteState()
+        backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
+        showingBackCorrectionUndo = false
+        semanticTabDebounceWorkItem?.cancel()
+        semanticTabGeneration &+= 1
+        activeStreamHandle?.cancel()
+        activeStreamHandle = nil
+        isStreamingCandidates = false
+        smartStripTask?.cancel()
+        smartStripTask = nil
+        turnContext.sessionID = typingSessionGuard.sessionID
+        turnContext.draftRev = typingSessionGuard.draftRevision
+        if activeOverlay == .candidates {
+            setOverlay(.none)
+        } else {
+            refreshNineKeyView()
+        }
+    }
 
     private var currentPersonName: String {
         activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "默认对象"
@@ -586,7 +674,21 @@ final class KeyboardViewController: UIInputViewController {
             GoutouUserFrequencyStore.shared.boostCandidates(forPinyin: py, candidates: cands)
         }
         GoutouPinyinTable.shared.fuzzyPinyinEnabled = keyboardPrefs.fuzzyPinyinEnabled
-        GoutouPinyinTable.shared.preloadAsync()
+        typingSessionGuard = GoutouTypingInterruptionGuard(documentID: effectiveDocumentID)
+        turnContext.sessionID = typingSessionGuard.sessionID
+        turnContext.draftRev = typingSessionGuard.draftRevision
+        GoutouPinyinTable.shared.preloadAsync { [weak self] in
+            guard let self else { return }
+            if !self.nineKeyEngine.digits.isEmpty {
+                self.nineKeyEngine.reloadAfterTableReady()
+                self.invalidateComposingSnapshot()
+                self.refreshNineKeyView()
+            } else if !self.fullPinyinEngine.isEmpty {
+                self.fullPinyinEngine.reloadAfterTableReady()
+                self.invalidateComposingSnapshot()
+                self.refreshTopBarAndComposing()
+            }
+        }
         // v5.0.9：全键盘出句直连统一挂载本地 PII 脱敏引擎（纯 Foundation 钩子，零外部耦合）
         GoutouAIClient.outboundPrivacyMasker = { texts in
             let terms = GoutouPrivacyTermsStore.load()
@@ -617,12 +719,13 @@ final class KeyboardViewController: UIInputViewController {
         darwinIPCTokens.forEach { $0.invalidate() }
         darwinIPCTokens = [
             GoutouDarwinIPC.observe(.liveStateChanged) { [weak self] in
-                guard let self, self.keyboardPrefs.smartBarAutoDetect else { return }
+                guard let self, self.keyboardPrefs.smartBarAutoDetect, !self.isTypingOrEditingDraft else { return }
                 self.syncFromSmartBridge(allowPasteboard: false)
             },
             GoutouDarwinIPC.observe(.dossierChanged) { [weak self] in
-                guard let self else { return }
+                guard let self, !self.isActivelyComposingOrSelecting else { return }
                 self.refreshContextLexiconBooster()
+                self.invalidateComposingSnapshot()
                 if self.activeOverlay == .deluxeHub {
                     self.refreshDeluxeHub()
                 }
@@ -1057,7 +1160,8 @@ final class KeyboardViewController: UIInputViewController {
         let candGrid = WeTypeCandidateGridView()
         candGrid.isHidden = true
         candGrid.onSelect = { [weak self] word in
-            self?.commitExpandedCandidate(word)
+            guard let self, self.activeOverlay == .candidates else { return }
+            self.commitExpandedCandidate(word, limit: 120)
         }
         candGrid.onClose = { [weak self] in
             self?.setOverlay(.none)
@@ -1213,8 +1317,9 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        syncDocumentContextIfNeeded()
         updateReturnKeyTitle()
-        if hasFullAccess {
+        if hasFullAccess && !isTypingOrEditingDraft {
             let curChangeCount = UIPasteboard.general.changeCount
             if curChangeCount != lastRecordedPasteboardChangeCount {
                 lastRecordedPasteboardChangeCount = curChangeCount
@@ -1225,9 +1330,11 @@ final class KeyboardViewController: UIInputViewController {
             }
         }
         if keyboardPrefs.smartBarAutoDetect {
-            syncFromSmartBridge(allowPasteboard: hasFullAccess)
             startBridgeWatcher()
-            syncLiveInboxFromBrainServer(force: false)
+            if !isTypingOrEditingDraft {
+                syncFromSmartBridge(allowPasteboard: hasFullAccess)
+                syncLiveInboxFromBrainServer(force: false)
+            }
         }
         guard isPanelVisible else { return }
         checkForSharedChatUpdate()
@@ -1292,11 +1399,11 @@ final class KeyboardViewController: UIInputViewController {
         guard hasFullAccess else { return }
         bridgeWatcher.start(
             onSmartBridgeChange: { [weak self] in
-                guard let self, self.keyboardPrefs.smartBarAutoDetect else { return }
+                guard let self, self.keyboardPrefs.smartBarAutoDetect, !self.isTypingOrEditingDraft else { return }
                 self.syncFromSmartBridge(allowPasteboard: true)
             },
             onPlainClipboardChange: { [weak self] in
-                guard let self, self.keyboardPrefs.smartBarAutoDetect, !self.isPanelVisible else { return }
+                guard let self, self.keyboardPrefs.smartBarAutoDetect, !self.isPanelVisible, !self.isTypingOrEditingDraft else { return }
                 if let raw = UIPasteboard.general.string,
                    WeTypeClipboardHistory.isReserved(raw, configuredKey: self.config?.apiKey) {
                     return
@@ -1305,14 +1412,20 @@ final class KeyboardViewController: UIInputViewController {
                 self.refreshTopBarAndComposing()
             },
             onPeriodicGroupCheck: { [weak self] in
-                guard let self, self.keyboardPrefs.smartBarAutoDetect else { return }
+                guard let self, self.keyboardPrefs.smartBarAutoDetect, !self.isTypingOrEditingDraft else { return }
                 self.syncFromSmartBridge(allowPasteboard: false)
             }
         )
     }
 
+    override func textWillChange(_ textInput: UITextInput?) {
+        super.textWillChange(textInput)
+        syncDocumentContextIfNeeded()
+    }
+
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        syncDocumentContextIfNeeded()
         updateReturnKeyTitle()
         // 正在拼字或刷新原生 markedText 期间绝不触发多余重绘或 App Group 磁盘读取，保持 120Hz 丝滑
         guard nineKeyEngine.digits.isEmpty,
@@ -1320,20 +1433,28 @@ final class KeyboardViewController: UIInputViewController {
               !hasMarkedComposingText else { return }
         // 光标移动或宿主内容变更：立即使待确认的回溯改字失效并递增草稿修订号（G10-04 / G05-07）
         if let prop = backCorrectionEngine.pendingProposal {
-            let curBefore = String((textDocumentProxy.documentContextBeforeInput ?? "").suffix(32))
+            let curBefore = String(effectiveHostDraftBeforeInput.suffix(32))
             let curAfter = textDocumentProxy.documentContextAfterInput ?? ""
             if curBefore != prop.expectedTailSnapshot || !curAfter.isEmpty {
                 backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
-                turnContext.draftRev &+= 1
+                typingSessionGuard.bumpDraftRevision()
+                turnContext.draftRev = typingSessionGuard.draftRevision
             }
         }
         if mode == .englishQWERTY && activeOverlay == .none && !isPanelVisible && !isPrivateAgentInputActive {
             applySmartEnglishAutoShift()
         }
+        if !activeAssociations.isEmpty && !isTypingOrEditingDraft {
+            activeAssociations = []
+        }
         if activeOverlay == .none && !isPanelVisible && !isPrivateAgentInputActive {
             refreshTopBarAndComposing()
         }
-        guard keyboardPrefs.smartBarAutoDetect else { return }
+        // 草稿已发送/清空回归空闲时，安全释放同文档未过期的暂存更新
+        if !isTypingOrEditingDraft {
+            releaseDeferredExternalUpdatesIfIdle()
+        }
+        guard keyboardPrefs.smartBarAutoDetect, !isTypingOrEditingDraft else { return }
         let now = CACurrentMediaTime()
         guard now - lastTextChangeSyncTime >= 1.5 else { return }
         lastTextChangeSyncTime = now
@@ -1835,39 +1956,46 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func refreshNineKeyView() {
-        let state = nineKeyEngine.weTypeState(limit: 28)
+        let snap = (mode == .chineseNineKey) ? currentComposingSnapshot(limit: 28) : nil
         nineKeyView?.render(
             digits: nineKeyEngine.digitsDisplay,
-            pinyinHint: state.pinyinDisplay,
-            candidates: state.candidates,
+            pinyinHint: snap?.pinyinDisplay ?? "",
+            candidates: snap?.candidates ?? [],
             page: page,
-            syllableOptions: state.syllableOptions,
+            syllableOptions: snap?.syllableOptions ?? [],
             lockedSyllable: nineKeyEngine.lockedSyllable,
             lockedSyllables: nineKeyEngine.lockedSyllables
         )
         refreshTopBarAndComposing()
     }
 
-    /// 同步原生 iOS 内联拼音高亮（setMarkedText）：微信输入框光标处实时浮现下划线拼音，视线无需下移；私密问军师态严格静默不碰微信框！
+    /// 同步原生 iOS 内联拼音高亮（setMarkedText）：相同文档下相同内联拼音不重复调用，切框绝不把旧标记误写到新输入框；私密问军师态严格静默！
     private func syncInlineMarkedText(_ preview: String?) {
         if isPrivateAgentInputActive {
             clearInlineMarkedText()
             return
         }
+        let docID = effectiveDocumentID
         if let raw = preview, !raw.isEmpty {
             let display = raw.replacingOccurrences(of: "'", with: " ")
+            guard typingSessionGuard.markedTextTracker.beginSetMarkedText(display, documentID: docID) else {
+                return
+            }
             textDocumentProxy.setMarkedText(display, selectedRange: NSRange(location: display.utf16.count, length: 0))
-            hasMarkedComposingText = true
+            onSetMarkedTextForTesting?(display, docID)
         } else {
             clearInlineMarkedText()
         }
     }
 
     private func clearInlineMarkedText() {
-        guard hasMarkedComposingText else { return }
-        hasMarkedComposingText = false
+        let docID = effectiveDocumentID
+        guard typingSessionGuard.markedTextTracker.beginClearMarkedText(forDocumentID: docID) else {
+            return
+        }
         textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
         textDocumentProxy.unmarkText()
+        onUnmarkTextForTesting?(docID)
     }
 
     /// 英文模式句首/句末智能首字母自动大写
@@ -1902,9 +2030,14 @@ final class KeyboardViewController: UIInputViewController {
             refreshTopBarAndComposing()
         } else {
             // 苹果 UITextInput 原子规范：带 markedText 时调用 insertText 会一次性把高亮拼音替换为最终汉字并自动 unmark
-            hasMarkedComposingText = false
+            typingSessionGuard.markedTextTracker.didCommitTextIntoHost()
             insertHostText(text)
-            turnContext.draftRev &+= 1
+            if var draftOverride = hostDraftOverrideForTesting {
+                draftOverride.append(text)
+                hostDraftOverrideForTesting = draftOverride
+            }
+            typingSessionGuard.bumpDraftRevision()
+            turnContext.draftRev = typingSessionGuard.draftRevision
             showingBackCorrectionUndo = false
             invalidateInlineTabAndRewriteState()
             draftAdvisor.didEdit(sessionID: turnContext.sessionID)
@@ -1927,12 +2060,20 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             clearInlineMarkedText()
             textDocumentProxy.deleteBackward()
-            turnContext.draftRev &+= 1
+            if var draftOverride = hostDraftOverrideForTesting, !draftOverride.isEmpty {
+                draftOverride.removeLast()
+                hostDraftOverrideForTesting = draftOverride
+            }
+            typingSessionGuard.bumpDraftRevision()
+            turnContext.draftRev = typingSessionGuard.draftRevision
             showingBackCorrectionUndo = false
             invalidateInlineTabAndRewriteState()
             draftAdvisor.didEdit(sessionID: turnContext.sessionID)
             backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
             scheduleIdleStallEvaluation()
+            if !isTypingOrEditingDraft {
+                releaseDeferredExternalUpdatesIfIdle()
+            }
         }
     }
 
@@ -1976,19 +2117,83 @@ final class KeyboardViewController: UIInputViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: p4Work)
     }
 
-    /// 把正在拼的拼音按首候选上屏，并顺手学习个人用字习惯。
-    private func flushComposing() {
-        let digitsBefore = nineKeyEngine.digits
-        let pyBefore = nineKeyEngine.weTypeState(limit: 28).pinyinDisplay.replacingOccurrences(of: "'", with: "")
-        if let text = nineKeyEngine.flushWeTypeText() {
-            if !digitsBefore.isEmpty {
-                GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text, extraKey: "d:\(digitsBefore)")
-            }
-            emitTypedText(text)
+    /// 统一按当前修订绑定的候选快照提交首候选（空格键专用：顶栏所见即空格所上屏，部分词保留未消费尾部，不重复写/不重复学频）。
+    private func commitFirstCandidateOnSpace() {
+        guard let snapshot = currentComposingSnapshot(limit: 28) else {
+            clearInlineMarkedText()
+            refreshNineKeyView()
+            return
+        }
+        if let primary = snapshot.primaryItem {
+            commitComposingCandidate(primary, snapshot: snapshot, explicitlyPicked: false)
+            return
+        }
+        let fallback = snapshot.pinyinDisplay.isEmpty ? snapshot.rawInput : snapshot.pinyinDisplay.replacingOccurrences(of: "'", with: "")
+        switch mode {
+        case .chineseNineKey:
+            nineKeyEngine.clear()
+        case .chineseFullPinyin:
+            fullPinyinEngine.clear()
+        case .englishQWERTY:
+            break
+        }
+        invalidateComposingSnapshot()
+        if !fallback.isEmpty {
+            emitTypedText(fallback, explicitlyPicked: false)
         } else {
             clearInlineMarkedText()
         }
-        refreshNineKeyView()
+        if mode == .chineseNineKey {
+            refreshNineKeyView()
+        } else {
+            refreshTopBarAndComposing()
+        }
+    }
+
+    /// 结束当前输入态时的有界全量冲刷（标点/换行/切面板/切模式）：走同一快照路径，最多 8 步避免丢失残尾且杜绝无界循环。
+    private func flushActiveComposing(forceFullClear: Bool = true) {
+        for _ in 0..<8 {
+            guard let snapshot = currentComposingSnapshot(limit: 28) else {
+                clearInlineMarkedText()
+                break
+            }
+            if let primary = snapshot.primaryItem {
+                commitComposingCandidate(primary, snapshot: snapshot, explicitlyPicked: false)
+            } else {
+                let fallback = snapshot.pinyinDisplay.isEmpty ? snapshot.rawInput : snapshot.pinyinDisplay.replacingOccurrences(of: "'", with: "")
+                if mode == .chineseNineKey {
+                    nineKeyEngine.clear()
+                } else if mode == .chineseFullPinyin {
+                    fullPinyinEngine.clear()
+                }
+                invalidateComposingSnapshot()
+                if !fallback.isEmpty {
+                    emitTypedText(fallback, explicitlyPicked: false)
+                } else {
+                    clearInlineMarkedText()
+                }
+                break
+            }
+            if !forceFullClear { break }
+            if mode == .chineseNineKey && nineKeyEngine.digits.isEmpty { break }
+            if mode == .chineseFullPinyin && fullPinyinEngine.isEmpty { break }
+            if mode == .englishQWERTY { break }
+        }
+        if mode == .chineseNineKey {
+            refreshNineKeyView()
+        } else {
+            refreshTopBarAndComposing()
+        }
+    }
+
+    /// 把正在拼的九宫格拼音冲刷上屏（仅在当前模式为九宫格时走统一快照，避免双路径重复写入/学频）。
+    private func flushComposing() {
+        if mode == .chineseNineKey {
+            flushActiveComposing(forceFullClear: true)
+        } else if !nineKeyEngine.digits.isEmpty {
+            nineKeyEngine.clear()
+            invalidateComposingSnapshot()
+        }
     }
 
     /// 微信输入法九宫格按键分发。
@@ -2020,7 +2225,7 @@ final class KeyboardViewController: UIInputViewController {
             if nineKeyEngine.digits.isEmpty {
                 emitTypedText(" ")
             } else {
-                flushComposing()
+                commitFirstCandidateOnSpace()
             }
 
         case .literal(let text):
@@ -2041,7 +2246,11 @@ final class KeyboardViewController: UIInputViewController {
         case .clear:
             activeAssociations = []
             nineKeyEngine.clear()
+            invalidateComposingSnapshot()
             refreshNineKeyView()
+            if !isTypingOrEditingDraft {
+                releaseDeferredExternalUpdatesIfIdle()
+            }
 
         case .openMentor:
             showMentorPanel()
@@ -2400,6 +2609,7 @@ extension KeyboardViewController {
         let skinChanged = GoutouTheme.activeSkin != prefs.skin
         keyboardPrefs = prefs
         prefs.save()
+        invalidateComposingSnapshot()
         GoutouTheme.activeSkin = prefs.skin
         GoutouHaptics.isEnabled = prefs.hapticsEnabled
         WeTypeSoundPlayer.shared.activePackID = prefs.soundPackID
@@ -2412,56 +2622,103 @@ extension KeyboardViewController {
         }
     }
 
-    private func enrichWithProLexicon(pinyin: String, baseCandidates: [String]) -> [String] {
-        // 30 万 Pro 词库精确/前缀/模糊音已在 GoutouPinyinTable 联合网格内核一次融合，
-        // 这里仅做 O(k) 自定义快捷短语前置（避免每次按键重复 6 次 mmap 二分拖慢帧率）
-        guard !keyboardPrefs.customPhrases.isEmpty else { return baseCandidates }
-        let clean = pinyin.lowercased().filter { $0 >= "a" && $0 <= "z" }
-        guard !clean.isEmpty else { return baseCandidates }
+    /// v5.0.12：统一与输入修订、文档身份绑定的候选快照（顶栏、展开网格、点选与空格共享同一份结果与跨度元数据）。
+    private func currentComposingSnapshot(limit: Int = 28) -> GoutouComposingSnapshot? {
+        let isSecure = (textDocumentProxy.isSecureTextEntry == true)
+        let docID = effectiveDocumentID
+        let phraseSig = keyboardPrefs.customPhrases.map { "\($0.shortcut)=\($0.text):\($0.isBuiltInTemplate)" }.joined(separator: "|")
+        let ctxSig = contextLexiconBooster.activeKeywords.joined(separator: ",")
 
-        var customHits: [String] = []
-        for phrase in keyboardPrefs.customPhrases where phrase.shortcut == clean && !phrase.text.isEmpty {
-            customHits.append(phrase.text)
-        }
-        guard !customHits.isEmpty else { return baseCandidates }
+        switch mode {
+        case .chineseNineKey:
+            guard !nineKeyEngine.digits.isEmpty else {
+                invalidateComposingSnapshot()
+                return nil
+            }
+            let rev = nineKeyEngine.inputRevision
+            let cacheKey = "9|\(docID.uuidString)|\(rev)|\(limit)|\(isSecure)|\(isPrivateAgentInputActive)|\(phraseSig)|\(ctxSig)"
+            if composingSnapshotCacheKey == cacheKey, let cached = activeComposingSnapshot {
+                return cached
+            }
+            let state = nineKeyEngine.weTypeState(limit: limit)
+            let cleanPy = state.pinyinDisplay.replacingOccurrences(of: "'", with: "")
+            let booster = contextLexiconBooster
+            let isPrivate = isPrivateAgentInputActive
+            let snap = GoutouComposingSnapshotBuilder.compose(
+                revision: rev,
+                documentID: docID,
+                modeTag: "nineKey",
+                rawInput: nineKeyEngine.digits,
+                pinyinDisplay: state.pinyinDisplay,
+                shortcutMatchKey: state.pinyinDisplay,
+                totalInputUnits: nineKeyEngine.digits.count,
+                engineItems: state.candidateItems,
+                syllableOptions: state.syllableOptions,
+                customPhrases: keyboardPrefs.customPhrases,
+                contextBooster: { cands in
+                    booster.boostCandidates(
+                        cands,
+                        composingPinyin: cleanPy,
+                        isSecure: isSecure,
+                        isPrivate: isPrivate
+                    )
+                },
+                limit: limit
+            )
+            composingSnapshotCacheKey = cacheKey
+            activeComposingSnapshot = snap
+            return snap
 
-        var merged = customHits
-        var seen = Set(customHits)
-        for w in baseCandidates where !w.isEmpty && !seen.contains(w) && merged.count < 32 {
-            seen.insert(w)
-            merged.append(w)
+        case .chineseFullPinyin:
+            guard !fullPinyinEngine.isEmpty else {
+                invalidateComposingSnapshot()
+                return nil
+            }
+            let rev = fullPinyinEngine.inputRevision
+            let cacheKey = "26|\(docID.uuidString)|\(rev)|\(limit)|\(isSecure)|\(isPrivateAgentInputActive)|\(phraseSig)|\(ctxSig)"
+            if composingSnapshotCacheKey == cacheKey, let cached = activeComposingSnapshot {
+                return cached
+            }
+            let engineItems = limit > 28
+                ? fullPinyinEngine.expandedCandidateItems(limit: limit)
+                : fullPinyinEngine.candidateItems
+            let cleanPy = fullPinyinEngine.letters.replacingOccurrences(of: "'", with: "")
+            let booster = contextLexiconBooster
+            let isPrivate = isPrivateAgentInputActive
+            let snap = GoutouComposingSnapshotBuilder.compose(
+                revision: rev,
+                documentID: docID,
+                modeTag: "fullPinyin",
+                rawInput: fullPinyinEngine.letters,
+                pinyinDisplay: fullPinyinEngine.composingDisplay,
+                shortcutMatchKey: fullPinyinEngine.letters,
+                totalInputUnits: fullPinyinEngine.pureLetterCount,
+                engineItems: engineItems,
+                syllableOptions: [],
+                customPhrases: keyboardPrefs.customPhrases,
+                contextBooster: { cands in
+                    booster.boostCandidates(
+                        cands,
+                        composingPinyin: cleanPy,
+                        isSecure: isSecure,
+                        isPrivate: isPrivate
+                    )
+                },
+                limit: limit
+            )
+            composingSnapshotCacheKey = cacheKey
+            activeComposingSnapshot = snap
+            return snap
+
+        case .englishQWERTY:
+            invalidateComposingSnapshot()
+            return nil
         }
-        return merged
     }
 
     private func currentComposingInfo(limit: Int = 28) -> (pinyin: String, candidates: [String])? {
-        let isSecure = (textDocumentProxy.isSecureTextEntry == true)
-        switch mode {
-        case .chineseNineKey:
-            guard !nineKeyEngine.digits.isEmpty else { return nil }
-            let state = nineKeyEngine.weTypeState(limit: limit)
-            let enriched = enrichWithProLexicon(pinyin: state.pinyinDisplay, baseCandidates: state.candidates)
-            let boosted = contextLexiconBooster.boostCandidates(
-                enriched,
-                composingPinyin: state.pinyinDisplay.replacingOccurrences(of: "'", with: ""),
-                isSecure: isSecure,
-                isPrivate: isPrivateAgentInputActive
-            )
-            return (state.pinyinDisplay, boosted)
-        case .chineseFullPinyin:
-            guard !fullPinyinEngine.isEmpty else { return nil }
-            let base = limit > 28 ? fullPinyinEngine.expandedCandidates(limit: limit) : fullPinyinEngine.candidates
-            let enriched = enrichWithProLexicon(pinyin: fullPinyinEngine.letters, baseCandidates: base)
-            let boosted = contextLexiconBooster.boostCandidates(
-                enriched,
-                composingPinyin: fullPinyinEngine.letters.replacingOccurrences(of: "'", with: ""),
-                isSecure: isSecure,
-                isPrivate: isPrivateAgentInputActive
-            )
-            return (fullPinyinEngine.composingDisplay, boosted)
-        case .englishQWERTY:
-            return nil
-        }
+        guard let snap = currentComposingSnapshot(limit: limit) else { return nil }
+        return (snap.pinyinDisplay, snap.candidates)
     }
 
     private func updateKeyboardHeight(for height: CGFloat) {
@@ -3349,10 +3606,13 @@ extension KeyboardViewController {
               let cfg = config,
               cfg.hasBrainServer else { return }
         if textDocumentProxy.isSecureTextEntry == true { return }
+        if !force && isTypingOrEditingDraft { return }
         let nowMono = CACurrentMediaTime()
         if !force && (nowMono - lastLiveInboxPollAt) < 1.5 { return }
         lastLiveInboxPollAt = nowMono
         let sinceRev = force ? 0 : lastLiveInboxRevision
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
 
         Task { [weak self] in
             guard let snap = await GoutouSovereignBrainClient.fetchLiveInbox(
@@ -3361,13 +3621,15 @@ extension KeyboardViewController {
                 timeoutSeconds: 3.0
             ) else { return }
             await MainActor.run {
-                self?.applyLiveInboxSnapshot(snap)
+                guard let self, self.typingSessionGuard.sessionID == capturedSessionID else { return }
+                self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: false, capturedDocumentID: capturedDocID)
             }
         }
     }
 
     private func switchLiveContactFromBrainServer(_ contactName: String) {
         guard hasFullAccess, let cfg = config, cfg.hasBrainServer else { return }
+        let capturedDocID = typingSessionGuard.documentID
         deluxeBanner = "📡 正在切换到「\(contactName)」…"
         refreshDeluxeHub()
         Task { [weak self] in
@@ -3377,19 +3639,27 @@ extension KeyboardViewController {
                 timeoutSeconds: 3.0
             ) else { return }
             await MainActor.run {
-                self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true)
+                self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
             }
         }
     }
 
     @MainActor
-    private func applyLiveInboxSnapshot(_ snap: GoutouLiveInboxSnapshot, userInitiatedSwitch: Bool = false) {
-        if !snap.companionDetail.isEmpty {
-            activeLiveCompanionDetail = snap.companionDetail
-        }
+    private func applyLiveInboxSnapshot(
+        _ snap: GoutouLiveInboxSnapshot,
+        userInitiatedSwitch: Bool = false,
+        capturedDocumentID: UUID? = nil,
+        now: Date = Date()
+    ) {
+        let sourceDocumentID = capturedDocumentID ?? typingSessionGuard.documentID
+        guard sourceDocumentID == effectiveDocumentID else { return }
+        let isCurrentInbox = snap.revision >= lastLiveInboxRevision
+        if isCurrentInbox, !snap.companionDetail.isEmpty { activeLiveCompanionDetail = snap.companionDetail }
         guard !snap.unchanged else { return }
+        if isCurrentInbox, !snap.activeContacts.isEmpty {
+            activeLiveContacts = snap.activeContacts
+        }
         lastLiveInboxRevision = max(lastLiveInboxRevision, snap.revision)
-        activeLiveContacts = snap.activeContacts
 
         guard let thread = snap.activeThread else {
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
@@ -3398,43 +3668,80 @@ extension KeyboardViewController {
 
         let targetName = GoutouContactNameSanitizer.clean(snap.activeContact ?? thread.contactName)
         let resolvedName = targetName.isEmpty ? thread.contactName : targetName
-        let matchedID: UUID? = {
-            if let explicit = UUID(uuidString: thread.personID) { return explicit }
-            if let prof = profiles.first(where: { GoutouContactNameSanitizer.clean($0.name).lowercased() == resolvedName.lowercased() }) {
-                return prof.id
-            }
-            if let dos = workspaceForAgent.listAllDossiers().first(where: { GoutouContactNameSanitizer.clean($0.name).lowercased() == resolvedName.lowercased() }) {
-                return dos.personID
-            }
-            return nil
+        let matchedID = UUID(uuidString: thread.personID)
+        let isSameExplicitContact = matchedID != nil && matchedID == currentExplicitContactID
+
+        // 先检查停联红线：同一明确联系人若收到对方明确拒绝继续联系，即便正在打字也要保留停联保护（绝不碰手动输入）
+        let isExplicitStop: Bool = {
+            guard let lastOther = thread.messages.last(where: { $0.role == .other })?.text else { return false }
+            let priorMe = thread.messages.last(where: { $0.role == .me })?.text
+            let sem = GoutouSemanticEvaluator.evaluate(priorMessage: priorMe, incomingMessage: lastOther)
+            return sem.act == .stop
         }()
 
-        let isDifferentContact = (activeSmartPersonName?.lowercased() != resolvedName.lowercased())
-            || (matchedID != nil && matchedID != bridgePersonID)
-        if isDifferentContact {
+        let decision = typingSessionGuard.evaluateLiveInbox(
+            snap,
+            capturedDocumentID: sourceDocumentID,
+            userInitiatedSwitch: userInitiatedSwitch,
+            isBusy: isTypingOrEditingDraft,
+            isSameExplicitContact: isSameExplicitContact,
+            isExplicitStop: isExplicitStop,
+            now: now
+        )
+
+        switch decision {
+        case .dropUnchanged, .dropStaleRevision, .dropWrongDocument, .deferUntilIdle:
+            return
+
+        case .retainOtherContactPassive:
+            // 严禁把 PC 侧其他联系人的最新来信擅自切换为 iOS 当前输入对象！仅留存在活体联系人列表并按空闲轻提示。
+            if activeOverlay == .deluxeHub {
+                refreshDeluxeHub()
+            } else if !isTypingOrEditingDraft && !isPanelVisible {
+                hasUnreadSmartReply = true
+                refreshTopBarAndComposing()
+            }
+            return
+
+        case .applyStopProtectionOnly:
+            isContactBlockedByStopBoundary = true
+            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确表达拒绝继续联系，已自动暂停出句。")
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            if !isActivelyComposingOrSelecting {
+                refreshTopBarAndComposing()
+            }
+            return
+
+        case .applyNow:
+            break
+        }
+
+        let isDifferentContact = activeSmartPersonName?.lowercased() != resolvedName.lowercased()
+            || matchedID != bridgePersonID
+        if userInitiatedSwitch && isDifferentContact {
             switchSmartContact(name: resolvedName, id: matchedID, bindGoal: matchedID != nil)
+        } else if isSameExplicitContact && activeSmartPersonName == nil {
+            activeSmartPersonName = resolvedName
+            if let matchedID { bridgePersonID = matchedID }
         }
 
         if let pid = matchedID, !thread.messages.isEmpty {
             _ = workspaceForAgent.appendSessionMessages(thread.messages, for: pid, source: "pc_live_uia")
         }
 
-        // 停联红线守卫：检查对方最新一句话是否明确要求停止联系
-        if let lastOther = thread.messages.last(where: { $0.role == .other })?.text {
-            let priorMe = thread.messages.last(where: { $0.role == .me })?.text
-            let sem = GoutouSemanticEvaluator.evaluate(priorMessage: priorMe, incomingMessage: lastOther)
-            if sem.act == .stop {
-                isContactBlockedByStopBoundary = true
-                clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确表达拒绝继续联系，已自动暂停出句。")
-                if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+        if isExplicitStop {
+            isContactBlockedByStopBoundary = true
+            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确表达拒绝继续联系，已自动暂停出句。")
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            if !isActivelyComposingOrSelecting {
                 refreshTopBarAndComposing()
-                return
             }
+            return
         }
         isContactBlockedByStopBoundary = false
 
         if !thread.messages.isEmpty {
-            let chatSnap = SharedChatSnapshot(messages: thread.messages, updatedAt: Date())
+            let chatSnap = SharedChatSnapshot(messages: thread.messages, updatedAt: now)
             _ = recognizedChat.adoptActive(chatSnap)
             knownSharedChatFingerprint = SharedChatFingerprint.make(messages: thread.messages)
             activeTimingAdvice = GoutouPreSendGuard.timingAdvice(
@@ -3451,13 +3758,15 @@ extension KeyboardViewController {
             activeSmartHeadline = thread.analysis.isEmpty ? "📡 PC 微信实时已同步「\(resolvedName)」" : thread.analysis
             hasUnreadSmartReply = false
             deluxeBanner = userInitiatedSwitch ? "📡 已秒切至「\(resolvedName)」" : nil
-            refreshTopBarAndComposing()
+            if !isActivelyComposingOrSelecting {
+                refreshTopBarAndComposing()
+            }
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             return
         }
 
-        // 若 PC 侧未配 LLM Key（仅在手机端配置了 API Key），拿到最新对方来信后自动用本机流式模型极速出 3 句！
-        let isIdleForAutoStream = !isPrivateAgentInputActive && nineKeyEngine.digits.isEmpty && fullPinyinEngine.isEmpty
+        // 若 PC 侧未配 LLM Key（仅在手机端配置了 API Key），仅在完全空闲且未编辑草稿时才自动流式出句
+        let isIdleForAutoStream = !isTypingOrEditingDraft && !isPanelVisible
         if let lastMsg = thread.messages.last,
            lastMsg.role == .other,
            config?.isReady == true,
@@ -3474,8 +3783,32 @@ extension KeyboardViewController {
         }
 
         deluxeBanner = userInitiatedSwitch ? "📡 已切至「\(resolvedName)」" : nil
-        refreshTopBarAndComposing()
+        if !isActivelyComposingOrSelecting {
+            refreshTopBarAndComposing()
+        }
         if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+    }
+
+    /// 当键盘离开拼字/选词/草稿编辑态回到空闲后，安全释放同文档未过期的暂存回传（绝不重复应用，不误切他人）。
+    private func releaseDeferredExternalUpdatesIfIdle(now: Date = Date()) {
+        guard !isTypingOrEditingDraft, !isPanelVisible else { return }
+        if let deferredBridge = typingSessionGuard.popReleasableDeferredBridge(now: now) {
+            _ = applyBridgePayload(
+                deferredBridge.payload,
+                now: now,
+                bridgeDefaults: deferredBridge.bridgeDefaults,
+                userInitiated: false
+            )
+        }
+        if !isTypingOrEditingDraft,
+           let deferredLive = typingSessionGuard.popReleasableDeferredLiveInbox(now: now) {
+            applyLiveInboxSnapshot(
+                deferredLive,
+                userInitiatedSwitch: false,
+                capturedDocumentID: typingSessionGuard.documentID,
+                now: now
+            )
+        }
     }
 
     private func runParallelExpertDebate(customQuery: String? = nil) {
@@ -3547,6 +3880,9 @@ extension KeyboardViewController {
         }
 
         let requestID = UUID()
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
+        let expectedPersonID = currentEffectivePersonID
         smartRequestID = requestID
         activeHarnessTask?.cancel()
         deluxeLoading = true
@@ -3601,19 +3937,27 @@ extension KeyboardViewController {
                     } : nil,
                     onSpecialistUpdate: { verdict in
                         DispatchQueue.main.async {
-                            guard let self, self.smartRequestID == requestID else { return }
+                            guard let self,
+                                  self.smartRequestID == requestID,
+                                  self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID),
+                                  self.currentEffectivePersonID == expectedPersonID else { return }
                             if let idx = self.activeLiveSpecialists.firstIndex(where: { $0.role == verdict.role }) {
                                 self.activeLiveSpecialists[idx] = verdict
                             } else {
                                 self.activeLiveSpecialists.append(verdict)
                             }
-                            self.refreshDeluxeHub()
+                            if self.activeOverlay == .deluxeHub {
+                                self.refreshDeluxeHub()
+                            }
                         }
                     }
                 )
             }
             await MainActor.run {
-                guard let self, self.smartRequestID == requestID else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID),
+                      self.currentEffectivePersonID == expectedPersonID else { return }
                 self.deluxeLoading = false
                 self.deluxeBanner = nil
                 self.activeLiveSpecialists = result.specialists
@@ -3639,54 +3983,92 @@ extension KeyboardViewController {
         }
     }
 
-    private func commitExpandedCandidate(_ word: String) {
-        WeTypeSoundPlayer.shared.play(.space)
-        emitTypedText(word, explicitlyPicked: true)
-        let committedPinyin: String
-        let extraDigitKey: String?
+    /// v5.0.12：顶栏点选 / 展开网格点选 / 空格提交的唯一统一上屏与学频入口（严格按快照修订与跨度提交，绝不重复写入或重复学频）。
+    private func commitComposingCandidate(
+        _ item: GoutouCandidateItem,
+        snapshot: GoutouComposingSnapshot,
+        explicitlyPicked: Bool
+    ) {
+        let currentDocID = effectiveDocumentID
+        guard snapshot.documentID == currentDocID else { return }
+
         switch mode {
         case .chineseNineKey:
-            if !nineKeyEngine.digits.isEmpty {
-                let consumed = nineKeyEngine.commitCandidate(word)
-                committedPinyin = consumed.pinyinKey
-                extraDigitKey = consumed.digitKey
-            } else {
-                committedPinyin = ""
-                extraDigitKey = nil
-            }
-            if !committedPinyin.isEmpty || extraDigitKey != nil {
-                GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word, extraKey: extraDigitKey)
+            guard snapshot.modeTag == "nineKey", !nineKeyEngine.digits.isEmpty,
+                  snapshot.revision == nineKeyEngine.inputRevision else { return }
+            let consumed = nineKeyEngine.commitCandidateItem(item)
+            invalidateComposingSnapshot()
+            emitTypedText(item.text, explicitlyPicked: explicitlyPicked)
+            if consumed.shouldLearn && (!consumed.pinyinKey.isEmpty || consumed.digitKey != nil) {
+                GoutouUserFrequencyStore.shared.recordCommit(
+                    pinyin: consumed.pinyinKey,
+                    word: item.text,
+                    extraKey: consumed.digitKey
+                )
+                onFrequencyRecordForTesting?(consumed.pinyinKey, item.text, consumed.digitKey)
             }
             if nineKeyEngine.digits.isEmpty {
                 setOverlay(.none)
-                activeAssociations = keyboardPrefs.bigramPredictionEnabled
-                    ? GoutouLexiconPro.shared.nextWordPredictions(after: word, limit: 10)
+                activeAssociations = (!isPrivateAgentInputActive && keyboardPrefs.bigramPredictionEnabled)
+                    ? GoutouLexiconPro.shared.nextWordPredictions(after: item.text, limit: 10)
                     : []
             } else {
                 activeAssociations = []
             }
             refreshNineKeyView()
+
         case .chineseFullPinyin:
-            if !fullPinyinEngine.isEmpty {
-                committedPinyin = fullPinyinEngine.commitCandidate(word)
-            } else {
-                committedPinyin = ""
-            }
-            if !committedPinyin.isEmpty {
-                GoutouUserFrequencyStore.shared.recordCommit(pinyin: committedPinyin, word: word)
+            guard snapshot.modeTag == "fullPinyin", !fullPinyinEngine.isEmpty,
+                  snapshot.revision == fullPinyinEngine.inputRevision else { return }
+            let consumed = fullPinyinEngine.commitCandidateItem(item)
+            invalidateComposingSnapshot()
+            emitTypedText(item.text, explicitlyPicked: explicitlyPicked)
+            if consumed.shouldLearn && !consumed.pinyinKey.isEmpty {
+                GoutouUserFrequencyStore.shared.recordCommit(
+                    pinyin: consumed.pinyinKey,
+                    word: item.text
+                )
+                onFrequencyRecordForTesting?(consumed.pinyinKey, item.text, nil)
             }
             if fullPinyinEngine.isEmpty {
                 setOverlay(.none)
-                activeAssociations = keyboardPrefs.bigramPredictionEnabled
-                    ? GoutouLexiconPro.shared.nextWordPredictions(after: word, limit: 10)
+                activeAssociations = (!isPrivateAgentInputActive && keyboardPrefs.bigramPredictionEnabled)
+                    ? GoutouLexiconPro.shared.nextWordPredictions(after: item.text, limit: 10)
                     : []
             } else {
                 activeAssociations = []
             }
             refreshTopBarAndComposing()
+
         case .englishQWERTY:
             activeAssociations = []
             setOverlay(.none)
+            refreshTopBarAndComposing()
+        }
+    }
+
+    private func commitExpandedCandidate(_ word: String, limit: Int = 28) {
+        guard typingSessionGuard.documentID == effectiveDocumentID else { return }
+        if let snapshot = currentComposingSnapshot(limit: limit) {
+            guard let matched = snapshot.item(matchingText: word) else { return }
+            WeTypeSoundPlayer.shared.play(.space)
+            commitComposingCandidate(matched, snapshot: snapshot, explicitlyPicked: true)
+            return
+        }
+
+        // 非拼字态：点选上屏后的上下文联想词
+        guard activeAssociations.contains(word) else { return }
+        WeTypeSoundPlayer.shared.play(.space)
+        emitTypedText(word, explicitlyPicked: true)
+        if !isPrivateAgentInputActive && keyboardPrefs.bigramPredictionEnabled {
+            activeAssociations = GoutouLexiconPro.shared.nextWordPredictions(after: word, limit: 10)
+        } else {
+            activeAssociations = []
+        }
+        setOverlay(.none)
+        if mode == .chineseNineKey {
+            refreshNineKeyView()
+        } else {
             refreshTopBarAndComposing()
         }
     }
@@ -3743,22 +4125,25 @@ extension KeyboardViewController {
         }
     }
 
-    /// v5.0.3 安全加固版静默桥接同步：读取最新桥接包并统一走 `applyBridgePayload` 生产门禁。
-    private func syncFromSmartBridge(allowPasteboard: Bool) {
+    /// v5.0.3 / v5.0.12 安全加固版静默桥接同步：读取最新桥接包并统一走 `applyBridgePayload` 生产门禁。
+    private func syncFromSmartBridge(allowPasteboard: Bool, userInitiated: Bool = false) {
+        if !userInitiated && isTypingOrEditingDraft { return }
         guard let payload = GoutouSmartBridge.readLatest(allowPasteboard: allowPasteboard) else { return }
-        _ = applyBridgePayload(payload)
+        _ = applyBridgePayload(payload, userInitiated: userInitiated)
     }
 
     /// 生产级桥接包处理入口（同时供真机桥接与 UIKit 集成测试直接调用）：
     /// 1. 严格经 `expiresAt` 与 `GoutouSmartBridge.shouldAccept` 校验 8 KiB / 300s TTL / 修订号 / 跨通道 eventID 幂等去重；
-    /// 2. 通用剪贴板 (`fromUntrustedPasteboard == true`) 按不可信处理，绝不覆盖本机配置/档案/记忆/任务，绝不把 `agentSignal.score` 落盘，也绝不仅凭 `personID` 自动暴露私密目标；
-    /// 3. 切人或误识别时清空旧私密历史、`agentSignal`、快照、旧操作与停留候选；
-    /// 4. 严格区分普通 `.hold`（仅清空当轮建议，不永久阻止）与明确 `.stop`（跨回合阻止联系并清空未发段、预演、待发和全部候选入口，保留手动输入）。
+    /// 2. 拼字、选词或编辑草稿期间，非用户主动触发的回传按文档暂存（不切联系人、不覆盖候选、不开工作台、不改宿主草稿）；
+    ///    同人明确 `.stop` 停联保护仍立即生效且不破坏手动打字；
+    /// 3. 通用剪贴板 (`fromUntrustedPasteboard == true`) 按不可信处理，绝不覆盖本机配置/档案/记忆/任务；
+    /// 4. 严格区分普通 `.hold` 与明确 `.stop`。
     @discardableResult
     func applyBridgePayload(
         _ payload: GoutouBridgePayload,
         now: Date = Date(),
-        bridgeDefaults: UserDefaults = .standard
+        bridgeDefaults: UserDefaults = .standard,
+        userInitiated: Bool = false
     ) -> Bool {
         if let exp = payload.expiresAt, now > exp {
             return false
@@ -3766,6 +4151,58 @@ extension KeyboardViewController {
         guard GoutouSmartBridge.shouldAccept(payload, defaults: bridgeDefaults, now: now) else {
             return false
         }
+
+        let incomingPersonID = payload.activePersonID
+        let incomingSignal = GoutouSmartBridge.sanitizeAgentSignal(payload.agentSignal)
+        let isSameBoundPerson = (incomingPersonID != nil && incomingPersonID == boundGoalPersonID)
+        let explicitStopBySignal = (incomingSignal?.kind == .stop && incomingSignal?.reliable == true)
+        let explicitStopByLegacyHold: Bool = {
+            guard incomingSignal == nil, payload.decision == .hold else { return false }
+            let combined = [payload.smartReply?.analysis, payload.smartReply?.pitfallWarning, payload.publicSnapshot]
+                .compactMap { $0 }.joined(separator: " ")
+            let stopMarkers = ["拒绝联系", "停止联系", "停联", "别再联系", "不要再联系"]
+            return stopMarkers.contains { combined.contains($0) }
+        }()
+        let incomingExplicitStop = explicitStopBySignal || explicitStopByLegacyHold
+
+        let bridgeDecision = typingSessionGuard.evaluateBridgePayload(
+            payload,
+            bridgeDefaults: bridgeDefaults,
+            userInitiated: userInitiated,
+            isBusy: isTypingOrEditingDraft,
+            isSameBoundContact: isSameBoundPerson,
+            isExplicitStop: incomingExplicitStop,
+            now: now
+        )
+
+        switch bridgeDecision {
+        case .dropDuplicateDeferred:
+            return false
+        case .deferUntilIdle:
+            return true
+        case .applyStopProtectionOnly:
+            GoutouSmartBridge.recordAccepted(payload, defaults: bridgeDefaults, now: now)
+            if let signal = incomingSignal, isSameBoundPerson {
+                activeAgentSignal = signal
+                lastObservedSignalToken = signal.token
+                goalSession.observe(signal)
+            }
+            if let pid = incomingPersonID {
+                stoppedUnboundPersonIDs.insert(pid)
+            }
+            isContactBlockedByStopBoundary = true
+            clearAllSuggestionsAndCandidatesForStop(
+                reason: payload.smartReply?.analysis ?? "对方已明确拒绝联系，先停手尊重边界。"
+            )
+            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+            if !isActivelyComposingOrSelecting {
+                refreshTopBarAndComposing()
+            }
+            return true
+        case .applyNow:
+            break
+        }
+
         GoutouSmartBridge.recordAccepted(payload, defaults: bridgeDefaults, now: now)
 
         let trustedContainer = (payload.fromUntrustedPasteboard != true)
@@ -3793,11 +4230,8 @@ extension KeyboardViewController {
         let cleanedPersonName = rawPersonName
             .map { GoutouContactNameSanitizer.clean($0) }
             .flatMap { $0.isEmpty ? nil : $0 }
-        let incomingPersonID = payload.activePersonID
-        let incomingSignal = GoutouSmartBridge.sanitizeAgentSignal(payload.agentSignal)
         let incomingInsight = (incomingSignal?.kind == .stop) ? nil : payload.agentInsight?.sanitized()
 
-        let isSameBoundPerson = (incomingPersonID != nil && incomingPersonID == boundGoalPersonID)
         let isIdentityMissing = (incomingPersonID == nil && cleanedPersonName == nil)
         let isUnidentifiedContact = (incomingPersonID == nil)
 
@@ -3930,15 +4364,7 @@ extension KeyboardViewController {
             }
         }
 
-        let explicitStopBySignal = (incomingSignal?.kind == .stop && incomingSignal?.reliable == true)
-        let explicitStopByLegacyHold: Bool = {
-            guard incomingSignal == nil, payload.decision == .hold else { return false }
-            let combined = [payload.smartReply?.analysis, payload.smartReply?.pitfallWarning, payload.publicSnapshot]
-                .compactMap { $0 }.joined(separator: " ")
-            let stopMarkers = ["拒绝联系", "停止联系", "停联", "别再联系", "不要再联系"]
-            return stopMarkers.contains { combined.contains($0) }
-        }()
-        let isExplicitStop = explicitStopBySignal || explicitStopByLegacyHold || goalSession.suppressReplies
+        let isExplicitStop = incomingExplicitStop || goalSession.suppressReplies
             || (incomingPersonID.map { stoppedUnboundPersonIDs.contains($0) } ?? false)
 
         if isExplicitStop {
@@ -4022,14 +4448,16 @@ extension KeyboardViewController {
                 recognizedChat.adoptActive(snapshot)
                 knownSharedChatFingerprint = packet.fingerprint
             }
-            // P0 保护（G09-01）：拼字/私密输入期间绝不自动弹出工作台抢焦点！
-            if keyboardPrefs.autoOpenRepliesAfterScan && !isPanelVisible && !isPrivateAgentInputActive && nineKeyEngine.digits.isEmpty && fullPinyinEngine.isEmpty {
+            // P0 保护（G09-01 / v5.0.12）：拼字、选词、编辑草稿或私密输入期间绝不自动弹出工作台抢焦点！
+            if keyboardPrefs.autoOpenRepliesAfterScan && !isPanelVisible && !isTypingOrEditingDraft {
                 openDeluxeHub(tab: .strategy)
                 return true
             }
         }
         if cleanedPersonName != nil || payload.lovePlaybook != nil || incomingSignal != nil {
-            refreshTopBarAndComposing()
+            if !isActivelyComposingOrSelecting {
+                refreshTopBarAndComposing()
+            }
             if activeOverlay == .deluxeHub {
                 refreshDeluxeHub()
             }
@@ -4038,16 +4466,12 @@ extension KeyboardViewController {
     }
 
     private func flushFullPinyin() {
-        let pyBefore = fullPinyinEngine.letters.replacingOccurrences(of: "'", with: "")
-        if let text = fullPinyinEngine.flushText() {
-            if !pyBefore.isEmpty {
-                GoutouUserFrequencyStore.shared.recordCommit(pinyin: pyBefore, word: text)
-            }
-            emitTypedText(text)
-        } else {
-            clearInlineMarkedText()
+        if mode == .chineseFullPinyin {
+            flushActiveComposing(forceFullClear: true)
+        } else if !fullPinyinEngine.isEmpty {
+            fullPinyinEngine.clear()
+            invalidateComposingSnapshot()
         }
-        refreshTopBarAndComposing()
     }
 
     /// 唤起快捷指令「狗头识屏」截取全屏聊天 → 识别完毕后键盘顶栏自动浮出下一句！
@@ -4433,6 +4857,8 @@ extension KeyboardViewController {
         }
 
         let requestID = UUID()
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
         smartRequestID = requestID
         smartStripTask?.cancel()
         deluxeLoading = true
@@ -4447,7 +4873,9 @@ extension KeyboardViewController {
             timeoutSeconds: 35
         ) { [weak self] data, _, err in
             DispatchQueue.main.async {
-                guard let self, self.smartRequestID == requestID else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID) else { return }
                 self.deluxeLoading = false
                 if let err {
                     self.deluxeBanner = "对抗模拟失败：\(err.localizedDescription)"
@@ -4600,6 +5028,9 @@ extension KeyboardViewController {
         smartRequestID = reqID
         turnContext.requestID = reqID
         let boundContext = turnContext
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
+        let capturedDraftRev = typingSessionGuard.draftRevision
         smartStripTask?.cancel()
         activeStreamHandle?.cancel()
         activeStreamHandle = nil
@@ -4632,7 +5063,12 @@ extension KeyboardViewController {
                     guard let self,
                           self.smartRequestID == reqID,
                           !self.isCurrentContactSuppressed,
-                          boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: false) else { return }
+                          self.typingSessionGuard.isValidAsyncContext(
+                              capturedSessionID: capturedSessionID,
+                              capturedDocumentID: capturedDocID,
+                              capturedDraftRevision: isRewrite ? capturedDraftRev : nil
+                          ),
+                          boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: isRewrite) else { return }
                     if !recordedFirstToken {
                         recordedFirstToken = true
                         let elapsedMs = Int(((CACurrentMediaTime() - streamStartTime) * 1000.0).rounded())
@@ -4651,7 +5087,7 @@ extension KeyboardViewController {
                     }
                     if self.activeOverlay == .deluxeHub {
                         self.refreshDeluxeHub()
-                    } else if self.currentComposingInfo() == nil && !self.isPrivateAgentInputActive {
+                    } else if !self.isActivelyComposingOrSelecting {
                         self.weTypeTopBar?.render(.streamingReplies(
                             personName: isRewrite ? "润色" : self.currentPersonName,
                             items: self.activeSmartReplies,
@@ -4666,7 +5102,12 @@ extension KeyboardViewController {
                     guard let self,
                           self.smartRequestID == reqID,
                           !self.isCurrentContactSuppressed,
-                          boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: false) else { return }
+                          self.typingSessionGuard.isValidAsyncContext(
+                              capturedSessionID: capturedSessionID,
+                              capturedDocumentID: capturedDocID,
+                              capturedDraftRevision: isRewrite ? capturedDraftRev : nil
+                          ),
+                          boundContext.isValidResponse(for: self.turnContext, requireDraftMatch: isRewrite) else { return }
                     self.deluxeLoading = false
                     self.isStreamingCandidates = false
                     self.activeStreamHandle = nil
@@ -4681,7 +5122,9 @@ extension KeyboardViewController {
                         self.activeRewriteReplies = []
                         self.deluxeBanner = "当前不建议继续发送对外候选。"
                         if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                        self.refreshTopBarAndComposing()
+                        if !self.isActivelyComposingOrSelecting {
+                            self.refreshTopBarAndComposing()
+                        }
 
                     case .cancelled:
                         break
@@ -4700,7 +5143,7 @@ extension KeyboardViewController {
                         }
                         if self.activeOverlay == .deluxeHub {
                             self.refreshDeluxeHub()
-                        } else if self.currentComposingInfo() == nil && !self.isPrivateAgentInputActive {
+                        } else if !self.isActivelyComposingOrSelecting {
                             self.weTypeTopBar?.render(.smartReplies(
                                 personName: isRewrite ? "润色" : self.currentPersonName,
                                 items: self.activeSmartReplies,
@@ -4713,7 +5156,9 @@ extension KeyboardViewController {
                         let msg = errMsg ?? "生成未完成，可点重试"
                         self.deluxeBanner = msg
                         if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                        self.weTypeTopBar?.render(.notice(msg))
+                        if !self.isActivelyComposingOrSelecting {
+                            self.weTypeTopBar?.render(.notice(msg))
+                        }
                     }
                 }
             }
@@ -4731,6 +5176,9 @@ extension KeyboardViewController {
     ) {
         let requestID = UUID()
         let expectedPersonID = currentEffectivePersonID
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
+        let capturedDraftRev = typingSessionGuard.draftRevision
         smartRequestID = requestID
         smartStripTask?.cancel()
         deluxeLoading = true
@@ -4761,6 +5209,11 @@ extension KeyboardViewController {
                 guard let self,
                       self.smartRequestID == requestID,
                       self.currentEffectivePersonID == expectedPersonID,
+                      self.typingSessionGuard.isValidAsyncContext(
+                          capturedSessionID: capturedSessionID,
+                          capturedDocumentID: capturedDocID,
+                          capturedDraftRevision: isRewrite ? capturedDraftRev : nil
+                      ),
                       !self.isCurrentContactSuppressed else { return }
                 self.deluxeLoading = false
 
@@ -4787,7 +5240,7 @@ extension KeyboardViewController {
                     self.deluxeBanner = hint
                     if self.activeOverlay == .deluxeHub {
                         self.refreshDeluxeHub()
-                    } else {
+                    } else if !self.isActivelyComposingOrSelecting {
                         self.weTypeTopBar?.render(.smartReplies(
                             personName: "离线兜底",
                             items: offline.replies,
@@ -4802,7 +5255,9 @@ extension KeyboardViewController {
                         : "模型接口异常 (HTTP \(http.statusCode))"
                     self.deluxeBanner = msg
                     if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                    self.weTypeTopBar?.render(.notice(msg))
+                    if !self.isActivelyComposingOrSelecting {
+                        self.weTypeTopBar?.render(.notice(msg))
+                    }
                     return
                 }
                 guard let data,
@@ -4812,7 +5267,9 @@ extension KeyboardViewController {
                 else {
                     self.deluxeBanner = "模型返回为空，请重试"
                     if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                    self.weTypeTopBar?.render(.notice("模型返回为空，请重试"))
+                    if !self.isActivelyComposingOrSelecting {
+                        self.weTypeTopBar?.render(.notice("模型返回为空，请重试"))
+                    }
                     return
                 }
 
@@ -4851,7 +5308,9 @@ extension KeyboardViewController {
                 guard !replies.isEmpty else {
                     self.deluxeBanner = "解析失败，点 ↻ 重试"
                     if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                    self.weTypeTopBar?.render(.notice("解析失败，点 ↻ 重试"))
+                    if !self.isActivelyComposingOrSelecting {
+                        self.weTypeTopBar?.render(.notice("解析失败，点 ↻ 重试"))
+                    }
                     return
                 }
 
@@ -4860,7 +5319,7 @@ extension KeyboardViewController {
                     self.activeRewriteReplies = Array(replies.prefix(3))
                     if self.activeOverlay == .deluxeHub {
                         self.refreshDeluxeHub()
-                    } else {
+                    } else if !self.isActivelyComposingOrSelecting {
                         self.activeSmartReplies = self.activeRewriteReplies
                         self.weTypeTopBar?.render(.smartReplies(
                             personName: "润色",
@@ -4897,11 +5356,13 @@ extension KeyboardViewController {
                         : Array(structuredOptions.prefix(6))
                     if self.activeOverlay == .deluxeHub {
                         self.refreshDeluxeHub()
-                    } else if self.keyboardPrefs.autoOpenRepliesAfterScan && !self.isPanelVisible && self.nineKeyEngine.digits.isEmpty && self.fullPinyinEngine.isEmpty {
+                    } else if self.keyboardPrefs.autoOpenRepliesAfterScan && !self.isPanelVisible && !self.isTypingOrEditingDraft {
                         self.openDeluxeHub(tab: .strategy)
                         return
                     }
-                    self.refreshTopBarAndComposing()
+                    if !self.isActivelyComposingOrSelecting {
+                        self.refreshTopBarAndComposing()
+                    }
                 }
             }
         }
@@ -4942,7 +5403,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         // 若刚通过背面轻点/快捷指令传回了最新识屏结果，立刻上屏展示（含 hold 清空决策）
         if let payload = GoutouSmartBridge.readLatest(allowPasteboard: hasFullAccess),
            GoutouSmartBridge.shouldAccept(payload) {
-            syncFromSmartBridge(allowPasteboard: hasFullAccess)
+            syncFromSmartBridge(allowPasteboard: hasFullAccess, userInitiated: true)
             return
         }
         // 若开启了「自动收起键盘识屏」，自动收起键盘并唤起快捷指令识屏
@@ -5594,6 +6055,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         """
         let user = "对象：\(currentPersonName)\n聊天背景：\(ctx)\n用户已打的前半句：「\(partialDraft)」"
         let requestID = UUID()
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
         smartRequestID = requestID
         smartStripTask?.cancel()
         deluxeLoading = true
@@ -5601,7 +6064,9 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         refreshDeluxeHub()
         smartStripTask = GoutouAIClient.performRaw(config: cfg, systemPrompt: system, userMessage: user, temperature: 0.55, timeoutSeconds: 25) { [weak self] data, _, err in
             DispatchQueue.main.async {
-                guard let self, self.smartRequestID == requestID else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID) else { return }
                 self.deluxeLoading = false
                 if let err {
                     self.deluxeBanner = "续写失败：\(err.localizedDescription)"
@@ -5645,6 +6110,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         """
         let user = "对象：\(currentPersonName)（\(currentScore)°）\n聊天上下文：\(ctx)\n用户的真实想法：「\(rawIntent)」"
         let requestID = UUID()
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
         smartRequestID = requestID
         smartStripTask?.cancel()
         deluxeLoading = true
@@ -5652,7 +6119,9 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         refreshDeluxeHub()
         smartStripTask = GoutouAIClient.performRaw(config: cfg, systemPrompt: system, userMessage: user, temperature: 0.5, timeoutSeconds: 25) { [weak self] data, _, err in
             DispatchQueue.main.async {
-                guard let self, self.smartRequestID == requestID else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID) else { return }
                 self.deluxeLoading = false
                 if let err {
                     self.deluxeBanner = "转化失败：\(err.localizedDescription)"
@@ -6519,6 +6988,9 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         lastScheduledSemanticDraft = trimmed
         semanticTabGeneration &+= 1
         let gen = semanticTabGeneration
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
+        let capturedDraftRev = typingSessionGuard.draftRevision
         let expectedTail = String(rawFullBefore.suffix(32))
         let constraints = activeMergedHardConstraints()
         let ctx = latestAvailableContext().text
@@ -6527,10 +6999,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.semanticTabGeneration == gen,
-                  self.currentComposingInfo() == nil,
-                  !self.isPrivateAgentInputActive,
+                  self.typingSessionGuard.isValidAsyncContext(
+                      capturedSessionID: capturedSessionID,
+                      capturedDocumentID: capturedDocID,
+                      capturedDraftRevision: capturedDraftRev
+                  ),
+                  !self.isActivelyComposingOrSelecting,
                   self.activeOverlay == .none else { return }
-            let liveBefore = self.textDocumentProxy.documentContextBeforeInput ?? ""
+            let liveBefore = self.effectiveHostDraftBeforeInput
             guard liveBefore.hasSuffix(expectedTail) else { return }
 
             let fastCfg = cfg.routed(for: .fast)
@@ -6560,10 +7036,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 )
                 await MainActor.run {
                     guard let self, self.semanticTabGeneration == gen,
-                          self.currentComposingInfo() == nil,
-                          !self.isPrivateAgentInputActive,
+                          self.typingSessionGuard.isValidAsyncContext(
+                              capturedSessionID: capturedSessionID,
+                              capturedDocumentID: capturedDocID,
+                              capturedDraftRevision: capturedDraftRev
+                          ),
+                          !self.isActivelyComposingOrSelecting,
                           self.activeOverlay == .none else { return }
-                    let afterBefore = self.textDocumentProxy.documentContextBeforeInput ?? ""
+                    let afterBefore = self.effectiveHostDraftBeforeInput
                     guard afterBefore.hasSuffix(expectedTail) else { return }
                     switch decision {
                     case .diff(let diff):
@@ -6665,6 +7145,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: deepCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 18) }
             : nil
 
+        let requestID = UUID()
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
+        let expectedPersonID = currentEffectivePersonID
+        smartRequestID = requestID
         activeHarnessTask?.cancel()
         deluxeLoading = true
         deluxeBanner = (cfg?.hasBrainServer == true)
@@ -6683,7 +7168,11 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 deepTransport: deepTransport
             )
             await MainActor.run {
-                guard let self else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.currentEffectivePersonID == expectedPersonID,
+                      self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID),
+                      !self.isCurrentContactSuppressed else { return }
                 self.deluxeLoading = false
                 var traceLines: [String] = []
                 if outcome.privacyRedactedCount > 0 {
@@ -6789,6 +7278,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: fastCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 10) }
             : nil
 
+        let requestID = UUID()
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
+        smartRequestID = requestID
         activeHarnessTask?.cancel()
         activeHarnessTask = Task { [weak self] in
             let res = await GoutouSpokenIntentEngine.transform(
@@ -6799,11 +7292,15 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 fastTransport: fastTransport
             )
             await MainActor.run {
-                guard let self else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID) else { return }
                 self.deluxeLoading = false
                 self.activeRewriteReplies = res.replies
                 self.deluxeBanner = "🎙️ \(res.strategyNote)"
-                self.refreshDeluxeHub()
+                if self.activeOverlay == .deluxeHub {
+                    self.refreshDeluxeHub()
+                }
             }
         }
     }
@@ -6822,6 +7319,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             ? { req in await GoutouHarnessLLMClient.performAgentTurn(config: deepCfg!, messages: req.messages, tools: req.tools, temperature: req.temperature, maxTokens: req.maxTokens, timeoutSeconds: 14) }
             : nil
 
+        let requestID = UUID()
+        let capturedSessionID = typingSessionGuard.sessionID
+        let capturedDocID = typingSessionGuard.documentID
+        smartRequestID = requestID
         activeHarnessTask?.cancel()
         deluxeLoading = true
         deluxeBanner = "🧩 正在生成专属动态多阶段目标路线图 DAG…"
@@ -6839,7 +7340,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 workspace: self?.workspaceForAgent ?? .shared
             )
             await MainActor.run {
-                guard let self else { return }
+                guard let self,
+                      self.smartRequestID == requestID,
+                      self.currentEffectivePersonID == pid,
+                      self.typingSessionGuard.isValidAsyncContext(capturedSessionID: capturedSessionID, capturedDocumentID: capturedDocID) else { return }
                 self.deluxeLoading = false
                 let trace = dag.nodes.map { "第\($0.order)步[\($0.status.badge)] \($0.title) → \($0.suggestedMove)" }
                 self.activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
@@ -6885,7 +7389,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
         case .space:
             activeAssociations = []
             if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
-                flushFullPinyin()
+                commitFirstCandidateOnSpace()
             } else if mode == .englishQWERTY && !isPrivateAgentInputActive {
                 let now = CACurrentMediaTime()
                 let before = textDocumentProxy.documentContextBeforeInput ?? ""
@@ -6960,7 +7464,11 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
 
         case .clearComposing:
             fullPinyinEngine.clear()
+            invalidateComposingSnapshot()
             refreshTopBarAndComposing()
+            if !isTypingOrEditingDraft {
+                releaseDeferredExternalUpdatesIfIdle()
+            }
 
         case .boundary:
             if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
@@ -7121,6 +7629,120 @@ extension KeyboardViewController {
 
     func emitTypedTextForTesting(_ text: String) {
         emitTypedText(text)
+    }
+
+    // MARK: - v5.0.12 普通文字输入正确性与防打断生产入口测试桥（仅转发真实控制器生产路径，零业务逻辑旁路）
+
+    var currentComposingSnapshotForTesting: GoutouComposingSnapshot? {
+        currentComposingSnapshot(limit: 28)
+    }
+
+    var currentPersonNameForTesting: String { currentPersonName }
+    var isDeluxeHubVisibleForTesting: Bool { activeOverlay == .deluxeHub }
+    var activeLiveContactsForTesting: [GoutouLiveContactSummary] { activeLiveContacts }
+    var currentNineKeyDigitsForTesting: String { nineKeyEngine.digits }
+    var currentNineKeyLockedSyllablesForTesting: [String] { nineKeyEngine.lockedSyllables }
+    var currentFullPinyinLettersForTesting: String { fullPinyinEngine.letters }
+    var hasDeferredBridgeForTesting: Bool { typingSessionGuard.deferredBridge != nil }
+    var hasDeferredLiveInboxForTesting: Bool { typingSessionGuard.deferredLiveInbox != nil }
+    var currentSessionDocumentIDForTesting: UUID { typingSessionGuard.documentID }
+
+    func setPinyinTableForTesting(_ table: GoutouPinyinTable) {
+        nineKeyEngine = NineKeyInputEngine(table: table)
+        fullPinyinEngine = FullPinyinInputEngine(table: table)
+        invalidateComposingSnapshot()
+        if mode == .chineseNineKey {
+            refreshNineKeyView()
+        } else {
+            refreshTopBarAndComposing()
+        }
+    }
+
+    func setTypingPrefsForTesting(_ prefs: GoutouKeyboardPrefs) {
+        keyboardPrefs = prefs
+        GoutouPinyinTable.shared.fuzzyPinyinEnabled = prefs.fuzzyPinyinEnabled
+        invalidateComposingSnapshot()
+        if mode == .chineseNineKey {
+            refreshNineKeyView()
+        } else {
+            refreshTopBarAndComposing()
+        }
+    }
+
+    func switchTypingModeForTesting(fullPinyin: Bool) {
+        switchToMode(fullPinyin ? .chineseFullPinyin : .chineseNineKey)
+    }
+
+    func triggerNineKeyActionForTesting(_ action: NineKeyAction) {
+        handleNineKeyAction(action)
+    }
+
+    func triggerFullKeyboardActionForTesting(_ action: FullKeyboardAction) {
+        guard let view = fullKeyboardView else {
+            switch action {
+            case .letter(let ch):
+                activeAssociations = []
+                fullPinyinEngine.appendLetter(ch)
+                refreshTopBarAndComposing()
+            case .space:
+                activeAssociations = []
+                if !fullPinyinEngine.isEmpty {
+                    commitFirstCandidateOnSpace()
+                } else {
+                    emitTypedText(" ")
+                }
+            case .candidate(let word):
+                commitExpandedCandidate(word)
+            case .boundary:
+                fullPinyinEngine.appendBoundary()
+                refreshTopBarAndComposing()
+            case .clearComposing:
+                fullPinyinEngine.clear()
+                invalidateComposingSnapshot()
+                refreshTopBarAndComposing()
+            default:
+                break
+            }
+            return
+        }
+        fullKeyboard(view, didTrigger: action)
+    }
+
+    func updateContextLexiconForTesting(memories: [String], constraints: [GTPlanConstraintSummary] = []) {
+        contextLexiconBooster.update(memories: memories, constraints: constraints)
+        invalidateComposingSnapshot()
+        refreshTopBarAndComposing()
+    }
+
+    func setExplicitContactForTesting(id: UUID, name: String) {
+        switchSmartContact(name: name, id: id, bindGoal: true)
+    }
+
+    func applyLiveInboxSnapshotForTesting(
+        _ snap: GoutouLiveInboxSnapshot,
+        userInitiatedSwitch: Bool = false,
+        capturedDocumentID: UUID? = nil,
+        now: Date = Date()
+    ) {
+        applyLiveInboxSnapshot(
+            snap,
+            userInitiatedSwitch: userInitiatedSwitch,
+            capturedDocumentID: capturedDocumentID,
+            now: now
+        )
+    }
+
+    func simulateDocumentSwitchForTesting(_ newDocumentID: UUID) {
+        documentIdentifierOverrideForTesting = newDocumentID
+        syncDocumentContextIfNeeded()
+    }
+
+    func releaseDeferredUpdatesIfIdleForTesting(now: Date = Date()) {
+        releaseDeferredExternalUpdatesIfIdle(now: now)
+    }
+
+    func refreshTopBarForTesting() {
+        refreshTopBarAndComposing()
     }
 
     func seedPreStopArtifactsForTesting(

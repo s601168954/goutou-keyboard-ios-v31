@@ -123,6 +123,22 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
+- **当前工作区源码改动 v5.0.12（普通文字输入准确度、跨度一致与防打断稳定性增强，仅本机源码未提交/未触发 CI 出包/未签名安装）**（2026-12-31，基于 `ca7a9bb` / 源码 `5.0.11 → 5.0.12`）：
+  - 使用临时 Windows Swift 6.1.3 工具链编译运行九键和 26 键 Foundation 输入核心，真实仓库词库及合成用例共通过 107 项断言。会话保护及候选排序用合成桥接数据运行 18 项断言，全部通过。变更的 8 个 Swift 文件通过语法解析，142 个 Swift 文件通过括号检查，`git diff --check` 通过，`KeyboardViewController.swift` 的禁用定时器与无界循环扫描 0 命中，15 项 Python 后端测试通过。
+  - macOS 完整 `NineKeyCheck`、`GoutouPanelTests`、IPA 打包及 iPhone 实测待跑。真机重点验证微信输入框内联拼音、跨输入框切换及首击延迟。后台预热尚未结束时，首次查表仍可能等待索引构建。
+  1. **统一修订绑定候选快照、精确跨度扣位与快捷短语优先级（`Keyboard/GoutouPinyinTable.swift`、`Keyboard/NineKeyInputEngine.swift`、`Keyboard/FullPinyinInputEngine.swift`、`Keyboard/GoutouTypingSessionCoordinator.swift`、`Shared/GoutouLexiconPro.swift`、`Keyboard/KeyboardViewController.swift`）**：
+     - 引入 `GoutouCandidateItem` / `GoutouComposingSnapshot` / `GoutouComposingSnapshotBuilder`，让顶栏展示、展开候选网格、候选点选与九键/26 键空格上屏共享同一份按 `(documentID, inputRevision)` 绑定的候选快照，并保留联系人上下文提权与个人习惯重排元数据；
+     - 为全部九键/26 键候选绑定可核验的 `consumedInputCount` 与 `consumedSegments`，修复 `commitCandidate` 按 `word.count` 和全局 `bestSegments` 误扣其他切分（如 `fangan` 选「反」/`xianzai` 选「西安」/`54268426` 选「里」）及空格/冲刷无条件清尾丢失未完成输入（如 `96942647`/`nihaoxx`）的问题；统一写入与学频入口杜绝双路径重复写/重复学频，且快捷短语/内置模板/简拼/混拼/纠错/英文不污染词频；
+     - 点选仅提交当前对应候选栏或展开网格仍有的词条，过期点击保留当前拼音与草稿。
+     - `GoutouCustomPhrase` 新增向后兼容的 `isBuiltIn`（旧 JSON 无此字段时兼容识别内置默认模板），内置模板（如 `wa`）在合法精确词后展示供显式点选而不抢占「哇」首选，用户自建快捷短语保持可预期最高优先级且顶栏首选与空格上屏严格一致；
+     - `GoutouPinyinTable` 拆分微秒级 `stateLock` 与 `buildLock`，词库与网格索引全部锁外构建后原子发布，消除冷加载建索引期间阻塞 `isLoaded` 及重复磁盘读取，并保持 `NineKeyCheck` 原有 `pinyinHint` / `candidates` / `flushText()` / `syllablesByDigits` 契约不变。
+  2. **手机输入会话、文档/修订绑定、内联标记去重与外部异步回传防打断（`Keyboard/GoutouTypingSessionCoordinator.swift`、`Keyboard/KeyboardViewController.swift`）**：
+     - 新增 `GoutouTypingInterruptionGuard` 与 `GoutouMarkedTextTracker`，监听 `textWillChange`/`textDidChange`/`viewWillAppear` 文档身份切换，避免相同内联拼音重复 `setMarkedText` 及切入新输入框后误写/误清旧标记；普通拼字与编辑草稿期间不触发被动磁盘/剪贴板同步或网络等待；
+     - 拼字、选词、私密输入或编辑非空宿主草稿期间，PC 实时收件箱、识屏桥接与军师异步结果按文档/修订安全暂存或校验失效，绝不切当前联系人、覆盖候选、自动开工作台或改写宿主草稿；空闲时仅同一明确联系人可展示，绝不把 PC 侧其他联系人最新来信误认为 iOS 当前输入对象，同时保留主动切人与同人明确停联 `.stop` 保护；
+     - 打开工作台或把光标放在草稿开头时继续保护草稿，发送后清除上条草稿的联想词并释放同文档未过期回传。主动切人请求也按发起的输入框校验。只有联系人 UUID 一致的 PC 结果才能自动流入当前会话，仅有姓名的 PC 记录可在列表主动查看。
+  3. **针对性本地合成回归（`tools/NineKeyCheck/main.swift`、`tools/PanelUITests/TypingStabilityTests.swift`、`project.yml`）**：
+     - 在 `tools/NineKeyCheck/main.swift` 保留全部既有检查基础上追加 v5.0.12 九键跨度、残尾保留、不同首音节扣位与多段锁音断言；
+     - 新增 `tools/PanelUITests/TypingStabilityTests.swift`（已注册至 `project.yml` 的 `GoutouPanelTests` Target），纯本地合成词表与合成文本覆盖 `wa` 内置模板/用户快捷短语/上下文提权与空格一致、九键与 26 键不同切分/未完成尾部/人工锁音与分词/简拼混拼纠错中英混打、快速输入期间旧/新 PC 与桥接回传防打断/停联保护/安全空闲释放、内联 `setMarkedText` 去重与跨输入框隔离及词库冷加载兼容。
 - **最新已产出成品 v5.0.10（PC 微信零截屏 UIA 无感伴侣 + 多联系人自动追焦实时收件箱 + 樱花内网穿透 HTTPS 安全直连）**（2026-12-31，[Run #60](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52928371954)，构建提交 `8ca4f21`，`build` + `vision-regression` 双 Job 一次全绿）：
   - 桌面未签名产物 `GoutouInput-v5.0.10-unsigned.ipa`（110,787,416 bytes，105.66 MiB，SHA-256 `B72F091A4BAED70D541CD2DFAE0A2BE1C77CEB53AE05901E8CFF6CF96F8F9A97`，CRC `None` 无损，`PlugIns == ['GoutouKeyboard.appex']`，主 App 与键盘扩展均为 `5.0.10 (1)`，已注册 `CFBundleURLSchemes: ['goutouinput']`，含 54 个 `.wav` 机械音效资源，`AreAccessRulesProtected: False`）；本地已完成满血双描述文件签名产出 `GoutouInput-v5.0.10-signed.ipa`（111,079,585 bytes，105.93 MiB，SHA-256 `9017B3AEC5C639856D3F05C80ADF12ACEC4CB26D76BC4A2C0781D4B3598FCB1B`，CRC `None`，`PlugIns == ['GoutouKeyboard.appex']`）。
   - 全量 CI 验证一次通过：Swift 括号配平（140 文件 0 错）、18 套纯 Foundation 合约测试（含 `AgentSovereign508Check` **67/67**，新增 S12.1–S12.4 四项 `GoutouLiveInboxSnapshot` 合约，智能体总计 **501/501** 项断言）、**13/13** 项 Python 私有大脑与实时收件箱/UIA 解析单测、`FINAL baseline regression proof`、`vision-regression`、Xcode 模拟器 Debug 编译、**41/41** 项 UIKit 模拟器全量测试及 Release arm64 IPA 打包全绿通关。
