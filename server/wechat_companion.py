@@ -216,7 +216,7 @@ $pidSet = New-Object 'System.Collections.Generic.HashSet[uint32]'
 foreach ($p in $procs) { [void]$pidSet.Add([uint32]$p.Id) }
 $wins = [GoutouWinHelper]::FindWindowsForPids($pidSet)
 if ($wins.Count -eq 0) {
-    @{ status = "wechat_minimized_to_tray"; detail = "PC 微信已缩进托盘，请展开主窗口（可放虚拟桌面2或垫在后台）"; wechat_version = $ver; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress
+    @{ status = "wechat_minimized_to_tray"; detail = "PC 微信已缩进托盘，请点托盘图标在桌面 1 展开主窗口（被其他窗口盖住也能正常直读）"; wechat_version = $ver; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress
     exit 0
 }
 
@@ -337,7 +337,7 @@ foreach ($w in $wins) {
 }
 
 if ($allMinimized) {
-    @{ status = "wechat_minimized_to_tray"; detail = "PC 微信已最小化到任务栏，请展开或拖入虚拟桌面 2 保持展开态"; wechat_version = $ver; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress
+    @{ status = "wechat_minimized_to_tray"; detail = "PC 微信已最小化到任务栏，请在桌面 1 恢复展开态（不用置顶，被其他窗口挡住也能正常读取）"; wechat_version = $ver; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress
     exit 0
 }
 if (-not $sawRichTree) {

@@ -57,7 +57,7 @@ Write-Host "=== Goutou OS Ultra v5.0.10 · PC 微信无感伴侣 + 私有大脑 
 Write-Host "1. 本机监听地址  : http://$BindHost`:$Port" -ForegroundColor White
 Write-Host "2. 樱花内网穿透  : 请将本机 $BindHost`:$Port 映射到国内同省/邻省 HTTPS 隧道" -ForegroundColor White
 Write-Host "3. 手机端填写    : AI 接口 -> 进阶 -> 私有大脑地址填樱花 https://... 域名，Token 填上方密钥" -ForegroundColor White
-Write-Host "4. 隐藏微信技巧  : 将微信展开后拖到 Windows 虚拟桌面 2（Win+Tab），主桌面清爽且 UIA 24h 在线" -ForegroundColor Cyan
+Write-Host "4. 桌面 1 常驻   : 微信直接留在桌面 1 保持展开即可（别点最小化，被其他窗口盖住也 100% 实时直读，加 -KeepBottom 自动垫底不挡手）" -ForegroundColor Cyan
 Write-Host ""
 
 $pyArgs = @($serverPy, "--host", $BindHost, "--port", "$Port", "--with-wechat-companion")
