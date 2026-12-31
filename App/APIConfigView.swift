@@ -21,6 +21,7 @@ struct APIConfigView: View {
     @State private var brainServerToken: String = ""
     @State private var brainHealthMessage: String?
     @State private var isTestingBrain = false
+    @State private var revealBrainToken = false
     @State private var revealKey = false
 
     @State private var fetchedModels: [String] = []
@@ -63,6 +64,7 @@ struct APIConfigView: View {
             endpointSection
             modelSection
             saveSection
+            privateBrainSection
             advancedCapabilitiesSection
         }
         .listStyle(.insetGrouped)
@@ -303,133 +305,177 @@ struct APIConfigView: View {
         }
     }
 
-    // MARK: - 进阶能力（默认折叠：思考强度、视觉、联网、三脑分流与 PC 私有大脑）
+    // MARK: - PC 微信零截屏伴侣 / 个人私有大脑（独立原生 Section，每行独立点击零串扰）
+
+    private var privateBrainSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("私有大脑地址（支持樱花 HTTPS 穿透，留空走纯手机）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("https://你的樱花域名:端口", text: $brainServerURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+            }
+
+            if !brainServerURL.trimmed.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("连接密码（Bearer Token，仅存本机 Keychain）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Group {
+                            if revealBrainToken {
+                                TextField("粘贴电脑端生成的永久连接密码", text: $brainServerToken)
+                            } else {
+                                SecureField("粘贴电脑端生成的永久连接密码", text: $brainServerToken)
+                            }
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                        Button {
+                            revealBrainToken.toggle()
+                        } label: {
+                            Image(systemName: revealBrainToken ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+
+                Button {
+                    Task {
+                        isTestingBrain = true
+                        brainHealthMessage = nil
+                        let cfg = currentConfig
+                        async let healthTask = GoutouBrainServerClient.checkHealth(config: cfg)
+                        async let liveTask = GoutouSovereignBrainClient.fetchLiveStatus(config: cfg)
+                        let status = await healthTask
+                        let live = await liveTask
+                        await MainActor.run {
+                            isTestingBrain = false
+                            if let status, status.ok {
+                                persistConfig()
+                                if currentConfig.isReady { saved = true }
+                                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                let liveSuffix: String = {
+                                    guard let live else { return "" }
+                                    if live.state == "ok" {
+                                        return "\n📡 PC 微信伴侣在线 · 已跟踪 \(live.trackedContacts) 位活跃联系人（已自动保存，零截屏自动切人已就绪）"
+                                    }
+                                    return "\n📡 PC 微信伴侣状态：\(live.detail.isEmpty ? live.state : live.detail)"
+                                }()
+                                brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线\(liveSuffix)"
+                            } else {
+                                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                                brainHealthMessage = "⚠️ 暂未连通（请检查樱花 https:// 域名:端口 与连接密码，不影响纯手机模式）"
+                            }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Label(isTestingBrain ? "正在探测私有大脑与微信伴侣…" : "测试私有大脑连通 & PC 微信伴侣", systemImage: "network")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        if isTestingBrain { ProgressView() }
+                    }
+                }
+                .disabled(isTestingBrain)
+
+                Button {
+                    persistConfig()
+                    if currentConfig.isReady { saved = true }
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    brainHealthMessage = "✅ 已保存私有大脑地址与连接密码至本机与共享容器"
+                } label: {
+                    Label("保存私有大脑配置", systemImage: "checkmark.shield")
+                        .font(.subheadline)
+                }
+            }
+
+            if let msg = brainHealthMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(msg.hasPrefix("✅") ? .green : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text("☁️ PC 微信零截屏伴侣 / 私有大脑（选配）")
+        } footer: {
+            Text("连上电脑端微信助手后，手机微信一点输入框即可零截屏自动同步最新聊天；留空则 100% 纯手机端独立运行。")
+        }
+    }
+
+    // MARK: - 进阶能力（默认折叠：每项独立原生 List 行，彻底消除 Picker 串点）
 
     private var advancedCapabilitiesSection: some View {
         Section {
-            DisclosureGroup("进阶：思考强度、视觉联网、三脑分流与私有大脑（可选）", isExpanded: $showsAdvancedOptions) {
-                VStack(alignment: .leading, spacing: 12) {
+            DisclosureGroup("进阶：思考强度、视觉联网与三脑分流（可选）", isExpanded: $showsAdvancedOptions) {
+                VStack(alignment: .leading, spacing: 6) {
                     Picker("思考强度", selection: $reasoningEffort) {
                         ForEach(GoutouReasoningEffort.allCases) { level in
                             Text(level.shortTitle).tag(level)
                         }
                     }
                     .pickerStyle(.segmented)
+                    Text(reasoningEffort.title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(reasoningEffort.hint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(reasoningEffort.title)
-                            .font(.subheadline.weight(.semibold))
-                        Text(reasoningEffort.hint)
-                            .font(.caption)
+                Toggle(isOn: $visionEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("👁️ 多模态视觉直读截图（推荐）")
+                        Text("看懂自拍/表情包/美食/语音条；纯文本模型自动无感降级为 OCR")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Toggle(isOn: $visionEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("👁️ 多模态视觉直读截图（推荐）")
-                            Text("看懂自拍/表情包/美食/语音条；纯文本模型自动无感降级为 OCR")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Toggle(isOn: $liveWebSearchEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("🌐 现实世界实时联网检索")
-                            Text("聊到餐厅/电影/天气/热点时自动检索真实细节")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if liveWebSearchEnabled {
-                        Picker("联网数据源", selection: $webSearchProvider) {
-                            Text("自动免费源（天气）").tag("auto")
-                            Text("博查 Bocha（中文联网）").tag("bocha")
-                            Text("Tavily（通用联网）").tag("tavily")
-                            Text("高德 POI（真实餐厅/展馆）").tag("amap")
-                        }
-                        if webSearchProvider != "auto" {
-                            SecureField("联网服务 API Key（仅存本机 Keychain）", text: $webSearchAPIKey)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                    }
-
-                    Divider()
-                    Text("三脑多模型分流（留空默认复用主模型）")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                    TextField("⚡ Fast 极速模型（如 gemini-2.5-flash / deepseek-chat）", text: $fastModel)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("🧠 Deep 深度模型（如 claude-sonnet-4 / deepseek-reasoner）", text: $deepModel)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("👁️ Vision 视觉模型（如 gpt-4o / qwen-vl-max）", text: $visionModel)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    Divider()
-                    Text("☁️ 个人私有大脑 & PC 微信无感伴侣（v5.0.10 · 支持樱花内网穿透）")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                    TextField("https://你的樱花穿透域名（或 http://内网IP:8765，留空走纯手机）", text: $brainServerURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    if !brainServerURL.trimmed.isEmpty {
-                        SecureField("私有大脑 Bearer Token（公网穿透必填，仅存 Keychain）", text: $brainServerToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-
-                        Button {
-                            Task {
-                                isTestingBrain = true
-                                let cfg = currentConfig
-                                async let healthTask = GoutouBrainServerClient.checkHealth(config: cfg)
-                                async let liveTask = GoutouSovereignBrainClient.fetchLiveStatus(config: cfg)
-                                let status = await healthTask
-                                let live = await liveTask
-                                await MainActor.run {
-                                    isTestingBrain = false
-                                    if let status, status.ok {
-                                        let liveSuffix: String = {
-                                            guard let live else { return "" }
-                                            if live.state == "ok" {
-                                                return "\n📡 PC 微信伴侣在线 · 已跟踪 \(live.trackedContacts) 位活跃联系人（零截屏自动切人已就绪）"
-                                            }
-                                            return "\n📡 PC 微信伴侣状态：\(live.detail.isEmpty ? live.state : live.detail)"
-                                        }()
-                                        brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线\(liveSuffix)"
-                                    } else {
-                                        brainHealthMessage = "⚠️ 暂未连通（检查樱花 HTTPS 域名与 Bearer Token，不影响纯手机模式）"
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                Label(isTestingBrain ? "正在探测私有大脑与微信伴侣…" : "测试私有大脑连通 & PC 微信伴侣", systemImage: "network")
-                                Spacer()
-                                if isTestingBrain { ProgressView() }
-                            }
-                        }
-                        .disabled(isTestingBrain)
-                    }
-                    if let msg = brainHealthMessage {
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundStyle(msg.hasPrefix("✅") ? .green : .orange)
                     }
                 }
-                .padding(.vertical, 6)
+
+                Toggle(isOn: $liveWebSearchEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("🌐 现实世界实时联网检索")
+                        Text("聊到餐厅/电影/天气/热点时自动检索真实细节")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if liveWebSearchEnabled {
+                    Picker("联网数据源", selection: $webSearchProvider) {
+                        Text("自动免费源（天气）").tag("auto")
+                        Text("博查 Bocha（中文联网）").tag("bocha")
+                        Text("Tavily（通用联网）").tag("tavily")
+                        Text("高德 POI（真实餐厅/展馆）").tag("amap")
+                    }
+                    if webSearchProvider != "auto" {
+                        SecureField("联网服务 API Key（仅存本机 Keychain）", text: $webSearchAPIKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+
+                TextField("⚡ Fast 极速模型（留空复用主模型）", text: $fastModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("🧠 Deep 深度模型（留空复用主模型）", text: $deepModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("👁️ Vision 视觉模型（留空复用主模型）", text: $visionModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             }
             .font(.subheadline.weight(.medium))
         } header: {
             Text("进阶能力（选配）")
         } footer: {
-            Text("默认配置开箱即用；不填私有大脑地址时 100% 纯手机端独立运行。")
+            Text("默认配置开箱即用；按需开启思考强度、联网或三脑分流。")
         }
     }
 

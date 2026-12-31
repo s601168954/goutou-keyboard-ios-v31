@@ -280,7 +280,7 @@ class MCPToolRegistry:
                 "id": rpc_id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.10"},
+                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.11"},
                     "capabilities": {"tools": {"listChanged": True}},
                 },
             }

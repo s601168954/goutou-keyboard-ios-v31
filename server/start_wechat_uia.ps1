@@ -32,7 +32,7 @@ if ($Token -ne "") {
         $bytes = New-Object byte[] 18
         [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
         $env:GOUTOU_BRAIN_TOKEN = [Convert]::ToBase64String($bytes).Replace('+','-').Replace('/','_').TrimEnd('=')
-        Set-Content -Path $tokenFile -Value $env:GOUTOU_BRAIN_TOKEN -Encoding UTF8 -NoNewline
+        [System.IO.File]::WriteAllText($tokenFile, $env:GOUTOU_BRAIN_TOKEN, (New-Object System.Text.UTF8Encoding($false)))
         Write-Host "[SECURITY] 已生成并保存永久连接密码（请在手机端 狗头军师 -> AI接口 -> 私有大脑 粘贴，以后电脑重启也不用改）：" -ForegroundColor Cyan
         Write-Host "           $env:GOUTOU_BRAIN_TOKEN" -ForegroundColor Yellow
     }
