@@ -217,17 +217,26 @@ final class PanelTests: XCTestCase {
         XCTAssertLessThanOrEqual(close.bounds.width, 34)
         XCTAssertGreaterThanOrEqual(close.bounds.width, 26)
 
-        // 快捷中控已精简为 5 项，剔除冗余旧入口
-        let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 190))
+        // v5.0.18 极简 2×4 同高军师菜单主屏 + 更多子页（输入法切换与剪贴板），剔除冗余旧入口
+        let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
         menu.render(activeModeTag: 0, skinName: "微信白", shortcutScanEnabled: true)
         menu.layoutIfNeeded()
         let labels = descendants(menu).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(labels.contains("切对象"))
+        XCTAssertTrue(labels.contains("换语气"))
+        XCTAssertTrue(labels.contains("问军师"))
+        XCTAssertTrue(labels.contains("局势"))
         XCTAssertTrue(labels.contains("九宫格"))
-        XCTAssertTrue(labels.contains("26键全拼"))
-        XCTAssertTrue(labels.contains("英文键盘"))
-        XCTAssertTrue(labels.contains("剪贴板历史"))
         XCTAssertFalse(labels.contains("全屏记忆"))
         XCTAssertFalse(labels.contains("自动识屏:开"))
+
+        menu.switchSubPageForTesting(.moreTools)
+        menu.layoutIfNeeded()
+        let moreLabels = descendants(menu).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(moreLabels.contains("九宫格"))
+        XCTAssertTrue(moreLabels.contains("26键全拼"))
+        XCTAssertTrue(moreLabels.contains("英文键盘"))
+        XCTAssertTrue(moreLabels.contains("剪贴板"))
     }
 
     func testEverydaySpokenTypingPrioritizesCommonCharsWithoutHijacking() throws {
