@@ -33,6 +33,7 @@ try:
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.live_inbox import LiveInboxManager
     from server.mcp_bridge import MCPToolRegistry
+    from server.reply_engine import FastReplyEngine, FeedbackReconciler
     from server.swarm_engine import (
         DynamicSwarmOrchestrator,
         build_dynamic_goal_dag,
@@ -40,12 +41,13 @@ try:
         run_true_deep_dream,
     )
     from server.tool_forge import ToolForgeManager
-    from server.wechat_companion import WeChatCompanionLoop
+    from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name
 except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from live_inbox import LiveInboxManager
     from mcp_bridge import MCPToolRegistry
+    from reply_engine import FastReplyEngine, FeedbackReconciler
     from swarm_engine import (
         DynamicSwarmOrchestrator,
         build_dynamic_goal_dag,
@@ -53,9 +55,9 @@ except ImportError:
         run_true_deep_dream,
     )
     from tool_forge import ToolForgeManager
-    from wechat_companion import WeChatCompanionLoop
+    from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name
 
-VERSION = "5.0.11"
+VERSION = "5.0.16"
 
 # Hard-constraint deterministic triggers (matches iOS GoutouKeyboardReActEngine firewall)
 HARD_CONSTRAINT_TRIGGERS: List[Tuple[str, List[str], List[str]]] = [
@@ -222,6 +224,40 @@ class BrainStore:
                 CREATE TABLE IF NOT EXISTS kv_meta (
                     k TEXT PRIMARY KEY,
                     v TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    text_hash TEXT NOT NULL,
+                    source TEXT DEFAULT 'pc_window',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_chat_messages_contact ON chat_messages(contact_name, id);
+                CREATE TABLE IF NOT EXISTS sent_feedback (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_name TEXT NOT NULL,
+                    candidate_id TEXT DEFAULT '',
+                    original_candidate TEXT DEFAULT '',
+                    final_sent_text TEXT NOT NULL,
+                    edit_type TEXT NOT NULL,
+                    trigger_source TEXT DEFAULT 'keyboard',
+                    verified_sent INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    verified_at TEXT DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_sent_feedback_contact ON sent_feedback(contact_name, id);
+                CREATE TABLE IF NOT EXISTS style_rules (
+                    rule_key TEXT PRIMARY KEY,
+                    rule_text TEXT NOT NULL,
+                    evidence_count INTEGER DEFAULT 1,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS contact_aliases (
+                    alias_norm TEXT PRIMARY KEY,
+                    canonical_name TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 """
             )
@@ -429,6 +465,195 @@ class BrainStore:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT v FROM kv_meta WHERE k = ?", (key,)).fetchone()
             return json.loads(row["v"]) if row else None
+
+    def append_chat_messages(self, contact_name: str, messages: List[Dict[str, str]], source: str = "pc_window") -> int:
+        cname = str(contact_name or "").strip()
+        if not cname or not messages:
+            return 0
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        inserted = 0
+        with self._lock, self._connect() as conn:
+            recent_rows = conn.execute(
+                "SELECT text_hash FROM chat_messages WHERE contact_name = ? ORDER BY id DESC LIMIT 12",
+                (cname,),
+            ).fetchall()
+            recent_hashes = {r["text_hash"] for r in recent_rows}
+            for m in messages:
+                role = "me" if str(m.get("role", "other")).lower() == "me" else "other"
+                txt = str(m.get("text", "")).strip()[:400]
+                if not txt:
+                    continue
+                h = f"{role}:{txt}"
+                if h in recent_hashes:
+                    continue
+                conn.execute(
+                    "INSERT INTO chat_messages (contact_name, role, text, text_hash, source, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (cname, role, txt, h, source[:32], now),
+                )
+                recent_hashes.add(h)
+                inserted += 1
+        return inserted
+
+    def list_recent_messages(
+        self,
+        contact_name: str,
+        role: Optional[str] = None,
+        limit: int = 12,
+    ) -> List[Dict[str, str]]:
+        cname = str(contact_name or "").strip()
+        if not cname:
+            return []
+        with self._lock, self._connect() as conn:
+            if role:
+                rows = conn.execute(
+                    "SELECT role, text, created_at FROM chat_messages WHERE contact_name = ? AND role = ? ORDER BY id DESC LIMIT ?",
+                    (cname, role, max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT role, text, created_at FROM chat_messages WHERE contact_name = ? ORDER BY id DESC LIMIT ?",
+                    (cname, max(1, int(limit))),
+                ).fetchall()
+        return [{"role": r["role"], "text": r["text"], "created_at": r["created_at"]} for r in reversed(rows)]
+
+    def insert_sent_feedback(
+        self,
+        contact_name: str,
+        candidate_id: str,
+        original_candidate: str,
+        final_sent_text: str,
+        edit_type: str,
+        trigger_source: str = "keyboard",
+        verified_sent: bool = False,
+    ) -> Dict[str, Any]:
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO sent_feedback
+                    (contact_name, candidate_id, original_candidate, final_sent_text, edit_type, trigger_source, verified_sent, created_at, verified_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    contact_name,
+                    candidate_id,
+                    original_candidate,
+                    final_sent_text,
+                    edit_type,
+                    trigger_source,
+                    1 if verified_sent else 0,
+                    now,
+                    now if verified_sent else "",
+                ),
+            )
+            fid = int(cur.lastrowid or 0)
+        return {
+            "id": fid,
+            "contact_name": contact_name,
+            "candidate_id": candidate_id,
+            "original_candidate": original_candidate,
+            "final_sent_text": final_sent_text,
+            "edit_type": edit_type,
+            "verified_sent": verified_sent,
+            "created_at": now,
+        }
+
+    def list_unverified_feedback(self, contact_name: str, within_seconds: float = 90.0) -> List[Dict[str, Any]]:
+        cutoff = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=max(5.0, within_seconds))).isoformat()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM sent_feedback
+                WHERE contact_name = ? AND verified_sent = 0 AND created_at >= ?
+                ORDER BY id DESC LIMIT 10
+                """,
+                (contact_name, cutoff),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_feedback_verified(self, feedback_id: int, final_sent_text: str, edit_type: str) -> None:
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE sent_feedback SET verified_sent = 1, final_sent_text = ?, edit_type = ?, verified_at = ? WHERE id = ?",
+                (final_sent_text[:400], edit_type, now, int(feedback_id)),
+            )
+
+    def list_recent_feedback(self, contact_name: str, limit: int = 10) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sent_feedback WHERE contact_name = ? ORDER BY id DESC LIMIT ?",
+                (contact_name, max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_recent_edit_pairs(self, limit: int = 5) -> List[Dict[str, str]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT contact_name, original_candidate, final_sent_text, verified_sent
+                FROM sent_feedback
+                WHERE edit_type = 'edited' AND original_candidate != ''
+                ORDER BY verified_sent DESC, id DESC LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [
+            {
+                "contact_name": r["contact_name"],
+                "original_candidate": r["original_candidate"],
+                "final_sent_text": r["final_sent_text"],
+                "verified_sent": bool(r["verified_sent"]),
+            }
+            for r in rows
+        ]
+
+    def count_verified_feedback(self) -> int:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM sent_feedback WHERE verified_sent = 1").fetchone()
+            return int(row["c"]) if row else 0
+
+    def bump_style_rule(self, rule_key: str, rule_text: str) -> int:
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO style_rules (rule_key, rule_text, evidence_count, updated_at)
+                VALUES (?, ?, 1, ?)
+                ON CONFLICT(rule_key) DO UPDATE SET
+                    rule_text = excluded.rule_text,
+                    evidence_count = style_rules.evidence_count + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (rule_key[:40], rule_text[:120], now),
+            )
+            row = conn.execute("SELECT evidence_count FROM style_rules WHERE rule_key = ?", (rule_key[:40],)).fetchone()
+            return int(row["evidence_count"]) if row else 1
+
+    def list_active_style_rules(self, min_count: int = 2, limit: int = 8) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT rule_key, rule_text, evidence_count, updated_at FROM style_rules WHERE evidence_count >= ? ORDER BY evidence_count DESC, updated_at DESC LIMIT ?",
+                (max(1, int(min_count)), max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_contact_alias(self, alias_raw: str, canonical_name: str) -> None:
+        alias_norm = str(alias_raw or "").strip().lower()
+        canon = str(canonical_name or "").strip()
+        if not alias_norm or not canon or alias_norm == canon.lower():
+            return
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO contact_aliases (alias_norm, canonical_name, updated_at) VALUES (?, ?, ?) ON CONFLICT(alias_norm) DO UPDATE SET canonical_name = excluded.canonical_name, updated_at = excluded.updated_at",
+                (alias_norm[:40], canon[:40], now),
+            )
+
+    def list_contact_aliases(self) -> Dict[str, str]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT alias_norm, canonical_name FROM contact_aliases").fetchall()
+        return {str(r["alias_norm"]): str(r["canonical_name"]) for r in rows}
 
     def run_dream_compaction(self, person_id: Optional[str] = None) -> Dict[str, Any]:
         """Run Dreaming memory compaction with reversible snapshots across one or all contacts."""
@@ -824,6 +1049,15 @@ class GoutouBrainServer:
             self._token_autogenerated = True
         self.started_at = time.time()
         self.data_dir = Path(data_dir) if data_dir else (Path(__file__).resolve().parent / "data")
+        self.llm_config_path = self.data_dir / "llm_config.json"
+        if not llm_base_url:
+            saved_llm = self._load_persisted_llm_config()
+            if saved_llm:
+                llm_base_url = str(saved_llm.get("llm_base_url", "")).strip()
+                llm_api_key = str(saved_llm.get("llm_api_key", "")).strip()
+                fast_model = str(saved_llm.get("fast_model", "")).strip()
+                deep_model = str(saved_llm.get("deep_model", "")).strip()
+                vision_model = str(saved_llm.get("vision_model", "")).strip()
         self.web_console_path = Path(__file__).resolve().parent / "web_console.html"
         self.store = BrainStore(self.data_dir)
         self.mcp = MCPToolRegistry(self.data_dir, allow_network=allow_network)
@@ -852,9 +1086,18 @@ class GoutouBrainServer:
             deep_model=deep_model,
         )
         self._llm_json_fn = llm_fn
+        self.feedback_reconciler = FeedbackReconciler(self.store)
+        self.reply_engine = FastReplyEngine(
+            store=self.store,
+            violates_fn=violates_hard_constraints,
+            llm_json_fn=llm_fn,
+            fast_model=fast_model or deep_model,
+            deep_model=deep_model or fast_model,
+        )
         self.live_inbox = LiveInboxManager(
             store=self.store,
-            reply_generator=(self.orchestrator.run_parallel_debate if llm_base_url else None),
+            reply_generator=(self.reply_engine.generate_for_inbox if self.reply_engine.is_llm_ready() else None),
+            feedback_reconciler=self.feedback_reconciler,
         )
         self.wechat_companion = WeChatCompanionLoop(
             ingest_fn=self.live_inbox.ingest_snapshot,
@@ -868,6 +1111,77 @@ class GoutouBrainServer:
         self._enable_dream_daemon = enable_dream_daemon
         self._httpd: Optional[http.server.ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+
+    def _load_persisted_llm_config(self) -> Optional[Dict[str, Any]]:
+        for p in (self.llm_config_path, Path.home() / ".goutou_brain" / "llm_config.json"):
+            if p.exists():
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and str(data.get("llm_base_url", "")).strip():
+                        return data
+                except Exception:
+                    continue
+        return None
+
+    def update_llm_config(
+        self,
+        llm_base_url: str,
+        llm_api_key: str,
+        fast_model: str = "",
+        deep_model: str = "",
+        vision_model: str = "",
+        persist: bool = True,
+    ) -> Dict[str, Any]:
+        base = str(llm_base_url or "").strip()
+        key = str(llm_api_key or "").strip()
+        f_model = str(fast_model or deep_model or "").strip()
+        d_model = str(deep_model or f_model).strip()
+        v_model = str(vision_model or "").strip()
+        if not base or not (base.startswith("http://") or base.startswith("https://")):
+            return {"ok": False, "error": "Invalid llm_base_url: must start with http:// or https://"}
+        if not f_model:
+            return {"ok": False, "error": "Missing model name (fast_model or model)"}
+
+        self.orchestrator.llm_base_url = base
+        self.orchestrator.llm_api_key = key
+        self.orchestrator.fast_model = f_model
+        self.orchestrator.deep_model = d_model
+        self.orchestrator.vision_model = v_model
+
+        llm_fn = lambda s, u, m, t, mt: _call_openai_json(base, key, m, s, u, temperature=t, max_tokens=mt)
+        self._llm_json_fn = llm_fn
+        self.swarm.llm_json_fn = llm_fn
+        self.swarm.fast_model = f_model
+        self.swarm.deep_model = d_model
+        self.reply_engine.configure_llm(llm_fn, fast_model=f_model, deep_model=d_model)
+        self.live_inbox.reply_generator = self.reply_engine.generate_for_inbox
+
+        if persist:
+            payload = {
+                "llm_base_url": base,
+                "llm_api_key": key,
+                "fast_model": f_model,
+                "deep_model": d_model,
+                "vision_model": v_model,
+                "updated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+            }
+            for target in (self.llm_config_path,):
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                    if os.name != "nt":
+                        os.chmod(target, 0o600)
+                except Exception:
+                    pass
+
+        warming = self.live_inbox.warm_active_contact(sync=False)
+        return {
+            "ok": True,
+            "llm_configured": True,
+            "models": self.orchestrator.configured_models(),
+            "warming_up": warming,
+            "active_contact": self.live_inbox.get_status().get("active_contact"),
+        }
 
     def _make_handler(self):
         app = self
@@ -968,8 +1282,16 @@ class GoutouBrainServer:
                                 "dynamic_dag",
                                 "inline_tab",
                                 "live_inbox",
+                                "llm_config_sync",
+                                "sent_feedback_loop",
+                                "fast_skill_reply",
                             ],
                             "models": app.orchestrator.configured_models(),
+                            "llm_configured": app.reply_engine.is_llm_ready(),
+                            "ocr_engine": detect_ocr_engine_name(),
+                            "skill_kb_count": len(app.reply_engine.skill_router.docs),
+                            "style_rules_count": len(app.store.list_active_style_rules(min_count=2, limit=20)),
+                            "verified_sent_count": app.store.count_verified_feedback(),
                             "companion_status": app.live_inbox.get_status(),
                             "uptime_seconds": round(time.time() - app.started_at, 2),
                         },
@@ -1010,8 +1332,10 @@ class GoutouBrainServer:
                     preferred = str((qs.get("contact") or [""])[0])
                     passive = str((qs.get("passive") or ["0"])[0]).lower() in ("1", "true", "yes")
                     force_wake = str((qs.get("wake") or ["0"])[0]).lower() in ("1", "true", "yes")
-                    if app._enable_wechat_companion and app.wechat_companion.on_demand and not passive:
-                        app.wechat_companion.trigger_on_demand_probe(force=force_wake)
+                    if app._enable_wechat_companion and not passive:
+                        comp_state = app.live_inbox.get_status().get("state")
+                        if app.wechat_companion.on_demand or force_wake or comp_state == "wechat_minimized_to_tray":
+                            app.wechat_companion.trigger_on_demand_probe(force=force_wake)
                     self._send_json(200, app.live_inbox.get_inbox(since_rev=since_rev, preferred_contact=preferred))
                     return
 
@@ -1092,8 +1416,75 @@ class GoutouBrainServer:
                     if not cname:
                         self._send_json(400, {"ok": False, "error": "Missing contact_name"})
                         return
-                    res = app.live_inbox.set_focus(cname)
+                    wait_replies = bool(body.get("wait_for_replies", False))
+                    res = app.live_inbox.set_focus(cname, wait_for_replies=wait_replies)
                     self._send_json(200 if res.get("ok") else 404, res)
+                    return
+
+                if path == "/v1/config/llm":
+                    base_url = str(body.get("llm_base_url") or body.get("base_url") or "").strip()
+                    api_key = str(body.get("llm_api_key") or body.get("api_key") or "").strip()
+                    model = str(body.get("model") or "").strip()
+                    fast_m = str(body.get("fast_model") or model).strip()
+                    deep_m = str(body.get("deep_model") or model or fast_m).strip()
+                    vision_m = str(body.get("vision_model") or "").strip()
+                    res = app.update_llm_config(
+                        llm_base_url=base_url,
+                        llm_api_key=api_key,
+                        fast_model=fast_m,
+                        deep_model=deep_m,
+                        vision_model=vision_m,
+                        persist=bool(body.get("persist", True)),
+                    )
+                    self._send_json(200 if res.get("ok") else 400, res)
+                    return
+
+                if path == "/v1/live/regenerate":
+                    cname = str(body.get("contact_name") or body.get("contact") or "").strip()
+                    tone_hint = str(body.get("tone_hint") or "").strip()
+                    draft = str(body.get("draft") or "").strip()
+                    res = app.live_inbox.regenerate_for_contact(
+                        contact_name=cname,
+                        tone_hint=tone_hint,
+                        draft=draft,
+                        allow_offline_fallback=bool(body.get("allow_offline_fallback", True)),
+                        generator_override=app.reply_engine.generate_for_inbox,
+                    )
+                    self._send_json(200 if res.get("ok") else 400, res)
+                    return
+
+                if path == "/v1/live/ask":
+                    cname = str(body.get("contact_name") or body.get("contact") or "").strip()
+                    query = str(body.get("query") or "").strip()
+                    draft = str(body.get("draft") or "").strip()
+                    if not query and not draft:
+                        self._send_json(400, {"ok": False, "error": "Missing query or draft"})
+                        return
+                    res = app.live_inbox.regenerate_for_contact(
+                        contact_name=cname,
+                        tone_hint="rewrite" if (draft and not query) else "",
+                        draft=draft,
+                        user_query=query,
+                        allow_offline_fallback=True,
+                        generator_override=app.reply_engine.generate_for_inbox,
+                    )
+                    self._send_json(200 if res.get("ok") else 400, res)
+                    return
+
+                if path == "/v1/live/sent-feedback":
+                    cname = str(body.get("contact_name") or body.get("contact") or "").strip()
+                    final_text = str(body.get("final_sent_text") or body.get("sent_text") or "").strip()
+                    orig = str(body.get("original_candidate") or "").strip()
+                    cid = str(body.get("candidate_id") or "").strip()
+                    trigger = str(body.get("trigger_source") or "keyboard").strip()
+                    res = app.feedback_reconciler.record_keyboard_feedback(
+                        contact_name=cname,
+                        final_sent_text=final_text,
+                        candidate_id=cid,
+                        original_candidate=orig,
+                        trigger_source=trigger,
+                    )
+                    self._send_json(200 if res.get("ok") else 400, res)
                     return
 
                 if path == "/v1/sync/push":

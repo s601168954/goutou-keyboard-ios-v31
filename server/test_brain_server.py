@@ -56,7 +56,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.11")
+        self.assertEqual(data["version"], "5.0.16")
         self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
@@ -779,6 +779,195 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(len(parsed["open_chat"]["messages"]), 2)
         self.assertEqual(parsed["open_chat"]["messages"][0], {"role": "other", "text": "刚下班好累呀周末去吃寿喜烧呀"})
         self.assertEqual(parsed["open_chat"]["messages"][1], {"role": "me", "text": "好呀我来订位"})
+
+    def test_16_llm_config_sync_and_persistence(self) -> None:
+        # Reject bad URL
+        with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+            self._req("POST", "/v1/config/llm", {"llm_base_url": "ftp://bad", "model": "deepseek-chat"})
+        self.assertEqual(bad_ctx.exception.code, 400)
+
+        # Valid config sync activates llm_configured + persists to llm_config.json
+        st_ok, _, raw = self._req(
+            "POST",
+            "/v1/config/llm",
+            {
+                "llm_base_url": "https://api.example.com/v1",
+                "llm_api_key": "sk-test-123",
+                "fast_model": "deepseek-chat",
+                "deep_model": "deepseek-reasoner",
+            },
+        )
+        self.assertEqual(st_ok, 200)
+        data = json.loads(raw)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["llm_configured"])
+        self.assertIn("deepseek-chat", data["models"])
+        self.assertTrue((self.data_dir / "llm_config.json").exists())
+
+        # Health check reflects synced model & skill KB count
+        _, _, hraw = self._req("GET", "/v1/health")
+        hdata = json.loads(hraw)
+        self.assertTrue(hdata["llm_configured"])
+        self.assertIn("deepseek-chat", hdata["models"])
+        self.assertGreaterEqual(hdata["skill_kb_count"], 30)
+
+        # Persisted config auto-loads on server restart
+        srv_reload = GoutouBrainServer(host="127.0.0.1", port=0, data_dir=self.data_dir, allow_network=False)
+        self.assertTrue(srv_reload.reply_engine.is_llm_ready())
+        self.assertEqual(srv_reload.reply_engine.fast_model, "deepseek-chat")
+        srv_reload.stop()
+
+    def test_17_fast_reply_engine_73skills_and_hard_firewall(self) -> None:
+        from server.reply_engine import FastReplyEngine
+        from server.goutou_brain_server import violates_hard_constraints
+
+        captured_prompts: list = []
+
+        def fake_llm(sys_p: str, usr_p: str, model: str, temp: float, max_tokens: int):
+            captured_prompts.append((sys_p, usr_p, model))
+            return {
+                "replies": [
+                    {"tag": "踩雷句", "text": "今晚带你去吃麻辣火锅呀！"},
+                    {"tag": "AI味", "text": "我非常理解你的感受，期待你的回复。"},
+                    {"tag": "自然稳接", "text": "刚忙完，今晚想吃点清淡的不？"},
+                    {"tag": "轻趣推拉", "text": "听着今天折腾够呛，晚上得吃顿好的回血。"},
+                ],
+                "intimacy_score": 64,
+                "stage": "暧昧",
+                "stop_loss_level": 0,
+                "analysis": "对方抛疲惫信号，先接情绪再轻邀约",
+                "probe_question": "你平时下班一般几点能撤",
+            }
+
+        eng = FastReplyEngine(
+            store=self.server.store,
+            violates_fn=violates_hard_constraints,
+            llm_json_fn=fake_llm,
+            fast_model="fast-test",
+        )
+        res = eng.generate(
+            contact_name="林知夏",
+            messages=[{"role": "other", "text": "刚下班好累啊，最近加班烦死了"}],
+            dossier={"scene": "dating", "hard_constraints": ["不吃辣"], "facts": ["喜欢清静小馆"]},
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["used_llm"])
+        # Spicy火锅 and AI cliché MUST be filtered out; trailing "。" stripped!
+        self.assertEqual(len(res["replies"]), 2)
+        self.assertNotIn("火锅", " ".join(res["replies"]))
+        self.assertNotIn("期待你的回复", " ".join(res["replies"]))
+        self.assertTrue(res["replies"][1].endswith("回血"))
+        self.assertEqual(res["intimacy_score"], 64)
+        self.assertEqual(res["stage"], "暧昧")
+        self.assertTrue(res["reply_cards"][0]["id"].startswith("cand_"))
+        # 73-Skill KB routed emotion/overtime combat tactics into system prompt
+        self.assertTrue(any("高手实战心法" in p[0] for p in captured_prompts))
+
+    def test_18_contact_canonicalization_and_no_false_short_merge(self) -> None:
+        from server.reply_engine import canonicalize_contact_name
+
+        known = ["林知夏", "林夏", "林冬"]
+        # 1-char OCR jitter on 3-char name merges cleanly
+        self.assertEqual(canonicalize_contact_name("林知复", known), "林知夏")
+        self.assertEqual(canonicalize_contact_name("林 知 夏", known), "林知夏")
+        # 2-char distinct names MUST NOT false-merge
+        self.assertEqual(canonicalize_contact_name("林秋", known), "林秋")
+        self.assertEqual(canonicalize_contact_name("林冬", known), "林冬")
+
+    def test_19_sent_feedback_and_pc_me_reconciliation_style_learning(self) -> None:
+        # 1. Keyboard reports user edited candidate #1 before sending (shorter + no trailing period + no 哈哈)
+        st1, _, raw1 = self._req(
+            "POST",
+            "/v1/live/sent-feedback",
+            {
+                "contact_name": "林知夏",
+                "candidate_id": "cand_1111aaaa",
+                "original_candidate": "哈哈没问题呀，那我们今晚七点老地方见吧。",
+                "final_sent_text": "行，今晚7点老地方见",
+                "trigger_source": "host_send_detected",
+            },
+        )
+        self.assertEqual(st1, 200)
+        d1 = json.loads(raw1)
+        self.assertEqual(d1["edit_type"], "edited")
+        self.assertFalse(d1["verified_sent"])
+
+        # 2. PC WeChat observes the real green `.me` bubble 1s later -> reconciles & verifies!
+        self._req(
+            "POST",
+            "/v1/live/ingest",
+            {
+                "auto_generate_replies": False,
+                "open_chat": {
+                    "contact_name": "林知夏",
+                    "messages": [
+                        {"role": "other", "text": "今晚老地方见？"},
+                        {"role": "me", "text": "行，今晚7点老地方见"},
+                    ],
+                },
+            },
+        )
+        self.assertGreaterEqual(self.server.store.count_verified_feedback(), 1)
+        edit_pairs = self.server.store.list_recent_edit_pairs(limit=5)
+        self.assertEqual(len(edit_pairs), 1)
+        self.assertTrue(edit_pairs[0]["verified_sent"])
+
+        # 3. Second similar edit promotes style rules (`evidence_count >= 2`)!
+        st2, _, raw2 = self._req(
+            "POST",
+            "/v1/live/sent-feedback",
+            {
+                "contact_name": "林知夏",
+                "candidate_id": "cand_2222bbbb",
+                "original_candidate": "哈哈好呀，那我先去占个靠窗的位置等你哦。",
+                "final_sent_text": "我先去占座",
+                "trigger_source": "keyboard_return",
+            },
+        )
+        self.assertEqual(st2, 200)
+        d2 = json.loads(raw2)
+        self.assertTrue(len(d2["promoted_rules"]) >= 1)
+        active_rules = self.server.store.list_active_style_rules(min_count=2)
+        self.assertTrue(any(r["rule_key"] == "prefer_shorter" for r in active_rules))
+
+    def test_20_live_regenerate_and_ask_endpoints(self) -> None:
+        self._req(
+            "POST",
+            "/v1/live/ingest",
+            {
+                "auto_generate_replies": False,
+                "sessions": [{"contact_name": "林知夏", "latest_preview": "周六去哪玩", "latest_role": "other", "unread_count": 1}],
+            },
+        )
+        st_reg, _, raw_reg = self._req(
+            "POST",
+            "/v1/live/regenerate",
+            {"contact_name": "林知夏", "tone_hint": "shorter", "allow_offline_fallback": True},
+        )
+        self.assertEqual(st_reg, 200)
+        d_reg = json.loads(raw_reg)
+        self.assertTrue(d_reg["ok"])
+        self.assertGreaterEqual(len(d_reg["active_thread"]["replies"]), 1)
+
+        st_ask, _, raw_ask = self._req(
+            "POST",
+            "/v1/live/ask",
+            {"contact_name": "林知夏", "query": "婉拒今晚改周六", "draft": "今晚加班去不了，周六补上"},
+        )
+        self.assertEqual(st_ask, 200)
+        d_ask = json.loads(raw_ask)
+        self.assertTrue(d_ask["ok"])
+        self.assertGreaterEqual(len(d_ask["active_thread"]["replies"]), 1)
+
+    def test_21_frame_unchanged_idle_skip(self) -> None:
+        converted = convert_raw_uia_probe({"status": "unchanged", "wechat_version": "4.2.1.11"})
+        self.assertTrue(converted.get("frame_unchanged"))
+        _, _, before = self._req("GET", "/v1/live/inbox?since_rev=0")
+        rev_before = json.loads(before)["revision"]
+        _, _, after = self._req("POST", "/v1/live/ingest", converted)
+        d_after = json.loads(after)
+        self.assertTrue(d_after.get("unchanged"))
+        self.assertEqual(d_after["revision"], rev_before)
 
 
 if __name__ == "__main__":

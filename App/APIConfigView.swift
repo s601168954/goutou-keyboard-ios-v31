@@ -354,6 +354,15 @@ struct APIConfigView: View {
                         async let liveTask = GoutouSovereignBrainClient.fetchLiveStatus(config: cfg)
                         let status = await healthTask
                         let live = await liveTask
+                        var llmSyncLine = ""
+                        if let status, status.ok, cfg.isReady {
+                            let syncRes = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: cfg)
+                            if syncRes.ok {
+                                llmSyncLine = "\n🤖 已自动同步模型（\(syncRes.models.first ?? cfg.model)）给电脑大脑，常驻自动预生成候选已激活"
+                            } else {
+                                llmSyncLine = "\n⚠️ 模型同步给电脑大脑未成功：\(syncRes.detail)"
+                            }
+                        }
                         await MainActor.run {
                             isTestingBrain = false
                             if let status, status.ok {
@@ -367,7 +376,7 @@ struct APIConfigView: View {
                                     }
                                     return "\n📡 PC 微信伴侣状态：\(live.detail.isEmpty ? live.state : live.detail)"
                                 }()
-                                brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线\(liveSuffix)"
+                                brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线\(liveSuffix)\(llmSyncLine)"
                             } else {
                                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                                 brainHealthMessage = "⚠️ 暂未连通（请检查樱花 https:// 域名:端口 与连接密码，不影响纯手机模式）"
@@ -386,9 +395,20 @@ struct APIConfigView: View {
 
                 Button {
                     persistConfig()
-                    if currentConfig.isReady { saved = true }
+                    let cfg = currentConfig
+                    if cfg.isReady { saved = true }
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     brainHealthMessage = "✅ 已保存私有大脑地址与连接密码至本机与共享容器"
+                    if cfg.isReady && cfg.hasBrainServer {
+                        Task {
+                            let syncRes = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: cfg)
+                            await MainActor.run {
+                                if syncRes.ok {
+                                    brainHealthMessage = "✅ 已保存配置，并同步模型（\(syncRes.models.first ?? cfg.model)）至 PC 私有大脑（常驻自动出候选已开启）"
+                                }
+                            }
+                        }
+                    }
                 } label: {
                     Label("保存私有大脑配置", systemImage: "checkmark.shield")
                         .font(.subheadline)
@@ -639,6 +659,16 @@ struct APIConfigView: View {
         saved = true
         saveError = nil
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if updated.hasBrainServer {
+            Task {
+                let syncRes = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: updated)
+                await MainActor.run {
+                    if syncRes.ok {
+                        brainHealthMessage = "✅ 模型（\(syncRes.models.first ?? updated.model)）已自动同步至 PC 私有大脑"
+                    }
+                }
+            }
+        }
     }
 
     @MainActor

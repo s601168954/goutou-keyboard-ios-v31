@@ -1696,6 +1696,7 @@ enum GoutouSovereignBrainClient {
     static func setLiveFocus(
         config: GoutouConfig,
         contactName: String,
+        waitForReplies: Bool = false,
         timeoutSeconds: TimeInterval = 6.5
     ) async -> GoutouLiveInboxSnapshot? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
@@ -1705,13 +1706,147 @@ enum GoutouSovereignBrainClient {
                 url: base.appendingPathComponent("v1/live/focus"),
                 method: "POST",
                 token: config.brainServerToken,
-                body: ["contact_name": clean],
+                body: ["contact_name": clean, "wait_for_replies": waitForReplies],
                 timeout: timeoutSeconds
               ),
               let dict = await performJSON(req, timeout: timeoutSeconds) else {
             return nil
         }
         return GoutouLiveInboxSnapshot.parse(from: dict)
+    }
+
+    /// v5.0.16：主 App 一键下发已配好的 LLM 接口给 PC 私有大脑后端（热激活常驻后台候选预生成，零环境变量配置）。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func syncLLMConfigToBrainServer(
+        config: GoutouConfig,
+        timeoutSeconds: TimeInterval = 6.5
+    ) async -> (ok: Bool, models: [String], detail: String) {
+        guard let base = config.resolvedBrainServerBaseURL else {
+            return (false, [], "未配置私有大脑地址")
+        }
+        let llmBase = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fastM = config.routed(for: .fast).model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let deepM = config.routed(for: .deep).model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visionM = config.visionModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !llmBase.isEmpty, !fastM.isEmpty else {
+            return (false, [], "主模型未填写完整")
+        }
+        let body: [String: Any] = [
+            "llm_base_url": llmBase,
+            "llm_api_key": config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "fast_model": fastM,
+            "deep_model": deepM.isEmpty ? fastM : deepM,
+            "vision_model": visionM,
+            "persist": true,
+        ]
+        guard let req = makeRequest(
+            url: base.appendingPathComponent("v1/config/llm"),
+            method: "POST",
+            token: config.brainServerToken,
+            body: body,
+            timeout: timeoutSeconds
+        ) else {
+            return (false, [], "请求构造失败")
+        }
+        let res = await performJSONWithStatus(req, timeout: timeoutSeconds)
+        guard let dict = res.json, (dict["ok"] as? Bool) == true else {
+            let err = (res.json?["error"] as? String) ?? (res.statusCode > 0 ? "HTTP \(res.statusCode)" : "连接超时")
+            return (false, [], err)
+        }
+        let models = (dict["models"] as? [String]) ?? [fastM]
+        return (true, models, "已同步模型 \(models.first ?? fastM) 至 PC 私有大脑")
+    }
+
+    /// v5.0.16：向 PC 后端请求换一批 / 按语气偏向重算 3 条候选。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func regenerateLiveReplies(
+        config: GoutouConfig,
+        contactName: String = "",
+        toneHint: String = "",
+        draft: String = "",
+        timeoutSeconds: TimeInterval = 12.0
+    ) async -> GoutouLiveInboxSnapshot? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        var body: [String: Any] = ["allow_offline_fallback": true]
+        if !contactName.isEmpty { body["contact_name"] = contactName }
+        if !toneHint.isEmpty { body["tone_hint"] = toneHint }
+        if !draft.isEmpty { body["draft"] = draft }
+        guard let req = makeRequest(
+            url: base.appendingPathComponent("v1/live/regenerate"),
+            method: "POST",
+            token: config.brainServerToken,
+            body: body,
+            timeout: timeoutSeconds
+        ),
+        let dict = await performJSON(req, timeout: timeoutSeconds) else {
+            return nil
+        }
+        return GoutouLiveInboxSnapshot.parse(from: dict)
+    }
+
+    /// v5.0.16：键盘私密问军师 / 草稿润色全托管给 PC 后端。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func askLiveBrain(
+        config: GoutouConfig,
+        contactName: String = "",
+        query: String = "",
+        draft: String = "",
+        timeoutSeconds: TimeInterval = 14.0
+    ) async -> GoutouLiveInboxSnapshot? {
+        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var body: [String: Any] = [:]
+        if !contactName.isEmpty { body["contact_name"] = contactName }
+        if !query.isEmpty { body["query"] = query }
+        if !draft.isEmpty { body["draft"] = draft }
+        guard let req = makeRequest(
+            url: base.appendingPathComponent("v1/live/ask"),
+            method: "POST",
+            token: config.brainServerToken,
+            body: body,
+            timeout: timeoutSeconds
+        ),
+        let dict = await performJSON(req, timeout: timeoutSeconds) else {
+            return nil
+        }
+        return GoutouLiveInboxSnapshot.parse(from: dict)
+    }
+
+    /// v5.0.16：选词后删增发送实发闭环上报（供 PC 后端与真实绿色气泡核验并自动学习真实口癖）。
+    @available(iOS 15.0, macOS 12.0, *)
+    @discardableResult
+    static func reportSentFeedback(
+        config: GoutouConfig,
+        contactName: String,
+        candidateID: String = "",
+        originalCandidate: String = "",
+        finalSentText: String,
+        triggerSource: String = "keyboard",
+        timeoutSeconds: TimeInterval = 3.5
+    ) async -> Bool {
+        guard let base = config.resolvedBrainServerBaseURL else { return false }
+        let cleanFinal = finalSentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanFinal.isEmpty else { return false }
+        let body: [String: Any] = [
+            "contact_name": contactName,
+            "candidate_id": candidateID,
+            "original_candidate": originalCandidate,
+            "final_sent_text": cleanFinal,
+            "trigger_source": triggerSource,
+        ]
+        guard let req = makeRequest(
+            url: base.appendingPathComponent("v1/live/sent-feedback"),
+            method: "POST",
+            token: config.brainServerToken,
+            body: body,
+            timeout: timeoutSeconds
+        ) else {
+            return false
+        }
+        let dict = await performJSON(req, timeout: timeoutSeconds)
+        return (dict?["ok"] as? Bool) == true
     }
 
     @available(iOS 15.0, macOS 12.0, *)
@@ -1753,6 +1888,39 @@ struct GoutouLiveThreadPayload: Equatable {
     let replyOptions: [GoutouAgentReplyOption]
     let analysis: String
     let repliesFingerprint: String
+    let candidateIDs: [String]
+    let intimacyScore: Int?
+    let stage: String
+    let stopLossLevel: Int
+    let probeQuestion: String
+
+    init(
+        contactName: String,
+        personID: String,
+        messages: [GoutouChatClipboardMessage],
+        replies: [String],
+        replyOptions: [GoutouAgentReplyOption],
+        analysis: String,
+        repliesFingerprint: String,
+        candidateIDs: [String] = [],
+        intimacyScore: Int? = nil,
+        stage: String = "",
+        stopLossLevel: Int = 0,
+        probeQuestion: String = ""
+    ) {
+        self.contactName = contactName
+        self.personID = personID
+        self.messages = messages
+        self.replies = replies
+        self.replyOptions = replyOptions
+        self.analysis = analysis
+        self.repliesFingerprint = repliesFingerprint
+        self.candidateIDs = candidateIDs
+        self.intimacyScore = intimacyScore
+        self.stage = stage
+        self.stopLossLevel = stopLossLevel
+        self.probeQuestion = probeQuestion
+    }
 }
 
 struct GoutouLiveInboxSnapshot: Equatable {
@@ -1763,6 +1931,27 @@ struct GoutouLiveInboxSnapshot: Equatable {
     let activeThread: GoutouLiveThreadPayload?
     let companionState: String
     let companionDetail: String
+    let llmConfigured: Bool
+
+    init(
+        unchanged: Bool,
+        revision: Int,
+        activeContact: String?,
+        activeContacts: [GoutouLiveContactSummary],
+        activeThread: GoutouLiveThreadPayload?,
+        companionState: String,
+        companionDetail: String,
+        llmConfigured: Bool = false
+    ) {
+        self.unchanged = unchanged
+        self.revision = revision
+        self.activeContact = activeContact
+        self.activeContacts = activeContacts
+        self.activeThread = activeThread
+        self.companionState = companionState
+        self.companionDetail = companionDetail
+        self.llmConfigured = llmConfigured
+    }
 
     static func parse(from dict: [String: Any]) -> GoutouLiveInboxSnapshot? {
         guard (dict["ok"] as? Bool) != false else { return nil }
@@ -1772,6 +1961,7 @@ struct GoutouLiveInboxSnapshot: Equatable {
         let comp = (dict["companion_status"] as? [String: Any]) ?? [:]
         let compState = (comp["state"] as? String) ?? "idle"
         let compDetail = (comp["detail"] as? String) ?? ""
+        let llmConfigured = (dict["llm_configured"] as? Bool) ?? false
 
         if unchanged {
             return GoutouLiveInboxSnapshot(
@@ -1781,7 +1971,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
                 activeContacts: [],
                 activeThread: nil,
                 companionState: compState,
-                companionDetail: compDetail
+                companionDetail: compDetail,
+                llmConfigured: llmConfigured
             )
         }
 
@@ -1817,8 +2008,10 @@ struct GoutouLiveInboxSnapshot: Equatable {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             let rawOpts = (rawThread["reply_options"] as? [[String: Any]]) ?? []
+            var candIDs: [String] = []
             let opts: [GoutouAgentReplyOption] = rawOpts.compactMap { o in
                 guard let t = (o["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+                candIDs.append((o["id"] as? String) ?? "")
                 return GoutouAgentReplyOption(
                     tag: (o["tag"] as? String) ?? "PC伴侣精选",
                     text: t,
@@ -1832,7 +2025,12 @@ struct GoutouLiveInboxSnapshot: Equatable {
                 replies: replies,
                 replyOptions: opts,
                 analysis: (rawThread["analysis"] as? String) ?? "",
-                repliesFingerprint: (rawThread["replies_fingerprint"] as? String) ?? ""
+                repliesFingerprint: (rawThread["replies_fingerprint"] as? String) ?? "",
+                candidateIDs: candIDs,
+                intimacyScore: rawThread["intimacy_score"] as? Int,
+                stage: (rawThread["stage"] as? String) ?? "",
+                stopLossLevel: (rawThread["stop_loss_level"] as? Int) ?? 0,
+                probeQuestion: (rawThread["probe_question"] as? String) ?? ""
             )
         }
 
@@ -1843,7 +2041,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
             activeContacts: contacts,
             activeThread: thread,
             companionState: compState,
-            companionDetail: compDetail
+            companionDetail: compDetail,
+            llmConfigured: llmConfigured
         )
     }
 }

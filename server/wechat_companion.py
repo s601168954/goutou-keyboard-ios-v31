@@ -16,7 +16,9 @@ Pure Python 3.9+ stdlib + built-in Windows .NET UIAutomationClient & WinRT Windo
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -27,7 +29,157 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+_RAPIDOCR_LOCK = threading.Lock()
+_RAPIDOCR_INSTANCE: Any = None
+_RAPIDOCR_CHECKED: bool = False
+
+
+def _get_rapidocr() -> Any:
+    """Lazily initialize offline RapidOCR (ONNX) if installed; returns None cleanly in zero-pip environments."""
+    global _RAPIDOCR_INSTANCE, _RAPIDOCR_CHECKED
+    with _RAPIDOCR_LOCK:
+        if _RAPIDOCR_CHECKED:
+            return _RAPIDOCR_INSTANCE
+        _RAPIDOCR_CHECKED = True
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore
+            from PIL import Image  # noqa: F401
+            import numpy as np  # noqa: F401
+
+            _RAPIDOCR_INSTANCE = RapidOCR()
+        except Exception:
+            _RAPIDOCR_INSTANCE = None
+        return _RAPIDOCR_INSTANCE
+
+
+def detect_ocr_engine_name() -> str:
+    """Report active OCR backend (`rapidocr` when installed, else `winrt_ocr`)."""
+    if _get_rapidocr() is not None:
+        return "rapidocr"
+    return "winrt_ocr"
+
+
+def _sample_green_bubble_np(arr: Any, x: int, y: int, w: int, h: int) -> bool:
+    H, W = arr.shape[:2]
+    x0 = max(0, x - 8)
+    x1 = min(W, x + w + 8)
+    y0 = max(0, y - 5)
+    y1 = min(H, y + h + 5)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    patch = arr[y0:y1:max(1, (y1 - y0) // 6), x0:x1:max(1, (x1 - x0) // 8)]
+    if patch.size == 0:
+        return False
+    r = patch[:, :, 0].astype("int16")
+    g = patch[:, :, 1].astype("int16")
+    b = patch[:, :, 2].astype("int16")
+    hits = int(((g > r + 20) & (g > b + 20) & (g > 110)).sum())
+    total = int(r.size)
+    return total > 0 and (hits * 4 >= total)
+
+
+def _sample_red_badge_np(arr: Any, rail_x: int, text_x: int, y: int) -> bool:
+    H, W = arr.shape[:2]
+    x0 = max(rail_x, text_x - 62)
+    x1 = max(x0, min(W, text_x - 3))
+    y0 = max(0, y - 12)
+    y1 = min(H, y + 20)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    patch = arr[y0:y1:2, x0:x1:2]
+    if patch.size == 0:
+        return False
+    r = patch[:, :, 0]
+    g = patch[:, :, 1]
+    b = patch[:, :, 2]
+    hits = int(((r > 205) & (g < 85) & (b < 85)).sum())
+    return hits >= 4
+
+
+def run_rapidocr_on_raw_window(raw_win: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Run dual-zone high-DPI ROI RapidOCR (left sessions 2.5x + right chat 2.0x) on an in-RAM WeChat PNG."""
+    engine = _get_rapidocr()
+    if engine is None:
+        return None
+    b64 = str(raw_win.get("png_b64") or "").strip()
+    if not b64:
+        return None
+    try:
+        from PIL import Image, ImageEnhance
+        import numpy as np
+
+        img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+        arr = np.asarray(img)
+        win_w, win_h = img.size
+        div_x = int(raw_win.get("div_x") or int(win_w * 0.34))
+        input_y = int(raw_win.get("input_y") or int(win_h * 0.72))
+        rail_x = max(46, int(win_w * 0.055))
+        header_y = max(44, min(68, int(win_h * 0.09)))
+        bicubic = getattr(getattr(Image, "Resampling", Image), "BICUBIC")
+
+        lines_out: List[Dict[str, Any]] = []
+
+        def _ocr_zone(crop_box: Tuple[int, int, int, int], scale: float, is_left: bool) -> None:
+            x0, y0, x1, y1 = crop_box
+            if x1 - x0 < 20 or y1 - y0 < 20:
+                return
+            sub = img.crop((x0, y0, x1, y1))
+            if scale > 1.01:
+                sub = sub.resize((int((x1 - x0) * scale), int((y1 - y0) * scale)), bicubic)
+            sub = ImageEnhance.Contrast(sub).enhance(1.14)
+            sub = ImageEnhance.Sharpness(sub).enhance(1.28)
+            res, _ = engine(np.asarray(sub))
+            if not res:
+                return
+            inv = 1.0 / scale
+            for item in res:
+                if not item or len(item) < 3:
+                    continue
+                pts, txt, conf = item[0], str(item[1] or "").strip(), float(item[2] or 0.0)
+                if not txt or conf < 0.48:
+                    continue
+                xs = [float(p[0]) for p in pts]
+                ys = [float(p[1]) for p in pts]
+                bx = x0 + min(xs) * inv
+                by = y0 + min(ys) * inv
+                bw = max(1.0, (max(xs) - min(xs)) * inv)
+                bh = max(1.0, (max(ys) - min(ys)) * inv)
+                is_green = False
+                has_red = False
+                if is_left:
+                    has_red = _sample_red_badge_np(arr, rail_x, int(bx), int(by))
+                elif by >= header_y:
+                    is_green = _sample_green_bubble_np(arr, int(bx), int(by), int(bw), int(bh))
+                lines_out.append(
+                    {
+                        "text": txt,
+                        "x": bx,
+                        "y": by,
+                        "w": bw,
+                        "h": bh,
+                        "is_green": is_green,
+                        "has_red_badge": has_red,
+                    }
+                )
+
+        # Zone 1: Left session list (smaller gray preview text -> 2.5x upscale!)
+        _ocr_zone((rail_x, max(0, header_y - 8), min(win_w, div_x), win_h), scale=2.5, is_left=True)
+        # Zone 2: Right header + chat bubbles (2.0x upscale)
+        _ocr_zone((max(0, div_x), 0, win_w, min(win_h, input_y)), scale=2.0, is_left=False)
+
+        return {
+            "width": win_w,
+            "height": win_h,
+            "div_x": div_x,
+            "input_y": input_y,
+            "is_foreground": bool(raw_win.get("is_foreground", False)),
+            "lines": lines_out,
+        }
+    except Exception:
+        return None
 
 
 # MARK: - Pure Cross-Platform Parsers (100% unit-testable on macOS / Linux / Windows)
@@ -114,7 +266,8 @@ def parse_session_item_text(raw_name: str, child_texts: Optional[List[str]] = No
     if not filtered:
         return None
 
-    contact_name = re.sub(r"\s*\(\d+\)\s*$", "", filtered[0]).strip()
+    contact_name = re.sub(r"\s*(?:\.{2,}|…)?\s*\d{1,2}\s*[:：]\s*\d{2}\s*$", "", filtered[0]).strip()
+    contact_name = re.sub(r"\s*[（(]\d+[）)]\s*$", "", contact_name).strip()
     if not contact_name or contact_name in _SYSTEM_NOISE_NAMES:
         return None
 
@@ -241,11 +394,19 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
 
     parsed_sessions: List[Dict[str, Any]] = []
     for grp in row_groups[:16]:
-        # Order within group: top-left (name) first, then time, then bottom preview
+        # Order within group: merge adjacent non-time name fragments on top_row (RapidOCR splits truncated titles)
         top_y = grp[0]["y"]
         top_row = sorted([g for g in grp if abs(g["y"] - top_y) <= 10.0], key=lambda r: r["x"])
         bot_row = sorted([g for g in grp if abs(g["y"] - top_y) > 10.0], key=lambda r: (r["y"], r["x"]))
-        ordered_texts = [g["text"] for g in top_row] + [g["text"] for g in bot_row]
+        top_name_parts: List[str] = []
+        top_time_parts: List[str] = []
+        for g in top_row:
+            if _TIME_TOKEN_RE.match(g["text"]):
+                top_time_parts.append(g["text"])
+            else:
+                top_name_parts.append(g["text"])
+        merged_top = (["".join(top_name_parts)] if top_name_parts else []) + top_time_parts
+        ordered_texts = merged_top + [g["text"] for g in bot_row]
         item = parse_session_item_text("", ordered_texts)
         if item:
             if any(g["has_red_badge"] for g in grp) and item["unread_count"] == 0:
@@ -256,7 +417,7 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
     header_lines.sort(key=lambda r: r["x"])
     chat_title = ""
     if header_lines:
-        chat_title = re.sub(r"\s*\(\d+\)\s*$", "", header_lines[0]["text"]).strip()
+        chat_title = re.sub(r"\s*[（(]\d+[）)]\s*$", "", header_lines[0]["text"]).strip()
     if not chat_title and parsed_sessions:
         chat_title = parsed_sessions[0]["contact_name"]
 
@@ -494,6 +655,24 @@ public class GoutouWinHelper {
         return false;
     }
 
+    public static string ComputeFrameHash(Bitmap bmp) {
+        int w = bmp.Width, h = bmp.Height;
+        ulong hash = 14695981039346656037UL;
+        int xStart = (int)(w * 0.06), xEnd = (int)(w * 0.96);
+        int yStart = (int)(h * 0.08), yEnd = (int)(h * 0.86);
+        int xStep = Math.Max(1, (xEnd - xStart) / 22);
+        int yStep = Math.Max(1, (yEnd - yStart) / 18);
+        for (int y = yStart; y < yEnd; y += yStep) {
+            for (int x = xStart; x < xEnd; x += xStep) {
+                Color c = bmp.GetPixel(x, y);
+                uint q = (uint)(((c.R >> 4) << 8) | ((c.G >> 4) << 4) | (c.B >> 4));
+                hash ^= q;
+                hash *= 1099511628211UL;
+            }
+        }
+        return hash.ToString("x16");
+    }
+
     public static byte[] EncodePngBytes(Bitmap bmp, int scale) {
         if (scale <= 1) {
             using (var ms = new MemoryStream()) {
@@ -616,7 +795,35 @@ function Invoke-GoutouWindowOcr([long]$hwndVal, [bool]$isFg) {
     }
 }
 
-function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
+function Invoke-GoutouWindowRawCapture([long]$hwndVal, [bool]$isFg, [string]$lastHash) {
+    $bmp = [GoutouWinHelper]::CaptureWindowBitmap($hwndVal)
+    if ($null -eq $bmp) { return $null }
+    try {
+        $fh = [GoutouWinHelper]::ComputeFrameHash($bmp)
+        if ($lastHash -ne "" -and $fh -eq $lastHash) {
+            return @{ unchanged = $true; frame_hash = $fh }
+        }
+        $winW = $bmp.Width
+        $winH = $bmp.Height
+        $divX = [GoutouWinHelper]::FindVerticalDivider($bmp)
+        $inputY = [GoutouWinHelper]::FindInputDividerY($bmp, $divX)
+        $pngBytes = [GoutouWinHelper]::EncodePngBytes($bmp, 1)
+        return @{
+            unchanged = $false
+            frame_hash = $fh
+            width = $winW
+            height = $winH
+            div_x = $divX
+            input_y = $inputY
+            is_foreground = $isFg
+            png_b64 = [Convert]::ToBase64String($pngBytes)
+        }
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, [string]$LastFrameHash) {
     $procs = @()
     $procs += Get-Process -Name "Weixin" -ErrorAction SilentlyContinue
     $procs += Get-Process -Name "WeChat" -ErrorAction SilentlyContinue
@@ -776,8 +983,56 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
         return (@{ status = "wechat_minimized_to_tray"; detail = "PC 微信已最小化或缩进托盘（手机一呼自动在桌面 1 底层展开直读）"; wechat_version = $ver; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
 
-    # Automatic Fallback for WeChat 4.2+: Native In-RAM PrintWindow + Windows Built-In zh-Hans OCR!
+    # Automatic Fallback for WeChat 4.2+:
+    # - RawPngMode=1: return lightweight frame-hash + 1x PNG for Python Dual-Zone RapidOCR (0% CPU when unchanged!)
+    # - RawPngMode=0: built-in Windows zh-Hans WinRT OCR fallback (zero pip dependencies)
     if (-not $sawRichTree) {
+        if ($RawPngMode -eq 1) {
+            $rawWindowsOut = @()
+            $combinedHashes = @()
+            $allUnchanged = ($visibleHandles.Count -gt 0)
+            foreach ($vh in $visibleHandles) {
+                $cap = Invoke-GoutouWindowRawCapture -hwndVal ([long]$vh[0]) -isFg ([bool]$vh[1]) -lastHash $LastFrameHash
+                if ($null -ne $cap) {
+                    $combinedHashes += ($cap.frame_hash + "")
+                    if (-not $cap.unchanged) {
+                        $allUnchanged = $false
+                        $rawWindowsOut += $cap
+                    }
+                } else {
+                    $allUnchanged = $false
+                }
+            }
+            $joinedHash = ($combinedHashes -join ",")
+            if ($allUnchanged -and $joinedHash -ne "") {
+                return (@{
+                    status = "unchanged"
+                    detail = "PC 微信 $ver 常驻静默监听中（画面未变化，0 耗时跳过）"
+                    wechat_version = $ver
+                    frame_hash = $joinedHash
+                    woke_hwnd = $wokeHwnd
+                    woke_origin = $wokeOrigin
+                    sessions = @()
+                    open_chats = @()
+                    ocr_windows = @()
+                    raw_windows = @()
+                } | ConvertTo-Json -Depth 6 -Compress)
+            }
+            if ($rawWindowsOut.Count -gt 0) {
+                return (@{
+                    status = "ok"
+                    detail = "PC 微信 $ver 桌面 1 后台无感直读在线（RapidOCR 高清分区识别，零手机截屏）"
+                    wechat_version = $ver
+                    frame_hash = $joinedHash
+                    woke_hwnd = $wokeHwnd
+                    woke_origin = $wokeOrigin
+                    sessions = @()
+                    open_chats = @()
+                    ocr_windows = @()
+                    raw_windows = @($rawWindowsOut)
+                } | ConvertTo-Json -Depth 6 -Compress)
+            }
+        }
         foreach ($vh in $visibleHandles) {
             $ocrWin = Invoke-GoutouWindowOcr -hwndVal ([long]$vh[0]) -isFg ([bool]$vh[1])
             if ($null -ne $ocrWin -and $ocrWin.lines.Count -gt 0) {
@@ -789,14 +1044,16 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
                 status = "ok"
                 detail = "PC 微信 $ver 桌面 1 后台无感直读在线（Windows 原生离线识别，零手机截屏）"
                 wechat_version = $ver
+                frame_hash = ""
                 woke_hwnd = $wokeHwnd
                 woke_origin = $wokeOrigin
                 sessions = @()
                 open_chats = @()
                 ocr_windows = @($ocrWindowsOut)
+                raw_windows = @()
             } | ConvertTo-Json -Depth 6 -Compress)
         }
-        return (@{ status = "uia_tree_hidden_need_accessibility_launch"; detail = "未能从微信 $ver 读取到控件或画面，请确认微信已完成登录且桌面 1 主界面正常显示"; wechat_version = $ver; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
+        return (@{ status = "uia_tree_hidden_need_accessibility_launch"; detail = "未能从微信 $ver 读取到控件或画面，请确认微信已完成登录且桌面 1 主界面正常显示"; wechat_version = $ver; frame_hash = ""; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @(); ocr_windows = @(); raw_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
 
     return (@{
@@ -821,7 +1078,9 @@ while ($true) {
     if ($parts[0] -eq "PROBE") {
         $kb = if ($parts.Count -gt 1) { [int]$parts[1] } else { 0 }
         $aw = if ($parts.Count -gt 2) { [int]$parts[2] } else { 0 }
-        Write-Output (Invoke-GoutouProbe -KeepBottom $kb -AutoWake $aw)
+        $rawMode = if ($parts.Count -gt 3) { [int]$parts[3] } else { 0 }
+        $lastH = if ($parts.Count -gt 4) { $parts[4] } else { "" }
+        Write-Output (Invoke-GoutouProbe -KeepBottom $kb -AutoWake $aw -RawPngMode $rawMode -LastFrameHash $lastH)
     } elseif ($parts[0] -eq "RESTORE" -and $parts.Count -ge 3) {
         $hw = [long]$parts[1]
         $org = $parts[2]
@@ -911,18 +1170,31 @@ class _PersistentWindowsUIAWorker:
             line = self._readline_with_timeout_locked(timeout=timeout)
             return _extract_json_object_line(line)
 
-    def probe(self, keep_bottom: bool = False, auto_wake: bool = False, timeout: float = 8.0) -> Dict[str, Any]:
-        data = self._send_cmd(f"PROBE {1 if keep_bottom else 0} {1 if auto_wake else 0}", timeout=timeout)
+    def probe(
+        self,
+        keep_bottom: bool = False,
+        auto_wake: bool = False,
+        raw_png_mode: bool = False,
+        last_frame_hash: str = "",
+        timeout: float = 8.0,
+    ) -> Dict[str, Any]:
+        h_arg = re.sub(r"[^0-9a-fA-F,]", "", str(last_frame_hash or ""))[:64]
+        cmd = f"PROBE {1 if keep_bottom else 0} {1 if auto_wake else 0} {1 if raw_png_mode else 0}"
+        if h_arg:
+            cmd += f" {h_arg}"
+        data = self._send_cmd(cmd, timeout=timeout)
         if data is None:
             return {
                 "status": "probe_empty",
                 "detail": "微信伴侣探测未返回数据",
                 "wechat_version": "",
+                "frame_hash": "",
                 "woke_hwnd": 0,
                 "woke_origin": "",
                 "sessions": [],
                 "open_chats": [],
                 "ocr_windows": [],
+                "raw_windows": [],
             }
         return data
 
@@ -974,12 +1246,17 @@ def restore_windows_wechat_window(hwnd: int, origin: str) -> bool:
     return _get_worker().restore_window(hwnd, origin)
 
 
+_LAST_FRAME_HASH: str = ""
+
+
 def probe_windows_wechat_uia(
     keep_bottom: bool = False,
     auto_wake: bool = False,
     timeout: float = 8.0,
+    skip_unchanged: bool = True,
 ) -> Dict[str, Any]:
-    """Capture a single read-only UIA (or native Windows OCR fallback) snapshot of PC WeChat on Windows."""
+    """Capture a single read-only UIA (or RapidOCR / WinRT OCR fallback) snapshot of PC WeChat on Windows."""
+    global _LAST_FRAME_HASH
     if os.name != "nt":
         return {
             "companion_status": {
@@ -994,8 +1271,15 @@ def probe_windows_wechat_uia(
             "open_chats": [],
         }
 
+    use_rapid = _get_rapidocr() is not None
     try:
-        data = _get_worker().probe(keep_bottom=keep_bottom, auto_wake=auto_wake, timeout=timeout)
+        data = _get_worker().probe(
+            keep_bottom=keep_bottom,
+            auto_wake=auto_wake,
+            raw_png_mode=use_rapid,
+            last_frame_hash=(_LAST_FRAME_HASH if (use_rapid and skip_unchanged) else ""),
+            timeout=timeout,
+        )
     except Exception as exc:
         return {
             "companion_status": {
@@ -1010,16 +1294,37 @@ def probe_windows_wechat_uia(
             "open_chats": [],
         }
 
+    fh = str(data.get("frame_hash") or "").strip()
+    if fh:
+        _LAST_FRAME_HASH = fh
+    elif data.get("status") not in ("ok", "unchanged"):
+        _LAST_FRAME_HASH = ""
+
     return convert_raw_uia_probe(data)
 
 
 def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Convert raw UIA / Native-OCR JSON output into normalized `LiveInboxManager.ingest_snapshot` payload."""
+    """Convert raw UIA / RapidOCR / Native-OCR JSON output into normalized `LiveInboxManager.ingest_snapshot` payload."""
     status = str(data.get("status", "idle"))
     detail = str(data.get("detail", ""))
     ver = str(data.get("wechat_version", ""))
     woke_hwnd = int(data.get("woke_hwnd") or 0)
     woke_origin = str(data.get("woke_origin") or "")
+
+    if status == "unchanged":
+        return {
+            "frame_unchanged": True,
+            "companion_status": {
+                "running": True,
+                "state": "ok",
+                "detail": detail or f"PC 微信 {ver} 常驻静默监听中",
+                "wechat_version": ver,
+            },
+            "woke_hwnd": woke_hwnd,
+            "woke_origin": woke_origin,
+            "sessions": [],
+            "open_chats": [],
+        }
 
     parsed_sessions: List[Dict[str, Any]] = []
     for raw_s in data.get("sessions") or []:
@@ -1064,7 +1369,23 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
                 }
             )
 
-    # Parse WeChat 4.2+ Native Windows OCR windows if UIA was empty
+    # Parse WeChat 4.2+ Raw PNG windows using Python Dual-Zone RapidOCR (when installed)
+    used_rapidocr = False
+    for raw_win in data.get("raw_windows") or []:
+        if not isinstance(raw_win, dict):
+            continue
+        ocr_win = run_rapidocr_on_raw_window(raw_win)
+        if not ocr_win:
+            continue
+        used_rapidocr = True
+        parsed_ocr = parse_ocr_window_snapshot(ocr_win)
+        for s_item in parsed_ocr.get("sessions") or []:
+            if not any(x["contact_name"] == s_item["contact_name"] for x in parsed_sessions):
+                parsed_sessions.append(s_item)
+        if parsed_ocr.get("open_chat"):
+            parsed_open_chats.append(parsed_ocr["open_chat"])
+
+    # Parse WeChat 4.2+ Native Windows OCR windows if UIA & RapidOCR were empty
     for ocr_win in data.get("ocr_windows") or []:
         if not isinstance(ocr_win, dict):
             continue
@@ -1076,7 +1397,8 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
             parsed_open_chats.append(parsed_ocr["open_chat"])
 
     if status == "ok" and (parsed_sessions or parsed_open_chats):
-        detail = f"PC 微信 {ver} 桌面 1 后台无感直读在线（已同步 {len(parsed_sessions)} 个会话 / {len(parsed_open_chats)} 个对话窗）"
+        engine_tag = "RapidOCR" if used_rapidocr else "WinRT/UIA"
+        detail = f"PC 微信 {ver} 常驻无感直读在线（{engine_tag} · {len(parsed_sessions)} 会话 / {len(parsed_open_chats)} 窗口）"
 
     return {
         "companion_status": {
