@@ -376,8 +376,8 @@ final class GoutouLocalConfigEditorView: UIView {
 
     private func applyPreset(_ preset: EndpointPreset) {
         draftEndpoint = preset.baseURL
+        isKeylessService = preset.prefersKeyless
         if preset.prefersKeyless {
-            isKeylessService = true
             draftAPIKey = ""
         }
         clearStatus()

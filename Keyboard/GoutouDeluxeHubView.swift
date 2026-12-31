@@ -155,6 +155,9 @@ final class GoutouDeluxeHubView: UIView {
 
     private var expandedSection: Section?
     private weak var disclosureRow: UIStackView?
+    /// v5.0.9：出句页活体雷达默认单行摘要（首屏零滚动直出回复卡，点一下原地展开全部诊断）；问军师默认显示 5 个核心场景 + 展开更多。
+    private var radarExpanded = false
+    private var showAllQuickAsks = false
     var onAction: ((GoutouDeluxeAction) -> Void)?
 
     private var activeTab: Tab = .strategy
@@ -198,6 +201,8 @@ final class GoutouDeluxeHubView: UIView {
 
     private func collapseSections() {
         expandedSection = nil
+        radarExpanded = false
+        showAllQuickAsks = false
         scrollView.setContentOffset(.zero, animated: false)
     }
 
@@ -545,7 +550,7 @@ final class GoutouDeluxeHubView: UIView {
             ))
         }
 
-        // 识屏完成后直出「👁️看图/时差 + ⏱️节奏控场 + 💣避坑预警 + 🌐现实联网」活体雷达卡
+        // v5.0.9：出句页首屏 0 滚动直出回复卡！把多行雷达压为单行可展开摘要胶囊（保留全部洞察原文，点一下原地展开完整细节）
         if !snap.replies.isEmpty {
             let plan = snap.lovePlaybook
             let score = plan?.intimacyScore ?? 0
@@ -561,6 +566,13 @@ final class GoutouDeluxeHubView: UIView {
 
             var radarLines: [String] = []
             var radarAccent: UIColor = GoutouTheme.brand
+            if let pitfall = snap.pitfallWarning, !pitfall.isEmpty {
+                radarAccent = .systemOrange
+                radarLines.append("💣 避坑：\(pitfall)")
+            }
+            if let vc = snap.visualCue, !vc.isEmpty {
+                radarLines.append("👁️ 视觉/时差：\(vc)")
+            }
             if let timing = plan?.agentPlan?.timing, !timing.waitWindow.isEmpty {
                 if !timing.shouldReplyNow || timing.action.contains("不回") {
                     radarAccent = .systemRed
@@ -569,24 +581,17 @@ final class GoutouDeluxeHubView: UIView {
                 }
                 radarLines.append("⏱️ \(timing.action)（\(timing.waitWindow)）\(timing.reason.isEmpty ? "" : "· \(timing.reason)")")
             }
-            if let vc = snap.visualCue, !vc.isEmpty {
-                radarLines.append("👁️ 视觉/时差：\(vc)")
-            }
             if !snap.analysisHeadline.isEmpty {
                 radarLines.append("🎯 诊断：\(snap.analysisHeadline)")
-            }
-            if let pitfall = snap.pitfallWarning, !pitfall.isEmpty {
-                radarLines.append("💣 避坑：\(pitfall)")
             }
             if let world = snap.worldContextNote, !world.isEmpty {
                 radarLines.append("🌐 实景情报：\(String(world.prefix(70)))")
             }
             if !radarLines.isEmpty {
-                contentStack.addArrangedSubview(makeTappableCalloutCard(
-                    symbol: radarAccent == .systemRed ? "pause.circle.fill" : "eye.circle.fill",
-                    text: radarLines.joined(separator: "\n"),
+                contentStack.addArrangedSubview(makeExpandableRadarCard(
+                    lines: radarLines,
                     accent: radarAccent,
-                    action: #selector(didTapJumpToPlaybook)
+                    expanded: radarExpanded
                 ))
             }
 
@@ -606,15 +611,12 @@ final class GoutouDeluxeHubView: UIView {
             }
         }
 
-        // 目标模式轻量胶囊条（自动 / 🔥升温 / 📅约出 / 🧊拉扯 / 🤝稳聊 / 🛡️收尾）
-        buildGoalModeStrip(snap)
-
         // 若正在展示某条候选的「⚔️ 两步自博弈预演」，优先浮现在回复卡片上方，看清两步棋再发！
         if let preview = snap.twoStepPreview {
             buildTwoStepPreviewCard(preview)
         }
 
-        // 宁缺毋滥：直接展示全部高杀伤原声回复卡片，每张卡自带「⚔️ 预演」按钮！
+        // 宁缺毋滥：直接展示全部高杀伤原声回复卡片（首屏无需滚动直达前 2 条！每张卡自带「⚔️ 预演」按钮）
         let optionsToShow: [GoutouAgentReplyOption]
         if !snap.replyOptions.isEmpty {
             optionsToShow = snap.replyOptions
@@ -628,10 +630,11 @@ final class GoutouDeluxeHubView: UIView {
             addStructuredReply(opt, index: index, snapshot: snap)
         }
 
-        // 底部「1 秒调教飞轮（Live Vibe Steering）」：点一下 1 秒重写，同时永久写入品味记忆！
+        // 1 秒调教方向 + 目标模式轻量胶囊条（全部纯按钮零 UISlider，紧贴回复卡下方随手微调！）
         if !snap.replies.isEmpty {
             buildVibeSteeringWheel(snap)
         }
+        buildGoalModeStrip(snap)
 
         var sections: [(Section, String)] = []
         if !snap.analysisHeadline.isEmpty || !snap.subtext.isEmpty || !snap.matchedGuides.isEmpty ||
@@ -919,14 +922,16 @@ final class GoutouDeluxeHubView: UIView {
             contentStack.addArrangedSubview(goalEntry)
         }
 
-        let quickAsks: [(String, String)] = [
+        let coreQuickAsks: [(String, String)] = [
             ("🐝 2轮动态蜂群", "__DYNAMIC_SWARM__"),
-            ("⚔️ 3专家并发辩论", "__PARALLEL_DEBATE__"),
             ("🎙️ 嘴替转原话", "__SPOKEN_TRANSFORM__"),
-            ("🌙 深度做梦盲区", "__DEEP_DREAM__"),
-            ("🎭 孪生压测草稿", "__TWIN_STRESS_DRAFT__"),
             ("🧭 拆下一步", "结合最新局势、时间差、记忆与硬约束，帮我拆解这一轮最稳的下一步该怎么打？"),
             ("🧩 找第三条路", "当前时间/地点/偏好有冲突或撞车，帮我用约束求解找出保住硬条件的第三条路，只给 1 句低压力好问的话。"),
+            ("🎭 孪生压测草稿", "__TWIN_STRESS_DRAFT__"),
+        ]
+        let extraQuickAsks: [(String, String)] = [
+            ("⚔️ 3专家并发辩论", "__PARALLEL_DEBATE__"),
+            ("🌙 深度做梦盲区", "__DEEP_DREAM__"),
             ("💼 职场汇报", "开启职场向上管理技能：帮我把当前情况整理成结论先行、带两个可执行选项的高情商微信回复。"),
             ("🤝 谈判报价", "开启商务谈判技能：守住底线锚点、用条件换条件，给我 2 句体面坚定的微信原话。"),
             ("🛡️ 高情商拒绝", "开启高情商拒绝技能：不编复杂借口、不留模糊希望，礼貌干净地拒绝当前请求。"),
@@ -934,6 +939,7 @@ final class GoutouDeluxeHubView: UIView {
             ("🪞 复盘有没有聊偏", "复盘一下最近这几轮我有没有聊偏、太冷淡或用力过猛，如果有请直接纠偏。"),
             ("🌐 搜真实去处", "结合我的城市和她的忌口偏好，帮我搜并推荐 2 个真实适合约她的具体去处，并给 2 句自然邀约原话。"),
         ]
+        let visibleQuickAsks = showAllQuickAsks ? (coreQuickAsks + extraQuickAsks) : coreQuickAsks
         let qScroll = UIScrollView()
         qScroll.showsHorizontalScrollIndicator = false
         qScroll.heightAnchor.constraint(equalToConstant: 29).isActive = true
@@ -942,7 +948,7 @@ final class GoutouDeluxeHubView: UIView {
         qStack.spacing = 6
         qStack.translatesAutoresizingMaskIntoConstraints = false
         qScroll.addSubview(qStack)
-        for item in quickAsks {
+        for item in visibleQuickAsks {
             let btn = NineKeyButton(type: .system)
             btn.setTitle(item.0, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
@@ -953,6 +959,13 @@ final class GoutouDeluxeHubView: UIView {
             btn.addTarget(self, action: #selector(didTapQuickAskAgent(_:)), for: .touchUpInside)
             qStack.addArrangedSubview(btn)
         }
+        let toggleMoreBtn = NineKeyButton(type: .system)
+        toggleMoreBtn.setTitle(showAllQuickAsks ? "收起 ▴" : "更多场景(8) ▾", for: .normal)
+        toggleMoreBtn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .bold)
+        toggleMoreBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        toggleMoreBtn.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.12), cornerRadius: 11, foreground: GoutouTheme.brand)
+        toggleMoreBtn.addTarget(self, action: #selector(didTapToggleMoreQuickAsks), for: .touchUpInside)
+        qStack.addArrangedSubview(toggleMoreBtn)
         NSLayoutConstraint.activate([
             qStack.leadingAnchor.constraint(equalTo: qScroll.contentLayoutGuide.leadingAnchor),
             qStack.trailingAnchor.constraint(equalTo: qScroll.contentLayoutGuide.trailingAnchor),
@@ -2978,5 +2991,58 @@ final class GoutouDeluxeHubView: UIView {
     @objc private func didTapClearAgentChat() {
         GoutouHaptics.light()
         onAction?(.clearKeyboardAgentChat)
+    }
+
+    @objc private func didTapToggleRadar() {
+        guard let snap = latestSnapshot else { return }
+        GoutouHaptics.light()
+        radarExpanded.toggle()
+        rebuildBody(snap)
+    }
+
+    @objc private func didTapToggleMoreQuickAsks() {
+        guard let snap = latestSnapshot else { return }
+        GoutouHaptics.light()
+        showAllQuickAsks.toggle()
+        rebuildBody(snap)
+    }
+
+    private func makeExpandableRadarCard(lines: [String], accent: UIColor, expanded: Bool) -> UIView {
+        let btn = NineKeyButton(type: .system)
+        btn.applyStyle(background: accent.withAlphaComponent(0.11), cornerRadius: 11, foreground: accent)
+        btn.layer.borderWidth = 0.6
+        btn.layer.borderColor = accent.withAlphaComponent(0.28).cgColor
+        btn.addTarget(self, action: #selector(didTapToggleRadar), for: .touchUpInside)
+
+        let label = UILabel()
+        label.text = expanded ? lines.joined(separator: "\n") : lines.joined(separator: "  ·  ")
+        label.font = .systemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = GoutouTheme.text
+        label.numberOfLines = expanded ? 0 : 1
+        label.lineBreakMode = .byTruncatingTail
+        label.isUserInteractionEnabled = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let chevron = UILabel()
+        chevron.text = expanded ? "收起 ▴" : "详情 ▾"
+        chevron.font = .systemFont(ofSize: 10.5, weight: .bold)
+        chevron.textColor = accent
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+        chevron.isUserInteractionEnabled = false
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+
+        btn.addSubview(label)
+        btn.addSubview(chevron)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: btn.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -6),
+
+            chevron.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -10),
+            chevron.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+        ])
+        return btn
     }
 }

@@ -103,13 +103,18 @@ enum GoutouPrivacyVault {
         return (output, session)
     }
 
-    /// 云端返回后在本地无痕还原原始敏感信息。
+    /// 云端返回后在本地无痕还原原始敏感信息（兼容模型偶发在 ⟪ ⟫ 内加空格的情况）。
     static func unmask(_ text: String, session: GoutouPrivacyMaskSession) -> String {
         guard !text.isEmpty, session.hasRedactions else { return text }
         var output = text
         for (token, original) in session.tokenToOriginal {
             if output.contains(token) {
                 output = output.replacingOccurrences(of: token, with: original)
+            }
+            let inner = token.trimmingCharacters(in: CharacterSet(charactersIn: "⟪⟫"))
+            let spaced = "⟪ \(inner) ⟫"
+            if output.contains(spaced) {
+                output = output.replacingOccurrences(of: spaced, with: original)
             }
         }
         return output
@@ -119,16 +124,36 @@ enum GoutouPrivacyVault {
 enum GoutouPrivacyTermsStore {
     private static let defaultsKey = "goutou.sovereign.privacy_terms.v1"
 
-    static func load(defaults: UserDefaults = .standard) -> [String] {
-        if let arr = defaults.stringArray(forKey: defaultsKey) {
-            return arr
-        }
-        return []
+    private static func resolvedDefaults(_ explicit: UserDefaults?) -> UserDefaults {
+        if let explicit { return explicit }
+        return SharedConstants.sharedDefaults ?? .standard
     }
 
-    static func save(_ terms: [String], defaults: UserDefaults = .standard) {
+    static func load(defaults: UserDefaults? = nil) -> [String] {
+        if let explicit = defaults {
+            return explicit.stringArray(forKey: defaultsKey) ?? []
+        }
+        var merged: [String] = []
+        if let shared = SharedConstants.sharedDefaults?.stringArray(forKey: defaultsKey) {
+            merged.append(contentsOf: shared)
+        }
+        if let local = UserDefaults.standard.stringArray(forKey: defaultsKey) {
+            merged.append(contentsOf: local)
+        }
+        return Array(Set(merged.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 })).sorted()
+    }
+
+    static func save(_ terms: [String], defaults: UserDefaults? = nil) {
         let cleaned = Array(Set(terms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 })).sorted()
-        defaults.set(cleaned, forKey: defaultsKey)
+        if let explicit = defaults {
+            explicit.set(cleaned, forKey: defaultsKey)
+            return
+        }
+        let target = resolvedDefaults(nil)
+        target.set(cleaned, forKey: defaultsKey)
+        if target !== UserDefaults.standard {
+            UserDefaults.standard.set(cleaned, forKey: defaultsKey)
+        }
     }
 }
 
@@ -529,7 +554,7 @@ enum GoutouTrueDreamEngine {
         )
 
         var blindSpots: [GoutouBlindSpotItem] = []
-        let coolCount = pastSteers.filter { ["cooler", "pullBack", "🧊更冷"].contains($0) }.count
+        let coolCount = pastSteers.filter { ["cooler", "pullBack", "🧊更冷", "🧊克制", "shorter"].contains($0) }.count
         if coolCount >= 2 && !["想见", "期待", "约", "一起"].contains(where: { meMsgs.suffix(4).joined().contains($0) }) {
             blindSpots.append(GoutouBlindSpotItem(
                 type: "self_reflection",
@@ -919,6 +944,7 @@ enum GoutouDynamicDAGPlanner {
         personName: String,
         constraints: [GTPlanConstraintSummary],
         facts: [String],
+        domainHint: String? = nil,
         config: GoutouConfig? = nil,
         deepTransport: ((GoutouHarnessTurnRequest) async -> GoutouAgentTurnOutcome)? = nil,
         workspace: GoutouOSWorkspace = .shared,
@@ -926,34 +952,56 @@ enum GoutouDynamicDAGPlanner {
     ) async -> GoutouGoalPlaybookDAG {
         let cleanMission = GoutouOSWorkspace.sanitizeLine(mission, maxLength: 72) ?? "推进当前目标"
         let hardLabels = constraints.filter(\.isHard).map(\.label)
+        let customTerms = GoutouPrivacyTermsStore.load()
+        let maskedMissionRes = GoutouPrivacyVault.mask(cleanMission, customTerms: customTerms)
+        let piiSession = maskedMissionRes.session
+        let maskedPersonName = GoutouPrivacyVault.mask(personName, customTerms: customTerms, reusing: piiSession).masked
+        let maskedHardLabels = hardLabels.map { GoutouPrivacyVault.mask($0, customTerms: customTerms, reusing: piiSession).masked }
+        let maskedFacts = facts.prefix(12).map { GoutouPrivacyVault.mask($0, customTerms: customTerms, reusing: piiSession).masked }
 
-        // 1. 若配置了私有大脑后端，优先走 `/v1/dag/plan`
+        // 1. 若配置了私有大脑后端，优先走 `/v1/dag/plan`（全量 PII 脱敏 + 本地无痕还原）
         if let config, config.resolvedBrainServerBaseURL != nil,
-           let cloudDAG = await GoutouSovereignBrainClient.requestDynamicDAG(
+           var cloudDAG = await GoutouSovereignBrainClient.requestDynamicDAG(
             config: config,
             personID: personID,
-            personName: personName,
-            mission: cleanMission,
-            hardConstraints: hardLabels,
-            facts: facts,
+            personName: maskedPersonName,
+            mission: maskedMissionRes.masked,
+            hardConstraints: maskedHardLabels,
+            facts: maskedFacts,
+            domainHint: domainHint,
             now: now
            ) {
+            cloudDAG.personName = personName
+            cloudDAG.missionTitle = GoutouPrivacyVault.unmask(cloudDAG.missionTitle, session: piiSession)
+            cloudDAG.nodes = cloudDAG.nodes.map { n in
+                GoutouGoalStageNode(
+                    id: n.id,
+                    order: n.order,
+                    title: GoutouPrivacyVault.unmask(n.title, session: piiSession),
+                    doneCriteria: GoutouPrivacyVault.unmask(n.doneCriteria, session: piiSession),
+                    suggestedMove: GoutouPrivacyVault.unmask(n.suggestedMove, session: piiSession),
+                    status: n.status,
+                    blockedReason: n.blockedReason.map { GoutouPrivacyVault.unmask($0, session: piiSession) },
+                    dependsOn: n.dependsOn
+                )
+            }
             GoutouGoalDAGStore.save(cloudDAG, workspace: workspace)
             return cloudDAG
         }
 
-        // 2. 若有在线 Deep 模型，由 LLM 结合真实档案动态生成专属 3~5 步 DAG
+        // 2. 若有在线 Deep 模型，由 LLM 结合真实档案动态生成专属 3~5 步 DAG（全量 PII 脱敏）
         if let deepTransport {
+            let domainClause = (domainHint?.isEmpty == false) ? "目标场景：\(domainHint!)\n" : ""
             let sys = """
             你是 Goutou Sovereign OS 动态目标路线图规划官。请为具体人物与任务生成 3~5 个阶段里程碑 DAG。
-            硬约束：\(hardLabels.joined(separator: "、"))
-            已知事实：\(facts.prefix(8).joined(separator: "；"))
+            \(domainClause)硬约束：\(maskedHardLabels.joined(separator: "、"))
+            已知事实：\(maskedFacts.prefix(8).joined(separator: "；"))
             只输出严格 JSON：{"domain":"dating/workplace/negotiation/general","nodes":[{"id":"s1","order":1,"title":"阶段名","done_criteria":"通关证据","suggested_move":"具体动作","depends_on":[]}]}
             """
             let req = GoutouHarnessTurnRequest(
                 messages: [
                     ["role": "system", "content": sys],
-                    ["role": "user", "content": "对象：\(personName)\n总目标：\(cleanMission)"]
+                    ["role": "user", "content": "对象：\(maskedPersonName)\n总目标：\(maskedMissionRes.masked)"]
                 ],
                 tools: nil,
                 temperature: 0.35,
@@ -965,9 +1013,9 @@ enum GoutouDynamicDAGPlanner {
                 var nodes: [GoutouGoalStageNode] = []
                 for (idx, item) in rawNodes.prefix(6).enumerated() {
                     let nid = (item["id"] as? String) ?? "s\(idx + 1)"
-                    let title = (item["title"] as? String) ?? "阶段 \(idx + 1)"
-                    let done = (item["done_criteria"] as? String) ?? "获得对方明确确认"
-                    let move = (item["suggested_move"] as? String) ?? "发一条低压推进句"
+                    let title = GoutouPrivacyVault.unmask((item["title"] as? String) ?? "阶段 \(idx + 1)", session: piiSession)
+                    let done = GoutouPrivacyVault.unmask((item["done_criteria"] as? String) ?? "获得对方明确确认", session: piiSession)
+                    let move = GoutouPrivacyVault.unmask((item["suggested_move"] as? String) ?? "发一条低压推进句", session: piiSession)
                     let deps = (item["depends_on"] as? [String]) ?? (idx == 0 ? [] : ["s\(idx)"])
                     nodes.append(GoutouGoalStageNode(
                         id: nid,
@@ -985,7 +1033,7 @@ enum GoutouDynamicDAGPlanner {
                     personID: personID,
                     personName: personName,
                     missionTitle: cleanMission,
-                    domain: (dict["domain"] as? String) ?? "general",
+                    domain: (domainHint?.isEmpty == false ? domainHint! : nil) ?? (dict["domain"] as? String) ?? "general",
                     nodes: nodes,
                     createdAt: now,
                     updatedAt: now
@@ -995,11 +1043,12 @@ enum GoutouDynamicDAGPlanner {
             }
         }
 
-        // 3. 参数化实体抽取离线规划器（抽取时间窗口/预算/硬约束，绝非千篇一律死模板）
+        // 3. 参数化实体抽取离线规划器（抽取时间窗口/预算/硬约束，尊重用户选择的场景域）
         let timeHint = firstRegexMatch(in: cleanMission, pattern: #"(?:今晚|明晚|明天|本周|这周|周[一二三四五六日天]|周末|月底|两周内|下周)"#) ?? "近期合适时段"
         let budgetHint = firstRegexMatch(in: cleanMission, pattern: #"预算\s*\d+"#).map { "\($0)元内" } ?? "高性价比舒适档位"
         let avoidHint = hardLabels.isEmpty ? "兼顾清静好聊天" : "严格避开「\(hardLabels.joined(separator: "、"))」"
-        let isBiz = ["谈薪", "报价", "合同", "老板", "领导", "汇报", "涨薪", "延期"].contains(where: { cleanMission.contains($0) })
+        let isBiz = (domainHint == "workplace" || domainHint == "negotiation")
+            || ["谈薪", "报价", "合同", "老板", "领导", "汇报", "涨薪", "延期"].contains(where: { cleanMission.contains($0) })
 
         let nodes: [GoutouGoalStageNode]
         if isBiz {
@@ -1099,6 +1148,7 @@ struct GoutouSwarmOutcome: Equatable {
     let usedBrainServer: Bool
     let filteredUnsafeCount: Int
     let privacyRedactedCount: Int
+    var svgChart: String? = nil
 }
 
 enum GoutouDynamicSwarmEngine {
@@ -1147,9 +1197,15 @@ enum GoutouDynamicSwarmEngine {
         }
 
         let mode = classifyMode(query: input.query, sceneHint: input.sceneHint)
-        let maskedQueryRes = GoutouPrivacyVault.mask(input.query, customTerms: customPrivacyTerms)
+        let effectivePrivacyTerms = customPrivacyTerms.isEmpty ? GoutouPrivacyTermsStore.load() : customPrivacyTerms
+        let maskedQueryRes = GoutouPrivacyVault.mask(input.query, customTerms: effectivePrivacyTerms)
         let session = maskedQueryRes.session
-        let maskedPublic = GoutouPrivacyVault.mask(input.publicContext, customTerms: customPrivacyTerms, reusing: session).masked
+        let maskedPublic = GoutouPrivacyVault.mask(input.publicContext, customTerms: effectivePrivacyTerms, reusing: session).masked
+        let maskedPersonName = GoutouPrivacyVault.mask(input.personName, customTerms: effectivePrivacyTerms, reusing: session).masked
+        let maskedMemories = input.memories.map { GoutouPrivacyVault.mask($0, customTerms: effectivePrivacyTerms, reusing: session).masked }
+        let maskedTasteRules = input.tasteRules.map { GoutouPrivacyVault.mask($0, customTerms: effectivePrivacyTerms, reusing: session).masked }
+        let maskedCausal = GoutouPrivacyVault.mask(causalDirective, customTerms: effectivePrivacyTerms, reusing: session).masked
+        let maskedGoal = GoutouPrivacyVault.mask(goalDirective, customTerms: effectivePrivacyTerms, reusing: session).masked
 
         let dossier = input.personID.map { input.workspace.loadDossier(personID: $0, fallbackName: input.personName) }
         let allConstraints = GTInsightSynthesizer.extractVerifiableConstraints(
@@ -1158,6 +1214,9 @@ enum GoutouDynamicSwarmEngine {
             modelConstraints: (dossier?.activeConstraints(at: input.now) ?? []) + input.constraints + (input.insight?.constraints ?? []),
             now: input.now
         )
+        let maskedHardConstraints = allConstraints.filter(\.isHard).map {
+            GoutouPrivacyVault.mask($0.label, customTerms: effectivePrivacyTerms, reusing: session).masked
+        }
 
         // 1. 优先调度 PC 私有大脑后端（支持隔离 Python 沙盒 + 自主造工具 + 全生态 MCP + 2 轮真交叉辩论）
         if let config, config.resolvedBrainServerBaseURL != nil,
@@ -1165,12 +1224,12 @@ enum GoutouDynamicSwarmEngine {
             config: config,
             query: maskedQueryRes.masked,
             personID: input.personID,
-            personName: input.personName,
+            personName: maskedPersonName,
             scene: mode,
             publicContext: maskedPublic,
-            hardConstraints: allConstraints.filter(\.isHard).map(\.label),
-            causalDirective: causalDirective,
-            goalDirective: goalDirective,
+            hardConstraints: maskedHardConstraints,
+            causalDirective: maskedCausal,
+            goalDirective: maskedGoal,
             city: input.selfProfile.city,
             session: session,
             allConstraints: allConstraints,
@@ -1185,17 +1244,17 @@ enum GoutouDynamicSwarmEngine {
             input: GoutouHarnessInput(
                 query: maskedQueryRes.masked,
                 personID: input.personID,
-                personName: input.personName,
+                personName: maskedPersonName,
                 isSuppressed: false,
                 currentScore: input.currentScore,
                 sceneHint: mode,
                 publicContext: maskedPublic,
-                memories: input.memories,
+                memories: maskedMemories,
                 constraints: allConstraints,
                 insight: input.insight,
                 activeSignal: input.activeSignal,
                 selfProfile: input.selfProfile,
-                tasteRules: input.tasteRules,
+                tasteRules: maskedTasteRules,
                 toneDNA: input.toneDNA,
                 recentChatTurns: input.recentChatTurns,
                 enableWebSearch: input.enableWebSearch,
@@ -1205,8 +1264,8 @@ enum GoutouDynamicSwarmEngine {
                 maxHops: input.maxHops,
                 now: input.now
             ),
-            causalDirective: causalDirective,
-            goalDirective: goalDirective,
+            causalDirective: maskedCausal,
+            goalDirective: maskedGoal,
             fastTransport: fastTransport,
             deepTransport: deepTransport
         )
@@ -1238,8 +1297,8 @@ enum GoutouDynamicSwarmEngine {
             GoutouHarnessReplyCard(
                 tag: card.tag,
                 text: GoutouPrivacyVault.unmask(card.text, session: session),
-                twinVerdict: card.twinVerdict,
-                twinPredictedReply: card.twinPredictedReply,
+                twinVerdict: card.twinVerdict.map { GoutouPrivacyVault.unmask($0, session: session) },
+                twinPredictedReply: card.twinPredictedReply.map { GoutouPrivacyVault.unmask($0, session: session) },
                 scoreDelta: card.scoreDelta
             )
         }
@@ -1267,6 +1326,16 @@ enum GoutouDynamicSwarmEngine {
 
 enum GoutouSovereignBrainClient {
 
+    /// 进程级复用 HTTP/2 会话池，避免每次请求重复 TLS 冷握手（提速 300–1000ms）。
+    private static let sharedSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 45
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+
     private static func makeRequest(url: URL, method: String, token: String, body: [String: Any]? = nil, timeout: TimeInterval) -> URLRequest? {
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -1285,18 +1354,52 @@ enum GoutouSovereignBrainClient {
 
     @available(iOS 15.0, macOS 12.0, *)
     private static func performJSON(_ req: URLRequest, timeout: TimeInterval) async -> [String: Any]? {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = timeout
-        cfg.timeoutIntervalForResource = timeout + 2
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
-        guard let (data, resp) = try? await session.data(for: req),
+        var timedReq = req
+        timedReq.timeoutInterval = timeout
+        guard let (data, resp) = try? await sharedSession.data(for: timedReq),
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return nil
         }
         return obj
+    }
+
+    /// v5.0.9：iOS → PC 私有大脑增量同步（让 Web 指挥台、DreamDaemon、`/v1/dag/plan` 不再面对空数据库）。
+    @available(iOS 15.0, macOS 12.0, *)
+    @discardableResult
+    static func pushWorkspaceSync(
+        config: GoutouConfig,
+        personID: UUID,
+        personName: String,
+        facts: [String],
+        hardConstraints: [String],
+        openLoops: [[String: Any]] = [],
+        timeoutSeconds: TimeInterval = 4.0
+    ) async -> Bool {
+        guard let base = config.resolvedBrainServerBaseURL else { return false }
+        let terms = GoutouPrivacyTermsStore.load()
+        let pRes = GoutouPrivacyVault.mask(personName, customTerms: terms)
+        let session = pRes.session
+        let safeFacts = facts.prefix(20).map { GoutouPrivacyVault.mask($0, customTerms: terms, reusing: session).masked }
+        let safeHard = hardConstraints.prefix(12).map { GoutouPrivacyVault.mask($0, customTerms: terms, reusing: session).masked }
+        let body: [String: Any] = [
+            "dossiers": [[
+                "person_id": personID.uuidString,
+                "name": pRes.masked,
+                "facts": safeFacts,
+                "hard_constraints": safeHard,
+            ]],
+            "open_loops": openLoops,
+        ]
+        guard let req = makeRequest(
+            url: base.appendingPathComponent("v1/sync/push"),
+            method: "POST",
+            token: config.brainServerToken,
+            body: body,
+            timeout: timeoutSeconds
+        ) else { return false }
+        return await performJSON(req, timeout: timeoutSeconds) != nil
     }
 
     @available(iOS 15.0, macOS 12.0, *)
@@ -1315,7 +1418,7 @@ enum GoutouSovereignBrainClient {
         allConstraints: [GTPlanConstraintSummary],
         memories: [String],
         now: Date = Date(),
-        timeoutSeconds: TimeInterval = 14.0
+        timeoutSeconds: TimeInterval = 28.0
     ) async -> GoutouSwarmOutcome? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
         let body: [String: Any] = [
@@ -1342,8 +1445,8 @@ enum GoutouSovereignBrainClient {
             return GoutouHarnessReplyCard(
                 tag: (c["tag"] as? String) ?? "🐝 蜂群推荐",
                 text: GoutouPrivacyVault.unmask(t, session: session),
-                twinVerdict: c["twin_verdict"] as? String,
-                twinPredictedReply: c["twin_predicted_reply"] as? String,
+                twinVerdict: (c["twin_verdict"] as? String).map { GoutouPrivacyVault.unmask($0, session: session) },
+                twinPredictedReply: (c["twin_predicted_reply"] as? String).map { GoutouPrivacyVault.unmask($0, session: session) },
                 scoreDelta: c["score_delta"] as? Int
             )
         }
@@ -1361,7 +1464,7 @@ enum GoutouSovereignBrainClient {
         let spawned = ((root["spawned_roles"] as? [[String: Any]]) ?? []).compactMap { $0["badge"] as? String }
         let evidence = ((root["tool_evidence"] as? [[String: Any]]) ?? []).compactMap { e -> String? in
             guard let tool = e["tool"] as? String, let s = e["summary"] as? String else { return nil }
-            return "[\(tool)] \(s)"
+            return "[\(tool)] \(GoutouPrivacyVault.unmask(s, session: session))"
         }
         let rebuttals: [GoutouSwarmRebuttal] = ((root["rebuttals"] as? [[String: Any]]) ?? []).compactMap { r in
             guard let role = r["role"] as? String, let badge = r["badge"] as? String else { return nil }
@@ -1373,13 +1476,19 @@ enum GoutouSovereignBrainClient {
                 refinedLine: GoutouPrivacyVault.unmask((r["refined_line"] as? String) ?? "", session: session)
             )
         }
+        let sbxObj = root["sandbox_run"] as? [String: Any]
         let sbxSummary: String? = {
-            guard let sbx = root["sandbox_run"] as? [String: Any] else { return nil }
-            if let res = sbx["result"] as? [String: Any], let sum = res["summary"] as? String { return sum }
-            if let out = sbx["stdout"] as? String, !out.isEmpty { return String(out.prefix(160)) }
+            guard let sbx = sbxObj else { return nil }
+            if let res = sbx["result"] as? [String: Any], let sum = res["summary"] as? String {
+                return GoutouPrivacyVault.unmask(sum, session: session)
+            }
+            if let out = sbx["stdout"] as? String, !out.isEmpty {
+                return GoutouPrivacyVault.unmask(String(out.prefix(160)), session: session)
+            }
             if let err = sbx["stderr"] as? String, !err.isEmpty { return "沙盒：\(String(err.prefix(120)))" }
             return nil
         }()
+        let svgChart = (sbxObj?["svg_chart"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let forgedName = (root["forged_tool"] as? [String: Any])?["mcp_name"] as? String
         let answer = GoutouPrivacyVault.unmask((root["answer"] as? String) ?? "蜂群执行完成", session: session)
 
@@ -1394,7 +1503,8 @@ enum GoutouSovereignBrainClient {
             replyCards: safeCards,
             usedBrainServer: true,
             filteredUnsafeCount: ((root["filtered_unsafe_count"] as? Int) ?? 0) + vet.filteredCount,
-            privacyRedactedCount: session.redactedCount
+            privacyRedactedCount: session.redactedCount,
+            svgChart: svgChart
         )
     }
 
@@ -1409,21 +1519,34 @@ enum GoutouSovereignBrainClient {
         timeoutSeconds: TimeInterval = 2.0
     ) async -> [String: Any]? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        let terms = GoutouPrivacyTermsStore.load()
+        let draftRes = GoutouPrivacyVault.mask(draft, customTerms: terms)
+        let session = draftRes.session
         let cbPayload: [[String: Any]] = callbacks.filter { $0.visibility == "shared_visible" }.prefix(8).map {
-            ["visibility": $0.visibility, "quote": $0.quote, "keywords": $0.keywords]
+            [
+                "visibility": $0.visibility,
+                "quote": GoutouPrivacyVault.mask($0.quote, customTerms: terms, reusing: session).masked,
+                "keywords": $0.keywords.map { GoutouPrivacyVault.mask($0, customTerms: terms, reusing: session).masked }
+            ]
         }
         let body: [String: Any] = [
-            "draft": draft,
-            "person_name": personName,
-            "public_context": publicContext,
-            "hard_constraints": hardConstraints,
+            "draft": draftRes.masked,
+            "person_name": GoutouPrivacyVault.mask(personName, customTerms: terms, reusing: session).masked,
+            "public_context": GoutouPrivacyVault.mask(publicContext, customTerms: terms, reusing: session).masked,
+            "hard_constraints": hardConstraints.map { GoutouPrivacyVault.mask($0, customTerms: terms, reusing: session).masked },
             "callbacks": cbPayload,
             "fast_model": config.routed(for: .fast).model,
         ]
-        guard let req = makeRequest(url: base.appendingPathComponent("v1/agent/inline-tab"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds) else {
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/agent/inline-tab"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds),
+              var res = await performJSON(req, timeout: timeoutSeconds) else {
             return nil
         }
-        return await performJSON(req, timeout: timeoutSeconds)
+        for k in ["append_text", "replacement_span", "bad_span", "badge"] {
+            if let s = res[k] as? String {
+                res[k] = GoutouPrivacyVault.unmask(s, session: session)
+            }
+        }
+        return res
     }
 
     @available(iOS 15.0, macOS 12.0, *)
@@ -1434,11 +1557,12 @@ enum GoutouSovereignBrainClient {
         mission: String,
         hardConstraints: [String],
         facts: [String],
+        domainHint: String? = nil,
         now: Date = Date(),
         timeoutSeconds: TimeInterval = 8.0
     ) async -> GoutouGoalPlaybookDAG? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "person_id": personID.uuidString,
             "person_name": personName,
             "mission": mission,
@@ -1446,6 +1570,9 @@ enum GoutouSovereignBrainClient {
             "facts": Array(facts.prefix(12)),
             "deep_model": config.routed(for: .deep).model,
         ]
+        if let domainHint, !domainHint.isEmpty {
+            body["domain"] = domainHint
+        }
         guard let req = makeRequest(url: base.appendingPathComponent("v1/dag/plan"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds),
               let root = await performJSON(req, timeout: timeoutSeconds),
               let dagObj = root["goal_dag"] as? [String: Any],
@@ -1454,12 +1581,15 @@ enum GoutouSovereignBrainClient {
         }
         let nodes: [GoutouGoalStageNode] = rawNodes.enumerated().map { idx, item in
             let st = GoutouGoalStageNode.Status(rawValue: (item["status"] as? String) ?? "") ?? (idx == 0 ? .active : .pending)
+            let baseMove = (item["suggested_move"] as? String) ?? ""
+            let planB = (item["plan_b"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let enrichedMove = planB.isEmpty ? baseMove : "\(baseMove)（Plan B：\(planB)）"
             return GoutouGoalStageNode(
                 id: (item["id"] as? String) ?? "s\(idx + 1)",
                 order: (item["order"] as? Int) ?? (idx + 1),
                 title: (item["title"] as? String) ?? "阶段 \(idx + 1)",
-                doneCriteria: (item["done_criteria"] as? String) ?? "",
-                suggestedMove: (item["suggested_move"] as? String) ?? "",
+                doneCriteria: (item["done_criteria"] as? String) ?? ((item["unlock_signal"] as? String) ?? ""),
+                suggestedMove: enrichedMove,
                 status: st,
                 blockedReason: item["blocked_reason"] as? String,
                 dependsOn: (item["depends_on"] as? [String]) ?? []
@@ -1470,7 +1600,7 @@ enum GoutouSovereignBrainClient {
             personID: personID,
             personName: personName,
             missionTitle: (dagObj["mission_title"] as? String) ?? mission,
-            domain: (dagObj["domain"] as? String) ?? "general",
+            domain: (domainHint?.isEmpty == false ? domainHint! : nil) ?? (dagObj["domain"] as? String) ?? "general",
             nodes: nodes,
             createdAt: now,
             updatedAt: now
@@ -1485,11 +1615,17 @@ enum GoutouSovereignBrainClient {
         timeoutSeconds: TimeInterval = 8.0
     ) async -> [String: Any]? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
-        let body: [String: Any] = ["code": code, "args": args, "timeout": 5.0]
-        guard let req = makeRequest(url: base.appendingPathComponent("v1/sandbox/run"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds) else {
+        let terms = GoutouPrivacyTermsStore.load()
+        let maskedCode = GoutouPrivacyVault.mask(code, customTerms: terms)
+        let body: [String: Any] = ["code": maskedCode.masked, "args": args, "timeout": 5.0]
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/sandbox/run"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds),
+              var res = await performJSON(req, timeout: timeoutSeconds) else {
             return nil
         }
-        return await performJSON(req, timeout: timeoutSeconds)
+        if let out = res["stdout"] as? String {
+            res["stdout"] = GoutouPrivacyVault.unmask(out, session: maskedCode.session)
+        }
+        return res
     }
 
     @available(iOS 15.0, macOS 12.0, *)
@@ -1499,7 +1635,13 @@ enum GoutouSovereignBrainClient {
         timeoutSeconds: TimeInterval = 12.0
     ) async -> [String: Any]? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
-        guard let req = makeRequest(url: base.appendingPathComponent("v1/forge/create"), method: "POST", token: config.brainServerToken, body: ["goal": goal], timeout: timeoutSeconds) else {
+        let terms = GoutouPrivacyTermsStore.load()
+        let maskedGoal = GoutouPrivacyVault.mask(goal, customTerms: terms)
+        let body: [String: Any] = [
+            "goal": maskedGoal.masked,
+            "deep_model": config.routed(for: .deep).model,
+        ]
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/forge/create"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds) else {
             return nil
         }
         return await performJSON(req, timeout: timeoutSeconds)

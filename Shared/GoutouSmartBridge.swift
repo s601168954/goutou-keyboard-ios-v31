@@ -239,6 +239,8 @@ struct GoutouBridgePayload: Codable, Equatable {
     var agentSignal: GTAgentSignal? = nil
     /// v5.0.4：白名单智囊洞察胶囊（潜台词枚举 + 结构化硬/软约束 + 第三条路 + 军师自省 + 安全共享梗，绝不含密钥/私密原文）
     var agentInsight: GTAgentInsightCapsule? = nil
+    /// v5.0.9：可信 App Group 通道镜像的自定义脱敏敏感词（绝不经不可信剪贴板传出）
+    var customPrivacyTerms: [String]? = nil
 
     /// 生成严格遵循白名单的通用剪贴板安全胶囊（绝不带出 apiKey/baseURL/model/selfProfile/toneDNA/memories/tasks/目标/私密原文！G07-01）
     func sanitizedForUntrustedPasteboard(now: Date = Date()) -> GoutouBridgePayload {
@@ -313,7 +315,8 @@ struct GoutouBridgePayload: Codable, Equatable {
             activeDelegationSummary: nil,  // 禁止经通用剪贴板透传委托目标或任务
             fromUntrustedPasteboard: true,
             agentSignal: safeSignal,
-            agentInsight: safeInsight
+            agentInsight: safeInsight,
+            customPrivacyTerms: nil
         )
     }
 }
@@ -406,15 +409,9 @@ enum GoutouSmartBridge {
         }
 
         guard var current = measure(safe) else { return nil }
+        // v5.0.9：优先裁掉次要分析文案与冗余字段，尽力保住每一条完整候选回复！
         while current.2 > maxPasteboardCapsuleBytes {
-            if var sr = safe.smartReply, !sr.replies.isEmpty {
-                sr.replies.removeLast()
-                if var opts = sr.replyOptions, !opts.isEmpty {
-                    opts.removeLast()
-                    sr.replyOptions = opts
-                }
-                safe.smartReply = sr
-            } else if var sr = safe.smartReply, (sr.visualCue != nil || sr.subtext != nil || sr.pitfallWarning != nil) {
+            if var sr = safe.smartReply, (sr.visualCue != nil || sr.subtext != nil || sr.pitfallWarning != nil) {
                 sr.visualCue = nil
                 sr.subtext = nil
                 sr.pitfallWarning = nil
@@ -425,6 +422,12 @@ enum GoutouSmartBridge {
                 safe.publicSnapshot = nil
             } else if safe.activeDelegationSummary != nil {
                 safe.activeDelegationSummary = nil
+            } else if var sr = safe.smartReply, let opts = sr.replyOptions, !opts.isEmpty {
+                sr.replyOptions = nil
+                safe.smartReply = sr
+            } else if var sr = safe.smartReply, !sr.replies.isEmpty {
+                sr.replies.removeLast()
+                safe.smartReply = sr
             } else if safe.smartReply != nil {
                 safe.smartReply = nil
             } else {
@@ -575,6 +578,14 @@ enum GoutouSmartBridge {
         }
         let dedupKey = deduplicationKey(for: payload)
         let consumed = loadConsumedEvents(from: defaults, now: now)
+        if payload.fromUntrustedPasteboard != true, let evID = payload.eventID {
+            // v5.0.9：可信 App Group 通道允许对同一 eventID 已到达的不可信剪贴板包做一次“升级补全”，
+            // 一旦可信包消费完成则双键同时锁死，绝不重放！
+            if consumed["ev:\(evID.uuidString):trusted"] != nil {
+                return false
+            }
+            return true
+        }
         if consumed[dedupKey] != nil {
             return false
         }
@@ -595,7 +606,11 @@ enum GoutouSmartBridge {
         }
         let dedupKey = deduplicationKey(for: payload)
         var consumed = loadConsumedEvents(from: defaults, now: now)
-        consumed[dedupKey] = now.timeIntervalSince1970
+        let ts = now.timeIntervalSince1970
+        consumed[dedupKey] = ts
+        if payload.fromUntrustedPasteboard != true, let evID = payload.eventID {
+            consumed["ev:\(evID.uuidString):trusted"] = ts
+        }
         if consumed.count > maxConsumedEventRecords {
             let sorted = consumed.sorted { $0.value > $1.value }.prefix(maxConsumedEventRecords)
             consumed = Dictionary(uniqueKeysWithValues: sorted.map { ($0.key, $0.value) })
@@ -694,18 +709,32 @@ enum GoutouSmartBridge {
             defaults.set(incoming, forKey: lastConsumedKey)
         }
     }
+    private static func appGroupFileFingerprint() -> String? {
+        guard let url = appGroupFileURL(),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        return "\(Int64((mtime * 1000).rounded())):\(size)"
+    }
+
+    /// 供低功耗监听端做 O(1) stat 变化探测，避免无更新时每 0.2s 在主线程反序列化 100KB JSON。
+    static func currentAppGroupFileStamp() -> String? {
+        appGroupFileFingerprint()
+    }
 }
 
 #if canImport(UIKit)
 /// 轻量事件/低功耗桥接监听器：仅观察 `UIPasteboard.general.changeCount` 整数变化（绝不触发 iOS 粘贴提示），
-/// 在微信里通过轻点背面 / 操作按钮 / 悬浮小白点触发无感识屏后，1 秒内自动回调键盘把 3 条下一句推上顶栏。
+/// App Group 文件仅在 `stat(mtime,size)` 真正变化或低频兜底（≥2s）时才触发解码，彻底消除 5Hz 主线程 I/O 风暴！
 final class GoutouSmartBridgeWatcher {
-    /// v4.0.16：0.2s 极速监听 `UIPasteboard.general.changeCount` 整数变化（纯整数对比几乎零功耗，零弹窗），
-    /// 快捷指令写入 `GTB1:` 后 ~0.2 秒内键盘即刻原地弹出 6 行回复。
-    static let defaultIntervalSeconds: Double = 0.2
+    static let defaultIntervalSeconds: Double = 0.25
 
     private var source: DispatchSourceTimer?
     private var lastChangeCount: Int = -1
+    private var lastGroupStamp: String?
+    private var groupCheckTicks: Int = 0
 
     func start(
         intervalSeconds: Double = GoutouSmartBridgeWatcher.defaultIntervalSeconds,
@@ -715,6 +744,8 @@ final class GoutouSmartBridgeWatcher {
     ) {
         stop()
         lastChangeCount = UIPasteboard.general.changeCount
+        lastGroupStamp = GoutouSmartBridge.currentAppGroupFileStamp()
+        groupCheckTicks = 0
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(
             deadline: .now() + intervalSeconds,
@@ -734,7 +765,16 @@ final class GoutouSmartBridgeWatcher {
                     onPlainClipboardChange()
                 }
             } else {
-                onPeriodicGroupCheck()
+                self.groupCheckTicks += 1
+                // 每 4 拍 (~1s) 做一次极轻量 stat 对比，仅当共享文件 mtime/size 真正改变时才触发 JSON 读取！
+                if self.groupCheckTicks >= 4 {
+                    self.groupCheckTicks = 0
+                    let stamp = GoutouSmartBridge.currentAppGroupFileStamp()
+                    if stamp != self.lastGroupStamp {
+                        self.lastGroupStamp = stamp
+                        onPeriodicGroupCheck()
+                    }
+                }
             }
         }
         source = timer

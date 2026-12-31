@@ -395,14 +395,23 @@ enum ChatLayoutParser {
             }
             if let top = bandTop, let bottom = bandBottom {
                 if block.box.maxY <= top + bandSlack {
-                    excludedCounts[.header, default: 0] += 1
-                    preserveExcluded(block, reason: .header)
-                    continue
+                    // 位于正文视口内的日期分隔条（如「昨天 22:30」）保留给后续 dateSeparator 识别，不误杀为顶部导航栏
+                    let keepTopDate = !hasBubble && block.box.centerY >= 0.13 && isDateOrTimeSeparator(text)
+                    if !keepTopDate {
+                        excludedCounts[.header, default: 0] += 1
+                        preserveExcluded(block, reason: .header)
+                        continue
+                    }
                 }
                 if block.box.minY >= bottom - bandSlack {
-                    excludedCounts[.footer, default: 0] += 1
-                    preserveExcluded(block, reason: .footer)
-                    continue
+                    // v5.0.9：仅当文本确实贴近屏幕底部输入区（>=0.85）或远离气泡带（>bottom+0.14）时判为 footer，
+                    // 彻底避免气泡扫描偶发漏检（壁纸/深色/短表情/撤回条）时把最新一条聊天消息静默丢弃！
+                    let isTrueFooterZone = block.box.centerY >= 0.85 || block.box.minY >= bottom + 0.14
+                    if isTrueFooterZone {
+                        excludedCounts[.footer, default: 0] += 1
+                        preserveExcluded(block, reason: .footer)
+                        continue
+                    }
                 }
             }
 

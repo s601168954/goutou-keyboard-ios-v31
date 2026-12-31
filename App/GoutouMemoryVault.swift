@@ -308,11 +308,16 @@ struct VaultPerson: Codable, Equatable, Identifiable {
 }
 
 struct VaultBackupSnapshot: Codable {
-    var version: Int = 3
+    var version: Int = 4
     var exportedAt: Date = Date()
     var people: [VaultPerson]
     var activePersonID: UUID?
     var totalAssistCount: Int
+    var selfProfile: GoutouSelfProfile? = nil
+    var tasteMemory: GoutouTasteMemory? = nil
+    var toneDNA: GoutouToneDNA? = nil
+    var customSkills: [GoutouCustomSkill]? = nil
+    var privacyTerms: [String]? = nil
 }
 
 // MARK: - AI 分析返回结果
@@ -337,7 +342,12 @@ final class GoutouMemoryVault: ObservableObject {
     @Published private(set) var people: [VaultPerson] = []
     @Published var activePersonID: UUID?
     @Published private(set) var totalAssistCount: Int = 0
-    @Published var keyboardPrefs: GoutouKeyboardPrefs = .load()
+    @Published var keyboardPrefs: GoutouKeyboardPrefs = .load() {
+        didSet {
+            guard keyboardPrefs != oldValue else { return }
+            keyboardPrefs.save()
+        }
+    }
     @Published var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     @Published var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
     @Published var agentMissions: [GoutouAgentMission] = GoutouAgentMissionStore.load()
@@ -349,6 +359,23 @@ final class GoutouMemoryVault: ObservableObject {
     var multimodalIntake: GoutouMultimodalIntake = GoutouMultimodalIntake()
     /// 仅允许最新一次分析更新当前键盘，避免较慢的旧请求覆盖刚识别的聊天。
     private var latestAnalysisID: UUID?
+    /// v5.0.9：进程级复用 HTTP/2 长连接会话，消除每次调用 300~1200ms 冷 TLS 握手。
+    private static let sharedAPISession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 45
+        cfg.timeoutIntervalForResource = 60
+        cfg.allowsCellularAccess = true
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
+        cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+    /// v5.0.9：模型能力负缓存（记住不支持视觉/思考参数的 baseURL+model，避免每轮白撞 400 浪费 1~2.5s）。
+    private static var unsupportedVisionModels: Set<String> = []
+    private static var unsupportedReasoningModels: Set<String> = []
+    /// v5.0.9：闭环因果/DAG/改写差分事件去重表，防止非聊轮同步重复刷爆胜率统计与 DAG 进度。
+    private var lastRecordedCausalTurnKeyByPerson: [UUID: String] = [:]
+    private var lastRecordedEditDiffKeyByPerson: [UUID: String] = [:]
 
     private static let palette: [UInt32] = [
         0xF58220, 0x007AFF, 0xAF52DE, 0xFF2D55, 0x34C759, 0x0EA5E9, 0x5856D6, 0xFF9500
@@ -402,18 +429,8 @@ final class GoutouMemoryVault: ObservableObject {
             self.activePersonID = snapshot.activePersonID ?? snapshot.people.first?.id
             self.totalAssistCount = snapshot.totalAssistCount
         }
-        if people.isEmpty {
-            let starter = VaultPerson(
-                name: "默认联系人",
-                relationship: .friend,
-                toneStyle: .naturalEQ,
-                avatarHex: 0xF58220,
-                note: "首次识屏会自动按聊天标题建档，也可以直接归入这里。"
-            )
-            people = [starter]
-            activePersonID = starter.id
-            save()
-        } else if cleanAndMergeGhostProfiles() {
+        // v5.0.9：冷启动不再硬造无法删除的「默认联系人」，允许空列表并展示清爽引导；历史空置占位若无任何记忆和会话则自动隐藏。
+        if !people.isEmpty && cleanAndMergeGhostProfiles() {
             save()
         }
     }
@@ -548,11 +565,11 @@ final class GoutouMemoryVault: ObservableObject {
         if activePersonID == id {
             activePersonID = people.first?.id
         }
-        if people.isEmpty {
-            load()
-        } else {
-            save()
-        }
+        // 同步清理 GoutouOSWorkspace 中对应人物目录，杜绝 IDE 残留幽灵档案
+        let dir = GoutouOSWorkspace.shared.personDirectory(for: id)
+        try? FileManager.default.removeItem(at: dir)
+        save()
+        GoutouDarwinIPC.post(.dossierChanged)
     }
 
     func findOrCreatePerson(named rawName: String?) -> VaultPerson {
@@ -808,7 +825,7 @@ final class GoutouMemoryVault: ObservableObject {
             activePersonID: target?.id,
             agentMissions: activeMissions,
             selfProfile: selfProfile.isEmpty ? nil : selfProfile,
-            tasteMemory: tasteMemory.rules.isEmpty ? nil : tasteMemory,
+            tasteMemory: (tasteMemory.rules.isEmpty && tasteMemory.steerCounts.isEmpty) ? nil : tasteMemory,
             storyline: target?.storyline,
             lastTurnDiff: target?.lastTurnDiff,
             version: 2,
@@ -822,7 +839,8 @@ final class GoutouMemoryVault: ObservableObject {
             activeDelegationSummary: delegationSummary,
             fromUntrustedPasteboard: false,
             agentSignal: safeSignal,
-            agentInsight: safeInsight
+            agentInsight: safeInsight,
+            customPrivacyTerms: GoutouPrivacyTermsStore.load()
         )
         let isForeground = UIApplication.shared.applicationState == .active
         let allowPasteboard = keyboardPrefs.clipboardBridgeTransferEnabled
@@ -840,11 +858,16 @@ final class GoutouMemoryVault: ObservableObject {
                 default: return "dating"
                 }
             }()
+            let existingDossier = workspace.loadDossier(personID: target.id, fallbackName: target.name)
+            // v5.0.9：仅向 workspace 增量同步新增事实，避免重新复活已在深度做梦/撤回里被清理的旧事实
+            let newFactsOnly = target.activeMemories.map(\.content).filter { fact in
+                !existingDossier.facts.contains(fact)
+            }
             _ = workspace.patchDossier(
                 personID: target.id,
                 fallbackName: target.name,
                 reason: "主 App 识屏/关系同步",
-                addFacts: target.activeMemories.map(\.content),
+                addFacts: newFactsOnly,
                 addConstraints: safeInsight?.constraints ?? [],
                 addSharedMoments: target.sharedExperiences.map(\.summary),
                 scene: inferredScene,
@@ -856,35 +879,55 @@ final class GoutouMemoryVault: ObservableObject {
             if let msgs = finalSmartReply?.messages, !msgs.isEmpty {
                 _ = workspace.appendSessionMessages(msgs, for: target.id, source: "scan", now: now)
             }
-            // v5.0.7：闭环因果胜率自学习 + 目标 DAG 自动推进 + 0.12s 预推演分支落盘！
+            // v5.0.9：闭环因果胜率 + 目标 DAG 自动推进 + 真实改写差分自学习（严格按唯一轮次指纹去重，杜绝设置页同步重复刷分！）
             if let diff = target.lastTurnDiff, let sentLine = diff.userActualSent.last {
-                let tactic = GoutouCausalPlaybookEngine.inferTacticTag(fromSentText: sentLine)
-                let outcome: GoutouCausalPlaybookEngine.OutcomeSignal = {
-                    switch diff.signal {
-                    case .warmedUp: return .win
-                    case .cooledDown: return .loss
-                    default:
-                        if let sem = diff.semanticEvaluation, sem.act == .confirm { return .win }
-                        if let sem = diff.semanticEvaluation, sem.act == .stop || sem.act == .decline { return .loss }
-                        return .neutral
-                    }
-                }()
-                _ = GoutouCausalPlaybookEngine.recordOutcome(
-                    personID: target.id,
-                    tacticTag: tactic,
-                    outcome: outcome,
-                    evidence: diff.otherActualReplies.first ?? diff.summaryLine,
-                    workspace: workspace,
-                    now: now
-                )
-                if let sem = diff.semanticEvaluation {
-                    _ = GoutouGoalDAGStore.advanceOrReplan(
+                let turnKey = "\(target.id.uuidString)::\(sentLine)::\(diff.otherActualReplies.last ?? "")::\(diff.summaryLine)"
+                if lastRecordedCausalTurnKeyByPerson[target.id] != turnKey {
+                    lastRecordedCausalTurnKeyByPerson[target.id] = turnKey
+                    let tactic = GoutouCausalPlaybookEngine.inferTacticTag(fromSentText: sentLine)
+                    let outcome: GoutouCausalPlaybookEngine.OutcomeSignal = {
+                        switch diff.signal {
+                        case .warmedUp: return .win
+                        case .cooledDown: return .loss
+                        default:
+                            if let sem = diff.semanticEvaluation, sem.act == .confirm { return .win }
+                            if let sem = diff.semanticEvaluation, sem.act == .stop || sem.act == .decline { return .loss }
+                            return .neutral
+                        }
+                    }()
+                    _ = GoutouCausalPlaybookEngine.recordOutcome(
                         personID: target.id,
-                        semantic: sem,
-                        latestOtherText: diff.otherActualReplies.last ?? "",
+                        tacticTag: tactic,
+                        outcome: outcome,
+                        evidence: diff.otherActualReplies.first ?? diff.summaryLine,
                         workspace: workspace,
                         now: now
                     )
+                    if let sem = diff.semanticEvaluation {
+                        _ = GoutouGoalDAGStore.advanceOrReplan(
+                            personID: target.id,
+                            semantic: sem,
+                            latestOtherText: diff.otherActualReplies.last ?? "",
+                            workspace: workspace,
+                            now: now
+                        )
+                    }
+                }
+                // 激活沉睡的改写差分自学习（用户改写了 AI 建议后自动记录，≥2 次一致才提炼习惯）
+                if diff.userEditedOrImprovised,
+                   let priorSuggested = target.sessions.dropFirst().first?.replies.first,
+                   !priorSuggested.isEmpty {
+                    let editKey = "\(priorSuggested)=>\(sentLine)"
+                    if lastRecordedEditDiffKeyByPerson[target.id] != editKey {
+                        lastRecordedEditDiffKeyByPerson[target.id] = editKey
+                        GoutouTrueDreamEngine.recordEditDiff(
+                            personID: target.id,
+                            aiSuggested: priorSuggested,
+                            userSent: sentLine,
+                            workspace: workspace,
+                            now: now
+                        )
+                    }
                 }
             }
             _ = GoutouSpeculativePrefetchStore.precomputeAndSave(
@@ -894,6 +937,7 @@ final class GoutouMemoryVault: ObservableObject {
                 workspace: workspace,
                 now: now
             )
+            // 先写 LIVE_STATE（不提前发 Darwin 通知），待下方 smart_bridge_v3.json 原子落盘后再统一触发单次通知！
             workspace.publishLiveState(GoutouLiveWorkspaceState(
                 updatedAt: now,
                 eventID: payload.eventID ?? UUID(),
@@ -909,7 +953,25 @@ final class GoutouMemoryVault: ObservableObject {
                 agentSignal: safeSignal,
                 agentInsight: safeInsight,
                 source: "vault"
-            ), notify: true)
+            ), notify: false)
+
+            // v5.0.9：若用户启用了 PC 私有大脑，后台静默推送最新档案，彻底消灭服务端空库问题
+            if let cfg = GoutouConfig.load(), cfg.resolvedBrainServerBaseURL != nil {
+                let syncID = target.id
+                let syncName = target.name
+                let syncFacts = target.activeMemories.map(\.content)
+                let syncHard = (safeInsight?.constraints ?? workspace.loadDossier(personID: target.id).activeConstraints(at: now))
+                    .filter(\.isHard).map(\.label)
+                Task.detached(priority: .utility) {
+                    _ = await GoutouSovereignBrainClient.pushWorkspaceSync(
+                        config: cfg,
+                        personID: syncID,
+                        personName: syncName,
+                        facts: syncFacts,
+                        hardConstraints: syncHard
+                    )
+                }
+            }
         }
 
         GoutouSmartBridge.publish(payload, preservePlainText: isForeground, allowGeneralPasteboard: allowPasteboard)
@@ -1169,16 +1231,28 @@ final class GoutouMemoryVault: ObservableObject {
         return false
     }
 
-    /// v5.0.2：撤回某联系人最近一次误识屏，DAG 级联清理所有仅依赖该图的判断与待办，并递增版本后推送同步。
+    /// v5.0.9：真撤回最近一次误识屏——不仅撤回 factLedger 声明，同时回滚当轮误录会话、自动记忆、lastTurnDiff 与工作区快照！
     @discardableResult
     func retractLastShot(for personID: UUID) -> Int {
         guard let idx = people.firstIndex(where: { $0.id == personID }),
               let shotID = people[idx].lastShotID else { return 0 }
         var ledger = people[idx].factLedger ?? GoutouFactLedger()
         let invalidated = ledger.retract(sourceID: shotID)
+        let retractedSummaries = Set(invalidated.map(\.summary))
         people[idx].factLedger = ledger
         people[idx].lastShotID = nil
+        if let latest = people[idx].sessions.first {
+            let memCount = latest.addedMemoriesCount
+            people[idx].sessions.removeFirst()
+            if memCount > 0 && !retractedSummaries.isEmpty {
+                people[idx].memories.removeAll { item in
+                    retractedSummaries.contains(String(item.content.prefix(22)))
+                }
+            }
+        }
+        people[idx].lastTurnDiff = nil
         people[idx].updatedAt = Date()
+        _ = GoutouOSWorkspace.shared.revertLastDossierChange(personID: personID, notify: false)
         save()
         _ = syncPrefsAndPersonToKeyboard(
             person: people[idx],
@@ -1187,7 +1261,7 @@ final class GoutouMemoryVault: ObservableObject {
             agentSignal: nil,
             allowActivePersonFallback: false
         )
-        return invalidated.count
+        return max(1, invalidated.count)
     }
 
     /// v5.0.5：删除单条双方共享经历记录。
@@ -1244,6 +1318,17 @@ final class GoutouMemoryVault: ObservableObject {
             let added = mergeAutoMemories(candidates, for: pid)
             applied += added.count
         }
+        if let idx = targetIdx, !delta.addedConstraints.isEmpty {
+            let pid = people[idx].id
+            _ = GoutouOSWorkspace.shared.patchDossier(
+                personID: pid,
+                fallbackName: people[idx].name,
+                reason: "键盘回流硬/软约束",
+                addConstraints: delta.addedConstraints,
+                notify: false
+            )
+            applied += delta.addedConstraints.count
+        }
 
         if applied > 0 {
             save()
@@ -1263,11 +1348,16 @@ final class GoutouMemoryVault: ObservableObject {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let snapshot = VaultBackupSnapshot(
-            version: 3,
+            version: 4,
             exportedAt: Date(),
             people: people,
             activePersonID: activePersonID,
-            totalAssistCount: totalAssistCount
+            totalAssistCount: totalAssistCount,
+            selfProfile: selfProfile,
+            tasteMemory: tasteMemory,
+            toneDNA: toneDNA,
+            customSkills: customSkills,
+            privacyTerms: GoutouPrivacyTermsStore.load()
         )
         guard let data = try? encoder.encode(snapshot) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -1283,6 +1373,25 @@ final class GoutouMemoryVault: ObservableObject {
         self.people = snapshot.people
         self.activePersonID = snapshot.activePersonID ?? snapshot.people.first?.id
         self.totalAssistCount = max(self.totalAssistCount, snapshot.totalAssistCount)
+        if let sp = snapshot.selfProfile {
+            self.selfProfile = sp
+            sp.save()
+        }
+        if let tm = snapshot.tasteMemory {
+            self.tasteMemory = tm
+            tm.save()
+        }
+        if let dna = snapshot.toneDNA {
+            self.toneDNA = dna
+            dna.save()
+        }
+        if let skills = snapshot.customSkills {
+            self.customSkills = skills
+            GoutouSkillStudioStore.save(skills)
+        }
+        if let terms = snapshot.privacyTerms {
+            GoutouPrivacyTermsStore.save(terms)
+        }
         save()
         return snapshot.people.count
     }
@@ -1518,14 +1627,17 @@ final class GoutouMemoryVault: ObservableObject {
             sessions: person.sessions.map { ($0.createdAt, $0.warmthScore, $0.messages) }
         )
         let priorSelfLearning = person.lovePlaybook?.agentPlan?.selfLearning
-        let grandmasterSchema = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
-            personName: person.name,
-            relationship: person.relationship.rawValue,
-            memories: chosenMemories.map(\.content),
-            ecgSummary: "\(ecg.stageBadge)（我方字数占比 \(Int((ecg.myCharRatio * 100).rounded()))%）",
-            previousScore: person.latestWarmthScore,
-            priorSelfLearning: priorSelfLearning
-        )
+        let isRomanticRelationship = (person.relationship == .crush || person.relationship == .partner || person.relationship == .other)
+        let grandmasterSchema: String = isRomanticRelationship
+            ? GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
+                personName: person.name,
+                relationship: person.relationship.rawValue,
+                memories: chosenMemories.map(\.content),
+                ecgSummary: "\(ecg.stageBadge)（我方字数占比 \(Int((ecg.myCharRatio * 100).rounded()))%）",
+                previousScore: person.latestWarmthScore,
+                priorSelfLearning: priorSelfLearning
+            )
+            : "【当前为非恋爱关系（\(person.relationship.rawValue)）】请保持克制专业、自然清晰的人际沟通分寸，严禁使用恋爱撩人/推拉腔，聚焦实际诉求与边界。"
 
         let anchorRule = latestIsFromOther
             ? "【绝对锚定最新消息红线】聊天按时间从上到下排列，最底端的【此刻必须直接回应的最新消息】才是对方刚刚发的话！严禁再去回复【前情背景】里早已聊完翻篇的旧句子！每一条 reply_options 都必须直接承接最底端那句最新消息！"
@@ -1652,6 +1764,22 @@ final class GoutouMemoryVault: ObservableObject {
         let visionInstruction = (config.visionEnabled && visionJPEGData != nil)
             ? "【👁️ 多模态视觉直读已开启】我同时附上了裁剪后的真实微信聊天截图！请直接看图识别她发的自拍/美食/宠物/表情包含义/语音条秒数/撤回与拍一拍，并写进 `visual_cue`。"
             : ""
+        let conversationContextBlock: String = {
+            if let tl = timelineTranscript, !tl.isEmpty {
+                return """
+                【带微信时间戳完整对话流（注意回复间隔，最底端为此刻必回的最新消息！）】
+                \(tl)
+                >>> 此刻必须直接回应的最新消息（屏幕最底端） <<<
+                \(latestTurnTranscript)
+                """
+            }
+            return """
+            【前情背景（已聊完仅作参考，禁止回旧句！）】
+            \(backgroundTranscript.isEmpty ? "（无前情，下方即为开场消息）" : backgroundTranscript)
+            【此刻必须直接回应的最新消息（屏幕最底端！）】
+            \(latestTurnTranscript)
+            """
+        }()
         let userPrompt = """
         【联系人】\(person.name)（关系：\(person.relationship.rawValue)）
         【真实时间与环境】\(realTimeContext)
@@ -1665,13 +1793,7 @@ final class GoutouMemoryVault: ObservableObject {
         【期望回复风格】\(toneStyle.rawValue)：\(toneStyle.instruction)
         【已有本地记忆】
         \(topMemories.isEmpty ? "（暂无）" : topMemories)
-        \(timelineTranscript.map { "【带微信时间戳完整对话流（注意回复间隔时长！）】\n\($0)" } ?? "")
-
-        【前情背景（按时间从旧到新，已聊完仅作参考，禁止回这些旧句！）】
-        \(backgroundTranscript.isEmpty ? "（无前情，下方即为开场消息）" : backgroundTranscript)
-
-        【此刻必须直接回应的最新消息（时间最新，位于屏幕最底端！）】
-        \(latestTurnTranscript)
+        \(conversationContextBlock)
         """
 
         let currentChatFP = isPlaceholderInput ? "" : GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
@@ -1679,15 +1801,19 @@ final class GoutouMemoryVault: ObservableObject {
             ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) })
         let hasPriorScore = !temporary && ((person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0))
 
+        let hasImage = (config.visionEnabled && visionJPEGData != nil)
+        let routedConfig = config.routed(for: hasImage ? .vision : .deep)
+        let routedURL = routedConfig.chatCompletionsURL ?? url
+
         let raw: String
         do {
             raw = try await sendChatCompletion(
-                config: config,
-                url: url,
+                config: routedConfig,
+                url: routedURL,
                 system: systemPrompt,
                 user: userPrompt,
                 temperature: 0.45,
-                imageJPEGData: config.visionEnabled ? visionJPEGData : nil
+                imageJPEGData: hasImage ? visionJPEGData : nil
             )
         } catch {
             guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
@@ -1751,8 +1877,22 @@ final class GoutouMemoryVault: ObservableObject {
         let finalReplies = isStopped ? [] : parsed.replies
         let finalReplyOptions = isStopped ? [] : parsed.replyOptions
 
-        // 1. 自动提炼并去重写入本地记忆（重复图 / 临时对话 / 停联 / 无可靠新发言绝不写入）
+        // 1. 自动提炼并去重写入本地记忆（v5.0.9 P0 修复：立刻同步回 updatedPerson.memories，防止末尾 struct 覆盖抹除刚学到的记忆！）
         let added = effectiveAllowLearning ? mergeAutoMemories(parsed.memories, for: updatedPerson.id) : []
+        if !temporary, !added.isEmpty, let latestIdx = people.firstIndex(where: { $0.id == updatedPerson.id }) {
+            updatedPerson.memories = people[latestIdx].memories
+        }
+        // v5.0.9：深度复盘同样启用微指纹异常雷达，把反常冷淡预警自然融入 pitfallWarning
+        var anomalyHint: String? = nil
+        if !temporary && !isPlaceholderInput && !isDuplicateNow && !isStopped,
+           let latestOther = currentMessagesForSignal.last(where: { $0.role == .other })?.text,
+           let fp = GoutouTrueDreamEngine.loadFingerprint(for: updatedPerson.id),
+           fp.sampleCount >= 5 {
+            let prevMe = currentMessagesForSignal.last(where: { $0.role == .me })?.text ?? ""
+            if let anomaly = GoutouTrueDreamEngine.detectAnomaly(latestOther: latestOther, baseline: fp, previousMe: prevMe) {
+                anomalyHint = "微指纹异常：\(anomaly.reason)"
+            }
+        }
 
         // 2. 记录历史复盘会话（同屏重复不加分、不堆叠新证据；不把未确认任务写进旧委托）
         let session = SavedChatSession(
@@ -1923,7 +2063,7 @@ final class GoutouMemoryVault: ObservableObject {
             followUps: isStopped ? nil : (parsed.followUps.isEmpty ? nil : parsed.followUps),
             replyOptions: finalReplyOptions.isEmpty ? nil : finalReplyOptions,
             visualCue: parsed.visualCue,
-            pitfallWarning: isStopped ? "对方已明确划出边界，停止继续发消息。" : parsed.pitfallWarning,
+            pitfallWarning: isStopped ? "对方已明确划出边界，停止继续发消息。" : (parsed.pitfallWarning ?? anomalyHint),
             worldContextNote: liveWorldNote
         )
         let transfer = syncPrefsAndPersonToKeyboard(
@@ -2148,16 +2288,18 @@ final class GoutouMemoryVault: ObservableObject {
             return "上轮参考（勿回旧句）：\n\(tail)"
         }()
 
-        // 2. 现实世界时间感 + 2s 极速联网检索（聊到吃/玩/电影/展/天气时直接查真实细节）
+        // 2. 现实世界时间感 + 极速通道仅在显式配置极速付费源（bocha/tavily/amap）时才联网，默认 auto 模式绝不阻塞极速识屏！
         let realTimeContext = GoutouAgentWebTools.currentRealTimeContext(city: selfProfile.city)
         var liveWorldNote: String? = nil
-        if config.liveWebSearchEnabled,
+        let fastProvider = config.webSearchProvider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasPaidFastSearch = ["bocha", "tavily", "amap"].contains(fastProvider) && !config.webSearchAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if config.liveWebSearchEnabled, hasPaidFastSearch,
            let query = GoutouAgentWebTools.extractSearchQuery(from: latestTurnTranscript, city: selfProfile.city) {
             liveWorldNote = await GoutouAgentWebTools.fetchLiveSnippet(
                 query: query,
                 provider: config.webSearchProvider,
                 apiKey: config.webSearchAPIKey,
-                timeoutSeconds: 1.8
+                timeoutSeconds: 1.2
             )
             guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
                 throw CancellationError()
@@ -2225,9 +2367,15 @@ final class GoutouMemoryVault: ObservableObject {
         \(liveVoiceBlock)
         \(dnaBlock)
         只返回严格合法 JSON（不要解释和 Markdown 代码块）：
-        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指她真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字她真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","signal_intent":"confirm|reschedule|changePlace|declinePlan|stop|unclear|none","subtext_intent":"genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral","constraints":[{"dimension":"diet|time|place|budget|energy|topic","label":"≤12字","hard":true,"trigger_terms":[],"avoid_terms":[],"ttl_days":0}],"shared_moments":[{"summary":"≤18字双方共同经历(无则[])","both_participated":true}],"intimacy_score":\(person.latestWarmthScore),"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳杀招","text":"微信原话","expected_reaction":"≤16字预期她怎么回"},{"tag":"轻推拉","text":"...","expected_reaction":"..."},{"tag":"反客为主","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮剧情进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段推进目标","goal_progress":\(person.storyline?.goalProgress ?? 20),"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
+        {"visual_cue":"≤28字看图+时间差洞察(无图则写时间差/情绪观察)","analysis":"≤28字一针见血局势真诊断(直指真实水温与前句得失)","tone":"≤10字情绪","subtext":"≤34字真实内心OS","pitfall_warning":"≤24字此刻最易踩的1个翻车雷区","signal_intent":"confirm|reschedule|changePlace|declinePlan|stop|unclear|none","subtext_intent":"genuineInterest|playfulTest|politeBuffer|boundaryWarning|busyNotCold|hiddenComplaint|logisticFriction|neutral","constraints":[{"dimension":"diet|time|place|budget|energy|topic","label":"≤12字","hard":true,"trigger_terms":[],"avoid_terms":[],"ttl_days":0}],"shared_moments":[{"summary":"≤18字双方共同经历(无则[])","both_participated":true}],"intimacy_score":<0-100整数>,"timing":{"action":"秒回|缓回|先不回","wait_window":"如3-8分钟或晾25分钟","should_reply_now":true,"reason":"≤20字"},"reply_options":[{"tag":"最稳接住","text":"微信原话","expected_reaction":"≤16字预期对方怎么回"},{"tag":"轻松幽默","text":"...","expected_reaction":"..."},{"tag":"自然推进","text":"...","expected_reaction":"..."},{"tag":"进退留白","text":"...","expected_reaction":"..."}],"storyline_update":"≤26字本轮进展摘要","open_hook":"≤16字可延续钩子","active_goal":"≤16字当前阶段目标","goal_progress":<0-100整数>,"new_memories":[{"content":"新事实(无则[])","category":"偏好","importance":4,"ttl_days":0}]}
         """
 
+        let fastConversationBlock: String = {
+            if let tl = timelineTranscript, !tl.isEmpty {
+                return "带时间完整对话流：\n\(tl)\n>>> 此刻必回的最新消息（最底端） <<<\n\(latestTurnTranscript)"
+            }
+            return "\(backgroundTranscript.isEmpty ? "" : "前情（仅参考勿回）：\n\(backgroundTranscript)\n")最新消息（必回）：\n\(latestTurnTranscript)"
+        }()
         let userPrompt = """
         对象：\(person.name)（\(person.relationship.rawValue)，当前\(person.latestWarmthScore)°，风格：\(toneStyle.rawValue)）
         \(realTimeContext)
@@ -2236,10 +2384,7 @@ final class GoutouMemoryVault: ObservableObject {
         \(turnDiff?.promptBlock() ?? previousReferenceBlock)
         \(liveWorldNote.map { "【🌐 现实世界实时检索】\($0)" } ?? "")
         \(topMemories.isEmpty ? "" : "有效记忆：\n\(topMemories)")
-        \(timelineTranscript.map { "带时间完整对话流：\n\($0)" } ?? "")
-        \(backgroundTranscript.isEmpty ? "" : "前情（仅参考勿回）：\n\(backgroundTranscript)")
-        最新消息（必回）：
-        \(latestTurnTranscript)
+        \(fastConversationBlock)
         """
 
         let currentChatFP = isPlaceholderInput ? "" : GoutouLovePlaybookEngine.chatFingerprint(messages: messages)
@@ -2247,17 +2392,21 @@ final class GoutouMemoryVault: ObservableObject {
             ?? person.latestChatSession.map { GoutouLovePlaybookEngine.chatFingerprint(messages: $0.messages) })
         let hasPriorScore = !temporary && ((person.lovePlaybook?.isFromLLM == true) || (person.latestChatSession != nil && person.latestWarmthScore > 0))
 
+        let fastHasImage = (config.visionEnabled && visionJPEGData != nil)
+        let fastRoutedConfig = config.routed(for: fastHasImage ? .vision : .fast)
+        let fastRoutedURL = fastRoutedConfig.chatCompletionsURL ?? url
+
         let raw: String
         do {
             raw = try await sendChatCompletion(
-                config: config,
-                url: url,
+                config: fastRoutedConfig,
+                url: fastRoutedURL,
                 system: systemPrompt,
                 user: userPrompt,
                 temperature: 0.42,
-                maxTokens: 1600,
+                maxTokens: 3072,
                 timeoutSeconds: 30,
-                imageJPEGData: config.visionEnabled ? visionJPEGData : nil
+                imageJPEGData: fastHasImage ? visionJPEGData : nil
             )
         } catch {
             guard requestID == latestAnalysisID, temporary || activePersonID == person.id else {
@@ -2321,6 +2470,21 @@ final class GoutouMemoryVault: ObservableObject {
         let finalReplies = isStopped ? [] : parsed.replies
         let finalReplyOptions = isStopped ? [] : parsed.replyOptions
         let added = effectiveAllowLearning ? mergeAutoMemories(Array(parsed.memories.prefix(2)), for: updatedPerson.id) : []
+        // v5.0.9 P0 修复：同步刚合并的新记忆回 updatedPerson，彻底根治末尾 people[idx] = updatedPerson 静默抹除新记忆！
+        if !temporary, !added.isEmpty, let latestIdx = people.firstIndex(where: { $0.id == updatedPerson.id }) {
+            updatedPerson.memories = people[latestIdx].memories
+        }
+        // v5.0.9：每次新对方发言自动用微指纹雷达探测反常冷淡，并把高危预警自然融入 pitfallWarning
+        var anomalyHint: String? = nil
+        if !temporary && !isPlaceholderInput && !isDuplicateNow && !isStopped,
+           let latestOther = currentMessagesForSignal.last(where: { $0.role == .other })?.text,
+           let fp = GoutouTrueDreamEngine.loadFingerprint(for: updatedPerson.id),
+           fp.sampleCount >= 5 {
+            let prevMe = currentMessagesForSignal.last(where: { $0.role == .me })?.text ?? ""
+            if let anomaly = GoutouTrueDreamEngine.detectAnomaly(latestOther: latestOther, baseline: fp, previousMe: prevMe) {
+                anomalyHint = "微指纹异常：\(anomaly.reason)"
+            }
+        }
 
         let session = SavedChatSession(
             id: UUID(),
@@ -2493,7 +2657,7 @@ final class GoutouMemoryVault: ObservableObject {
             followUps: isStopped ? nil : (parsed.followUps.isEmpty ? nil : parsed.followUps),
             replyOptions: finalReplyOptions.isEmpty ? nil : finalReplyOptions,
             visualCue: parsed.visualCue,
-            pitfallWarning: isStopped ? "对方已明确划出边界，停止继续发消息。" : parsed.pitfallWarning,
+            pitfallWarning: isStopped ? "对方已明确划出边界，停止继续发消息。" : (parsed.pitfallWarning ?? anomalyHint),
             worldContextNote: liveWorldNote
         )
         let transfer = syncPrefsAndPersonToKeyboard(
@@ -2677,32 +2841,52 @@ final class GoutouMemoryVault: ObservableObject {
         maxTokens: Int = 4096,
         timeoutSeconds: TimeInterval = 45,
         overrideReasoningEffort: GoutouReasoningEffort? = nil,
-        imageJPEGData: Data? = nil
+        imageJPEGData: Data? = nil,
+        transientRetryCount: Int = 0
     ) async throws -> String {
+        let modelName = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelKey = "\(url.absoluteString.lowercased())::\(modelName.lowercased())"
+
+        // v5.0.9：全量外发文本统一过本地双射 PII 隐私保险箱，回包无痕还原！
+        let customTerms = GoutouPrivacyTermsStore.load()
+        let maskedSystemRes = GoutouPrivacyVault.mask(system, customTerms: customTerms)
+        let piiSession = maskedSystemRes.session
+        var maskedUser = GoutouPrivacyVault.mask(user, customTerms: customTerms, reusing: piiSession).masked
+
+        let effectiveImage: Data? = Self.unsupportedVisionModels.contains(modelKey) ? nil : imageJPEGData
+        if effectiveImage == nil {
+            // 纯文本路径剔除误导模型的“已附真实截图”声明
+            maskedUser = maskedUser
+                .replacingOccurrences(of: "【👁️ 多模态视觉直读已开启】我同时附上了裁剪后的真实微信聊天截图！请直接看图识别她发的自拍/美食/宠物/表情包含义/语音条秒数/撤回与拍一拍，并写进 `visual_cue`。", with: "")
+        }
+
         let userMessageObj: [String: Any]
-        if let jpg = imageJPEGData, !jpg.isEmpty {
+        if let jpg = effectiveImage, !jpg.isEmpty {
             let b64 = jpg.base64EncodedString()
             userMessageObj = [
                 "role": "user",
                 "content": [
-                    ["type": "text", "text": user],
+                    ["type": "text", "text": maskedUser],
                     ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(b64)", "detail": "low"]],
                 ],
             ]
         } else {
-            userMessageObj = ["role": "user", "content": user]
+            userMessageObj = ["role": "user", "content": maskedUser]
         }
         var body: [String: Any] = [
-            "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": modelName,
             "messages": [
-                ["role": "system", "content": system],
+                ["role": "system", "content": maskedSystemRes.masked],
                 userMessageObj,
             ],
             "temperature": temperature,
             "max_tokens": maxTokens,
             "stream": false,
         ]
-        let appliedReasoning = config.applyReasoningParameters(to: &body, overrideEffort: overrideReasoningEffort)
+        let effectiveReasoningOverride: GoutouReasoningEffort? = Self.unsupportedReasoningModels.contains(modelKey)
+            ? .auto
+            : overrideReasoningEffort
+        let appliedReasoning = config.applyReasoningParameters(to: &body, overrideEffort: effectiveReasoningOverride)
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = timeoutSeconds
@@ -2714,19 +2898,65 @@ final class GoutouMemoryVault: ObservableObject {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let sessionCfg = URLSessionConfiguration.ephemeral
-        sessionCfg.timeoutIntervalForRequest = timeoutSeconds
-        sessionCfg.timeoutIntervalForResource = timeoutSeconds + 10
-        sessionCfg.allowsCellularAccess = true
-        sessionCfg.allowsExpensiveNetworkAccess = true
-        sessionCfg.allowsConstrainedNetworkAccess = true
-        let session = URLSession(configuration: sessionCfg)
-        defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = try await Self.sharedAPISession.data(for: req)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let bodyText = String(data: data, encoding: .utf8)?.prefix(160) ?? ""
-            // v5.0.0：纯文本模型不支持 image_url 时自动无感降级回纯 OCR 文本重试（永不报错！）
-            if (http.statusCode == 400 || http.statusCode == 415 || http.statusCode == 422), imageJPEGData != nil {
+            let bodyText = String(data: data, encoding: .utf8)?.prefix(240) ?? ""
+            let lowerBody = bodyText.lowercased()
+
+            // 瞬态 502/503/504 自动做 1 次快速重试
+            if [502, 503, 504].contains(http.statusCode), transientRetryCount == 0 {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                return try await sendChatCompletion(
+                    config: config,
+                    url: url,
+                    system: system,
+                    user: user,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    timeoutSeconds: timeoutSeconds,
+                    overrideReasoningEffort: overrideReasoningEffort,
+                    imageJPEGData: effectiveImage,
+                    transientRetryCount: 1
+                )
+            }
+
+            // v5.0.9：优先辨别报错正文是 reasoning 参数被拒还是 image_url 被拒，绝不把视觉模型误降级为盲人！
+            let looksLikeReasoningError = lowerBody.contains("reason") || lowerBody.contains("think") || lowerBody.contains("effort")
+            let looksLikeVisionError = lowerBody.contains("image") || lowerBody.contains("vision") || lowerBody.contains("multimodal") || lowerBody.contains("content")
+
+            if http.statusCode == 400 && appliedReasoning && (looksLikeReasoningError || effectiveImage == nil) {
+                let effectiveEffort = effectiveReasoningOverride ?? config.reasoningEffort
+                if effectiveEffort == .none && lowerBody.contains("none") {
+                    return try await sendChatCompletion(
+                        config: config,
+                        url: url,
+                        system: system,
+                        user: user,
+                        temperature: temperature,
+                        maxTokens: maxTokens,
+                        timeoutSeconds: timeoutSeconds,
+                        overrideReasoningEffort: .low,
+                        imageJPEGData: effectiveImage
+                    )
+                }
+                Self.unsupportedReasoningModels.insert(modelKey)
+                return try await sendChatCompletion(
+                    config: config,
+                    url: url,
+                    system: system,
+                    user: user,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    timeoutSeconds: timeoutSeconds,
+                    overrideReasoningEffort: .auto,
+                    imageJPEGData: effectiveImage
+                )
+            }
+
+            if (http.statusCode == 400 || http.statusCode == 415 || http.statusCode == 422), effectiveImage != nil {
+                if looksLikeVisionError || !appliedReasoning {
+                    Self.unsupportedVisionModels.insert(modelKey)
+                }
                 return try await sendChatCompletion(
                     config: config,
                     url: url,
@@ -2739,47 +2969,31 @@ final class GoutouMemoryVault: ObservableObject {
                     imageJPEGData: nil
                 )
             }
-            // v4.0.16：自定义思考强度被个别中转站/旧模型 400 拒绝时自动无感降级重试（绝不报错卡死！）
-            if http.statusCode == 400 && appliedReasoning {
-                let effectiveEffort = overrideReasoningEffort ?? config.reasoningEffort
-                if effectiveEffort == .none && bodyText.lowercased().contains("none") {
-                    return try await sendChatCompletion(
-                        config: config,
-                        url: url,
-                        system: system,
-                        user: user,
-                        temperature: temperature,
-                        maxTokens: maxTokens,
-                        timeoutSeconds: timeoutSeconds,
-                        overrideReasoningEffort: .low,
-                        imageJPEGData: imageJPEGData
-                    )
-                }
-                return try await sendChatCompletion(
-                    config: config,
-                    url: url,
-                    system: system,
-                    user: user,
-                    temperature: temperature,
-                    maxTokens: maxTokens,
-                    timeoutSeconds: timeoutSeconds,
-                    overrideReasoningEffort: .auto,
-                    imageJPEGData: imageJPEGData
-                )
-            }
             throw NSError(domain: "GoutouVault", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "接口返回 HTTP \(http.statusCode)\(bodyText.isEmpty ? "" : "：\(bodyText)")"
             ])
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = root["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any],
-              let content = message["content"] as? String,
-              !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              let message = choices.first?["message"] as? [String: Any]
         else {
             throw NSError(domain: "GoutouVault", code: 5, userInfo: [NSLocalizedDescriptionKey: "模型返回了空内容"])
         }
-        return content
+        // 兼容纯 String 与 OpenAI/Anthropic 数组分块 [{"type":"text","text":"..."}]
+        let rawContent: String = {
+            if let s = message["content"] as? String {
+                return s
+            }
+            if let parts = message["content"] as? [[String: Any]] {
+                return parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
+            return ""
+        }()
+        let restored = GoutouPrivacyVault.unmask(rawContent, session: piiSession)
+        guard !restored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain: "GoutouVault", code: 5, userInfo: [NSLocalizedDescriptionKey: "模型返回了空内容"])
+        }
+        return restored
     }
 
     private struct ParsedSmartPayload {
@@ -2953,14 +3167,21 @@ final class GoutouMemoryVault: ObservableObject {
 
     private func extractJSONObject(from raw: String) -> String {
         var text = raw
-        // 去掉推理模型的 <think>...</think>
-        if let start = text.range(of: "<think>"), let end = text.range(of: "</think>") {
-            text.removeSubrange(start.lowerBound..<end.upperBound)
+        // v5.0.9：剥离所有 <think>/<thinking>/<reasoning> 块并容错尾随逗号，兼容各类深度思考模型
+        for tag in ["think", "thinking", "reasoning"] {
+            text = text.replacingOccurrences(
+                of: "<\(tag)>[\\s\\S]*?</\(tag)>",
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
         }
         if let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}") {
-            return String(text[first...last])
+            text = String(text[first...last])
+        } else {
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.replacingOccurrences(of: #",\s*([\}\]])"#, with: "$1", options: .regularExpression)
+        return text
     }
 }
 

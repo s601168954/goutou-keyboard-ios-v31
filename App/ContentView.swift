@@ -48,14 +48,29 @@ private struct HomeDashboardView: View {
     @State private var showingBackTapGuide = false
     @State private var copiedReminderID: String?
     @State private var reminderIndex: Int = 0
+    @AppStorage("goutou.onboarding.shortcutDone") private var shortcutGuideDone = false
+    @AppStorage("goutou.onboarding.dismissed") private var onboardingDismissed = false
     @FocusState private var isTryingKeyboard: Bool
+
+    private var isGoutouKeyboardEnabled: Bool {
+        let active = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") ?? []
+        return active.contains { $0.lowercased().contains("keyboard") || $0.lowercased().contains("goutou") }
+    }
+
+    private var shouldShowOnboardingChecklist: Bool {
+        !onboardingDismissed && (!config.isReady || !shortcutGuideDone || !isGoutouKeyboardEnabled)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     heroAuroraCard
+                    if shouldShowOnboardingChecklist {
+                        onboardingChecklistCard
+                    }
                     agentCommanderHeroEntry
+                    voiceAndPrivacyBanner
                     agentWorkspaceIDEBanner
                     superHubEntryBanner
                     let reminders = vault.todayReminders
@@ -64,7 +79,6 @@ private struct HomeDashboardView: View {
                         memoryReminderBanner(reminders[safeIdx], index: safeIdx, total: reminders.count)
                     }
                     backTapShortcutBanner
-                    quickActionsGrid
                     if let active = vault.activePerson {
                         activePersonCard(active)
                     }
@@ -117,22 +131,28 @@ private struct HomeDashboardView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(config.isReady ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text(config.isReady ? config.model : "未配置 AI 模型")
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
+                    NavigationLink {
+                        APIConfigView(config: $config)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(config.isReady ? Color.green : Color.orange)
+                                .frame(width: 7, height: 7)
+                            Text(config.isReady ? config.model : "点击配置 AI 模型 ›")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Capsule())
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
+                    .buttonStyle(.plain)
 
                     Spacer()
 
-                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.7")")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.9")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.horizontal, 9)
@@ -144,10 +164,10 @@ private struct HomeDashboardView: View {
                 Spacer(minLength: 36)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Goutou OS Ultra · 端云终极智能体")
+                    Text("Goutou Sovereign OS · 端云主权智能体")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("顶栏原位 Diff · 三脑并发辩论 · 目标 DAG · 因果自进化 · 私有 MCP 后端")
+                    Text("斜杠终端托盘 · 语义幽灵补全 · 2轮动态蜂群 · 本地 PII 脱敏 · 深度做梦")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.86))
                 }
@@ -178,6 +198,161 @@ private struct HomeDashboardView: View {
         .padding(.vertical, 5)
         .background(Color.white.opacity(0.16))
         .clipShape(Capsule())
+    }
+
+    // MARK: - 3 步极速上手就绪清单（全部完成后自动折叠，不占首页空间）
+
+    private var onboardingChecklistCard: some View {
+        let step1Done = isGoutouKeyboardEnabled
+        let step2Done = config.isReady
+        let step3Done = shortcutGuideDone
+        let doneCount = [step1Done, step2Done, step3Done].filter { $0 }.count
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("3 步极速上手（\(doneCount)/3）", systemImage: "checklist")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button("先收起") {
+                    withAnimation { onboardingDismissed = true }
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            }
+
+            Button {
+                AppHaptics.light()
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                checklistRow(
+                    done: step1Done,
+                    step: "1",
+                    title: "在系统设置开启「狗头军师」键盘与完全访问",
+                    actionLabel: step1Done ? "已开启" : "去开启"
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                APIConfigView(config: $config)
+            } label: {
+                checklistRow(
+                    done: step2Done,
+                    step: "2",
+                    title: "配置 AI 模型接口并测通（支持 DeepSeek / OpenAI 等）",
+                    actionLabel: step2Done ? "已就绪" : "去配置"
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                AppHaptics.light()
+                showingBackTapGuide = true
+                shortcutGuideDone = true
+            } label: {
+                checklistRow(
+                    done: step3Done,
+                    step: "3",
+                    title: "建一条「狗头识屏」4 步快捷指令（点键盘 ⚡ 秒出句）",
+                    actionLabel: step3Done ? "查看" : "看步骤"
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.goutouAmber.opacity(0.28), lineWidth: 1)
+        )
+    }
+
+    private func checklistRow(done: Bool, step: String, title: String, actionLabel: String) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(done ? Color(hex: 0x07C160) : Color.goutouAmber.opacity(0.18))
+                    .frame(width: 22, height: 22)
+                if done {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                } else {
+                    Text(step)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.goutouAmber)
+                }
+            }
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(done ? .secondary : .primary)
+                .strikethrough(done, color: .secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(actionLabel)
+                .font(.caption2.weight(.bold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background((done ? Color.green : Color.accentColor).opacity(0.14))
+                .foregroundStyle(done ? Color.green : Color.accentColor)
+                .clipShape(Capsule())
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: - 🎙️ 语音嘴替提词室 & 🛡️ 本地 PII 脱敏网关（首页直达核心入口）
+
+    private var voiceAndPrivacyBanner: some View {
+        NavigationLink {
+            VoiceIntentStudioView()
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(hex: 0x6366F1), Color(hex: 0x10B981)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "waveform.and.mic")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("🎙️ 语音嘴替 & 🛡️ 隐私脱敏网关")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text("直推键盘")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(hex: 0x10B981).opacity(0.16))
+                            .foregroundStyle(Color(hex: 0x10B981))
+                            .clipShape(Capsule())
+                    }
+                    Text("随口说大白话 1 秒变微信原话直推键盘 · 管理本地敏感词绝不发云端")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .background(Color.goutouCard)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
     }
 
     // MARK: - 🐶 超级智能体总参谋总入口（首页第 1 位：ReAct 对话指挥 + 全盘主动巡检 + 节奏定时任务）
@@ -342,7 +517,7 @@ private struct HomeDashboardView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("🚀 军师超级兵器库（17 合 1）")
+                        Text("🚀 军师超级兵器库（19 合 1）")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.primary)
                         Text("全功能")
@@ -520,164 +695,6 @@ private struct HomeDashboardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
-    }
-
-    // MARK: - 双格快捷功能
-
-    private var quickActionsGrid: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                NavigationLink {
-                    DigitalTwinChatView()
-                } label: {
-                    quickTile(
-                        icon: "person.2.wave.2.fill",
-                        colors: [Color(hex: 0x6366F1), Color(hex: 0x0EA5E9)],
-                        title: "AI 分身预演沙盘",
-                        subtitle: "1:1 克隆 TA 提前试发防翻车"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-
-                NavigationLink {
-                    RelationshipECGView()
-                } label: {
-                    quickTile(
-                        icon: "waveform.path.ecg.rectangle.fill",
-                        colors: [Color(hex: 0xEF4444), Color(hex: 0xF59E0B)],
-                        title: "关系心电图 & 照妖镜",
-                        subtitle: "投入天平 K 线 / 识破画饼 PUA"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            HStack(spacing: 12) {
-                NavigationLink {
-                    ToneDNATrainerView()
-                } label: {
-                    quickTile(
-                        icon: "waveform.and.person.filled",
-                        colors: [Color(hex: 0x07C160), Color(hex: 0x10B981)],
-                        title: "Tone DNA 口癖",
-                        subtitle: vault.toneDNA.sampleCount > 0 ? "已采集 \(vault.toneDNA.sampleCount) 句 · 去 AI 味" : "批量导入 & 对练克隆本人"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-
-                NavigationLink {
-                    MomentIcebreakerView()
-                } label: {
-                    quickTile(
-                        icon: "camera.viewfinder",
-                        colors: [Color(hex: 0xEC4899), Color(hex: 0x8B5CF6)],
-                        title: "朋友圈/照片破冰",
-                        subtitle: "本机识图神评 & 借图私聊"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            HStack(spacing: 12) {
-                NavigationLink {
-                    GroupChatMasterView()
-                } label: {
-                    quickTile(
-                        icon: "person.3.sequence.fill",
-                        colors: [Color(hex: 0x14B8A6), Color(hex: 0x0284C7)],
-                        title: "群聊生存大师",
-                        subtitle: "职场/暗恋群冒泡判决与端水"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-
-                NavigationLink {
-                    DateEmergencyKitView()
-                } label: {
-                    quickTile(
-                        icon: "heart.text.square.fill",
-                        colors: [Color(hex: 0xF43F5E), Color(hex: 0xF97316)],
-                        title: "约会现场暗袋",
-                        subtitle: "抽话题卡 / 救急 / 黄金售后"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            HStack(spacing: 12) {
-                NavigationLink {
-                    VoiceScriptDirectorView()
-                } label: {
-                    quickTile(
-                        icon: "waveform.circle.fill",
-                        colors: [Color(hex: 0x8B5CF6), Color(hex: 0x6366F1)],
-                        title: "语音提词导演",
-                        subtitle: "10秒呼吸感口语脚本 + 计时"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-
-                NavigationLink {
-                    SkillLibraryView()
-                } label: {
-                    quickTile(
-                        icon: "books.vertical.fill",
-                        colors: [Color(hex: 0xF59E0B), Color(hex: 0xD97706)],
-                        title: "军师典籍 (43篇)",
-                        subtitle: "完整 goutoujunshi 实战秘籍"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            HStack(spacing: 12) {
-                NavigationLink {
-                    ChatOCRView()
-                } label: {
-                    quickTile(
-                        icon: "photo.on.rectangle.angled",
-                        colors: [Color(hex: 0x007AFF), Color(hex: 0x5856D6)],
-                        title: "识图存记忆",
-                        subtitle: "自动裁剪键盘区 · 记住 TA"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-
-                NavigationLink {
-                    LexiconCenterView()
-                } label: {
-                    quickTile(
-                        icon: "character.book.closed.fill",
-                        colors: [Color(hex: 0x07C160), Color(hex: 0x0EA5E9)],
-                        title: "30 万 Pro 词库",
-                        subtitle: "联想 / 模糊音 / 机械音效"
-                    )
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-        }
-    }
-
-    private func quickTile(icon: String, colors: [Color], title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 40, height: 40)
-                Image(systemName: icon)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Color.goutouCard)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - 当前焦点联系人卡

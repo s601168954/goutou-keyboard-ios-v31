@@ -77,6 +77,7 @@ struct AgentWorkspaceIDEView: View {
     @State private var skills: [GoutouWorkspaceSkill] = []
     @State private var openLoops: [GoutouOpenLoopItem] = []
     @State private var toastMessage: String?
+    @State private var isDreamingAll = false
 
     @State private var showingNewDAGSheet = false
     @State private var newDAGPersonID: UUID?
@@ -178,40 +179,57 @@ struct AgentWorkspaceIDEView: View {
                 }
 
                 Button {
-                    var compactedCount = 0
-                    var contradictionCount = 0
-                    var callbackTotal = 0
-                    var blindSpotTotal = 0
-                    for d in dossiers {
-                        let history = workspace.loadSessionMessages(for: d.personID, limit: 40).map {
-                            GoutouChatClipboardMessage(role: $0.role, text: $0.text)
+                    guard !isDreamingAll else { return }
+                    isDreamingAll = true
+                    let dossiersSnapshot = dossiers
+                    let ws = workspace
+                    Task.detached(priority: .userInitiated) {
+                        var compactedCount = 0
+                        var contradictionCount = 0
+                        var callbackTotal = 0
+                        var blindSpotTotal = 0
+                        for d in dossiersSnapshot {
+                            let history = ws.loadSessionMessages(for: d.personID, limit: 40).map {
+                                GoutouChatClipboardMessage(role: $0.role, text: $0.text)
+                            }
+                            let dream = GoutouTrueDreamEngine.runDeepDream(
+                                personID: d.personID,
+                                personName: d.name,
+                                messages: history,
+                                workspace: ws
+                            )
+                            if dream.compaction.compacted {
+                                compactedCount += 1
+                                contradictionCount += dream.compaction.resolvedContradictions.count
+                            }
+                            callbackTotal += dream.callbacks.count
+                            blindSpotTotal += dream.blindSpots.count
                         }
-                        let dream = GoutouTrueDreamEngine.runDeepDream(
-                            personID: d.personID,
-                            personName: d.name,
-                            messages: history,
-                            workspace: workspace
-                        )
-                        if dream.compaction.compacted {
-                            compactedCount += 1
-                            contradictionCount += dream.compaction.resolvedContradictions.count
+                        await MainActor.run {
+                            isDreamingAll = false
+                            GoutouDarwinIPC.post(.dossierChanged)
+                            reloadWorkspace()
+                            AppHaptics.success()
+                            showToast("🌙 深度做梦完成：压缩 \(compactedCount) 份档案（消解 \(contradictionCount) 处矛盾），更新 \(callbackTotal) 条共享伏笔、\(blindSpotTotal) 条盲区")
                         }
-                        callbackTotal += dream.callbacks.count
-                        blindSpotTotal += dream.blindSpots.count
                     }
-                    GoutouDarwinIPC.post(.dossierChanged)
-                    reloadWorkspace()
-                    AppHaptics.success()
-                    showToast("🌙 深度做梦完成：压缩 \(compactedCount) 份档案（消解 \(contradictionCount) 处矛盾），更新 \(callbackTotal) 条共享伏笔、\(blindSpotTotal) 条盲区")
                 } label: {
-                    Label("全局深度做梦", systemImage: "moon.stars.fill")
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .background(Color.purple.opacity(0.16))
-                        .foregroundStyle(Color.purple)
-                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    HStack(spacing: 5) {
+                        if isDreamingAll {
+                            ProgressView().scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "moon.stars.fill")
+                        }
+                        Text(isDreamingAll ? "做梦中…" : "全局深度做梦")
+                    }
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+                    .background(Color.purple.opacity(0.16))
+                    .foregroundStyle(Color.purple)
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
+                .disabled(isDreamingAll)
             }
 
             NavigationLink(destination: VoiceIntentStudioView()) {
@@ -314,6 +332,7 @@ struct AgentWorkspaceIDEView: View {
                               let dossier = dossiers.first(where: { $0.personID == pid }),
                               !newDAGMission.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                         let missionCopy = newDAGMission
+                        let domainCopy = newDAGDomain
                         let constraints = dossier.activeConstraints()
                         let facts = dossier.facts
                         let cfg = GoutouConfig.load()
@@ -329,6 +348,7 @@ struct AgentWorkspaceIDEView: View {
                                 personName: dossier.name,
                                 constraints: constraints,
                                 facts: facts,
+                                domainHint: domainCopy,
                                 config: cfg,
                                 deepTransport: deepTransport,
                                 workspace: workspace
@@ -485,9 +505,23 @@ struct AgentWorkspaceIDEView: View {
                     Spacer()
                     Button("保存并同步") {
                         workspace.writeTasteMarkdown(tasteMarkdown)
+                        // 同步 TASTE.md 中的条形品味铁律回 vault.tasteMemory，防止下次打开被覆盖
+                        let parsedRules = tasteMarkdown
+                            .components(separatedBy: .newlines)
+                            .map { $0.trimmingCharacters(in: .whitespaces) }
+                            .filter { $0.hasPrefix("- ") }
+                            .map { String($0.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+                            .filter { !$0.isEmpty && !$0.contains("暂无") && !$0.contains("尚未") }
+                        if !parsedRules.isEmpty {
+                            for rule in parsedRules where !vault.tasteMemory.rules.contains(rule) {
+                                vault.tasteMemory.addRule(rule)
+                            }
+                            vault.tasteMemory.save()
+                            vault.syncPrefsAndPersonToKeyboard()
+                        }
                         GoutouDarwinIPC.post(.dossierChanged)
                         AppHaptics.success()
-                        showToast("已写入 GoutouOS/TASTE.md 并通知键盘")
+                        showToast("已写入 GoutouOS/TASTE.md 并同步到品味铁律与键盘")
                     }
                     .font(.caption.weight(.bold))
                 }
@@ -762,8 +796,18 @@ struct AgentWorkspaceIDEView: View {
 
     private func syncVaultToWorkspaceAndReload() {
         _ = vault.absorbKeyboardDeltas()
-        workspace.syncSelfProfile(vault.selfProfile, toneDNA: vault.toneDNA)
-        workspace.syncTasteMemory(vault.tasteMemory)
+        // 保护用户在 IDE 手动编辑的 SELF.md：仅在文件为空或 SelfProfile 较新时覆盖
+        let existingSelf = workspace.readSelfMarkdown().trimmingCharacters(in: .whitespacesAndNewlines)
+        let selfFileMtime = (try? FileManager.default.attributesOfItem(atPath: workspace.selfMarkdownURL.path)[.modificationDate] as? Date)
+        if existingSelf.isEmpty || (selfFileMtime.map { vault.selfProfile.updatedAt > $0 } ?? true) {
+            workspace.syncSelfProfile(vault.selfProfile, toneDNA: vault.toneDNA)
+        }
+        // 保护用户在 IDE 手动编辑的 TASTE.md：仅在文件为空或有未同步的新铁律时刷新
+        let existingTaste = workspace.readTasteMarkdown()
+        let hasUnsyncedRule = vault.tasteMemory.rules.contains { !existingTaste.contains($0) }
+        if existingTaste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasUnsyncedRule {
+            workspace.syncTasteMemory(vault.tasteMemory)
+        }
         for person in vault.people {
             let facts = person.activeMemories.map(\.content)
             let moments = person.sharedExperiences.map(\.summary)
@@ -812,6 +856,9 @@ private struct DossierMarkdownDetailView: View {
     @State private var semanticQuery = ""
     @State private var semanticHits: [(text: String, score: Float)] = []
     @State private var causalStats: [GoutouTacticOutcomeStat] = []
+    @State private var blindSpots: [GoutouBlindSpotItem] = []
+    @State private var callbacks: [GoutouSharedCallbackItem] = []
+    @State private var goalDAG: GoutouGoalPlaybookDAG?
     @State private var toast: String?
 
     private var workspace: GoutouOSWorkspace { GoutouOSWorkspace.shared }
@@ -925,6 +972,104 @@ private struct DossierMarkdownDetailView: View {
                     }
                 }
 
+                // v5.0.9：活体目标路线图 Goal DAG + 遇阻一键 Plan B 绕行
+                if let dag = goalDAG {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("🗺️ 活体目标路线图（\(dag.progressPercent)%）")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if dag.nodes.contains(where: { $0.status == .blocked }) {
+                                Button("🔀 触发 Plan B 绕行") {
+                                    if GoutouDynamicDAGPlanner.replanBlockedDetour(personID: dossierID, workspace: workspace) != nil {
+                                        GoutouDarwinIPC.post(.dossierChanged)
+                                        reload()
+                                        onChanged()
+                                        toast = "🔀 已动态插入 Plan B 绕行节点并同步键盘"
+                                    }
+                                }
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.orange)
+                            }
+                        }
+                        Text(dag.missionTitle)
+                            .font(.subheadline.weight(.bold))
+                        ForEach(dag.nodes) { node in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text("\(node.order). \(node.title)")
+                                        .font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Text(node.status.badge)
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background((node.status == .blocked ? Color.orange : (node.status == .completed ? Color.green : Color.blue)).opacity(0.15))
+                                        .foregroundStyle(node.status == .blocked ? .orange : (node.status == .completed ? .green : .blue))
+                                        .clipShape(Capsule())
+                                }
+                                Text(node.suggestedMove)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(8)
+                            .background(Color.goutouCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+
+                // v5.0.9：深度做梦三视角盲区审讯
+                if !blindSpots.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("🕵️ 深度做梦 · 三视角盲区审讯")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        ForEach(blindSpots) { spot in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(spot.title)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.orange)
+                                Text(spot.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(9)
+                            .background(Color.goutouCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+
+                // v5.0.9：共享伏笔库（严格仅双方可见）
+                if !callbacks.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("✨ 共享伏笔库（仅双方可见 · 供旧梗幽灵补全）")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        ForEach(callbacks.prefix(8)) { cb in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(cb.category)
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.purple.opacity(0.14))
+                                    .foregroundStyle(.purple)
+                                    .clipShape(Capsule())
+                                Text(cb.quote)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(8)
+                            .background(Color.goutouCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text("DOSSIER.md 实时渲染")
                         .font(.caption.weight(.bold))
@@ -949,6 +1094,9 @@ private struct DossierMarkdownDetailView: View {
     private func reload() {
         dossier = workspace.loadDossier(personID: dossierID, fallbackName: fallbackName)
         causalStats = GoutouCausalPlaybookEngine.load(for: dossierID, workspace: workspace).stats
+        blindSpots = GoutouTrueDreamEngine.loadBlindSpots(for: dossierID, workspace: workspace)
+        callbacks = GoutouTrueDreamEngine.loadCallbacks(for: dossierID, workspace: workspace)
+        goalDAG = GoutouGoalDAGStore.load(for: dossierID, workspace: workspace)
     }
 
     private func runSemanticHistorySearch() {

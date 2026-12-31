@@ -416,13 +416,29 @@ struct AgentCommanderView: View {
     private var patrolAndMissionsBody: some View {
         ScrollView {
             VStack(spacing: 16) {
+                if let err = commander.errorMessage, !err.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(11)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
                 // 一键启动全盘巡检卡
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("🛰️ 全盘关系主动巡检官")
                                 .font(.headline)
-                            Text("一键扫描全部 \(vault.people.count) 位联系人，由大模型统筹今天最该撩谁、晾谁、发什么朋友圈")
+                            Text(vault.people.isEmpty
+                                 ? "目前还没有联系人档案，先在微信识屏一次或前往「关系」页添加对象即可开始巡检。"
+                                 : "一键扫描全部 \(vault.people.count) 位联系人，由大模型统筹今天最该撩谁、晾谁、发什么朋友圈")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -452,7 +468,8 @@ struct AgentCommanderView: View {
                         .foregroundStyle(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .disabled(commander.isPatrolling)
+                    .disabled(commander.isPatrolling || vault.people.isEmpty)
+                    .opacity(vault.people.isEmpty ? 0.55 : 1.0)
                     .buttonStyle(PressScaleButtonStyle())
                 }
                 .padding(14)

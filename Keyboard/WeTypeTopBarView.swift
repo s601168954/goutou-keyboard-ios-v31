@@ -37,6 +37,9 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapAcceptGhostTab(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapUndoGhostTab(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidDismissGhostTab(_ bar: WeTypeTopBarView)
+    func weTypeTopBarDidTapRegenerate(_ bar: WeTypeTopBarView)
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSlashCommand command: String)
+    func weTypeTopBarDidTapRunSlashCommand(_ bar: WeTypeTopBarView)
 }
 
 extension WeTypeTopBarDelegate {
@@ -54,6 +57,9 @@ extension WeTypeTopBarDelegate {
     func weTypeTopBarDidTapAcceptGhostTab(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapUndoGhostTab(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidDismissGhostTab(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapRegenerate(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSlashCommand command: String) {}
+    func weTypeTopBarDidTapRunSlashCommand(_ bar: WeTypeTopBarView) {}
 }
 
 final class WeTypeTopBarView: UIView {
@@ -82,6 +88,8 @@ final class WeTypeTopBarView: UIView {
         case inlineDiff(reasonBadge: String, badSpan: String, replacementSpan: String, canUndo: Bool)
         /// v5.0.8：Cursor Tab 级 44pt 顶栏语义/旧梗幽灵续写（1 点直接追加补全 + 5s 撤回，恒定 44pt 零跳动）
         case ghostTab(badge: String, previewSuffix: String, canUndo: Bool)
+        /// v5.0.9：零记忆 `/` 超级终端命令可视化托盘（输入 `/` 自动浮出全部快捷指令芯片，恒定 44pt 零跳动）
+        case slashPalette(prefix: String, canExecute: Bool)
     }
 
     /// 统一恒定 44pt 苹果/微信标准顶栏高度：空闲 / 拼字 / 联想 / 耳语 / 私密问答切换全程零跳动，同时彻底告别 23pt 矮小候选误触！
@@ -128,11 +136,16 @@ final class WeTypeTopBarView: UIView {
     private let smartScroll = UIScrollView()
     private let smartStack = UIStackView()
     private let smartMentorButton = NineKeyButton(type: .system)
+    private var smartScrollTrailingWithMentor: NSLayoutConstraint?
+    private var smartScrollTrailingFull: NSLayoutConstraint?
+    /// v5.0.9：私密输入专用非滚动定宽栏，确保「定目标 / 问军师」按钮永不被长文本顶出屏幕外！
+    private let privateInputBar = UIStackView()
 
     private var currentReplies: [String] = []
     private var currentIsRewrite = false
     private var currentState: DisplayState = .toolbar(personName: nil, hasUnreadSmartReply: false)
     private var lastCandidateSignature = ""
+    private var wasStreamingReplies = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -210,14 +223,15 @@ final class WeTypeTopBarView: UIView {
         // 中间 4 个克制清晰的线性图标（高对比易点，全高 38pt 触控热区）
         configureIconButton(nextIconButton, symbol: "bolt.circle.fill", size: 18.5, tint: GoutouTheme.brand, action: #selector(didTapQuickNext))
         nextIconButton.accessibilityLabel = "一键识屏出回复"
-        let nextLong = UILongPressGestureRecognizer(target: self, action: #selector(didLongPressQuickNext(_:)))
-        nextLong.minimumPressDuration = 0.4
-        nextIconButton.addGestureRecognizer(nextLong)
         nextIconButton.translatesAutoresizingMaskIntoConstraints = false
 
         nextSwiftUILink.isHidden = true
         nextSwiftUILink.translatesAutoresizingMaskIntoConstraints = false
         nextSlotContainer.translatesAutoresizingMaskIntoConstraints = false
+        // v5.0.9：长按手势挂在外层容器，确保默认开启 SwiftUI 快捷指令 Link 时长按 ⚡ 也能直接触发剪贴板/上下文秒算！
+        let nextLong = UILongPressGestureRecognizer(target: self, action: #selector(didLongPressQuickNext(_:)))
+        nextLong.minimumPressDuration = 0.4
+        nextSlotContainer.addGestureRecognizer(nextLong)
         nextSlotContainer.addSubview(nextIconButton)
         nextSlotContainer.addSubview(nextSwiftUILink)
 
@@ -392,14 +406,31 @@ final class WeTypeTopBarView: UIView {
         smartMentorButton.addTarget(self, action: #selector(didTapOpenMentor), for: .touchUpInside)
         smartMentorButton.translatesAutoresizingMaskIntoConstraints = false
 
+        privateInputBar.axis = .horizontal
+        privateInputBar.spacing = 6
+        privateInputBar.alignment = .center
+        privateInputBar.isHidden = true
+        privateInputBar.translatesAutoresizingMaskIntoConstraints = false
+
         smartContainer.addSubview(smartScroll)
+        smartContainer.addSubview(privateInputBar)
         smartContainer.addSubview(smartMentorButton)
+
+        let withMentor = smartScroll.trailingAnchor.constraint(equalTo: smartMentorButton.leadingAnchor, constant: -6)
+        let fullWidth = smartScroll.trailingAnchor.constraint(equalTo: smartContainer.trailingAnchor)
+        smartScrollTrailingWithMentor = withMentor
+        smartScrollTrailingFull = fullWidth
 
         NSLayoutConstraint.activate([
             smartScroll.leadingAnchor.constraint(equalTo: smartContainer.leadingAnchor),
-            smartScroll.trailingAnchor.constraint(equalTo: smartMentorButton.leadingAnchor, constant: -6),
+            withMentor,
             smartScroll.topAnchor.constraint(equalTo: smartContainer.topAnchor),
             smartScroll.bottomAnchor.constraint(equalTo: smartContainer.bottomAnchor),
+
+            privateInputBar.leadingAnchor.constraint(equalTo: smartContainer.leadingAnchor),
+            privateInputBar.trailingAnchor.constraint(equalTo: smartContainer.trailingAnchor),
+            privateInputBar.topAnchor.constraint(equalTo: smartContainer.topAnchor),
+            privateInputBar.bottomAnchor.constraint(equalTo: smartContainer.bottomAnchor),
 
             smartStack.leadingAnchor.constraint(equalTo: smartScroll.contentLayoutGuide.leadingAnchor),
             smartStack.trailingAnchor.constraint(equalTo: smartScroll.contentLayoutGuide.trailingAnchor, constant: -4),
@@ -412,6 +443,20 @@ final class WeTypeTopBarView: UIView {
             smartMentorButton.widthAnchor.constraint(equalToConstant: 54),
             smartMentorButton.heightAnchor.constraint(equalToConstant: 26),
         ])
+    }
+
+    /// v5.0.9：隐藏右侧「工作台」按钮时立刻释放 60pt 右侧死区，让耳语/Diff/幽灵补全/斜杠托盘占满整行！
+    private func setSmartMentorVisible(_ visible: Bool) {
+        smartMentorButton.isHidden = !visible
+        smartScrollTrailingWithMentor?.isActive = visible
+        smartScrollTrailingFull?.isActive = !visible
+    }
+
+    private func clearPrivateInputBar() {
+        for v in privateInputBar.arrangedSubviews {
+            privateInputBar.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
     }
 
     private func configureIconButton(
@@ -444,16 +489,25 @@ final class WeTypeTopBarView: UIView {
     }
 
     func render(_ state: DisplayState) {
+        let prevWasStreaming: Bool = {
+            if case .streamingReplies = currentState { return true }
+            return false
+        }()
+        wasStreamingReplies = prevWasStreaming
         currentState = state
+        privateInputBar.isHidden = true
+        smartScroll.isHidden = false
 
         switch state {
-        case .toolbar(_, let hasUnread, let intimacyBadge, let stopLossLevel, let directShortcutURL):
+        case .toolbar(let personName, let hasUnread, let intimacyBadge, let stopLossLevel, let directShortcutURL):
             heightConstraint?.constant = Self.idleHeight
             toolbarContainer.isHidden = false
             composingContainer.isHidden = true
             smartContainer.isHidden = true
             nextUnreadDot.isHidden = !hasUnread
-            if let shortcutURL = directShortcutURL, !hasUnread {
+            // v5.0.9：只要启用了快捷指令 URL 就始终保持 SwiftUI Link 可点（橙点浮于其上提示剪贴板有新消息），
+            // 彻底杜绝普通复制剪贴板把 SwiftUI Link 藏掉导致旧 openURL 失效的坑！
+            if let shortcutURL = directShortcutURL {
                 nextSwiftUILink.isHidden = false
                 nextIconButton.isHidden = true
                 let tintColor = Color(GoutouTheme.brand)
@@ -473,7 +527,15 @@ final class WeTypeTopBarView: UIView {
                 nextSwiftUILink.isHidden = true
                 nextIconButton.isHidden = false
             }
-            let badgeText = (intimacyBadge?.isEmpty == false) ? intimacyBadge! : "0° 破冰"
+            // v5.0.9：未绑定联系人或无分数时显示克制中性的「军师」，告别冷冰冰的「0° 破冰」
+            let badgeText: String
+            if let b = intimacyBadge, !b.isEmpty {
+                badgeText = b
+            } else if personName == nil {
+                badgeText = "军师"
+            } else {
+                badgeText = "0° 破冰"
+            }
             intimacyBadgeButton.setTitle(badgeText, for: .normal)
             let badgeTint: UIColor
             if stopLossLevel >= 3 {
@@ -518,7 +580,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = false
+            setSmartMentorVisible(true)
             clearSmartStack()
 
             let spinner = UIActivityIndicatorView(style: .medium)
@@ -538,7 +600,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = false
+            setSmartMentorVisible(true)
             currentReplies = items
             currentIsRewrite = isRewrite
             clearSmartStack()
@@ -547,7 +609,8 @@ final class WeTypeTopBarView: UIView {
             smartStack.addArrangedSubview(close)
 
             if let score = intimacyScore, !isRewrite {
-                let title = "\(String((personName ?? "").prefix(5))) \(score)°"
+                let shortName = String((personName ?? "").prefix(5))
+                let title = shortName.isEmpty ? "\(score)°" : "\(shortName) \(score)°"
                 let badge = makePill(title: title, accent: false, action: #selector(didTapIntimacyBadge))
                 badge.accessibilityLabel = "\(personName ?? "")，亲密度估算 \(score) 度，查看关系"
                 smartStack.addArrangedSubview(badge)
@@ -582,7 +645,8 @@ final class WeTypeTopBarView: UIView {
                 smartStack.addArrangedSubview(btn)
             }
 
-            let regen = makePill(title: "↻", accent: false, action: #selector(didTapQuickNext))
+            let regen = makePill(title: "↻", accent: false, action: #selector(didTapRegenerate))
+            regen.accessibilityLabel = "换一批回复"
             smartStack.addArrangedSubview(regen)
             smartScroll.setContentOffset(.zero, animated: false)
 
@@ -591,7 +655,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = false
+            setSmartMentorVisible(true)
             clearSmartStack()
 
             let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissReplies))
@@ -608,7 +672,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = true
+            setSmartMentorVisible(false)
             clearSmartStack()
 
             let accent = UIColor(goutouHex: accentHex)
@@ -646,35 +710,40 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = true
-            clearSmartStack()
+            setSmartMentorVisible(false)
+            smartScroll.isHidden = true
+            privateInputBar.isHidden = false
+            clearPrivateInputBar()
 
             let cancelBtn = makePill(title: "←", accent: false, action: #selector(didTapCancelPrivateAgent))
             cancelBtn.accessibilityLabel = isGoalMode ? "退出私密目标输入" : "退出私密问军师"
-            smartStack.addArrangedSubview(cancelBtn)
+            cancelBtn.setContentHuggingPriority(.required, for: .horizontal)
+            cancelBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+            privateInputBar.addArrangedSubview(cancelBtn)
 
             let promptLabel = UILabel()
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             if isGoalMode {
                 promptLabel.text = trimmed.isEmpty
-                    ? "📌 跟军师交代要跟进的事（不进微信 · 离线可用）…"
-                    : "📌 目标：\(query)▏"
+                    ? "📌 交代要跟进的事（不进微信）…"
+                    : "📌 \(query)▏"
             } else {
                 promptLabel.text = trimmed.isEmpty
-                    ? "🐶 私密问军师（不进微信框）：打字后点发送…"
-                    : "🐶 问军师：\(query)▏"
+                    ? "🐶 私密问军师（不进微信框）…"
+                    : "🐶 \(query)▏"
             }
             promptLabel.font = .systemFont(ofSize: 12.5, weight: trimmed.isEmpty ? .medium : .semibold)
             promptLabel.textColor = trimmed.isEmpty ? GoutouTheme.secondary : GoutouTheme.text
             promptLabel.lineBreakMode = .byTruncatingHead
+            promptLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
             promptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            smartStack.addArrangedSubview(promptLabel)
+            privateInputBar.addArrangedSubview(promptLabel)
 
             if isGoalMode {
                 let goalBtn = NineKeyButton(type: .system)
                 goalBtn.setTitle("定目标", for: .normal)
                 goalBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
-                goalBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+                goalBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
                 goalBtn.applyStyle(
                     background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand,
                     cornerRadius: 12,
@@ -682,13 +751,15 @@ final class WeTypeTopBarView: UIView {
                 )
                 goalBtn.accessibilityLabel = "确认记下跟进目标"
                 goalBtn.isEnabled = !trimmed.isEmpty
+                goalBtn.setContentHuggingPriority(.required, for: .horizontal)
+                goalBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
                 goalBtn.addTarget(self, action: #selector(didTapSubmitPrivateGoal), for: .touchUpInside)
-                smartStack.addArrangedSubview(goalBtn)
+                privateInputBar.addArrangedSubview(goalBtn)
             } else {
                 let goalBtn = NineKeyButton(type: .system)
                 goalBtn.setTitle("定目标", for: .normal)
                 goalBtn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
-                goalBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+                goalBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
                 goalBtn.applyStyle(
                     background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand.withAlphaComponent(0.14),
                     cornerRadius: 12,
@@ -696,13 +767,15 @@ final class WeTypeTopBarView: UIView {
                 )
                 goalBtn.accessibilityLabel = "设为跟进目标"
                 goalBtn.isEnabled = !trimmed.isEmpty
+                goalBtn.setContentHuggingPriority(.required, for: .horizontal)
+                goalBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
                 goalBtn.addTarget(self, action: #selector(didTapSubmitPrivateGoal), for: .touchUpInside)
-                smartStack.addArrangedSubview(goalBtn)
+                privateInputBar.addArrangedSubview(goalBtn)
 
                 let sendBtn = NineKeyButton(type: .system)
                 sendBtn.setTitle("问军师", for: .normal)
                 sendBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
-                sendBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+                sendBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
                 sendBtn.applyStyle(
                     background: trimmed.isEmpty ? GoutouTheme.panelControl : GoutouTheme.brand,
                     cornerRadius: 12,
@@ -710,17 +783,18 @@ final class WeTypeTopBarView: UIView {
                 )
                 sendBtn.accessibilityLabel = "私密发给军师"
                 sendBtn.isEnabled = !trimmed.isEmpty
+                sendBtn.setContentHuggingPriority(.required, for: .horizontal)
+                sendBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
                 sendBtn.addTarget(self, action: #selector(didTapSubmitPrivateAgent), for: .touchUpInside)
-                smartStack.addArrangedSubview(sendBtn)
+                privateInputBar.addArrangedSubview(sendBtn)
             }
-            smartScroll.setContentOffset(.zero, animated: false)
 
         case .backCorrection(let fromText, let toText, let canUndo):
             heightConstraint?.constant = Self.fixedHeight
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = true
+            setSmartMentorVisible(false)
             clearSmartStack()
 
             let pill = NineKeyButton(type: .system)
@@ -769,7 +843,7 @@ final class WeTypeTopBarView: UIView {
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = false
+            setSmartMentorVisible(true)
             currentReplies = items
             currentIsRewrite = isRewrite
             clearSmartStack()
@@ -814,17 +888,20 @@ final class WeTypeTopBarView: UIView {
                 spinner.startAnimating()
                 smartStack.addArrangedSubview(spinner)
             } else {
-                let regen = makePill(title: "↻", accent: false, action: #selector(didTapQuickNext))
+                let regen = makePill(title: "↻", accent: false, action: #selector(didTapRegenerate))
+                regen.accessibilityLabel = "换一批回复"
                 smartStack.addArrangedSubview(regen)
             }
-            smartScroll.setContentOffset(.zero, animated: false)
+            if !wasStreamingReplies {
+                smartScroll.setContentOffset(.zero, animated: false)
+            }
 
         case .inlineDiff(let reasonBadge, let badSpan, let replacementSpan, let canUndo):
             heightConstraint?.constant = Self.fixedHeight
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = true
+            setSmartMentorVisible(false)
             clearSmartStack()
 
             let pill = NineKeyButton(type: .system)
@@ -865,10 +942,11 @@ final class WeTypeTopBarView: UIView {
             smartScroll.setContentOffset(.zero, animated: false)
 
         case .ghostTab(let badge, let previewSuffix, let canUndo):
+            heightConstraint?.constant = Self.fixedHeight
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
             smartContainer.isHidden = false
-            smartMentorButton.isHidden = true
+            setSmartMentorVisible(false)
             clearSmartStack()
 
             let pill = NineKeyButton(type: .system)
@@ -907,6 +985,55 @@ final class WeTypeTopBarView: UIView {
             let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissGhostTab))
             close.accessibilityLabel = "关闭幽灵补全建议"
             smartStack.addArrangedSubview(close)
+            smartScroll.setContentOffset(.zero, animated: false)
+
+        case .slashPalette(let prefix, let canExecute):
+            heightConstraint?.constant = Self.fixedHeight
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            setSmartMentorVisible(false)
+            clearSmartStack()
+
+            if canExecute {
+                let runBtn = NineKeyButton(type: .system)
+                runBtn.setTitle("⚡ 执行", for: .normal)
+                runBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .bold)
+                runBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+                runBtn.applyStyle(background: GoutouTheme.brand, cornerRadius: 12, foreground: .white)
+                runBtn.accessibilityLabel = "立即执行当前斜杠指令"
+                runBtn.addTarget(self, action: #selector(didTapRunSlashCommand), for: .touchUpInside)
+                smartStack.addArrangedSubview(runBtn)
+            }
+
+            let catalog: [(title: String, cmd: String)] = [
+                ("🎙️ /嘴替", "/嘴替 "),
+                ("💻 /算", "/算 "),
+                ("🐝 /蜂群", "/蜂群 "),
+                ("🗺️ /规划", "/规划 "),
+                ("🔎 /调研", "/调研 "),
+                ("⚖️ /风险", "/风险 "),
+                ("🧩 /目标", "/目标 "),
+                ("🌙 /做梦", "/做梦"),
+                ("🛠️ /造工具", "/造工具 "),
+            ]
+            let lowerPrefix = prefix.replacingOccurrences(of: "／", with: "/").lowercased()
+            let filtered = catalog.filter { item in
+                lowerPrefix.count <= 1 || item.cmd.lowercased().hasPrefix(lowerPrefix) || item.title.lowercased().contains(lowerPrefix)
+            }
+            let shown = filtered.isEmpty ? catalog : filtered
+            for entry in shown {
+                let chip = NineKeyButton(type: .system)
+                chip.setTitle(entry.title, for: .normal)
+                chip.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+                chip.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+                chip.payload = entry.cmd
+                chip.applyStyle(background: GoutouTheme.card, cornerRadius: 12, foreground: GoutouTheme.text)
+                chip.layer.borderWidth = 0.5
+                chip.layer.borderColor = GoutouTheme.brand.withAlphaComponent(0.28).cgColor
+                chip.addTarget(self, action: #selector(didTapSlashChip(_:)), for: .touchUpInside)
+                smartStack.addArrangedSubview(chip)
+            }
             smartScroll.setContentOffset(.zero, animated: false)
         }
     }
@@ -1141,5 +1268,21 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapDismissGhostTab() {
         GoutouHaptics.light()
         delegate?.weTypeTopBarDidDismissGhostTab(self)
+    }
+
+    @objc private func didTapRegenerate() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidTapRegenerate(self)
+    }
+
+    @objc private func didTapSlashChip(_ sender: NineKeyButton) {
+        GoutouHaptics.light()
+        guard let cmd = sender.payload else { return }
+        delegate?.weTypeTopBar(self, didSelectSlashCommand: cmd)
+    }
+
+    @objc private func didTapRunSlashCommand() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidTapRunSlashCommand(self)
     }
 }

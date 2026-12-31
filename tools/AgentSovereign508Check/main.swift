@@ -345,6 +345,86 @@ do {
     expect(outcome.replyCards.allSatisfy { !$0.text.contains("麻辣火锅") }, "S10.10", "最终卡片绝不可放行违规句")
 }
 
+// ============================================================================
+// S11: v5.0.9 速度/隐私/断流/桥接升级/联网降噪核心合约验收
+// ============================================================================
+do {
+    // S11.1: GoutouPrivacyVault 容忍模型在占位符内部插入空格（⟪ PHONE_1 ⟫）仍可无痕还原
+    let (_, piiSess) = GoutouPrivacyVault.mask("联系我 13800138000", customTerms: ["星辰项目"])
+    let spacedReply = "好的，我打 ⟪ PHONE_1 ⟫ 联系你"
+    let restoredSpaced = GoutouPrivacyVault.unmask(spacedReply, session: piiSess)
+    expect(restoredSpaced.contains("13800138000") && !restoredSpaced.contains("PHONE_1"), "S11.1", "模型在占位符内部加空格时仍应准确还原明文")
+
+    // S11.2: SSE cleanEOF == true 挽救末尾漏换行的 REPLY:，而 cleanEOF == false 仍严格丢弃未闭合半句
+    func sseChunk(_ content: String) -> Data {
+        let obj: [String: Any] = ["choices": [["delta": ["content": content]]]]
+        let json = String(data: try! JSONSerialization.data(withJSONObject: obj), encoding: .utf8)!
+        return Data("data: \(json)\n\n".utf8)
+    }
+    let cleanParser = GoutouCandidateSSEParser()
+    _ = cleanParser.feedSSEBytes(sseChunk("REPLY: 第一句\nREPLY: 第二句漏了换行"))
+    let flushed = cleanParser.finishStream(cleanEOF: true)
+    expect(flushed == ["第二句漏了换行"] && cleanParser.candidates == ["第一句", "第二句漏了换行"] && cleanParser.state == .finished, "S11.2", "cleanEOF=true 应挽救末尾漏换行的完整 REPLY，实得 \(cleanParser.candidates)")
+
+    let brokenParser = GoutouCandidateSSEParser()
+    _ = brokenParser.feedSSEBytes(sseChunk("REPLY: 第一句\nREPLY: 断流半"))
+    let brokenFlushed = brokenParser.finishStream(cleanEOF: false)
+    expect(brokenFlushed.isEmpty && brokenParser.candidates == ["第一句"] && brokenParser.state == .usable, "S11.3", "cleanEOF=false 断流半句绝不可落盘")
+
+    // S11.4: fitPasteboardCapsule 优先裁掉冗余分析元数据，保留候选回复
+    let bigReply = GoutouSmartReplyPacket(
+        personName: "林夏",
+        analysis: "分析",
+        tone: "自然",
+        replies: ["候选一", "候选二", "候选三"],
+        messages: [],
+        generatedAt: fixedNow,
+        fingerprint: "fp-509",
+        subtext: String(repeating: "潜", count: 55),
+        replyOptions: (1...3).map { GoutouAgentReplyOption(tag: "方案\($0)", text: "候选\($0)", expectedReaction: String(repeating: "预", count: 400)) },
+        visualCue: String(repeating: "画", count: 55),
+        pitfallWarning: String(repeating: "雷", count: 55)
+    )
+    let rawCap = GoutouBridgePayload(
+        updatedAt: fixedNow,
+        smartReply: bigReply,
+        activePersonName: "林夏",
+        eventID: UUID(),
+        issuedAt: fixedNow,
+        revision: 1,
+        customPrivacyTerms: ["内部绝密项目"]
+    )
+    let fitted = GoutouSmartBridge.fitPasteboardCapsule(rawCap, asTextTransfer: true, now: fixedNow)
+    expect(fitted != nil && fitted?.capsule.customPrivacyTerms == nil, "S11.4", "不可信剪贴板胶囊严禁泄漏 customPrivacyTerms")
+    expect(fitted?.capsule.smartReply?.replies == ["候选一", "候选二", "候选三"], "S11.5", "裁剪体积时应优先剥离元数据而非删光候选句")
+
+    // S11.6: 同一 eventID 不可信 GTB1 先到后，可信 App Group 包允许升级一次，随后双通道同时锁死绝不重放
+    let suite9 = "test.sovereign509.upgrade.\(UUID().uuidString)"
+    let defaults9 = UserDefaults(suiteName: suite9)!
+    defer { defaults9.removePersistentDomain(forName: suite9) }
+    let sharedEv = UUID()
+    let untrustedPkt = GoutouBridgePayload(updatedAt: fixedNow, activePersonName: "林夏", eventID: sharedEv, issuedAt: fixedNow, revision: 2, fromUntrustedPasteboard: true)
+    let trustedPkt = GoutouBridgePayload(updatedAt: fixedNow, activePersonName: "林夏", eventID: sharedEv, issuedAt: fixedNow, revision: 2, fromUntrustedPasteboard: false)
+    let accept1 = GoutouSmartBridge.shouldAccept(untrustedPkt, defaults: defaults9, now: fixedNow)
+    GoutouSmartBridge.recordAccepted(untrustedPkt, defaults: defaults9, now: fixedNow)
+    let accept1Replay = GoutouSmartBridge.shouldAccept(untrustedPkt, defaults: defaults9, now: fixedNow)
+    let acceptTrustedUpgrade = GoutouSmartBridge.shouldAccept(trustedPkt, defaults: defaults9, now: fixedNow)
+    GoutouSmartBridge.recordAccepted(trustedPkt, defaults: defaults9, now: fixedNow)
+    let acceptTrustedReplay = GoutouSmartBridge.shouldAccept(trustedPkt, defaults: defaults9, now: fixedNow)
+    expect(accept1 && !accept1Replay && acceptTrustedUpgrade && !acceptTrustedReplay, "S11.6", "可信 App Group 包应允许单次升级同 eventID 的不可信胶囊且双通道不可重放")
+
+    // S11.7: 联网检索去单字误触（普通闲聊“吃了吗/追剧/啥梗”不再白等联网，明确实体词仍命中）且脱敏手机号
+    expect(GoutouAgentWebTools.extractSearchQuery(from: "TA: 你吃了吗，今晚打算追剧吗") == nil, "S11.7", "普通闲聊含单字吃/剧绝不应误触联网检索")
+    let qWeather = GoutouAgentWebTools.extractSearchQuery(from: "TA: 周末上海天气怎么样，联系13800138000", city: "上海")
+    expect(qWeather != nil && !(qWeather?.contains("13800138000") ?? true) && !(qWeather?.contains("TA:") ?? true), "S11.8", "明确天气意图应触发检索并剥离说话人前缀与明文手机号")
+
+    // S11.9: 玩笑/工作语境下的“拉黑/到此为止”不再误触 .stop 停联保护
+    let workLine = GoutouSemanticEvaluator.evaluate(priorMessage: nil, incomingMessage: "今晚加班到此为止，明天继续")
+    let jokeLine = GoutouSemanticEvaluator.evaluate(priorMessage: nil, incomingMessage: "哈哈哈笑死再这样我要拉黑你了")
+    let realStop = GoutouSemanticEvaluator.evaluate(priorMessage: nil, incomingMessage: "以后别再联系我了")
+    expect(workLine.act != .stop && jokeLine.act != .stop && realStop.act == .stop, "S11.9", "工作/玩笑语境不可误触发 .stop，真实绝交必须严格命中 .stop")
+}
+
 print("AgentSovereign508Check: \(passedCount) passed, \(failedCount) failed")
 if failedCount > 0 {
     exit(1)

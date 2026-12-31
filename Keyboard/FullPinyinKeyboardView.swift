@@ -194,8 +194,10 @@ final class FullPinyinKeyboardView: UIView {
                 guard let self else { return }
                 if self.activeTrackingKey === key {
                     self.activeTrackingKey = nil
+                    self.keyPopover.hide()
+                } else if self.activeTrackingKey == nil {
+                    self.keyPopover.hide()
                 }
-                self.keyPopover.hide()
             }
             key.onCommitMain = { [weak self] text in
                 guard let self, let ch = text.first else { return }
@@ -328,7 +330,12 @@ final class FullPinyinKeyboardView: UIView {
     }
 
     private func makeDeleteKey() -> NineKeyButton {
-        let del = makeFuncKey(title: "⌫", fontSize: 17.5, action: #selector(didTapDelete))
+        let del = NineKeyButton(type: .system)
+        del.setTitle("⌫", for: .normal)
+        del.titleLabel?.font = .systemFont(ofSize: 17.5, weight: .medium)
+        del.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5)
+        // v5.0.9：按下 0ms 即触发一次退格（手感对齐原生 iOS），长按 0.35s 进入三阶加速连删
+        del.addTarget(self, action: #selector(didTapDelete), for: .touchDown)
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDeleteLongPress(_:)))
         longPress.minimumPressDuration = 0.35
         del.addGestureRecognizer(longPress)
@@ -389,6 +396,8 @@ final class FullPinyinKeyboardView: UIView {
             self.delegate?.fullKeyboard(self, didTrigger: .delete)
             if self.deleteTickCount == 6 {
                 self.startDeleteRepeat(interval: 0.045)
+            } else if self.deleteTickCount == 18 {
+                self.startDeleteRepeat(interval: 0.025)
             }
         }
     }
@@ -561,6 +570,9 @@ private final class WeTypeSwipeKey: UIControl {
         committedEarly = true
         if isSwipedUp {
             onCommitSub?(subText)
+        } else if let pt = touch?.location(in: self), !bounds.insetBy(dx: -36, dy: -36).contains(pt) {
+            // 手指大幅滑出键帽外松手 → 取消误触
+            return
         } else {
             onCommitMain?(mainText)
         }
@@ -612,8 +624,8 @@ private final class WeTypeKeyPopover: UIView {
         let height: CGFloat = 48
         let rawX = keyFrame.midX - width / 2
         let x = min(max(3, rawX), max(3, containerBounds.width - width - 3))
-        // 所有 3 行（含顶行 q-p 与上滑数字 1-0！）均完整浮出在按键上方，复刻苹果原生键盘手感
-        let y = keyFrame.minY - height - 5
+        // 所有 3 行（含顶行 q-p 与上滑数字 1-0！）均完整浮出在按键上方，且严格约束在 44pt 顶栏高度内不被裁切
+        let y = max(-42, keyFrame.minY - height - 4)
         frame = CGRect(x: x, y: y, width: width, height: height)
         isHidden = false
         superview?.bringSubviewToFront(self)

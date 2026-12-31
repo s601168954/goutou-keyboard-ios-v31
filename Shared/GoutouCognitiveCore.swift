@@ -670,7 +670,10 @@ public enum GoutouSemanticEvaluator {
         )
 
         // 2. 最高优先级：明确拒绝继续联系（即使带问号“以后别再联系我了行吗？”也绝对是 stop + hold！G01-03）
-        if !isQuoted && stopContactPhrases.contains(where: { text.contains($0) }) {
+        // v5.0.9：排除明显开玩笑/工作场景的误伤（如「加班到此为止」「哈哈再说把你拉黑了」），绝不降低真停联的拦截精度。
+        let isPlayfulStop = (text.contains("拉黑") && ["哈哈", "笑死", "开玩笑", "逗你", "😂", "🤣"].contains(where: { text.contains($0) }))
+            || (text.contains("到此为止") && ["加班", "工作", "今天", "先写", "汇报", "项目", "会议"].contains(where: { text.contains($0) }))
+        if !isQuoted && !isPlayfulStop && stopContactPhrases.contains(where: { text.contains($0) }) {
             return GoutouSemanticEvaluation(
                 act: .stop,
                 scope: .contact,

@@ -315,8 +315,9 @@ final class NineKeyKeyboardView: UIView {
     /// 记录每个 T9 键帽触点起始 Y，支持 0ms 按下即入字 + 上滑 ≥24pt 立即替换成对应数字 2~9！
     private var t9TouchStartY: [ObjectIdentifier: CGFloat] = [:]
     private var t9SwipedUp: Set<ObjectIdentifier> = []
+    private var lastTouchDownKeyID: ObjectIdentifier?
 
-    private let leftPunctuations = ["，", "。", "？", "！", "、", "：", "；", "…", "～", "「", "」", "（", "）"]
+    private let leftPunctuations = ["，", "。", "？", "！", "/", "、", "：", "；", "…", "～", "「", "」", "（", "）"]
 
     private let nineKeySpecs: [[(digit: String, letters: String)]] = [
         [("1", "分词"), ("2", "ABC"), ("3", "DEF")],
@@ -475,7 +476,9 @@ final class NineKeyKeyboardView: UIView {
             return nil
         }
         let direct = super.hitTest(point, with: event)
-        if let hit = direct, hit !== self, (hit is UIControl || hit is UIScrollView || hit.superview is UIScrollView) {
+        if let hit = direct, hit !== self,
+           (hit is UIControl || hit is UIScrollView || hit.superview is UIScrollView
+            || hit.isDescendant(of: punctuationScroll) || hit.isDescendant(of: syllableScroll)) {
             return hit
         }
         // 落入空白键缝：在 18pt 半径内找距离最近的可见按键
@@ -667,8 +670,23 @@ final class NineKeyKeyboardView: UIView {
 
         NSLayoutConstraint.activate([
             mainLabel.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            mainLabel.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            mainLabel.centerYAnchor.constraint(equalTo: btn.centerYAnchor, constant: digit == "1" ? 0 : 2),
         ])
+
+        // v5.0.9：右上角极轻 2~9 数字微提示，让用户一眼发现「上滑直出数字」绝不打扰主字母视觉
+        if digit != "1" {
+            let subDigit = UILabel()
+            subDigit.text = digit
+            subDigit.font = .systemFont(ofSize: 8.5, weight: .medium)
+            subDigit.textColor = GoutouTheme.secondary.withAlphaComponent(0.45)
+            subDigit.isUserInteractionEnabled = false
+            subDigit.translatesAutoresizingMaskIntoConstraints = false
+            btn.addSubview(subDigit)
+            NSLayoutConstraint.activate([
+                subDigit.topAnchor.constraint(equalTo: btn.topAnchor, constant: 2.5),
+                subDigit.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -4.5),
+            ])
+        }
 
         // 微信输入法级 0ms 零延迟按下即入字 + 双拇指无缝 rollover + 上滑 ≥24pt 直出数字 2~9！
         btn.swipeUpPayload = (digit != "1") ? digit : nil
@@ -731,7 +749,11 @@ final class NineKeyKeyboardView: UIView {
     }
 
     private func makeDeleteKey() -> NineKeyButton {
-        let del = makeFunctionKey(title: "⌫", fontSize: 17, action: #selector(didTapDelete))
+        let del = NineKeyButton(type: .system)
+        del.setTitle("⌫", for: .normal)
+        del.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
+        del.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
+        del.addTarget(self, action: #selector(didTapDelete), for: .touchDown)
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDeleteLongPress(_:)))
         longPress.minimumPressDuration = 0.35
         del.addGestureRecognizer(longPress)
@@ -755,6 +777,7 @@ final class NineKeyKeyboardView: UIView {
 
     @objc private func didTouchDownDigit(_ sender: NineKeyButton, forEvent event: UIEvent?) {
         let keyID = ObjectIdentifier(sender)
+        lastTouchDownKeyID = keyID
         t9SwipedUp.remove(keyID)
         if let touch = event?.touches(for: sender)?.first {
             t9TouchStartY[keyID] = touch.location(in: self).y
@@ -768,7 +791,9 @@ final class NineKeyKeyboardView: UIView {
     @objc private func didDragDigit(_ sender: NineKeyButton, forEvent event: UIEvent?) {
         guard let swipeDigit = sender.swipeUpPayload else { return }
         let keyID = ObjectIdentifier(sender)
-        guard !t9SwipedUp.contains(keyID),
+        // 双拇指保护：仅当前最后按下的键才允许替换末位数字，防止误删另一根手指刚打入的字
+        guard keyID == lastTouchDownKeyID,
+              !t9SwipedUp.contains(keyID),
               let startY = t9TouchStartY[keyID],
               let touch = event?.touches(for: sender)?.first else { return }
         let dy = startY - touch.location(in: self).y
@@ -838,6 +863,8 @@ final class NineKeyKeyboardView: UIView {
             self.delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
             if self.deleteRepeatTickCount == 6 {
                 self.startDeleteRepeat(interval: 0.045)
+            } else if self.deleteRepeatTickCount == 18 {
+                self.startDeleteRepeat(interval: 0.025)
             }
         }
     }

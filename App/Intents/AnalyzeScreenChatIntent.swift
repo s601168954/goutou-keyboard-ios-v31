@@ -88,11 +88,14 @@ struct AnalyzeScreenChatIntent: AppIntent {
             }
             let timelineTranscript = timelineLines.joined(separator: "\n")
 
-            // 3. 准备裁掉键盘区的高清小图给多模态视觉模型直读（即使全屏全是图片/表情包也能看懂！）
+            // 3. 在后台线程压出裁掉键盘区的视觉小图（不阻塞 MainActor）
             let keepFraction = cropped.keyboardTopY ?? 0.90
-            let visionJPEG = ChatOCRService.makeVisionJPEGData(from: image, keepTopFraction: keepFraction)
+            let visionJPEG = await Task.detached(priority: .userInitiated) {
+                ChatOCRService.makeVisionJPEGData(from: image, keepTopFraction: keepFraction)
+            }.value
 
-            let detectedHeader = Self.inferHeaderName(from: effectiveLines)
+            let headerMeta = Self.inferHeaderMeta(from: effectiveLines)
+            let detectedHeader = headerMeta.name
             let targetName = (personHint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? personHint
                 : detectedHeader
@@ -210,29 +213,32 @@ struct AnalyzeScreenChatIntent: AppIntent {
         }
     }
 
-    /// 从屏幕顶部导航栏区域（y ∈ 4%...12%，居中偏上）启发式提取对方备注名，
-    /// 并剔除微信免打扰铃铛（🔕）被 Vision OCR 误读为尾随 "A" / "Δ" / "4" 的噪点。
-    private static func inferHeaderName(from lines: [ChatOCRLine]) -> String? {
+    /// 从屏幕顶部导航栏区域（y ∈ 4.5%...12.5%，居中偏上）提取联系人备注名并识别是否为群聊 `(N)`。
+    private static func inferHeaderMeta(from lines: [ChatOCRLine]) -> (name: String?, isGroup: Bool) {
         let ignored: Set<String> = [
-            "微信", "返回", "消息", "聊天", "QQ", "小红书", "抖音", "对方正在输入...", "对方正在输入"
+            "微信", "返回", "消息", "聊天", "QQ", "小红书", "抖音",
+            "对方正在输入...", "对方正在输入", "当前通话中", "未连接", "正在连接", "语音通话中"
         ]
-        let candidates = lines.compactMap { line -> (cleaned: String, centerX: Double)? in
+        let candidates = lines.compactMap { line -> (cleaned: String, isGroup: Bool, centerX: Double)? in
             let raw = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = GoutouContactNameSanitizer.clean(raw)
-            guard text.count >= 1, text.count <= 16 else { return nil }
+            guard !ignored.contains(raw) else { return nil }
+            let isGroup = raw.range(of: #"[（(]\d+[)）]\s*$"#, options: .regularExpression) != nil
+            let withoutCount = raw.replacingOccurrences(of: #"\s*[（(]\d+[)）]\s*$"#, with: "", options: .regularExpression)
+            let text = GoutouContactNameSanitizer.clean(withoutCount)
+            guard text.count >= 1, text.count <= 22 else { return nil }
             guard !ignored.contains(text) else { return nil }
-            // 排除独立被识别成单字符免打扰图标的窄框（如单独的 "A" / "Δ" / "4"）
-            if text.count == 1 && !GoutouContactNameSanitizer.containsCJK(text) { return nil }
-            // 排除状态栏时间（例如 09:41 / 22:30）和纯数字电量
+            // 仅排除被误读为微信免打扰铃铛的孤立符号 "A" / "Δ" / "4"，保留正常 1 字母英文名（如 K / J）
+            if text.count == 1 && ["A", "Δ", "4"].contains(text) { return nil }
             if text.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil { return nil }
             if text.allSatisfy({ $0.isNumber || $0 == "%" || $0 == "+" || $0 == "." }) { return nil }
             let cy = line.box.centerY
             let cx = line.box.centerX
             guard cy >= 0.045 && cy <= 0.125 && cx >= 0.22 && cx <= 0.78 else { return nil }
-            return (cleaned: text, centerX: cx)
+            return (cleaned: text, isGroup: isGroup, centerX: cx)
         }
         let sorted = candidates.sorted { abs($0.centerX - 0.5) < abs($1.centerX - 0.5) }
-        return sorted.first?.cleaned
+        guard let first = sorted.first else { return (nil, false) }
+        return (first.cleaned, first.isGroup)
     }
 }
 

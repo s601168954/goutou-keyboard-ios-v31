@@ -335,11 +335,14 @@ enum ChatOCRService {
                 try Task.checkCancellation()
             }
             guard let tileImage = crop(workingImage, to: tile) else { continue }
+            // v5.0.9：分片内统一传入 tileSize 与 .zero 原点，把 tile 局部坐标按 tile/working 比例缩放，
+            // 再交由下方 mapper.map(lines:tileOrigin:) 精确叠加一次 tileOrigin（彻底修复双倍 Y 偏移 Bug！）
             let lines = try recognizeLines(
                 cgImage: tileImage,
                 languageHints: languageHints,
-                tileOrigin: tile,
+                tileOrigin: .zero,
                 workingSize: workingSize,
+                tileSize: CGSize(width: tile.width, height: tile.height),
                 minimumTextHeight: minimumTextHeight
             )
             // 片内按上→下、左→右排一遍（Vision 的结果顺序没有承诺），
@@ -410,6 +413,7 @@ enum ChatOCRService {
         languageHints: [String],
         tileOrigin: ChatPixelRect,
         workingSize: CGSize,
+        tileSize: CGSize? = nil,
         minimumTextHeight: Float = 0
     ) throws -> [ChatOCRLine] {
         let request = VNRecognizeTextRequest()
@@ -432,6 +436,7 @@ enum ChatOCRService {
             throw ChatOCRError.recognitionFailed(error.localizedDescription)
         }
 
+        let effectiveTileSize = tileSize ?? workingSize
         let observations = request.results ?? []
         return observations.compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else { return nil }
@@ -443,6 +448,8 @@ enum ChatOCRService {
                     fromVisionBoundingBox: observation.boundingBox,
                     workingWidth: Double(workingSize.width),
                     workingHeight: Double(workingSize.height),
+                    tileWidth: Double(effectiveTileSize.width),
+                    tileHeight: Double(effectiveTileSize.height),
                     origin: tileOrigin
                 ),
                 confidence: candidate.confidence
@@ -453,22 +460,23 @@ enum ChatOCRService {
     // MARK: 坐标转换
 
     /// Vision（左下原点，相对传进去的那张位图）→ 我们的口径（左上原点，**相对整张工作图归一化**）。
-    ///
-    /// 关键：除以的是 workingWidth/workingHeight（整张工作图），不是单片的像素尺寸。
-    /// 用片尺寸做分母会把每一片纵向拉伸（1200 高的片被当成整图高，结果整体偏下、行高翻几倍）。
     static func box(
         fromVisionBoundingBox rect: CGRect,
         workingWidth: Double,
         workingHeight: Double,
+        tileWidth: Double? = nil,
+        tileHeight: Double? = nil,
         origin: ChatPixelRect
     ) -> ChatLayoutBox {
         let width = max(workingWidth, 1)
         let height = max(workingHeight, 1)
+        let scaleX = max(tileWidth ?? width, 1) / width
+        let scaleY = max(tileHeight ?? height, 1) / height
         return ChatLayoutBox(
-            minX: Double(rect.minX) + origin.x / width,
-            minY: Double(1 - rect.maxY) + origin.y / height,
-            maxX: Double(rect.maxX) + origin.x / width,
-            maxY: Double(1 - rect.minY) + origin.y / height
+            minX: Double(rect.minX) * scaleX + origin.x / width,
+            minY: Double(1 - rect.maxY) * scaleY + origin.y / height,
+            maxX: Double(rect.maxX) * scaleX + origin.x / width,
+            maxY: Double(1 - rect.minY) * scaleY + origin.y / height
         )
     }
 

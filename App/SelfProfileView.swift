@@ -7,6 +7,7 @@ struct SelfProfileView: View {
     @EnvironmentObject private var vault: GoutouMemoryVault
     @State private var newRuleText = ""
     @State private var savedToast = false
+    @State private var initialFieldsFingerprint = ""
 
     var body: some View {
         List {
@@ -104,5 +105,29 @@ struct SelfProfileView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("我的档案与品味")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            initialFieldsFingerprint = currentFieldsFingerprint
+        }
+        .onDisappear {
+            if currentFieldsFingerprint != initialFieldsFingerprint {
+                vault.selfProfile.updatedAt = Date()
+                vault.selfProfile.save()
+                vault.tasteMemory.save()
+                vault.syncPrefsAndPersonToKeyboard()
+                initialFieldsFingerprint = currentFieldsFingerprint
+            }
+        }
+    }
+
+    private var currentFieldsFingerprint: String {
+        [
+            vault.selfProfile.nickname,
+            vault.selfProfile.city,
+            vault.selfProfile.occupation,
+            vault.selfProfile.hobbiesAndLifestyle,
+            vault.selfProfile.personalityStyle,
+            vault.selfProfile.recentLifeStatus,
+            vault.selfProfile.datingBoundary,
+        ].joined(separator: "\u{1F}")
     }
 }

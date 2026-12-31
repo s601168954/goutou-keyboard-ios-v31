@@ -789,19 +789,37 @@ enum GoutouAgentWebTools {
         return "当前真实时间：\(fmt.string(from: now))（\(weekday)·\(period)\(cityPart)）"
     }
 
+    /// v5.0.9：移除“吃/剧/梗”等高频单字误触，仅在明确实体/地点/天气/推荐意图时触发联网，避免普通闲聊平白卡顿 4~6 秒。
     private static let worldTriggerKeywords: [String] = [
-        "吃", "餐厅", "火锅", "日料", "烧烤", "咖啡", "奶茶", "酒吧", "探店", "甜品",
-        "电影", "看片", "剧", "综艺", "演唱会", "音乐节", "看展", "展览", "博物馆",
-        "周末去哪", "去哪玩", "旅游", "天气", "下雨", "降温", "梗", "什么意思", "搜一下", "推荐",
+        "哪家餐厅", "吃什么店", "餐厅推荐", "探店", "约去哪", "周末去哪", "去哪玩",
+        "电影推荐", "新电影", "新上映", "演唱会", "音乐节", "看展", "展览", "博物馆",
+        "天气", "下雨", "降温", "带伞", "冷不冷", "热不热",
+        "什么意思", "什么梗", "搜一下", "帮我查", "推荐一家", "推荐个",
     ]
 
-    /// 判断聊天内容或问题是否触发现实世界联网检索（提取精简检索词）。
+    private static let sharedWebSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.6
+        cfg.timeoutIntervalForResource = 2.0
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
+    /// 判断聊天内容或问题是否触发现实世界联网检索（自动剥离说话人前缀与 PII，提取精简检索词）。
     static func extractSearchQuery(from text: String, city: String = "") -> String? {
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var clean = text
+            .replacingOccurrences(of: #"(?m)^\s*(?:\[\d+\]\s*)?(?:TA|对方|我|Me|Other)(?:\([^)]*\))?\s*[:：]\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard clean.count >= 2 else { return nil }
         guard worldTriggerKeywords.contains(where: { clean.contains($0) }) else { return nil }
+        // 发往公共检索前强制脱敏敏感实体
+        let masked = GoutouPrivacyVault.mask(clean, customTerms: GoutouPrivacyTermsStore.load()).masked
+        clean = masked.replacingOccurrences(of: #"⟪[A-Z]+_\d+⟫"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else { return nil }
         let cityClean = city.trimmingCharacters(in: .whitespacesAndNewlines)
-        let snippet = String(clean.prefix(36))
+        let snippet = String(clean.prefix(32))
         if !cityClean.isEmpty && !snippet.contains(cityClean) {
             return "\(cityClean) \(snippet)"
         }
@@ -843,24 +861,29 @@ enum GoutouAgentWebTools {
         }
     }
 
-    /// 极速轻量联网检索（v5.0.5：支持博查/Tavily/高德 POI 可选密钥源 + 国内直连 Open-Meteo 实时天气 & 百度百科免 Key 源 + DuckDuckGo/Wiki 兜底；严格 ≤2.2s 超时绝不阻塞）。
+    /// 极速轻量联网检索（v5.0.9：进程级复用 URLSession + 总墙钟硬上限 + 国内默认跳过被墙 DuckDuckGo/Wiki 彻底消灭 4.5~6.4s 假死）。
     static func fetchLiveSnippet(
         query: String,
         provider: String = "auto",
         apiKey: String = "",
-        timeoutSeconds: TimeInterval = 2.2
+        timeoutSeconds: TimeInterval = 1.4
     ) async -> String? {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let masked = GoutouPrivacyVault.mask(query, customTerms: GoutouPrivacyTermsStore.load()).masked
+        let trimmed = masked
+            .replacingOccurrences(of: #"⟪[A-Z]+_\d+⟫"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
         else { return nil }
 
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = timeoutSeconds
-        cfg.timeoutIntervalForResource = timeoutSeconds + 0.5
-        cfg.waitsForConnectivity = false
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
+        let budget = max(0.5, min(timeoutSeconds, 2.0))
+        let deadline = Date().addingTimeInterval(budget)
+        let session = sharedWebSession
+
+        func remainingTimeout() -> TimeInterval? {
+            let rem = deadline.timeIntervalSinceNow
+            return rem > 0.2 ? rem : nil
+        }
 
         let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -966,12 +989,14 @@ enum GoutouAgentWebTools {
             }
         }
 
-        // 2. 国内免 Key 词条摘要（百度百科公开接口，适合电影/剧集/景点/热词）
-        let baikeKeyword = trimmed.split(separator: " ").last.map(String.init) ?? trimmed
-        if let bkEncoded = baikeKeyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+        // 2. 国内免 Key 词条摘要（百度百科公开接口，严格检查剩余时间预算；auto 模式不再串行撞被墙的 DuckDuckGo/Wiki！）
+        if let rem = remainingTimeout(),
+           let baikeKeyword = trimmed.split(separator: " ").last.map(String.init),
+           baikeKeyword.count >= 2,
+           let bkEncoded = baikeKeyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            let baikeURL = URL(string: "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?scope=103&format=json&appid=379020&bk_key=\(bkEncoded)&bk_length=120") {
             var req = URLRequest(url: baikeURL)
-            req.timeoutInterval = timeoutSeconds
+            req.timeoutInterval = rem
             req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
             if let (data, resp) = try? await session.data(for: req),
                let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -983,49 +1008,17 @@ enum GoutouAgentWebTools {
             }
         }
 
-        // 3. 尝试 DuckDuckGo Instant Answer
-        if let url = URL(string: "https://api.duckduckgo.com/?q=\(encoded)&format=json&no_html=1&skip_disambig=1") {
+        // 仅在显式指定国际源时才访问 DuckDuckGo / Wikipedia，避免中国网络平白卡死 4.6 秒
+        if cleanProvider == "international", let rem = remainingTimeout(),
+           let url = URL(string: "https://api.duckduckgo.com/?q=\(encoded)&format=json&no_html=1&skip_disambig=1") {
             var req = URLRequest(url: url)
-            req.timeoutInterval = timeoutSeconds
+            req.timeoutInterval = rem
             req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
             if let (data, resp) = try? await session.data(for: req),
                let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                var snippets: [String] = []
                 if let abstract = (obj["AbstractText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !abstract.isEmpty {
-                    snippets.append(String(abstract.prefix(160)))
-                }
-                if let related = obj["RelatedTopics"] as? [[String: Any]] {
-                    for item in related.prefix(3) {
-                        if let t = (item["Text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
-                            snippets.append(String(t.prefix(90)))
-                        }
-                    }
-                }
-                if !snippets.isEmpty {
-                    return snippets.joined(separator: "；")
-                }
-            }
-        }
-
-        // 4. 尝试中文维基百科摘要检索（适合剧集/电影/地点/热点名词）
-        if let wikiURL = URL(string: "https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch=\(encoded)&srlimit=2&format=json&utf8=1") {
-            var req = URLRequest(url: wikiURL)
-            req.timeoutInterval = timeoutSeconds
-            if let (data, resp) = try? await session.data(for: req),
-               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let q = root["query"] as? [String: Any],
-               let arr = q["search"] as? [[String: Any]] {
-                let texts = arr.compactMap { item -> String? in
-                    guard let title = item["title"] as? String else { return nil }
-                    let rawSnip = (item["snippet"] as? String) ?? ""
-                    let cleanSnip = rawSnip.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    return cleanSnip.isEmpty ? title : "\(title)：\(String(cleanSnip.prefix(80)))"
-                }
-                if !texts.isEmpty {
-                    return texts.joined(separator: "；")
+                    return String(abstract.prefix(160))
                 }
             }
         }

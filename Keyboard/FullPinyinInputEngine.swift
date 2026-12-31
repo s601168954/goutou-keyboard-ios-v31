@@ -11,6 +11,7 @@ final class FullPinyinInputEngine {
     private(set) var candidates: [String] = []
     private(set) var composingDisplay: String = ""
     private var bestSegments: [String] = []
+    private var fullConsumeCandidates: Set<String> = []
 
     init(table: GoutouPinyinTable = .shared) {
         self.table = table
@@ -46,6 +47,7 @@ final class FullPinyinInputEngine {
         candidates = []
         composingDisplay = ""
         bestSegments = []
+        fullConsumeCandidates = []
     }
 
     /// 按需展开全量候选（点击 ⌄ 展开网格时返回最多 120 个候选，彻底消灭生僻同音字翻不到的痛点）。
@@ -58,8 +60,8 @@ final class FullPinyinInputEngine {
     @discardableResult
     func commitCandidate(_ word: String) -> String {
         guard !letters.isEmpty else { return "" }
-        // 英文原词直接整段上屏清空
-        if word.allSatisfy({ $0.isASCII }) {
+        // 英文原词或纠错/简拼/混拼整串候选直接整段上屏清空（绝不残留残字母 qng，也不污染用户词频！）
+        if word.allSatisfy({ $0.isASCII }) || fullConsumeCandidates.contains(word) {
             clear()
             return ""
         }
@@ -106,5 +108,6 @@ final class FullPinyinInputEngine {
         composingDisplay = state.pinyinDisplay
         candidates = state.candidates
         bestSegments = state.bestSegments
+        fullConsumeCandidates = state.fullConsumeCandidates
     }
 }

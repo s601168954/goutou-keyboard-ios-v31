@@ -89,7 +89,7 @@ def classify_swarm_mode(query: str, scene_hint: str = "") -> str:
         return "audit"
     if low.startswith("/plan") or any(k in q for k in ["安排", "约会方案", "路线", "行程", "周六去", "周末去"]):
         return "plan"
-    if scene_hint in ("workplace", "negotiation", "dating", "research", "code", "audit", "plan"):
+    if scene_hint in ("workplace", "negotiation", "dating", "research", "code", "audit", "plan", "forge"):
         return scene_hint
     if any(k in q for k in ["老板", "领导", "汇报", "延期", "加班", "需求"]):
         return "workplace"
@@ -284,6 +284,18 @@ class DynamicSwarmOrchestrator:
             if line and all(c[1] != line for c in raw_candidates):
                 raw_candidates.append((item["badge"], line, 1, item["thesis"]))
 
+        mode_twin_reactions = {
+            "code": "账算得很直观，按这个数字拍板就行",
+            "forge": "新工具跑通了，后面同类计算直接复现",
+            "research": "结论干脆清楚，重点一眼看明白",
+            "audit": "条款边界点得挺到位，也没伤和气",
+            "plan": "备选看着挺省心，我挑一个就行",
+            "workplace": "思路清楚，按这个节奏推进吧",
+            "negotiation": "条件讲得实在，咱们可以接着对细节",
+            "dating": f"挺自然的，{person_name}大概率会轻松接住",
+        }
+        default_twin_reply = mode_twin_reactions.get(mode, "挺清晰舒服的，就按这个推进")
+
         reply_cards: List[Dict[str, Any]] = []
         filtered_count = 0
         for tag, line, base_delta, note in raw_candidates:
@@ -291,12 +303,24 @@ class DynamicSwarmOrchestrator:
             if violated:
                 filtered_count += 1
                 continue
+            twin_reply = default_twin_reply
+            if self.llm_json_fn and fast_model and len(reply_cards) == 0:
+                t_parsed = self.llm_json_fn(
+                    f"你是「{person_name}」的数字孪生分身，用一句≤18字真实口语预测收到下面消息后会怎么回。"
+                    '只输出严格 JSON：{"predicted_reply":"预计回复"}',
+                    f"模式：{mode}\n准备发：{line}",
+                    fast_model,
+                    0.3,
+                    90,
+                )
+                if isinstance(t_parsed, dict) and str(t_parsed.get("predicted_reply", "")).strip():
+                    twin_reply = str(t_parsed["predicted_reply"]).strip()[:36]
             reply_cards.append(
                 {
                     "tag": tag,
                     "text": line,
                     "twin_verdict": "🟢 2 轮交叉辩论 + 硬约束防火墙通过",
-                    "twin_predicted_reply": "挺清晰舒服的，就按这个推进",
+                    "twin_predicted_reply": twin_reply,
                     "score_delta": base_delta,
                     "rationale": note,
                 }
@@ -406,16 +430,23 @@ class DynamicSwarmOrchestrator:
         # Deterministic offline arithmetic / numeric analysis inside real isolated Python sandbox
         nums = [float(x) for x in re.findall(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?", query)][:12]
         if any(k in query for k in ["月供", "房贷", "贷款"]) and nums:
-            wan = nums[0] if nums[0] <= 2000 else nums[0] / 10000.0
+            wan_m = re.search(r"(\d+(?:\.\d+)?)\s*万", query)
+            wan = float(wan_m.group(1)) if wan_m else (nums[0] if nums[0] <= 2000 else nums[0] / 10000.0)
+            years_m = re.search(r"(\d+)\s*年", query)
+            years = max(1, min(50, int(years_m.group(1)))) if years_m else 30
+            rate_m = re.search(r"(\d+(?:\.\d+)?)\s*%", query)
+            rate_pct = max(0.1, min(20.0, float(rate_m.group(1)))) if rate_m else 3.2
             code = (
                 f"principal = {wan} * 10000.0\n"
-                "r = 0.032 / 12.0\n"
-                "n = 360\n"
+                f"years = {years}\n"
+                f"rate_pct = {rate_pct}\n"
+                "r = (rate_pct / 100.0) / 12.0\n"
+                "n = years * 12\n"
                 "m = principal * r * (1+r)**n / ((1+r)**n - 1)\n"
                 "total = m * n\n"
-                "RESULT = {'monthly': round(m, 2), 'total_interest': round(total - principal, 2), "
-                "'summary': f'按贷款{principal/10000:g}万/30年/3.2%测算：月供约{m:,.2f}元，总利息约{(total-principal)/10000:.2f}万'}\n"
-                "SVG_CHART = make_bar_chart_svg('房贷结构 (万元)', ['本金', '利息', '总额'], [round(principal/10000,1), round((total-principal)/10000,1), round(total/10000,1)])\n"
+                "RESULT = {'monthly': round(m, 2), 'years': years, 'rate_pct': rate_pct, 'total_interest': round(total - principal, 2), "
+                "'summary': f'按贷款{principal/10000:g}万/{years}年/{rate_pct:g}%测算：月供约{m:,.2f}元，总利息约{(total-principal)/10000:.2f}万'}\n"
+                "SVG_CHART = make_bar_chart_svg(f'房贷结构 {years}年/{rate_pct:g}% (万元)', ['本金', '利息', '总额'], [round(principal/10000,1), round((total-principal)/10000,1), round(total/10000,1)])\n"
             )
             return run_python_sandbox(code=code, timeout=5.0)
 
@@ -741,13 +772,15 @@ def build_dynamic_goal_dag(
     facts: List[str],
     llm_json_fn: Optional[Callable[[str, str, str, float, int], Optional[Dict[str, Any]]]] = None,
     deep_model: str = "",
+    domain_hint: str = "",
 ) -> Dict[str, Any]:
     """Generate a tailored multi-stage Goal DAG (online Deep LLM or parameterized offline builder)."""
     clean_mission = str(mission or "推进当前目标").strip()[:80]
     if llm_json_fn and deep_model:
+        domain_clause = f"目标场景：{domain_hint}\n" if domain_hint else ""
         sys_p = (
             "你是 Goutou Sovereign OS 动态目标路线图规划官。请为具体人物和目标拆解 3~5 个阶段里程碑 DAG。\n"
-            f"硬约束：{hard_constraints}\n已知事实：{facts[:10]}\n"
+            f"{domain_clause}硬约束：{hard_constraints}\n已知事实：{facts[:10]}\n"
             '只输出严格 JSON：{"domain":"dating/workplace/negotiation/general","nodes":[{"id":"s1","order":1,"title":"阶段名","done_criteria":"通关证据","unlock_signal":"可出手信号","plan_b":"遇阻退路","suggested_move":"具体动作","depends_on":[]}]}'
         )
         parsed = llm_json_fn(sys_p, f"对象：{person_name}\n总目标：{clean_mission}", deep_model, 0.35, 700)
@@ -787,7 +820,7 @@ def build_dynamic_goal_dag(
     budget_m = re.search(r"预算\s*(\d+)", clean_mission)
     budget_hint = f"预算约{budget_m.group(1)}元内" if budget_m else "高性价比舒适档位"
     avoid_hint = f"严格避开「{'、'.join(hard_constraints)}」" if hard_constraints else "兼顾清静好聊天"
-    mode = classify_swarm_mode(clean_mission)
+    mode = classify_swarm_mode(clean_mission, scene_hint=domain_hint)
 
     if mode in ("negotiation", "workplace"):
         nodes = [

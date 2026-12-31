@@ -80,6 +80,27 @@ FORBIDDEN_CALL_NAMES = frozenset(
 )
 
 
+FORBIDDEN_ATTR_NAMES = frozenset(
+    {
+        "format",
+        "format_map",
+        "gi_frame",
+        "gi_code",
+        "cr_frame",
+        "cr_code",
+        "ag_frame",
+        "ag_code",
+        "f_globals",
+        "f_locals",
+        "f_builtins",
+        "f_back",
+        "tb_frame",
+        "func_globals",
+        "func_code",
+    }
+)
+
+
 def validate_python_ast(code: str) -> Tuple[bool, List[str]]:
     """Statically inspect Python source code before sandbox execution."""
     violations: List[str] = []
@@ -116,6 +137,8 @@ def validate_python_ast(code: str) -> Tuple[bool, List[str]]:
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("__"):
                 violations.append(f"禁止访问双下划线内部属性: {node.attr}")
+            elif node.attr in FORBIDDEN_ATTR_NAMES:
+                violations.append(f"禁止访问受限属性/格式化逃逸方法: {node.attr}")
 
         elif isinstance(node, ast.Name):
             if node.id.startswith("__") and node.id not in ("__name__",):

@@ -31,7 +31,12 @@ final class GoutouPinyinTable {
     private(set) var jianpinWords: [String: [(bucket: Int, word: String)]] = [:]
     /// 全局常用度：字 → 名次（越小越常用），用来把不同音节的候选字混排。
     private(set) var charRank: [Character: Int] = [:]
-    private(set) var isLoaded = false
+    private var _isLoaded = false
+    var isLoaded: Bool {
+        loadLock.lock()
+        defer { loadLock.unlock() }
+        return _isLoaded
+    }
 
     /// 联合 Viterbi 网格 O(1) 高速词条索引（一次加载构建，打字期零二分、零组合爆炸）
     private struct LatticeWordEntry {
@@ -102,7 +107,7 @@ final class GoutouPinyinTable {
     func load(charsText: String?, wordsText: String?) {
         loadLock.lock()
         defer { loadLock.unlock() }
-        guard !isLoaded else { return }
+        guard !_isLoaded else { return }
 
         if let charsText = charsText {
             for line in charsText.split(separator: "\n") {
@@ -204,7 +209,7 @@ final class GoutouPinyinTable {
 
         // 构建 O(1) 联合 Viterbi 网格索引（预计算口语单字缓存、九键数字→高频单字、拼音/九键数字→严格对齐音节的词条、混拼索引与音节模糊音表）
         buildLatticeIndices()
-        isLoaded = true
+        _isLoaded = true
     }
 
     private func buildLatticeIndices() {
@@ -670,6 +675,8 @@ final class GoutouPinyinTable {
         let pinyinDisplay: String
         let candidates: [String]
         let bestSegments: [String]
+        /// v5.0.9：来自纠错/简拼/混拼/前缀补全的整串替换词，点选后应清空整段拼音且不污染习惯词频。
+        var fullConsumeCandidates: Set<String> = []
     }
 
     /// 贪心最长音节切分（用于构建轻量简拼索引）。
@@ -1529,11 +1536,13 @@ final class GoutouPinyinTable {
 
         var result: [String] = []
         var seen = Set<String>()
-        func add(_ items: [String]) {
+        var fullConsumeSet = Set<String>()
+        func add(_ items: [String], fullConsume: Bool = false) {
             for item in items where result.count < limit && !seen.contains(item) {
                 guard !item.isEmpty, !item.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == "'") }) else { continue }
                 seen.insert(item)
                 result.append(item)
+                if fullConsume { fullConsumeSet.insert(item) }
             }
         }
 
@@ -1587,6 +1596,20 @@ final class GoutouPinyinTable {
 
         // 2a. 完整多音节命中
         if tailStr.isEmpty && bestCompleteSegs.count >= 2 {
+            let hasExactHighWord = (Self.spokenHighFreqWords[joinedLetters] != nil)
+                || (latticeWordsByPinyin[joinedLetters]?.first.map { $0.bucket >= 4 } ?? false)
+            // v5.0.9：低置信度伪切分保护（例如 xihuna 误切 xi+hu+na、haoode 误切 hao+o+de）：先跑毫秒级纠错提权！
+            if !hasExactHighWord && letterBoundaries.isEmpty && n >= 4 && n <= 18 {
+                let hasAdjacentDup = (0..<(n - 1)).contains { lettersArr[$0] == lettersArr[$0 + 1] }
+                let hasSingleLetterInnerSeg = bestCompleteSegs.dropFirst().contains { $0.count == 1 }
+                let lowAvgScore = bestHyp.map { $0.score < -135 * max(1, bestCompleteSegs.count) } ?? false
+                if hasAdjacentDup || hasSingleLetterInnerSeg || lowAvgScore {
+                    let typoHits = resolveFullPinyinTypoCorrection(letters: lettersArr, failPos: max(0, n - 3))
+                    if !typoHits.isEmpty {
+                        add(typoHits, fullConsume: true)
+                    }
+                }
+            }
             // 口语核心整词直接置最前
             if let spoken = Self.spokenHighFreqWords[joinedLetters] {
                 add(spoken.filter { $0.count == bestCompleteSegs.count })
@@ -1620,21 +1643,21 @@ final class GoutouPinyinTable {
         } else {
             // 2b. 非完整常规全拼：优先识别中英混输热词 / 纯简拼（wxq/nzgm/bzd/cflm）/ 全拼+简拼混打（woxni/nizaigm/woqchifan）/ QWERTY 误触与换位自动纠错！
             if letterBoundaries.isEmpty, let hotEn = Self.englishHotwords[joinedLetters] {
-                add([hotEn])
+                add([hotEn], fullConsume: true)
             }
             // 纯简拼高优置顶（用户快打 wxq / nzgm / bzd / bhys / smsh / cflm 时一步直出！）
             if letterBoundaries.isEmpty && n >= 2 && n <= 5, let jp = jianpinWords[joinedLetters] {
-                add(Array(jp.prefix(6).map(\.word)))
+                add(Array(jp.prefix(6).map(\.word)), fullConsume: true)
             }
             // 全拼 + 首字母混拼（如 woxni → 我想你、nizaigm → 你在干嘛、woqchifan → 我去吃饭、mingtjian → 明天见）
             if letterBoundaries.isEmpty && n >= 3 && n <= 16 {
                 let mixedHits = matchMixedSpokenPhrases(for: joinedLetters, limit: 5)
-                add(mixedHits)
+                add(mixedHits, fullConsume: true)
             }
             // QWERTY 邻键误触 + 相邻换位 + 手抖双按自动纠错（nihoa → 你好、woxiqng → 我想、jintain → 今天、niihao → 你好）
             if letterBoundaries.isEmpty && n >= 3 && n <= 18 {
                 let corrected = resolveFullPinyinTypoCorrection(letters: lettersArr, failPos: bestPos)
-                add(corrected)
+                add(corrected, fullConsume: true)
             }
             // 常规前缀联想整词 + 实时补全整句（例如 nih / woxiangq / gaoqingsh）
             if n >= 2 {
@@ -1643,7 +1666,7 @@ final class GoutouPinyinTable {
                     prefAll.append(contentsOf: extPref)
                 }
                 prefAll.sort { $0.bucket > $1.bucket }
-                add(Array(prefAll.prefix(8).map(\.word)))
+                add(Array(prefAll.prefix(8).map(\.word)), fullConsume: true)
             }
             if let firstHyp = lattice.hypotheses.first, !tailStr.isEmpty {
                 // 实时把未拼完的声母补全为最高频单字（如 woxiangq → 我想去），保证每按一个键都顺滑连贯！
@@ -1659,7 +1682,7 @@ final class GoutouPinyinTable {
                     }
                 }
                 if let ch = bestTailChar {
-                    add([firstHyp.text + String(ch)])
+                    add([firstHyp.text + String(ch)], fullConsume: true)
                 }
             }
             if !bestCompleteSegs.isEmpty {
@@ -1669,7 +1692,7 @@ final class GoutouPinyinTable {
 
         // 3. 简拼联想补位（例如同时也是合法音节串时的简拼候选）
         if n >= 2 && n <= 6, let jp = jianpinWords[joinedLetters] {
-            add(Array(jp.prefix(6).map(\.word)))
+            add(Array(jp.prefix(6).map(\.word)), fullConsume: true)
         }
         // 中英混输热词补位（避免英文热词在中文全拼下漏出）
         if letterBoundaries.isEmpty, let hotEn = Self.englishHotwords[joinedLetters] {
@@ -1710,7 +1733,8 @@ final class GoutouPinyinTable {
         return WeTypeFullPinyinResult(
             pinyinDisplay: pinyinDisplay,
             candidates: Array(finalCandidates.prefix(limit)),
-            bestSegments: displaySegments
+            bestSegments: displaySegments,
+            fullConsumeCandidates: fullConsumeSet
         )
     }
 

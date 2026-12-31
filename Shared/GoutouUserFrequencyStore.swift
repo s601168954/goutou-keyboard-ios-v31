@@ -130,8 +130,8 @@ final class GoutouUserFrequencyStore {
             let learnedExtras = pyRecords
                 .filter { rec in
                     guard rec.value.count >= 1 else { return false }
-                    // 多字输入时，绝不把之前误记的 1 字单字插队到整句前面
-                    if leadWordLength >= 2 && rec.key.count == 1 { return false }
+                    // 多字输入时，绝不把更短的单字/残词插队到更长整句前面
+                    if leadWordLength >= 2 && rec.key.count < leadWordLength { return false }
                     return true
                 }
                 .sorted { score($0.value, now: now) > score($1.value, now: now) }
@@ -142,19 +142,19 @@ final class GoutouUserFrequencyStore {
             }
         }
 
-        // 计算每个候选词的「个人习惯分」（v5.0.1 严格长度分层保护：单字全局高频只在同一长度组内生效，绝不劫持多字词/整句！）
+        // 计算每个候选词的「个人习惯分」（v5.0.9 严格长度分层保护：短字/2字残词绝不劫持 3+ 字完整长句！）
         var scored: [(idx: Int, word: String, habitScore: Double)] = []
         for (idx, word) in pool.enumerated() {
-            let isShorterSingleHijack = (leadWordLength >= 2 && word.count == 1)
+            let isShorterHijack = (leadWordLength >= 2 && word.count < leadWordLength)
             var s: Double = 0
-            if let rec = pyRecords?[word], !isShorterSingleHijack {
+            if let rec = pyRecords?[word], !isShorterHijack {
                 s += score(rec, now: now) * 3.2
             }
-            if let bgCount = bgRecords?[word], bgCount > 0, !isShorterSingleHijack {
+            if let bgCount = bgRecords?[word], bgCount > 0, !isShorterHijack {
                 s += Double(min(bgCount, 20)) * 28.0
             }
             if let gRec = globalWord[word], gRec.count >= 2 {
-                // 全局字词频次：仅在长度 >= 主候选长度（或本身就是单字输入）时才参与提权，杜绝打久了「我/的/你」反杀「我想去/你的」
+                // 全局字词频次：仅在长度 >= 主候选长度（或本身就是单字输入）时才参与提权，杜绝打久了「我/的/你/我想」反杀「我想去/你的」
                 if word.count >= leadWordLength {
                     let globalWeight: Double = (word.count == 1) ? 1.0 : 1.35
                     s += score(gRec, now: now) * globalWeight

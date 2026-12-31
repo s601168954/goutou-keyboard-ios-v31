@@ -9,6 +9,7 @@ final class GoutouSpeechCaptureController: ObservableObject {
     @Published var isListening = false
     @Published var transcript = ""
     @Published var statusNote = "点按麦克风说出你的大白话想法，或开启连麦实时提词"
+    @Published var permissionDenied = false
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
     private let audioEngine = AVAudioEngine()
@@ -32,15 +33,18 @@ final class GoutouSpeechCaptureController: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 guard authStatus == .authorized else {
+                    self.permissionDenied = true
                     self.statusNote = "请在 系统设置 → 隐私与安全性 → 语音识别 中授权狗头军师"
                     return
                 }
                 AVAudioSession.sharedInstance().requestRecordPermission { granted in
                     DispatchQueue.main.async {
                         guard granted else {
+                            self.permissionDenied = true
                             self.statusNote = "请在 系统设置 → 隐私与安全性 → 麦克风 中授权狗头军师"
                             return
                         }
+                        self.permissionDenied = false
                         self.startAudioSession()
                     }
                 }
@@ -101,6 +105,7 @@ final class GoutouSpeechCaptureController: ObservableObject {
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         if isListening {
             isListening = false
             statusNote = transcript.isEmpty ? "已停止录音" : "已捕获语音，点下方按钮 1 秒转高情商原话"
@@ -166,7 +171,26 @@ struct VoiceIntentStudioView: View {
     }
 
     private var voiceIntentCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isOnlineReady = (GoutouConfig.load()?.routed(for: .fast).isReady ?? false)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Label(vault.activePerson?.name ?? "通用聊天对象", systemImage: "person.crop.circle.fill")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.14))
+                    .foregroundStyle(Color.accentColor)
+                    .clipShape(Capsule())
+                Text(isOnlineReady ? "⚡ 极速模型直连" : "📱 离线语义引擎")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background((isOnlineReady ? Color.green : Color.orange).opacity(0.14))
+                    .foregroundStyle(isOnlineReady ? Color.green : Color.orange)
+                    .clipShape(Capsule())
+                Spacer()
+            }
+
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("🎙️ 随口说大白话 → 1 秒转高情商原话")
@@ -183,6 +207,23 @@ struct VoiceIntentStudioView: View {
                         .font(.system(size: 38))
                         .foregroundStyle(speech.isListening ? Color.red : Color.accentColor)
                 }
+            }
+
+            if speech.permissionDenied {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("前往系统设置开启麦克风与语音识别权限", systemImage: "gearshape.fill")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.15))
+                        .foregroundStyle(Color.orange)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
 
             TextEditor(text: $speech.transcript)
@@ -224,6 +265,21 @@ struct VoiceIntentStudioView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if !generatedReplies.isEmpty {
+                Button {
+                    pushGeneratedRepliesToKeyboard(prioritize: nil, openWeChat: true)
+                } label: {
+                    Label("⚡ 全部推到微信键盘并回微信", systemImage: "keyboard.badge.ellipsis")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color(hex: 0x07C160).opacity(0.16))
+                        .foregroundStyle(Color(hex: 0x07C160))
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
             ForEach(Array(generatedReplies.enumerated()), id: \.offset) { idx, line in
                 VStack(alignment: .leading, spacing: 6) {
                     Text("方案 \(idx + 1)")
@@ -231,8 +287,14 @@ struct VoiceIntentStudioView: View {
                         .foregroundStyle(Color.accentColor)
                     Text(line)
                         .font(.subheadline)
-                    HStack {
+                    HStack(spacing: 12) {
                         Spacer()
+                        Button("推到键盘") {
+                            pushGeneratedRepliesToKeyboard(prioritize: line, openWeChat: false)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(hex: 0x07C160))
+
                         Button("复制去发微信") {
                             UIPasteboard.general.string = line
                             AppHaptics.success()
@@ -359,8 +421,40 @@ struct VoiceIntentStudioView: View {
                 isTransforming = false
                 generatedReplies = res.replies
                 strategyNote = res.strategyNote
-                GoutouDarwinIPC.post(.dossierChanged)
+                pushGeneratedRepliesToKeyboard(prioritize: nil, openWeChat: false, silent: true)
             }
+        }
+    }
+
+    private func pushGeneratedRepliesToKeyboard(prioritize firstLine: String?, openWeChat: Bool, silent: Bool = false) {
+        guard !generatedReplies.isEmpty else { return }
+        var ordered = generatedReplies
+        if let firstLine {
+            ordered.removeAll { $0 == firstLine }
+            ordered.insert(firstLine, at: 0)
+        }
+        let person = vault.activePerson
+        let packet = GoutouSmartReplyPacket(
+            personName: person?.name ?? "对方",
+            analysis: strategyNote.isEmpty ? "语音嘴替转化原话" : strategyNote,
+            tone: "自然口语",
+            replies: ordered,
+            messages: [],
+            generatedAt: Date(),
+            fingerprint: "voice-\(UUID().uuidString.prefix(8))"
+        )
+        _ = vault.syncPrefsAndPersonToKeyboard(
+            person: person,
+            smartReply: packet,
+            decision: .offer
+        )
+        GoutouDarwinIPC.post(.liveStateChanged)
+        if !silent {
+            AppHaptics.success()
+            showToast(openWeChat ? "⚡ 已推送至微信键盘，正在切回微信…" : "⚡ 已同步至微信键盘顶栏与出句页")
+        }
+        if openWeChat, let wxURL = URL(string: "weixin://") {
+            UIApplication.shared.open(wxURL)
         }
     }
 

@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import datetime as _dt
 import html
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import urllib.error
 import urllib.parse
@@ -79,10 +81,89 @@ WMO_DESC: Dict[int, str] = {
 }
 
 
+def _is_disallowed_ip(ip_obj: Any) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        if _is_disallowed_ip(ip_obj.ipv4_mapped):
+            return True
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _parse_obfuscated_ip(host: str) -> Optional[Any]:
+    clean = host.strip().strip("[]")
+    if not clean:
+        return None
+    try:
+        return ipaddress.ip_address(clean)
+    except ValueError:
+        pass
+    # Catch integer / hex / octal IPv4 forms such as 2130706433 or 0x7f000001
+    try:
+        if clean.isdigit():
+            val = int(clean, 10)
+            if 0 <= val <= 0xFFFFFFFF:
+                return ipaddress.IPv4Address(val)
+        if clean.lower().startswith("0x"):
+            val = int(clean, 16)
+            if 0 <= val <= 0xFFFFFFFF:
+                return ipaddress.IPv4Address(val)
+        packed = socket.inet_aton(clean)
+        return ipaddress.IPv4Address(packed)
+    except Exception:
+        return None
+
+
+def _validate_public_http_url(url: str, resolve_dns: bool = True) -> Tuple[bool, str]:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, "仅允许合法 http/https 公开网址"
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False, "缺少有效主机名"
+    if host in ("localhost", "ip6-localhost", "metadata.google.internal") or host.endswith((".localhost", ".local", ".internal")):
+        return False, "已拦截本机/内网保留地址抓取"
+
+    direct_ip = _parse_obfuscated_ip(host)
+    if direct_ip is not None:
+        if _is_disallowed_ip(direct_ip):
+            return False, f"已拦截本机/内网保留 IP 抓取 ({direct_ip})"
+        return True, ""
+
+    if resolve_dns:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except Exception:
+            return False, "域名解析失败，已拒绝抓取"
+        for info in infos:
+            addr = info[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(addr.split("%", 1)[0])
+            except ValueError:
+                return False, "已拦截异常解析地址"
+            if _is_disallowed_ip(ip_obj):
+                return False, f"已拦截解析到内网/保留网段的域名 ({ip_obj})"
+    return True, ""
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        ok, err = _validate_public_http_url(newurl, resolve_dns=True)
+        if not ok:
+            raise urllib.error.URLError(err)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _http_get_json(url: str, timeout: float = 5.0) -> Optional[Dict[str, Any]]:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "GoutouBrainServer/5.0.7 (+local-mcp)"},
+        headers={"User-Agent": "GoutouBrainServer/5.0.9 (+local-mcp)"},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -96,10 +177,15 @@ def _http_get_json(url: str, timeout: float = 5.0) -> Optional[Dict[str, Any]]:
 def _http_get_text(url: str, timeout: float = 5.0, max_bytes: int = 120_000) -> Optional[str]:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "GoutouBrainServer/5.0.7 (+local-mcp)"},
+        headers={"User-Agent": "GoutouBrainServer/5.0.9 (+local-mcp)"},
     )
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
+            final_url = resp.geturl()
+            ok, _ = _validate_public_http_url(final_url, resolve_dns=False)
+            if not ok:
+                return None
             raw = resp.read(max_bytes)
             return raw.decode("utf-8", errors="replace")
     except Exception:
@@ -194,7 +280,7 @@ class MCPToolRegistry:
                 "id": rpc_id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.8"},
+                    "serverInfo": {"name": "goutou-brain-mcp", "version": "5.0.9"},
                     "capabilities": {"tools": {"listChanged": True}},
                 },
             }
@@ -425,13 +511,9 @@ class MCPToolRegistry:
 
     def _tool_web_fetch(self, args: Dict[str, Any]) -> Dict[str, Any]:
         url = str(args.get("url", "")).strip()
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return {"url": url, "error": "仅允许合法 http/https 公开网址"}
-        # Prevent SSRF to loopback / private metadata unless explicitly disabled
-        host = (parsed.hostname or "").lower()
-        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.startswith("169.254."):
-            return {"url": url, "error": "已拦截本机/内网保留地址抓取"}
+        ok, err = _validate_public_http_url(url, resolve_dns=self.allow_network)
+        if not ok:
+            return {"url": url, "error": err}
         if not self.allow_network:
             return {"url": url, "source": "offline", "summary": "离线模式未发起外网抓取"}
         raw = _http_get_text(url, timeout=5.0)

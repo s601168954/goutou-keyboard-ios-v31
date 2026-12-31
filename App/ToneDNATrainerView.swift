@@ -37,6 +37,7 @@ struct ToneDNATrainerView: View {
     @State private var compareSampleAI = ""
     @State private var compareSampleDNA = ""
     @State private var toast: String?
+    @State private var showingClearConfirm = false
 
     enum TrainerTab: String, CaseIterable, Identifiable {
         case overview = "指纹画像"
@@ -82,7 +83,7 @@ struct ToneDNATrainerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             dna = GoutouToneDNA.load()
-            if chatHistory.isEmpty {
+            if activeMode == .liveChat && chatHistory.isEmpty && !isGeneratingScenario {
                 Task { await generateRandomScenario(resetChat: true) }
             }
         }
@@ -90,6 +91,16 @@ struct ToneDNATrainerView: View {
             if mode == .liveChat && chatHistory.isEmpty && !isGeneratingScenario {
                 Task { await generateRandomScenario(resetChat: true) }
             }
+        }
+        .alert("确认清空口癖语料库？", isPresented: $showingClearConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认清空", role: .destructive) {
+                dna = GoutouToneDNA()
+                saveAndSync()
+                showToast("已清空口癖语料库")
+            }
+        } message: {
+            Text("将清空全部 \(dna.sampleCount) 条已采集的个人真实口癖语料与统计画像，无法撤销。")
         }
         .overlay(alignment: .bottom) {
             if let toast {
@@ -509,9 +520,7 @@ struct ToneDNATrainerView: View {
                 Spacer()
                 if !dna.corpus.isEmpty {
                     Button("清空重置", role: .destructive) {
-                        dna = GoutouToneDNA()
-                        saveAndSync()
-                        showToast("已清空口癖语料库")
+                        showingClearConfirm = true
                     }
                     .font(.caption)
                 }

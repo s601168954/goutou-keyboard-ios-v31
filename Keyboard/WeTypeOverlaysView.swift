@@ -196,9 +196,9 @@ final class WeTypeSymbolPanelView: UIView {
 
     private let categories: [Category] = [
         Category(title: "常用", items: [
-            "，", "。", "？", "！", "、", "：", "；", "…",
-            "～", "—", "·", "「", "」", "（", "）", "“",
-            "”", "@", "#", "￥", "%", "&", "*", "❤️",
+            "，", "。", "？", "！", "/", "、", "：", "；",
+            "…", "～", "—", "·", "「", "」", "（", "）",
+            "“", "”", "@", "#", "￥", "%", "&", "❤️",
         ]),
         Category(title: "中文", items: [
             "，", "。", "？", "！", "、", "；", "：", "……",
@@ -791,6 +791,7 @@ enum WeTypeQuickMenuAction {
     case toggleShortcutScan
     case openClipboard
     case cycleSkin
+    case openLocalConfig
     case close
 }
 
@@ -876,6 +877,7 @@ final class WeTypeQuickMenuView: UIView {
         let row2: [(String, String, WeTypeQuickMenuAction, Bool)] = [
             ("doc.on.clipboard.fill", "剪贴板历史", .openClipboard, false),
             ("paintpalette.fill", "皮肤 · \(skinName)", .cycleSkin, false),
+            ("gearshape.fill", "接口设置", .openLocalConfig, false),
         ]
 
         grid.addArrangedSubview(makeRow(row1))

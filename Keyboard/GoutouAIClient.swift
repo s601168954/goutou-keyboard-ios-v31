@@ -62,6 +62,61 @@ enum GoutouAIClient {
     /// 提到 8192：推理模型的思考很容易吃掉几千 token，留给正文的余量要够。
     static let maxTokens = 8192
 
+    /// v5.0.9：零依赖外发脱敏钩子（由主 App / 键盘入口绑定到 `GoutouPrivacyVault`，保持纯 Foundation 可独立 `swiftc` 编译）。
+    static var outboundPrivacyMasker: (([String]) -> (masked: [String], unmask: (String) -> String))? = nil
+
+    /// v5.0.9：复用 HTTP/2 连接池，消除每次键盘直连 200-450ms 的冷 TLS 握手耗时。
+    private static let sharedAPISession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout + 5
+        cfg.waitsForConnectivity = false
+        cfg.allowsCellularAccess = true
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
+        cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+
+    private static func maskOutboundPrompts(_ systemPrompt: String, _ userMessage: String) -> (system: String, user: String, unmask: (String) -> String) {
+        guard let masker = outboundPrivacyMasker else {
+            return (systemPrompt, userMessage, { $0 })
+        }
+        let res = masker([systemPrompt, userMessage])
+        guard res.masked.count == 2 else {
+            return (systemPrompt, userMessage, res.unmask)
+        }
+        return (res.masked[0], res.masked[1], res.unmask)
+    }
+
+    private static func unmaskJSONObject(_ value: Any, unmask: (String) -> String) -> Any {
+        if let s = value as? String {
+            return unmask(s)
+        }
+        if let arr = value as? [Any] {
+            return arr.map { unmaskJSONObject($0, unmask: unmask) }
+        }
+        if let dict = value as? [String: Any] {
+            var out: [String: Any] = [:]
+            out.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                out[k] = unmaskJSONObject(v, unmask: unmask)
+            }
+            return out
+        }
+        return value
+    }
+
+    private static func unmaskJSONData(_ data: Data?, unmask: (String) -> String) -> Data? {
+        guard outboundPrivacyMasker != nil,
+              let data, !data.isEmpty,
+              let obj = try? JSONSerialization.jsonObject(with: data) else {
+            return data
+        }
+        let unmasked = unmaskJSONObject(obj, unmask: unmask)
+        return (try? JSONSerialization.data(withJSONObject: unmasked)) ?? data
+    }
+
     // MARK: - 请求
 
     static func buildURLRequest(
@@ -556,6 +611,9 @@ enum GoutouAIClient {
             systemPrompt: systemPrompt,
             userMessage: userMessage,
             parse: { try parseResponse(data: $0) },
+            unmaskResult: { res, unmask in
+                GoutouResult(headline: unmask(res.headline), replies: res.replies.map(unmask))
+            },
             completion: completion
         )
     }
@@ -574,21 +632,45 @@ enum GoutouAIClient {
             systemPrompt: systemPrompt,
             userMessage: userMessage,
             parse: { try parseRecognizedChatFields(data: $0) },
+            unmaskResult: { fields, unmask in
+                RecognizedChatFields(
+                    analysis: fields.analysis.map(unmask),
+                    tone: fields.tone.map(unmask),
+                    replies: fields.replies.map(unmask)
+                )
+            },
             completion: completion
         )
     }
 
-    /// 两个入口共用的网络骨架（原来内联在 `analyze` 里，行为不变）。
+    /// 两个入口共用的网络骨架（v5.0.9：复用 HTTP/2 连接池 + 统一外发隐私脱敏/回包还原 + 1 次 502/503/504 瞬断重试）。
     private static func send<T>(
         config: GoutouConfig,
         systemPrompt: String,
         userMessage: String,
         parse: @escaping (Data) throws -> T,
+        unmaskResult: @escaping (T, (String) -> String) -> T,
+        retryTransient: Bool = true,
+        existingUnmask: ((String) -> String)? = nil,
         completion: @escaping (Result<T, GoutouAIError>) -> Void
     ) -> URLSessionTask? {
+        let maskedSystem: String
+        let maskedUser: String
+        let unmask: (String) -> String
+        if let existingUnmask {
+            maskedSystem = systemPrompt
+            maskedUser = userMessage
+            unmask = existingUnmask
+        } else {
+            let masked = maskOutboundPrompts(systemPrompt, userMessage)
+            maskedSystem = masked.system
+            maskedUser = masked.user
+            unmask = masked.unmask
+        }
+
         let request: URLRequest
         do {
-            request = try buildURLRequest(config: config, systemPrompt: systemPrompt, userMessage: userMessage)
+            request = try buildURLRequest(config: config, systemPrompt: maskedSystem, userMessage: maskedUser)
         } catch let error as GoutouAIError {
             completion(.failure(error))
             return nil
@@ -597,18 +679,7 @@ enum GoutouAIClient {
             return nil
         }
 
-        let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.timeoutIntervalForRequest = timeout
-        sessionConfig.timeoutIntervalForResource = timeout
-        sessionConfig.waitsForConnectivity = false
-        sessionConfig.allowsCellularAccess = true
-        sessionConfig.allowsExpensiveNetworkAccess = true
-        sessionConfig.allowsConstrainedNetworkAccess = true
-        let session = URLSession(configuration: sessionConfig)
-
-        let task = session.dataTask(with: request) { data, response, error in
-            defer { session.finishTasksAndInvalidate() }
-
+        let task = sharedAPISession.dataTask(with: request) { data, response, error in
             if let error = error as NSError? {
                 if error.domain == NSURLErrorDomain, error.code == NSURLErrorTimedOut {
                     completion(.failure(.timeout))
@@ -631,11 +702,29 @@ enum GoutouAIClient {
                     fallbackConfig.reasoningEffort = .auto
                     _ = send(
                         config: fallbackConfig,
-                        systemPrompt: systemPrompt,
-                        userMessage: userMessage,
+                        systemPrompt: maskedSystem,
+                        userMessage: maskedUser,
                         parse: parse,
+                        unmaskResult: unmaskResult,
+                        retryTransient: retryTransient,
+                        existingUnmask: unmask,
                         completion: completion
                     )
+                    return
+                }
+                if retryTransient && (http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504) {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) {
+                        _ = send(
+                            config: config,
+                            systemPrompt: maskedSystem,
+                            userMessage: maskedUser,
+                            parse: parse,
+                            unmaskResult: unmaskResult,
+                            retryTransient: false,
+                            existingUnmask: unmask,
+                            completion: completion
+                        )
+                    }
                     return
                 }
                 let detail = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
@@ -645,7 +734,8 @@ enum GoutouAIClient {
                 return
             }
             do {
-                completion(.success(try parse(body)))
+                let parsed = try parse(body)
+                completion(.success(unmaskResult(parsed, unmask)))
             } catch let error as GoutouAIError {
                 completion(.failure(error))
             } catch {
@@ -656,8 +746,8 @@ enum GoutouAIClient {
         return task
     }
 
-    /// v4.0.16：给键盘直接消费原始 OpenAI JSON 的入口（快捷下一句 / 对抗模拟 / AI 深度操盘）复用：
-    /// 若自定义思考强度触发 HTTP 400，自动无感降级（先 `none → low`，再回退 `.auto`），绝不报错卡死！
+    /// v4.0.16 / v5.0.9：给键盘直接消费原始 OpenAI JSON 的入口（快捷下一句 / 对抗模拟 / AI 深度操盘）复用：
+    /// 复用 HTTP/2 连接池 + 全程外发隐私脱敏与回包还原 + HTTP 400 思考参数降级 + 1 次 502/503/504 瞬断重试！
     @discardableResult
     static func performRaw(
         config: GoutouConfig,
@@ -665,44 +755,69 @@ enum GoutouAIClient {
         userMessage: String,
         temperature overrideTemperature: Double? = nil,
         timeoutSeconds: TimeInterval = 35,
+        retryTransient: Bool = true,
+        existingUnmask: ((String) -> String)? = nil,
         completion: @escaping (Data?, URLResponse?, Error?) -> Void
     ) -> URLSessionTask? {
-        guard let request = try? buildURLRequest(
+        let maskedSystem: String
+        let maskedUser: String
+        let unmask: (String) -> String
+        if let existingUnmask {
+            maskedSystem = systemPrompt
+            maskedUser = userMessage
+            unmask = existingUnmask
+        } else {
+            let masked = maskOutboundPrompts(systemPrompt, userMessage)
+            maskedSystem = masked.system
+            maskedUser = masked.user
+            unmask = masked.unmask
+        }
+
+        guard var request = try? buildURLRequest(
             config: config,
-            systemPrompt: systemPrompt,
-            userMessage: userMessage,
+            systemPrompt: maskedSystem,
+            userMessage: maskedUser,
             temperature: overrideTemperature
         ) else {
             completion(nil, nil, GoutouAIError.badURL)
             return nil
         }
-        let sessionCfg = URLSessionConfiguration.ephemeral
-        sessionCfg.timeoutIntervalForRequest = timeoutSeconds
-        sessionCfg.timeoutIntervalForResource = timeoutSeconds + 5
-        sessionCfg.waitsForConnectivity = false
-        sessionCfg.allowsCellularAccess = true
-        sessionCfg.allowsExpensiveNetworkAccess = true
-        sessionCfg.allowsConstrainedNetworkAccess = true
-        let session = URLSession(configuration: sessionCfg)
-        let task = session.dataTask(with: request) { data, response, error in
-            defer { session.finishTasksAndInvalidate() }
-            if let http = response as? HTTPURLResponse,
-               http.statusCode == 400,
-               config.reasoningEffort != .auto {
-                let errText = String(data: data ?? Data(), encoding: .utf8)?.lowercased() ?? ""
-                var fallback = config
-                fallback.reasoningEffort = (config.reasoningEffort == .none && errText.contains("none")) ? .low : .auto
-                _ = performRaw(
-                    config: fallback,
-                    systemPrompt: systemPrompt,
-                    userMessage: userMessage,
-                    temperature: overrideTemperature,
-                    timeoutSeconds: timeoutSeconds,
-                    completion: completion
-                )
-                return
+        request.timeoutInterval = timeoutSeconds
+        let task = sharedAPISession.dataTask(with: request) { data, response, error in
+            if let http = response as? HTTPURLResponse {
+                if http.statusCode == 400, config.reasoningEffort != .auto {
+                    let errText = String(data: data ?? Data(), encoding: .utf8)?.lowercased() ?? ""
+                    var fallback = config
+                    fallback.reasoningEffort = (config.reasoningEffort == .none && errText.contains("none")) ? .low : .auto
+                    _ = performRaw(
+                        config: fallback,
+                        systemPrompt: maskedSystem,
+                        userMessage: maskedUser,
+                        temperature: overrideTemperature,
+                        timeoutSeconds: timeoutSeconds,
+                        retryTransient: retryTransient,
+                        existingUnmask: unmask,
+                        completion: completion
+                    )
+                    return
+                }
+                if retryTransient && (http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504) {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) {
+                        _ = performRaw(
+                            config: config,
+                            systemPrompt: maskedSystem,
+                            userMessage: maskedUser,
+                            temperature: overrideTemperature,
+                            timeoutSeconds: timeoutSeconds,
+                            retryTransient: false,
+                            existingUnmask: unmask,
+                            completion: completion
+                        )
+                    }
+                    return
+                }
             }
-            completion(data, response, error)
+            completion(unmaskJSONData(data, unmask: unmask), response, error)
         }
         task.resume()
         return task
@@ -852,29 +967,39 @@ final class GoutouCandidateSSEParser {
     }
 
     /// 结束流：
-    /// - 未闭合的尾部半句直接丢弃（绝不渲染半句！G08-02 / G08-03）；
+    /// - 异常断流（`cleanEOF == false`）的未闭合尾部残句一律丢弃（绝不渲染半句！G08-02 / G08-03）；
+    /// - 正常干净闭合（`cleanEOF == true`，如收到 `[DONE]` 或 HTTP EOF）时，若模型最后一句 `REPLY:` 忘记带尾换行且不在思考块内，正常落盘不丢句；
     /// - 若出现协议违规 / 私话外漏 / `REPLY_NONE`，终态为 `.held` 且清空候选（G08-06 / G08-07）。
-    func finishStream(cleanEOF: Bool) {
-        guard !isTerminal else { return }
-        // 处理挂起中的最后一个 SSE event（仅当有完整换行闭合的 data）
+    @discardableResult
+    func finishStream(cleanEOF: Bool) -> [String] {
+        guard !isTerminal else { return [] }
+        var newlyEmitted: [String] = []
+        // 处理挂起中的最后一个 SSE event
         if cleanEOF && !sseDataLines.isEmpty {
-            _ = flushSSEEvent()
+            newlyEmitted.append(contentsOf: flushSSEEvent())
+            if isTerminal { return newlyEmitted }
         }
-        // 未闭合的 contentBuffer 尾部残句一律作废！
+        if cleanEOF && !inThinkBlock {
+            stripCompletedThinkBlocks()
+            let tail = contentBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inThinkBlock && !tail.isEmpty, let accepted = evaluateLogicalLine(tail) {
+                newlyEmitted.append(accepted)
+            }
+        }
+        // 清理残余缓冲
         contentBuffer = ""
 
         if seenProtocolViolation || seenReplyNone {
             candidates = []
             state = .held
-            return
+            return []
         }
         if !candidates.isEmpty {
             state = cleanEOF ? .finished : .usable
-        } else if cleanEOF {
-            state = .failed
         } else {
             state = .failed
         }
+        return newlyEmitted
     }
 
     var isTerminal: Bool {
@@ -935,8 +1060,7 @@ final class GoutouCandidateSSEParser {
         guard !payload.isEmpty else { return [] }
         if payload == "[DONE]" {
             seenDoneMarker = true
-            finishStream(cleanEOF: true)
-            return []
+            return finishStream(cleanEOF: true)
         }
         guard let data = payload.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
@@ -1148,29 +1272,34 @@ extension GoutouAIClient {
         onComplete: @escaping (GoutouStreamLifecycleState, [String], String?) -> Void
     ) async {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
+        let masked = maskOutboundPrompts(systemPrompt, userMessage)
+        let maskedSystem = masked.system
+        let maskedUser = masked.user
+        let unmask = masked.unmask
+        let emitCandidate: (String, [String]) -> Void = { c, all in
+            onCandidate(unmask(c), all.map(unmask))
+        }
+        let finishComplete: (GoutouStreamLifecycleState, [String], String?) -> Void = { st, all, err in
+            onComplete(st, all.map(unmask), err)
+        }
+
         var currentConfig = config
         var useStream = sseEnabled
         var strippedStreamOnce = false
         var strippedReasoningOnce = false
+        var retriedTransientOnce = false
         var attempts = 0
         let maxAttempts = 3
-
-        let sessionCfg = URLSessionConfiguration.ephemeral
-        sessionCfg.timeoutIntervalForRequest = timeoutSeconds
-        sessionCfg.timeoutIntervalForResource = timeoutSeconds + 2
-        sessionCfg.waitsForConnectivity = false
-        sessionCfg.allowsCellularAccess = true
-        let session = URLSession(configuration: sessionCfg)
-        defer { session.finishTasksAndInvalidate() }
+        let session = sharedAPISession
 
         while attempts < maxAttempts {
             if handle.isCancelled || Task.isCancelled {
-                onComplete(.cancelled, [], nil)
+                finishComplete(.cancelled, [], nil)
                 return
             }
             let remaining = deadline.timeIntervalSinceNow
             if remaining <= 0.2 {
-                onComplete(.failed, [], "请求超时")
+                finishComplete(.failed, [], "请求超时")
                 return
             }
             attempts += 1
@@ -1179,18 +1308,18 @@ extension GoutouAIClient {
             do {
                 req = try buildURLRequest(
                     config: currentConfig,
-                    systemPrompt: systemPrompt,
-                    userMessage: userMessage,
+                    systemPrompt: maskedSystem,
+                    userMessage: maskedUser,
                     temperature: temperature,
                     stream: useStream,
                     maxTokens: maxTokens
                 )
                 req.timeoutInterval = max(1, remaining)
             } catch let err as GoutouAIError {
-                onComplete(.failed, [], err.message)
+                finishComplete(.failed, [], err.message)
                 return
             } catch {
-                onComplete(.failed, [], "请求构造失败")
+                finishComplete(.failed, [], "请求构造失败")
                 return
             }
 
@@ -1199,7 +1328,7 @@ extension GoutouAIClient {
                 if useStream {
                     let (asyncBytes, response) = try await session.bytes(for: req)
                     guard let http = response as? HTTPURLResponse else {
-                        onComplete(.failed, [], "没有收到响应")
+                        finishComplete(.failed, [], "没有收到响应")
                         return
                     }
                     if !(200...299).contains(http.statusCode) {
@@ -1209,19 +1338,24 @@ extension GoutouAIClient {
                             if errData.count >= 4096 { break }
                         }
                         if handle.isCancelled || Task.isCancelled {
-                            onComplete(.cancelled, [], nil)
+                            finishComplete(.cancelled, [], nil)
                             return
                         }
                         let errBody = String(data: errData, encoding: .utf8)?.lowercased() ?? ""
                         // HTTP 401/403/429 绝不自动重试，不重置凭据（G08-05）
                         if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 429 {
-                            onComplete(.failed, [], http.statusCode == 401 ? "API Key 无效 (HTTP 401)" : "接口受限 (HTTP \(http.statusCode))")
+                            finishComplete(.failed, [], http.statusCode == 401 ? "API Key 无效 (HTTP 401)" : "接口受限 (HTTP \(http.statusCode))")
                             return
                         }
-                        // HTTP 400：优先只降级一次 stream: false 或 reasoning_effort
+                        // HTTP 502/503/504 有界瞬断重试一次
+                        if (http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504) && !retriedTransientOnce && attempts < maxAttempts {
+                            retriedTransientOnce = true
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            continue
+                        }
+                        // HTTP 400：优先剥离 reasoning_effort（避免先误杀 SSE 流式！），仅当错误指向 stream 或已无 reasoning 参数时再降级 stream: false
                         if http.statusCode == 400 {
-                            if !strippedReasoningOnce && currentConfig.reasoningEffort != .auto &&
-                                (errBody.contains("reason") || errBody.contains("think") || errBody.contains("effort")) {
+                            if !strippedReasoningOnce && currentConfig.reasoningEffort != .auto && !errBody.contains("stream") {
                                 strippedReasoningOnce = true
                                 currentConfig.reasoningEffort = .auto
                                 continue
@@ -1232,7 +1366,7 @@ extension GoutouAIClient {
                                 continue
                             }
                         }
-                        onComplete(.failed, [], "模型接口异常 (HTTP \(http.statusCode))")
+                        finishComplete(.failed, [], "模型接口异常 (HTTP \(http.statusCode))")
                         return
                     }
 
@@ -1245,16 +1379,16 @@ extension GoutouAIClient {
                             if bodyData.count >= 128 * 1024 { break }
                         }
                         if handle.isCancelled || Task.isCancelled {
-                            onComplete(.cancelled, [], nil)
+                            finishComplete(.cancelled, [], nil)
                             return
                         }
                         if let text = extractVisibleContentFromCompleteJSON(bodyData) {
                             let emitted = parser.feedPlainContentText(text, treatAsComplete: true)
-                            for c in emitted { onCandidate(c, parser.candidates) }
-                            onComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
+                            for c in emitted { emitCandidate(c, parser.candidates) }
+                            finishComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
                             return
                         }
-                        onComplete(.failed, [], "模型返回格式异常")
+                        finishComplete(.failed, [], "模型返回格式异常")
                         return
                     }
 
@@ -1264,7 +1398,7 @@ extension GoutouAIClient {
                     for try await byte in asyncBytes {
                         if handle.isCancelled || Task.isCancelled {
                             parser.markCancelled()
-                            onComplete(.cancelled, [], nil)
+                            finishComplete(.cancelled, [], nil)
                             return
                         }
                         chunk.append(byte)
@@ -1274,76 +1408,82 @@ extension GoutouAIClient {
                             for c in emitted {
                                 if handle.isCancelled || Task.isCancelled {
                                     parser.markCancelled()
-                                    onComplete(.cancelled, [], nil)
+                                    finishComplete(.cancelled, [], nil)
                                     return
                                 }
-                                onCandidate(c, parser.candidates)
+                                emitCandidate(c, parser.candidates)
                             }
                             if parser.isTerminal { break }
                         }
                     }
                     if !chunk.isEmpty && !parser.isTerminal {
                         let emitted = parser.feedSSEBytes(chunk)
-                        for c in emitted { onCandidate(c, parser.candidates) }
+                        for c in emitted { emitCandidate(c, parser.candidates) }
                     }
                     if handle.isCancelled || Task.isCancelled {
                         parser.markCancelled()
-                        onComplete(.cancelled, [], nil)
+                        finishComplete(.cancelled, [], nil)
                         return
                     }
-                    parser.finishStream(cleanEOF: true)
-                    onComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
+                    let tailEmitted = parser.finishStream(cleanEOF: true)
+                    for c in tailEmitted { emitCandidate(c, parser.candidates) }
+                    finishComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
                     return
                 } else {
                     // 非流式路径（主动关闭流式或 HTTP 400 单次降级后）
                     let (data, response) = try await session.data(for: req)
                     if handle.isCancelled || Task.isCancelled {
-                        onComplete(.cancelled, [], nil)
+                        finishComplete(.cancelled, [], nil)
                         return
                     }
                     guard let http = response as? HTTPURLResponse else {
-                        onComplete(.failed, [], "没有收到响应")
+                        finishComplete(.failed, [], "没有收到响应")
                         return
                     }
                     if !(200...299).contains(http.statusCode) {
+                        if (http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504) && !retriedTransientOnce && attempts < maxAttempts {
+                            retriedTransientOnce = true
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            continue
+                        }
                         if http.statusCode == 400 && !strippedReasoningOnce && currentConfig.reasoningEffort != .auto {
                             strippedReasoningOnce = true
                             currentConfig.reasoningEffort = .auto
                             continue
                         }
-                        onComplete(.failed, [], http.statusCode == 401 ? "API Key 无效 (HTTP 401)" : "模型接口异常 (HTTP \(http.statusCode))")
+                        finishComplete(.failed, [], http.statusCode == 401 ? "API Key 无效 (HTTP 401)" : "模型接口异常 (HTTP \(http.statusCode))")
                         return
                     }
                     if let text = extractVisibleContentFromCompleteJSON(data) {
                         let emitted = parser.feedPlainContentText(text, treatAsComplete: true)
-                        for c in emitted { onCandidate(c, parser.candidates) }
-                        onComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
+                        for c in emitted { emitCandidate(c, parser.candidates) }
+                        finishComplete(parser.state, parser.candidates, parser.state == .failed ? "未生成有效候选" : nil)
                         return
                     }
-                    onComplete(.failed, [], "模型返回为空")
+                    finishComplete(.failed, [], "模型返回为空")
                     return
                 }
             } catch is CancellationError {
                 parser.markCancelled()
-                onComplete(.cancelled, [], nil)
+                finishComplete(.cancelled, [], nil)
                 return
             } catch {
                 if handle.isCancelled || Task.isCancelled {
                     parser.markCancelled()
-                    onComplete(.cancelled, [], nil)
+                    finishComplete(.cancelled, [], nil)
                     return
                 }
                 // 已产出至少 1 条有效候选后断流：只保留已完整验证的候选，绝不自动重发！（G08-03）
                 parser.finishStream(cleanEOF: false)
                 if !parser.candidates.isEmpty {
-                    onComplete(.usable, parser.candidates, nil)
+                    finishComplete(.usable, parser.candidates, nil)
                 } else {
-                    onComplete(.failed, [], error.localizedDescription)
+                    finishComplete(.failed, [], error.localizedDescription)
                 }
                 return
             }
         }
-        onComplete(.failed, [], "重试达到上限")
+        finishComplete(.failed, [], "重试达到上限")
     }
 
     private static func extractVisibleContentFromCompleteJSON(_ data: Data) -> String? {

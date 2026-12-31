@@ -19,8 +19,16 @@ final class WeTypeSoundPlayer {
     var activePackID: String = "off" {
         didSet {
             guard activePackID != oldValue else { return }
+            disposeAllSounds()
             preloadCurrentPack()
         }
+    }
+
+    private func disposeAllSounds() {
+        for sid in soundIDs.values {
+            AudioServicesDisposeSystemSoundID(sid)
+        }
+        soundIDs.removeAll()
     }
 
     private var soundIDs: [String: SystemSoundID] = [:]

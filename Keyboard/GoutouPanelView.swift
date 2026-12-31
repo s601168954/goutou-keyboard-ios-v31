@@ -1410,4 +1410,15 @@ final class GoutouPanelView: UIView {
         updateButtons()
         rebuildBody()
     }
+
+    /// v5.0.9：从 `🐶 快捷切换 → 接口设置` 一键直达键盘本机 Keychain 接口编辑器。
+    func openLocalConfigScreen() {
+        screen = .settings
+        showsLocalConfigEditor = true
+        managingProfileID = nil
+        confirmingDelete = false
+        updateButtons()
+        rebuildBody()
+        bodyScroll.setContentOffset(.zero, animated: false)
+    }
 }

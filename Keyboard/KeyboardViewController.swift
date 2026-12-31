@@ -167,7 +167,18 @@ final class KeyboardViewController: UIInputViewController {
     private var ghostTabUndoWorkItem: DispatchWorkItem?
     private var semanticTabDebounceWorkItem: DispatchWorkItem?
     private var semanticTabGeneration: UInt64 = 0
+    private var lastScheduledSemanticDraft: String = ""
     private var dismissedGhostTabDraft: String?
+    /// v5.0.9：每联系人内存缓存（杜绝每次按键读 App Group 磁盘 JSON，0ms 响应）+ 剪贴板 changeCount 门禁 + 快捷指令 loading 自动超时回收
+    private var cachedDossierPersonID: UUID?
+    private var cachedDossier: GoutouContactDossier?
+    private var cachedCallbacksPersonID: UUID?
+    private var cachedCallbacks: [GoutouSharedCallbackItem] = []
+    private var cachedConstraintsKey: String?
+    private var cachedConstraints: [GTPlanConstraintSummary] = []
+    private var lastRecordedPasteboardChangeCount: Int = -1
+    private var shortcutLoadingResetWorkItem: DispatchWorkItem?
+    private var suppressSelectionInvalidationUntil: CFTimeInterval = 0
     private var activeLiveSpecialists: [GoutouSpecialistVerdict] = []
     private var activePrefetchMatch: GoutouPrefetchMatch?
     private var activeTimingAdvice: String = ""
@@ -213,12 +224,41 @@ final class KeyboardViewController: UIInputViewController {
         currentContactLocalMemories = list
     }
 
-    /// v5.0.6：合并主 App 桥接记忆、GoutouOS 活体档案事实与键盘内「记住…」本地按人记忆（去重保序）！
+    private func invalidateContactCaches() {
+        cachedDossierPersonID = nil
+        cachedDossier = nil
+        cachedCallbacksPersonID = nil
+        cachedCallbacks = []
+        cachedConstraintsKey = nil
+        cachedConstraints = []
+    }
+
+    private func cachedDossierForCurrentContact() -> GoutouContactDossier? {
+        guard let pid = currentEffectivePersonID else { return nil }
+        if cachedDossierPersonID == pid, let hit = cachedDossier {
+            return hit
+        }
+        let loaded = workspaceForAgent.loadDossier(personID: pid, fallbackName: currentPersonName)
+        cachedDossierPersonID = pid
+        cachedDossier = loaded
+        return loaded
+    }
+
+    private func cachedCallbacksForCurrentContact() -> [GoutouSharedCallbackItem] {
+        guard let pid = currentEffectivePersonID else { return [] }
+        if cachedCallbacksPersonID == pid {
+            return cachedCallbacks
+        }
+        let loaded = GoutouTrueDreamEngine.loadCallbacks(for: pid, workspace: workspaceForAgent)
+        cachedCallbacksPersonID = pid
+        cachedCallbacks = loaded
+        return loaded
+    }
+
+    /// v5.0.6 / v5.0.9：合并主 App 桥接记忆、GoutouOS 活体档案事实（走 RAM 缓存零磁盘读）与键盘内「记住…」本地按人记忆！
     private var currentMemories: [String] {
         let base = activeSmartPersonName == nil ? memory.map(\.content) : bridgeMemories
-        let dossierFacts: [String] = currentEffectivePersonID.map {
-            workspaceForAgent.loadDossier(personID: $0, fallbackName: currentPersonName).facts
-        } ?? []
+        let dossierFacts: [String] = cachedDossierForCurrentContact()?.facts ?? []
         var merged: [String] = []
         var seen = Set<String>()
         for item in (currentContactLocalMemories + dossierFacts + base) {
@@ -231,20 +271,25 @@ final class KeyboardViewController: UIInputViewController {
 
     private func activeMergedHardConstraints(now: Date = Date()) -> [GTPlanConstraintSummary] {
         let key = currentStoragePersonKey()
+        if cachedConstraintsKey == key {
+            return cachedConstraints
+        }
         let persisted = keyboardConstraintLedger.activeConstraints(for: key, now: now)
         let insightItems = activeAgentInsight?.constraints ?? []
-        let dossierConstraints: [GTPlanConstraintSummary] = currentEffectivePersonID.map {
-            workspaceForAgent.loadDossier(personID: $0, fallbackName: currentPersonName).activeConstraints(at: now)
-        } ?? []
-        return GTInsightSynthesizer.extractVerifiableConstraints(
+        let dossierConstraints: [GTPlanConstraintSummary] = cachedDossierForCurrentContact()?.activeConstraints(at: now) ?? []
+        let computed = GTInsightSynthesizer.extractVerifiableConstraints(
             messages: [],
             memories: currentMemories,
             modelConstraints: insightItems + dossierConstraints + persisted,
             now: now
         )
+        cachedConstraintsKey = key
+        cachedConstraints = computed
+        return computed
     }
 
     private func refreshContextLexiconBooster() {
+        invalidateContactCaches()
         guard !isCurrentContactSuppressed else {
             contextLexiconBooster.reset()
             return
@@ -378,7 +423,9 @@ final class KeyboardViewController: UIInputViewController {
         ghostTabUndoWorkItem?.cancel()
         semanticTabDebounceWorkItem?.cancel()
         semanticTabGeneration &+= 1
+        lastScheduledSemanticDraft = ""
         dismissedGhostTabDraft = nil
+        invalidateContactCaches()
         activeLiveSpecialists = []
         activePrefetchMatch = nil
         currentContactLocalMemories = []
@@ -534,6 +581,12 @@ final class KeyboardViewController: UIInputViewController {
         }
         GoutouPinyinTable.shared.fuzzyPinyinEnabled = keyboardPrefs.fuzzyPinyinEnabled
         GoutouPinyinTable.shared.preloadAsync()
+        // v5.0.9：全键盘出句直连统一挂载本地 PII 脱敏引擎（纯 Foundation 钩子，零外部耦合）
+        GoutouAIClient.outboundPrivacyMasker = { texts in
+            var vault = GoutouPrivacyVault(customTerms: GoutouPrivacyTermsStore.load())
+            let masked = texts.map { vault.mask($0) }
+            return (masked, { vault.unmask($0) })
+        }
         // 上次没清掉的上下文接着用（退出面板、键盘被回收都不会丢）
         refreshProfiles()
         segments = GoutouSegmentStore.load()
@@ -1039,7 +1092,7 @@ final class KeyboardViewController: UIInputViewController {
         let clipPanel = WeTypeClipboardPanelView()
         clipPanel.isHidden = true
         clipPanel.onInsert = { [weak self] text in
-            self?.textDocumentProxy.insertText(text)
+            self?.emitTypedText(text)
             self?.setOverlay(.none)
         }
         clipPanel.onAnalyzeAsNext = { [weak self] text in
@@ -1146,9 +1199,15 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         updateReturnKeyTitle()
-        if hasFullAccess, let clip = UIPasteboard.general.string,
-           !WeTypeClipboardHistory.isReserved(clip, configuredKey: config?.apiKey) {
-            WeTypeClipboardHistory.record(clip)
+        if hasFullAccess {
+            let curChangeCount = UIPasteboard.general.changeCount
+            if curChangeCount != lastRecordedPasteboardChangeCount {
+                lastRecordedPasteboardChangeCount = curChangeCount
+                if let clip = UIPasteboard.general.string,
+                   !WeTypeClipboardHistory.isReserved(clip, configuredKey: config?.apiKey) {
+                    WeTypeClipboardHistory.record(clip)
+                }
+            }
         }
         if keyboardPrefs.smartBarAutoDetect {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
@@ -1157,6 +1216,40 @@ final class KeyboardViewController: UIInputViewController {
         guard isPanelVisible else { return }
         checkForSharedChatUpdate()
         refreshPanel()
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        invalidateContactCaches()
+        activeAssociations = []
+        if activeOverlay != .deluxeHub {
+            activeTwoStepPreview = nil
+            activeSimulationReport = nil
+        }
+        if !isPanelVisible {
+            lastResult = nil
+        }
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        guard CACurrentMediaTime() >= suppressSelectionInvalidationUntil else { return }
+        invalidateInlineTabAndRewriteState()
+    }
+
+    private func invalidateInlineTabAndRewriteState() {
+        if activeInlineDiffProposal != nil || showingInlineDiffUndo {
+            inlineDiffUndoWorkItem?.cancel()
+            activeInlineDiffProposal = nil
+            showingInlineDiffUndo = false
+        }
+        if activeGhostTabProposal != nil || showingGhostTabUndo {
+            ghostTabUndoWorkItem?.cancel()
+            activeGhostTabProposal = nil
+            showingGhostTabUndo = false
+        }
+        draftLengthBeforeRewrite = 0
+        lastScheduledSemanticDraft = ""
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -1172,6 +1265,7 @@ final class KeyboardViewController: UIInputViewController {
         inlineDiffUndoWorkItem?.cancel()
         ghostTabUndoWorkItem?.cancel()
         semanticTabDebounceWorkItem?.cancel()
+        shortcutLoadingResetWorkItem?.cancel()
         activeHarnessTask?.cancel()
         darwinIPCTokens.forEach { $0.invalidate() }
         darwinIPCTokens.removeAll()
@@ -1796,6 +1890,7 @@ final class KeyboardViewController: UIInputViewController {
             insertHostText(text)
             turnContext.draftRev &+= 1
             showingBackCorrectionUndo = false
+            invalidateInlineTabAndRewriteState()
             draftAdvisor.didEdit(sessionID: turnContext.sessionID)
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1818,6 +1913,7 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.deleteBackward()
             turnContext.draftRev &+= 1
             showingBackCorrectionUndo = false
+            invalidateInlineTabAndRewriteState()
             draftAdvisor.didEdit(sessionID: turnContext.sessionID)
             backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
             scheduleIdleStallEvaluation()
@@ -1964,6 +2060,9 @@ final class KeyboardViewController: UIInputViewController {
             flushComposing()
             if isPrivateAgentInputActive {
                 submitPrivateAgentInput()
+            } else if let rawDraft = textDocumentProxy.documentContextBeforeInput,
+                      let superCmd = GoutouSuperTerminalParser.parse(rawDraft) {
+                runSuperTerminalCommand(superCmd)
             } else {
                 captureOutgoingSentenceIfEligible()
                 textDocumentProxy.insertText("\n")
@@ -1973,6 +2072,7 @@ final class KeyboardViewController: UIInputViewController {
             advanceToNextInputMode()
 
         case .moveCursor(let offset):
+            guard !isPrivateAgentInputActive else { return }
             flushComposing()
             textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
         }
@@ -2440,7 +2540,7 @@ extension KeyboardViewController {
                 isStillStreaming: true,
                 isRewrite: draftLengthBeforeRewrite > 0
             ))
-        } else if !isCurrentContactSuppressed && !activeSmartReplies.isEmpty && !keyboardPrefs.autoOpenRepliesAfterScan {
+        } else if !isCurrentContactSuppressed && !activeSmartReplies.isEmpty {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeSmartHeight)
             weTypeTopBar?.render(.smartReplies(
@@ -2459,10 +2559,44 @@ extension KeyboardViewController {
             ))
         } else {
             updateKeyboardHeight(for: weTypeIdleHeight)
-            let name = activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name
-            let pb = currentLivePlaybook(forName: name ?? "默认对象")
-            let rawDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !isCurrentContactSuppressed {
+            let isSecureEntry = (textDocumentProxy.isSecureTextEntry == true)
+            let name = activeSmartPersonName ?? (activeLovePlaybook != nil ? profiles.first(where: { $0.id == activeProfileID })?.name : nil)
+            let pb = currentLivePlaybook(forName: name ?? currentPersonName)
+            let rawFullBefore = isSecureEntry ? "" : (textDocumentProxy.documentContextBeforeInput ?? "")
+            let rawDraft = rawFullBefore.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // v5.0.9：输入 `/` 自动浮出可视化斜杠超级终端托盘（0 记忆成本，恒定 44pt 零跳动）
+            if !isSecureEntry && (rawDraft.hasPrefix("/") || rawDraft.hasPrefix("／")) {
+                let canExec = (GoutouSuperTerminalParser.parse(rawDraft) != nil)
+                    || (GoutouFreeformDirective.parse(rawDraft) != nil)
+                    || (GoutouSkillStudioStore.matchCustomSlash(rawDraft, in: customSkills) != nil)
+                    || (GoutouSlashCommands.parse(rawDraft) != nil)
+                weTypeTopBar?.render(.slashPalette(prefix: rawDraft, canExecute: canExec))
+                return
+            }
+
+            if !isCurrentContactSuppressed && !isSecureEntry {
+                // v5.0.9：保留已到达且仍匹配当前草稿尾部的在线语义 Tab 提案，防止 0.95s 停顿复检反手擦除！
+                if let diff = activeInlineDiffProposal, !showingInlineDiffUndo,
+                   !diff.expectedTailSnapshot.isEmpty, rawFullBefore.hasSuffix(diff.expectedTailSnapshot) {
+                    weTypeTopBar?.render(.inlineDiff(
+                        reasonBadge: diff.reasonBadge,
+                        badSpan: diff.badSpan,
+                        replacementSpan: diff.replacementSpan,
+                        canUndo: false
+                    ))
+                    return
+                }
+                if let ghost = activeGhostTabProposal, !showingGhostTabUndo,
+                   !ghost.expectedTailSnapshot.isEmpty, rawFullBefore.hasSuffix(ghost.expectedTailSnapshot) {
+                    weTypeTopBar?.render(.ghostTab(
+                        badge: ghost.badge,
+                        previewSuffix: ghost.appendText,
+                        canUndo: false
+                    ))
+                    return
+                }
+
                 let lastIncomingLen = recognizedChat.active?.messages.last(where: { $0.role == .other })?.text.count ?? 20
                 let rawCue = GoutouLiveCopilotGuard.inspect(
                     draft: rawDraft,
@@ -2489,7 +2623,6 @@ extension KeyboardViewController {
                     }
                     switch cue {
                     case .riskAlert(let badge, _, _):
-                        let rawFullBefore = textDocumentProxy.documentContextBeforeInput ?? rawDraft
                         if let diff = GoutouInlineDiffEngine.propose(
                             draft: rawFullBefore,
                             constraints: activeMergedHardConstraints(),
@@ -2520,12 +2653,9 @@ extension KeyboardViewController {
                         break
                     }
                 }
-                // v5.0.8：本地 <2ms 语义外科 Diff（隐性委屈/施压）+ 共享旧梗幽灵补全 + 防抖在线 Cursor-Tab
-                let rawFullBefore = textDocumentProxy.documentContextBeforeInput ?? rawDraft
+                // v5.0.8 / v5.0.9：本地 <2ms 语义外科 Diff + 共享旧梗幽灵补全（走 RAM 缓存）+ 防抖在线 Cursor-Tab
                 if dismissedWhisperDraft != rawDraft && dismissedGhostTabDraft != rawDraft {
-                    let sharedCallbacks = currentEffectivePersonID.map {
-                        GoutouTrueDreamEngine.loadCallbacks(for: $0, workspace: workspaceForAgent)
-                    } ?? []
+                    let sharedCallbacks = cachedCallbacksForCurrentContact()
                     let localTab = GoutouSemanticTabEngine.proposeLocally(
                         draft: rawFullBefore,
                         constraints: activeMergedHardConstraints(),
@@ -2564,15 +2694,20 @@ extension KeyboardViewController {
                 activeWhisperCue = .silent
                 semanticTabDebounceWorkItem?.cancel()
                 semanticTabGeneration &+= 1
+                lastScheduledSemanticDraft = ""
             }
-            let isTypingSlash = rawDraft.hasPrefix("/") || rawDraft.hasPrefix("／")
-            let directURL: URL? = (!isCurrentContactSuppressed && keyboardPrefs.shortcutScanEnabled && hasFullAccess && !isTypingSlash)
+            let directURL: URL? = (!isCurrentContactSuppressed && keyboardPrefs.shortcutScanEnabled && hasFullAccess)
                 ? KeyboardSwiftUILinkHost.shortcutURL(named: keyboardPrefs.shortcutScanName)
                 : nil
+            let badgeDisplay: String? = {
+                if isCurrentContactSuppressed { return "已停联" }
+                if name == nil && pb.intimacyScore == 0 { return nil }
+                return pb.topBarBadgeText
+            }()
             weTypeTopBar?.render(.toolbar(
                 personName: name,
                 hasUnreadSmartReply: !isCurrentContactSuppressed && hasUnreadSmartReply,
-                intimacyBadge: isCurrentContactSuppressed ? "已停联" : pb.topBarBadgeText,
+                intimacyBadge: badgeDisplay,
                 stopLossLevel: isCurrentContactSuppressed ? 3 : pb.stopLoss.level,
                 directShortcutURL: directURL
             ))
@@ -2754,6 +2889,7 @@ extension KeyboardViewController {
         // 回车/换行后使本轮过期候选和待发草稿自动失效，绝不假定微信已发（G02-01）
         backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
         showingBackCorrectionUndo = false
+        invalidateInlineTabAndRewriteState()
     }
 
     /// v5.0.2 (B2)：插入拆条首段仅把实插的第 1 泡标为 `.drafted`，绝不把未发出的后续泡提前写入 `.me` 实发历史！
@@ -3434,6 +3570,10 @@ extension KeyboardViewController {
                 nextPrefs.skin = all[(idx + 1) % all.count]
                 applyKeyboardPrefs(nextPrefs, rebuildIfSkinChanged: true)
             }
+        case .openLocalConfig:
+            setOverlay(.none)
+            showMentorPanel()
+            mentorPanel?.openLocalConfigScreen()
         case .close:
             setOverlay(.none)
         }
@@ -3569,6 +3709,10 @@ extension KeyboardViewController {
         if trustedContainer, let syncedDiff = payload.lastTurnDiff {
             activeTurnDiff = syncedDiff
         }
+        if trustedContainer, let syncedPrivacyTerms = payload.customPrivacyTerms {
+            GoutouPrivacyTermsStore.save(syncedPrivacyTerms)
+        }
+        invalidateContactCaches()
 
         // 仅当联系人已明确绑定且与当前载荷同人时才向 GTGoalSession.observe 喂入信号；
         // agentSignal.score 仅在 reliable == true 且同人时做纯内存临时显示，不可信剪贴板绝不落盘！
@@ -3763,6 +3907,13 @@ extension KeyboardViewController {
         }
         updateKeyboardHeight(for: weTypeSmartHeight)
         weTypeTopBar?.render(.loading("正在启动「\(targetName)」识屏…"))
+        shortcutLoadingResetWorkItem?.cancel()
+        let resetWork = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.refreshTopBarAndComposing()
+        }
+        shortcutLoadingResetWorkItem = resetWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: resetWork)
         openExternalURL(url) { [weak self] opened in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -3846,6 +3997,15 @@ extension KeyboardViewController {
         }
         if let draft = textDocumentProxy.documentContextBeforeInput?.trimmed, !draft.isEmpty {
             return ("我正在输入：\(draft)", false)
+        }
+        // v5.0.9：GTB1 不可信剪贴板识屏不含原始消息列表，回退用本轮局势摘要与候选支撑「换一批 / 1秒调教」
+        if !activeSmartHeadline.isEmpty || !activeSmartReplies.isEmpty {
+            let summary = [activeSmartHeadline, activeSmartReplies.first ?? ""]
+                .filter { !$0.isEmpty }
+                .joined(separator: "｜上一版候选：")
+            if !summary.isEmpty {
+                return ("当前局势参考：\(summary)", true)
+            }
         }
         return ("", false)
     }
@@ -6033,9 +6193,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapAcceptInlineDiff(_ bar: WeTypeTopBarView) {
         inlineDiffUndoWorkItem?.cancel()
         guard let diff = activeInlineDiffProposal else { return }
-        // 光标移动安全核验：若用户已移动光标或修改内容，绝不误删文字！
+        // 光标移动安全核验：若用户已把光标移到句中或修改内容，绝不误删文字！
         let currentBefore = textDocumentProxy.documentContextBeforeInput ?? ""
-        if !currentBefore.isEmpty && !diff.expectedTailSnapshot.isEmpty && !currentBefore.hasSuffix(diff.expectedTailSnapshot) {
+        let currentAfter = textDocumentProxy.documentContextAfterInput ?? ""
+        if !currentAfter.isEmpty || (!currentBefore.isEmpty && !diff.expectedTailSnapshot.isEmpty && !currentBefore.hasSuffix(diff.expectedTailSnapshot)) {
             activeInlineDiffProposal = nil
             showingInlineDiffUndo = false
             refreshTopBarAndComposing()
@@ -6043,6 +6204,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         draftAdvisor.accepted()
         GoutouAgentMetricsStore.shared.recordProactiveAccepted()
+        suppressSelectionInvalidationUntil = CACurrentMediaTime() + 0.35
         for _ in 0..<diff.deleteBackwardCount {
             textDocumentProxy.deleteBackward()
         }
@@ -6061,6 +6223,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapUndoInlineDiff(_ bar: WeTypeTopBarView) {
         inlineDiffUndoWorkItem?.cancel()
         guard let diff = activeInlineDiffProposal else { return }
+        let currentBefore = textDocumentProxy.documentContextBeforeInput ?? ""
+        let currentAfter = textDocumentProxy.documentContextAfterInput ?? ""
+        if !currentAfter.isEmpty || (!currentBefore.isEmpty && !diff.insertText.isEmpty && !currentBefore.hasSuffix(diff.insertText)) {
+            showingInlineDiffUndo = false
+            activeInlineDiffProposal = nil
+            refreshTopBarAndComposing()
+            return
+        }
         for _ in 0..<diff.undoDeleteCount {
             textDocumentProxy.deleteBackward()
         }
@@ -6082,9 +6252,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapAcceptGhostTab(_ bar: WeTypeTopBarView) {
         ghostTabUndoWorkItem?.cancel()
         guard let ghost = activeGhostTabProposal else { return }
-        // 严格核验光标尾部未发生偏移
+        // 严格核验光标尾部未发生偏移且光标后无正文
         let currentBefore = textDocumentProxy.documentContextBeforeInput ?? ""
-        if !currentBefore.isEmpty && !ghost.expectedTailSnapshot.isEmpty && !currentBefore.hasSuffix(ghost.expectedTailSnapshot) {
+        let currentAfter = textDocumentProxy.documentContextAfterInput ?? ""
+        if !currentAfter.isEmpty || (!currentBefore.isEmpty && !ghost.expectedTailSnapshot.isEmpty && !currentBefore.hasSuffix(ghost.expectedTailSnapshot)) {
             activeGhostTabProposal = nil
             showingGhostTabUndo = false
             refreshTopBarAndComposing()
@@ -6092,6 +6263,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         draftAdvisor.accepted()
         GoutouAgentMetricsStore.shared.recordProactiveAccepted()
+        suppressSelectionInvalidationUntil = CACurrentMediaTime() + 0.35
         insertHostText(ghost.appendText)
         showingGhostTabUndo = true
         let expire = DispatchWorkItem { [weak self] in
@@ -6107,6 +6279,14 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     func weTypeTopBarDidTapUndoGhostTab(_ bar: WeTypeTopBarView) {
         ghostTabUndoWorkItem?.cancel()
         guard let ghost = activeGhostTabProposal else { return }
+        let currentBefore = textDocumentProxy.documentContextBeforeInput ?? ""
+        let currentAfter = textDocumentProxy.documentContextAfterInput ?? ""
+        if !currentAfter.isEmpty || (!currentBefore.isEmpty && !ghost.appendText.isEmpty && !currentBefore.hasSuffix(ghost.appendText)) {
+            showingGhostTabUndo = false
+            activeGhostTabProposal = nil
+            refreshTopBarAndComposing()
+            return
+        }
         for _ in 0..<ghost.undoDeleteCount {
             textDocumentProxy.deleteBackward()
         }
@@ -6125,21 +6305,54 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         refreshTopBarAndComposing()
     }
 
+    func weTypeTopBarDidTapRegenerate(_ bar: WeTypeTopBarView) {
+        hasUnreadSmartReply = false
+        runQuickNextSentence(skipDraftDirectives: true)
+    }
+
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSlashCommand command: String) {
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let trimmed = before.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("/") || trimmed.hasPrefix("／") {
+            let delCount = min(before.count, 32)
+            for _ in 0..<delCount {
+                textDocumentProxy.deleteBackward()
+            }
+        }
+        insertHostText(command)
+        if !command.hasSuffix(" "), let superCmd = GoutouSuperTerminalParser.parse(command) {
+            runSuperTerminalCommand(superCmd)
+        } else {
+            refreshTopBarAndComposing()
+        }
+    }
+
+    func weTypeTopBarDidTapRunSlashCommand(_ bar: WeTypeTopBarView) {
+        weTypeTopBarDidTapQuickNext(bar)
+    }
+
     // MARK: - v5.0.8 Goutou Sovereign Agent OS（防抖在线语义 Tab / 超级终端 / 动态蜂群 / 深度做梦 / 嘴替直出）
 
     private func scheduleOnlineSemanticTabIfEligible(
         rawFullBefore: String,
         callbacks: [GoutouSharedCallbackItem]
     ) {
-        semanticTabDebounceWorkItem?.cancel()
         let trimmed = rawFullBefore.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 5, trimmed.count <= 85,
+        // v5.0.9：草稿未变化时直接保活在途 0.65s 语义 Tab 请求，彻底消除 0.95s/1.25s 停顿定时器反手误杀在途请求！
+        if !trimmed.isEmpty && trimmed == lastScheduledSemanticDraft {
+            return
+        }
+        semanticTabDebounceWorkItem?.cancel()
+        guard textDocumentProxy.isSecureTextEntry != true,
+              trimmed.count >= 5, trimmed.count <= 85,
               !trimmed.hasPrefix("/"), !trimmed.hasPrefix("／"),
               !isCurrentContactSuppressed,
               hasFullAccess,
               let cfg = config, cfg.isReady || cfg.hasBrainServer else {
+            lastScheduledSemanticDraft = ""
             return
         }
+        lastScheduledSemanticDraft = trimmed
         semanticTabGeneration &+= 1
         let gen = semanticTabGeneration
         let expectedTail = String(rawFullBefore.suffix(32))
@@ -6217,6 +6430,15 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     private func runSuperTerminalCommand(_ cmd: GoutouSuperCommand) {
+        // v5.0.9：执行 `/超级终端` 指令前自动清空宿主输入框里的原始指令串，彻底杜绝 `/code` `/voice` 残留在微信发送框误发出去！
+        if !isPrivateAgentInputActive,
+           let liveBefore = textDocumentProxy.documentContextBeforeInput,
+           GoutouSuperTerminalParser.parse(liveBefore)?.kind == cmd.kind {
+            let delCount = min(cmd.rawCommandLength, liveBefore.count)
+            for _ in 0..<delCount {
+                textDocumentProxy.deleteBackward()
+            }
+        }
         switch cmd.kind {
         case .dream:
             openDeluxeHub(tab: .askAgent)
@@ -6538,6 +6760,9 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             flushFullPinyin()
             if isPrivateAgentInputActive {
                 submitPrivateAgentInput()
+            } else if let rawDraft = textDocumentProxy.documentContextBeforeInput,
+                      let superCmd = GoutouSuperTerminalParser.parse(rawDraft) {
+                runSuperTerminalCommand(superCmd)
             } else {
                 captureOutgoingSentenceIfEligible()
                 textDocumentProxy.insertText("\n")
@@ -6565,6 +6790,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             advanceToNextInputMode()
 
         case .moveCursor(let offset):
+            guard !isPrivateAgentInputActive else { return }
             flushFullPinyin()
             textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
 

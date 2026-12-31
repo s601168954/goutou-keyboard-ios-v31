@@ -8,11 +8,17 @@ struct SuperHubView: View {
     var body: some View {
         List {
             Section("🐶 超级智能体总指挥部") {
-                hubRow(icon: "brain.head.profile", color: Color(hex: 0x07C160), title: "狗头超级智能体 · 对话总参谋", subtitle: "ReAct 自主调用 8 项本地工具：调档 / 对抗模拟 / 写记忆 / 推键盘 / 定时提醒") {
+                hubRow(icon: "brain.head.profile", color: Color(hex: 0x07C160), title: "狗头超级智能体 · 对话总参谋", subtitle: "ReAct 自主调用 9 项本地工具 + 多模态看图：调档 / 对抗模拟 / 联网 / 写记忆 / 推键盘") {
                     AgentCommanderView(initialMode: .chat)
                 }
                 hubRow(icon: "antenna.radiowaves.left.and.right", color: Color(hex: 0x0EA5E9), title: "全盘关系主动巡检 & 定时战术任务", subtitle: "扫描全部联系人，自动统筹今天该撩谁、晾谁、发什么朋友圈诱饵") {
                     AgentCommanderView(initialMode: .patrol)
+                }
+                hubRow(icon: "waveform.and.mic", color: Color(hex: 0x6366F1), title: "语音嘴替提词室 & 本地 PII 脱敏网关", subtitle: "随口说大白话 1 秒变微信原话直推键盘 · 管理自定义敏感词绝不发云端") {
+                    VoiceIntentStudioView()
+                }
+                hubRow(icon: "terminal.fill", color: Color(hex: 0x10B981), title: "Goutou Code · 智能体大脑 IDE", subtitle: "检视/撤回人物活体 DOSSIER · 编辑 SELF/TASTE · 目标 DAG · 深度做梦") {
+                    AgentWorkspaceIDEView()
                 }
             }
 
@@ -80,7 +86,7 @@ struct SuperHubView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("军师超级兵器库 (17合1)")
+        .navigationTitle("军师超级兵器库 (19合1)")
         .navigationBarTitleDisplayMode(.inline)
     }
 

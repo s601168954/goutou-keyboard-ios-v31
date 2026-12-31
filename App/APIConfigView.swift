@@ -28,6 +28,10 @@ struct APIConfigView: View {
     @State private var fetchError: String?
     @State private var showsModelPicker = false
     @State private var showsManualModel = false
+    @State private var showsAdvancedOptions = false
+    @State private var isTestingMainModel = false
+    @State private var mainModelTestMessage: String?
+    @State private var selectedPresetHint: String?
     @State private var saved = false
     @State private var saveError: String?
 
@@ -58,9 +62,8 @@ struct APIConfigView: View {
             presetSection
             endpointSection
             modelSection
-            reasoningSection
-            ultraRoutingAndCloudBrainSection
             saveSection
+            advancedCapabilitiesSection
         }
         .listStyle(.insetGrouped)
         .navigationTitle("模型接口")
@@ -112,7 +115,9 @@ struct APIConfigView: View {
                 selectedModel: $model,
                 onSelect: { picked in
                     model = picked
-                    persistConfig()
+                    DispatchQueue.main.async {
+                        saveLocalConfig()
+                    }
                 }
             )
         }
@@ -127,7 +132,13 @@ struct APIConfigView: View {
                     ForEach(GoutouProviderPreset.all) { preset in
                         let isSelected = baseURL.trimmed.lowercased() == preset.baseURL.lowercased()
                         Button {
+                            let changed = baseURL.trimmed.lowercased() != preset.baseURL.lowercased()
                             baseURL = preset.baseURL
+                            selectedPresetHint = preset.hint
+                            if changed {
+                                model = ""
+                                mainModelTestMessage = nil
+                            }
                             fetchError = nil
                             fetchedModels = []
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -150,6 +161,10 @@ struct APIConfigView: View {
             .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
         } header: {
             Text("常用服务商")
+        } footer: {
+            if let hint = selectedPresetHint, !hint.isEmpty {
+                Text("推荐模型参考：\(hint)（填完 Key 后点「获取模型列表」即可一键选取）")
+            }
         }
     }
 
@@ -288,143 +303,126 @@ struct APIConfigView: View {
         }
     }
 
-    // MARK: - 思考强度（Reasoning Effort）
+    // MARK: - 进阶能力（默认折叠：思考强度、视觉、联网、三脑分流与 PC 私有大脑）
 
-    private var reasoningSection: some View {
+    private var advancedCapabilitiesSection: some View {
         Section {
-            Picker("思考强度", selection: $reasoningEffort) {
-                ForEach(GoutouReasoningEffort.allCases) { level in
-                    Text(level.shortTitle).tag(level)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(reasoningEffort.title)
-                    .font(.subheadline.weight(.semibold))
-                Text(reasoningEffort.hint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 2)
-
-            Toggle(isOn: $visionEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("👁️ 多模态视觉直读截图（推荐）")
-                    Text("看懂她发的自拍/表情包/美食/语音条；若模型仅支持纯文本将自动无感降级为 OCR")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Toggle(isOn: $liveWebSearchEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("🌐 现实世界实时联网检索")
-                    Text("聊到餐厅/电影/天气/热点时 2 秒内检索真实世界细节，告别编空气套话")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if liveWebSearchEnabled {
-                Picker("联网数据源", selection: $webSearchProvider) {
-                    Text("自动免费源（天气/百科）").tag("auto")
-                    Text("博查 Bocha（中文联网）").tag("bocha")
-                    Text("Tavily（通用联网）").tag("tavily")
-                    Text("高德 POI（真实餐厅/展馆）").tag("amap")
-                }
-                if webSearchProvider != "auto" {
-                    SecureField("联网服务 API Key（仅存本机安全 Keychain）", text: $webSearchAPIKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-            }
-        } header: {
-            Text("智能体大脑能力（视觉 / 联网 / 思考强度）")
-        } footer: {
-            Text("自动适配 OpenAI / Gemini / DeepSeek / 通义千问(enable_thinking) / 豆包方舟(thinking) / 智谱及常见中转站；若中转站不支持该参数会自动降级重试，绝不报错卡死。")
-        }
-    }
-
-    // MARK: - v5.0.7 三脑多模型分流 + 个人私有大脑后端（可选）
-
-    private var ultraRoutingAndCloudBrainSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("⚡ Fast 极速模型（顶栏流式/快速润色，留空复用主模型）")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("如 gemini-2.5-flash / deepseek-chat", text: $fastModel)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("🧠 Deep 深度模型（3 专家并发辩论/复杂策略，留空复用主模型）")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("如 claude-sonnet-4 / deepseek-reasoner", text: $deepModel)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("👁️ Vision 视觉模型（读图/朋友圈/表情包，留空复用主模型）")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("如 gpt-4o / qwen-vl-max", text: $visionModel)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("☁️ 个人私有大脑后端（Goutou Brain Server · 可选）")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("http://你的电脑或VPS地址:8765（留空走纯本机模式）", text: $brainServerURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-            }
-            if !brainServerURL.trimmed.isEmpty {
-                SecureField("私有大脑 Bearer Token（仅存 Keychain）", text: $brainServerToken)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                Button {
-                    Task {
-                        isTestingBrain = true
-                        let status = await GoutouBrainServerClient.checkHealth(config: currentConfig)
-                        await MainActor.run {
-                            isTestingBrain = false
-                            if let status, status.ok {
-                                brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线"
-                            } else {
-                                brainHealthMessage = "⚠️ 暂未连通（不影响本机离线/直连模式，检查地址或服务是否启动）"
-                            }
+            DisclosureGroup("进阶：思考强度、视觉联网、三脑分流与私有大脑（可选）", isExpanded: $showsAdvancedOptions) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("思考强度", selection: $reasoningEffort) {
+                        ForEach(GoutouReasoningEffort.allCases) { level in
+                            Text(level.shortTitle).tag(level)
                         }
                     }
-                } label: {
-                    HStack {
-                        Label(isTestingBrain ? "正在探测私有大脑…" : "测试私有大脑连通与 MCP 工具", systemImage: "network")
-                        Spacer()
-                        if isTestingBrain { ProgressView() }
+                    .pickerStyle(.segmented)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(reasoningEffort.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text(reasoningEffort.hint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Toggle(isOn: $visionEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("👁️ 多模态视觉直读截图（推荐）")
+                            Text("看懂自拍/表情包/美食/语音条；纯文本模型自动无感降级为 OCR")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle(isOn: $liveWebSearchEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("🌐 现实世界实时联网检索")
+                            Text("聊到餐厅/电影/天气/热点时自动检索真实细节")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if liveWebSearchEnabled {
+                        Picker("联网数据源", selection: $webSearchProvider) {
+                            Text("自动免费源（天气）").tag("auto")
+                            Text("博查 Bocha（中文联网）").tag("bocha")
+                            Text("Tavily（通用联网）").tag("tavily")
+                            Text("高德 POI（真实餐厅/展馆）").tag("amap")
+                        }
+                        if webSearchProvider != "auto" {
+                            SecureField("联网服务 API Key（仅存本机 Keychain）", text: $webSearchAPIKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                    }
+
+                    Divider()
+                    Text("三脑多模型分流（留空默认复用主模型）")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    TextField("⚡ Fast 极速模型（如 gemini-2.5-flash / deepseek-chat）", text: $fastModel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("🧠 Deep 深度模型（如 claude-sonnet-4 / deepseek-reasoner）", text: $deepModel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("👁️ Vision 视觉模型（如 gpt-4o / qwen-vl-max）", text: $visionModel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Divider()
+                    Text("☁️ 个人私有大脑后端（Goutou Brain Server · 可选）")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    TextField("http://你的电脑或VPS地址:8765（留空走纯手机模式）", text: $brainServerURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    if !brainServerURL.trimmed.isEmpty {
+                        SecureField("私有大脑 Bearer Token（仅存 Keychain）", text: $brainServerToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        Button {
+                            Task {
+                                isTestingBrain = true
+                                let status = await GoutouBrainServerClient.checkHealth(config: currentConfig)
+                                await MainActor.run {
+                                    isTestingBrain = false
+                                    if let status, status.ok {
+                                        brainHealthMessage = "✅ 已连通 Goutou Brain \(status.version) · \(status.mcpToolCount) 个 MCP 工具在线"
+                                    } else {
+                                        brainHealthMessage = "⚠️ 暂未连通（不影响本机离线/直连模式，检查地址或 Token）"
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Label(isTestingBrain ? "正在探测私有大脑…" : "测试私有大脑连通与 MCP 工具", systemImage: "network")
+                                Spacer()
+                                if isTestingBrain { ProgressView() }
+                            }
+                        }
+                        .disabled(isTestingBrain)
+                    }
+                    if let msg = brainHealthMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(msg.hasPrefix("✅") ? .green : .orange)
                     }
                 }
-                .disabled(isTestingBrain)
+                .padding(.vertical, 6)
             }
-            if let msg = brainHealthMessage {
-                Text(msg)
-                    .font(.caption)
-                    .foregroundStyle(msg.hasPrefix("✅") ? .green : .orange)
-            }
+            .font(.subheadline.weight(.medium))
         } header: {
-            Text("Goutou OS Ultra · 三脑分流与私有大脑后端")
+            Text("进阶能力（选配）")
         } footer: {
-            Text("不填后端地址时 100% 纯手机端独立运行；填上自己电脑/VPS 运行的 Goutou Brain Server 后自动解锁服务端并发 MCP 现实工具与 24/7 记忆压缩，断连秒回本机。")
+            Text("默认配置开箱即用；不填私有大脑地址时 100% 纯手机端独立运行。")
         }
     }
 
-    // MARK: - 仅保存主 App 本机配置（绝不写剪贴板、不做假同步）
+    // MARK: - 保存与连通性实测
 
     private var saveSection: some View {
         Section {
@@ -449,6 +447,24 @@ struct APIConfigView: View {
                     : Color(.systemGray4)
             )
             .disabled(!currentConfig.isReady)
+
+            Button {
+                Task { await testMainModelConnection() }
+            } label: {
+                HStack {
+                    Label(isTestingMainModel ? "正在发一句测试连通…" : "⚡ 发一句测试连通并测速", systemImage: "bolt.horizontal.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    if isTestingMainModel { ProgressView() }
+                }
+            }
+            .disabled(!currentConfig.isReady || isTestingMainModel)
+
+            if let testMsg = mainModelTestMessage {
+                Text(testMsg)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(testMsg.hasPrefix("✅") ? .green : .orange)
+            }
 
             if let saveError {
                 HStack(alignment: .top, spacing: 8) {
@@ -479,7 +495,7 @@ struct APIConfigView: View {
                 Text(
                     SharedConstants.isSharedContainerAvailable
                         ? "当前签名已挂载共享容器（\(SharedConstants.appGroupID)）与共享 Keychain，在此保存后键盘扩展可自动直连使用，无需重复配置。"
-                        : "免费侧载无共享容器，主 App 不会也不应把密钥同步给键盘。如需键盘内直连 AI，请切到「狗头军师」键盘 → 点 🐶 → ⚙ 设置 →「配置键盘本机接口」逐项粘贴保存。"
+                        : "免费侧载无共享容器，主 App 不会也不应把密钥同步给键盘。如需键盘内直连 AI，请切到「狗头军师」键盘 → 点 🐶 → 接口设置 → 逐项粘贴保存。"
                 )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -566,6 +582,48 @@ struct APIConfigView: View {
         saved = true
         saveError = nil
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    @MainActor
+    private func testMainModelConnection() async {
+        let cfg = currentConfig
+        guard cfg.isReady else { return }
+        isTestingMainModel = true
+        mainModelTestMessage = nil
+        let start = Date()
+        defer { isTestingMainModel = false }
+
+        do {
+            let req = try GoutouAIClient.buildURLRequest(
+                config: cfg,
+                systemPrompt: "你是连通性测试助手，只回复 OK 两个字母。",
+                userMessage: "ping",
+                temperature: 0.0,
+                stream: false,
+                maxTokens: 16
+            )
+            var timedReq = req
+            timedReq.timeoutInterval = 18
+            let (data, response) = try await URLSession.shared.data(for: timedReq)
+            let elapsed = String(format: "%.2f", Date().timeIntervalSince(start))
+            guard let http = response as? HTTPURLResponse else {
+                mainModelTestMessage = "⚠️ 未收到有效 HTTP 响应"
+                return
+            }
+            if (200...299).contains(http.statusCode) {
+                saveLocalConfig()
+                mainModelTestMessage = "✅ 连通成功（\(elapsed)s · HTTP \(http.statusCode)），配置已自动保存！"
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } else {
+                let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
+                    .flatMap { ($0["error"] as? [String: Any])?["message"] as? String } ?? ""
+                mainModelTestMessage = "⚠️ 接口返回 HTTP \(http.statusCode)\(detail.isEmpty ? "" : "：\(String(detail.prefix(80)))")"
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            }
+        } catch {
+            mainModelTestMessage = "⚠️ 连接失败：\(error.localizedDescription)"
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }
     }
 }
 

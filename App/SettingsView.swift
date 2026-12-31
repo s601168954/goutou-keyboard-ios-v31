@@ -8,6 +8,8 @@ struct SettingsView: View {
     @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
     @State private var showingBackTapGuide = false
     @State private var showingImportSheet = false
+    @State private var showingConfirmImportAlert = false
+    @State private var showsAdvancedKeyboardPrefs = false
     @State private var importJSONText = ""
     @State private var toastMessage: String?
 
@@ -154,65 +156,77 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
-                        Label("顶栏自动弹出背面识屏下一句", systemImage: "sparkles.rectangle.stack")
-                    }
-                    Toggle(isOn: $vault.keyboardPrefs.fastScanModeEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("⚡ 极速 2 秒识屏模式（推荐）")
-                            Text("先 2 秒极速弹出 6 行原声回复与节奏判决，深度三步路线/朋友圈按需在键盘点「AI 深度操盘」")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
                     Toggle(isOn: $vault.keyboardPrefs.autoOpenRepliesAfterScan) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("识屏完成后自动弹出多行回复页")
-                            Text("每行一条完整回复带策略定位，告别顶栏横滑候选词")
+                            Text("每行一条完整回复带策略定位，选完即发更省心")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Toggle(isOn: $vault.keyboardPrefs.sseStreamingEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("🌊 键盘直连 SSE 流式首句优先")
-                            Text("第一条完整候选通过校验即刻可选；关闭后走审定非流式路径")
-                                .font(.caption2)
+
+                    DisclosureGroup("高级识屏与传输参数（7 项）", isExpanded: $showsAdvancedKeyboardPrefs) {
+                        Toggle(isOn: $vault.keyboardPrefs.smartBarAutoDetect) {
+                            Label("顶栏自动监听并弹出识屏回复", systemImage: "sparkles.rectangle.stack")
+                        }
+                        Toggle(isOn: $vault.keyboardPrefs.fastScanModeEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("⚡ 极速 2 秒识屏模式（推荐）")
+                                Text("2 秒直出 4 条高杀伤原话与节奏判决；需要完整三步路线时再点「AI 深度操盘」")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle(isOn: $vault.keyboardPrefs.sseStreamingEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("🌊 首句秒出流式加速")
+                                Text("第一条完整回复生成好就立刻能点，无需干等全部完成")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle(isOn: $vault.keyboardPrefs.localBackCorrectionEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("✏️ 打错字自动回溯轻修正")
+                                Text("继续打字发现前字选错（如 想→像）顶栏轻提示一键改回并可撤销")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle(isOn: $vault.keyboardPrefs.clipboardBridgeTransferEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("🛡️ 剪贴板安全传句（免费侧载兜底）")
+                                Text("仅传当前放行的回复胶囊（5 分钟过期，绝不含 API 密钥与私密档案）")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle(isOn: $vault.keyboardPrefs.keepKeyboardOpenOnScan) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("识屏时保持键盘焦点")
+                                Text("自动裁剪键盘区只扫聊天气泡，识屏完切回微信直接弹出回复")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle(isOn: $vault.keyboardPrefs.shortcutScanEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("点键盘 ⚡ 一键唤起快捷指令识屏")
+                                Text("自动运行下方指定名称的快捷指令完成识屏")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack {
+                            Text("快捷指令名称")
+                                .font(.subheadline)
+                            Spacer()
+                            TextField("狗头识屏", text: $vault.keyboardPrefs.shortcutScanName)
+                                .multilineTextAlignment(.trailing)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Toggle(isOn: $vault.keyboardPrefs.localBackCorrectionEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("✏️ 本地后文同音回溯改字（<5ms）")
-                            Text("续打后发现前字误选（如 想→像）轻提示一次，点击可改并支持撤销")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $vault.keyboardPrefs.clipboardBridgeTransferEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("🛡️ 白名单安全剪贴板胶囊同步")
-                            Text("仅传输当前已放行候选（≤8KB/5分钟有效，绝不含 API 密钥与私人资料）")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $vault.keyboardPrefs.keepKeyboardOpenOnScan) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("识屏时保持键盘焦点（识屏完自动弹出）")
-                            Text("自动裁剪键盘区只扫聊天气泡，快捷指令切回微信后键盘自动弹起")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $vault.keyboardPrefs.shortcutScanEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("点键盘 ⚡ 一键唤起快捷指令识屏")
-                            Text("自动调用快捷指令「\(vault.keyboardPrefs.shortcutScanName)」完成识屏与智能体推演")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    .font(.subheadline.weight(.medium))
 
                     Button {
                         AppHaptics.success()
@@ -280,7 +294,7 @@ struct SettingsView: View {
                     }
 
                     Button {
-                        importJSONText = UIPasteboard.general.string ?? ""
+                        importJSONText = ""
                         showingImportSheet = true
                     } label: {
                         Label("从备份 JSON 恢复记忆库", systemImage: "square.and.arrow.down")
@@ -299,8 +313,8 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             settingsIcon("square.grid.2x2.fill", color: Color(hex: 0x6366F1))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("经典工具箱（17 合 1 兵器库）")
-                                Text("星图、博弈树、危机急救、Boss 道场与技能工坊")
+                                Text("经典工具箱（19 合 1 兵器库）")
+                                Text("语音嘴替、星图、博弈树、危机急救、Boss 道场与技能工坊")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -349,7 +363,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.7")
+                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "5.0.9")
                             .foregroundStyle(.secondary)
                     }
                     HStack {
@@ -364,7 +378,7 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("设置")
+            .navigationTitle("我的")
             .onAppear {
                 config = GoutouConfig.load() ?? .empty
             }
@@ -387,9 +401,18 @@ struct SettingsView: View {
             .sheet(isPresented: $showingImportSheet) {
                 NavigationStack {
                     VStack(spacing: 12) {
-                        Text("粘贴之前导出的狗头军师备份 JSON：")
-                            .font(.subheadline)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack {
+                            Text("粘贴之前导出的狗头军师备份 JSON：")
+                                .font(.subheadline)
+                            Spacer()
+                            Button("📋 粘贴剪贴板") {
+                                if let str = UIPasteboard.general.string, !str.isEmpty {
+                                    importJSONText = str
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                        }
                         TextEditor(text: $importJSONText)
                             .font(.system(.caption, design: .monospaced))
                             .padding(8)
@@ -406,15 +429,24 @@ struct SettingsView: View {
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("导入恢复") {
-                                if let count = vault.importBackupJSON(importJSONText) {
-                                    AppHaptics.success()
-                                    showingImportSheet = false
-                                    showToast("已成功恢复 \(count) 位联系人档案")
-                                } else {
-                                    showToast("JSON 格式无效，请检查内容")
-                                }
+                                showingConfirmImportAlert = true
+                            }
+                            .disabled(importJSONText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .alert("确认覆盖恢复本地档案？", isPresented: $showingConfirmImportAlert) {
+                        Button("取消", role: .cancel) {}
+                        Button("确认覆盖导入", role: .destructive) {
+                            if let count = vault.importBackupJSON(importJSONText) {
+                                AppHaptics.success()
+                                showingImportSheet = false
+                                showToast("已成功恢复 \(count) 位联系人档案与个人配置")
+                            } else {
+                                showToast("JSON 格式无效，请检查内容")
                             }
                         }
+                    } message: {
+                        Text("导入将使用备份文件替换当前全部联系人、记忆、个人档案与品味规则，建议先复制一份当前备份。")
                     }
                 }
             }
