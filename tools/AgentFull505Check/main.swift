@@ -69,6 +69,31 @@ private func runAll() {
         check("F01-10", badParsed == nil, "损坏数据应安全返回 nil 绝不崩溃")
         let fallbackInfo = SharedConstants.resolveGroupInfo(provisioningData: nil) { _ in nil }
         check("F01-11", fallbackInfo.appGroupID == SharedConstants.defaultFallbackAppGroupID, "无描述文件时平滑回退默认组")
+
+        // v5.0.14 回归：真实 Apple 开发者描述文件恒含 com.apple.token，绝不能误选为共享 Keychain 组！
+        let appleRealPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+            <key>TeamIdentifier</key>
+            <array><string>DEMO998877</string></array>
+            <key>Entitlements</key>
+            <dict>
+                <key>com.apple.developer.team-identifier</key>
+                <string>DEMO998877</string>
+                <key>com.apple.security.application-groups</key>
+                <array><string>group.com.demo.goutou.alpha</string></array>
+                <key>keychain-access-groups</key>
+                <array>
+                    <string>DEMO998877.*</string>
+                    <string>com.apple.token</string>
+                </array>
+            </dict>
+        </dict>
+        </plist>
+        """
+        let resolvedApple = SharedConstants.resolveGroupInfo(provisioningData: Data(appleRealPlist.utf8)) { _ in nil }
+        check("F01-12", resolvedApple.sharedKeychainAccessGroup == "DEMO998877.goutouinput.shared", "应忽略 com.apple.token 并推导 Team 共享 Keychain 组（实得：\(resolvedApple.sharedKeychainAccessGroup ?? "nil")）")
     }
 
     // MARK: F02 — GTKeyboardConstraintLedger 按人持久化、隔离与自动过期淘汰

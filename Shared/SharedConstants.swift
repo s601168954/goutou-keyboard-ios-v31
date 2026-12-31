@@ -86,10 +86,17 @@ enum SharedConstants {
         let teamID = parsed?.teamIdentifier
         let sharedKeychainGroup: String? = {
             guard let groups = parsed?.keychainAccessGroups, !groups.isEmpty else { return nil }
-            if let explicit = groups.first(where: { !$0.hasSuffix(".*") && $0.contains(".") }) {
+            let appGroups = groups.filter { !$0.hasPrefix("com.apple.") }
+            if let explicit = appGroups.first(where: { group in
+                guard !group.hasSuffix(".*") && group.contains(".") else { return false }
+                if let tid = teamID, !tid.isEmpty {
+                    return group.hasPrefix("\(tid).")
+                }
+                return true
+            }) {
                 return explicit
             }
-            if let tid = teamID, !tid.isEmpty, groups.contains("\(tid).*") {
+            if let tid = teamID, !tid.isEmpty, appGroups.contains("\(tid).*") {
                 return "\(tid).goutouinput.shared"
             }
             return nil

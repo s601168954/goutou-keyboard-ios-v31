@@ -1351,16 +1351,23 @@ enum GoutouSovereignBrainClient {
     }
 
     @available(iOS 15.0, macOS 12.0, *)
-    private static func performJSON(_ req: URLRequest, timeout: TimeInterval) async -> [String: Any]? {
+    private static func performJSONWithStatus(_ req: URLRequest, timeout: TimeInterval) async -> (json: [String: Any]?, statusCode: Int) {
         var timedReq = req
         timedReq.timeoutInterval = timeout
         guard let (data, resp) = try? await sharedSession.data(for: timedReq),
-              let http = resp as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return nil
+              let http = resp as? HTTPURLResponse else {
+            return (nil, 0)
         }
-        return obj
+        guard (200...299).contains(http.statusCode),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return (nil, http.statusCode)
+        }
+        return (obj, http.statusCode)
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    private static func performJSON(_ req: URLRequest, timeout: TimeInterval) async -> [String: Any]? {
+        await performJSONWithStatus(req, timeout: timeout).json
     }
 
     /// v5.0.9：iOS → PC 私有大脑增量同步（让 Web 指挥台、DreamDaemon、`/v1/dag/plan` 不再面对空数据库）。
@@ -1648,13 +1655,13 @@ enum GoutouSovereignBrainClient {
     // MARK: - v5.0.10 PC 微信无感伴侣实时收件箱（零截屏自动切换联系人 + 增量拉取）
 
     @available(iOS 15.0, macOS 12.0, *)
-    static func fetchLiveInbox(
+    static func fetchLiveInboxDetailed(
         config: GoutouConfig,
         sinceRevision: Int = 0,
         preferredContact: String? = nil,
-        timeoutSeconds: TimeInterval = 3.0
-    ) async -> GoutouLiveInboxSnapshot? {
-        guard let base = config.resolvedBrainServerBaseURL else { return nil }
+        timeoutSeconds: TimeInterval = 6.5
+    ) async -> (snapshot: GoutouLiveInboxSnapshot?, statusCode: Int) {
+        guard let base = config.resolvedBrainServerBaseURL else { return (nil, 0) }
         var comps = URLComponents(url: base.appendingPathComponent("v1/live/inbox"), resolvingAgainstBaseURL: false)
         var items: [URLQueryItem] = [URLQueryItem(name: "since_rev", value: "\(max(0, sinceRevision))")]
         if let pref = preferredContact?.trimmingCharacters(in: .whitespacesAndNewlines), !pref.isEmpty {
@@ -1662,18 +1669,34 @@ enum GoutouSovereignBrainClient {
         }
         comps?.queryItems = items
         guard let url = comps?.url,
-              let req = makeRequest(url: url, method: "GET", token: config.brainServerToken, body: nil, timeout: timeoutSeconds),
-              let dict = await performJSON(req, timeout: timeoutSeconds) else {
-            return nil
+              let req = makeRequest(url: url, method: "GET", token: config.brainServerToken, body: nil, timeout: timeoutSeconds) else {
+            return (nil, 0)
         }
-        return GoutouLiveInboxSnapshot.parse(from: dict)
+        let res = await performJSONWithStatus(req, timeout: timeoutSeconds)
+        guard let dict = res.json else { return (nil, res.statusCode) }
+        return (GoutouLiveInboxSnapshot.parse(from: dict), res.statusCode)
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    static func fetchLiveInbox(
+        config: GoutouConfig,
+        sinceRevision: Int = 0,
+        preferredContact: String? = nil,
+        timeoutSeconds: TimeInterval = 6.5
+    ) async -> GoutouLiveInboxSnapshot? {
+        await fetchLiveInboxDetailed(
+            config: config,
+            sinceRevision: sinceRevision,
+            preferredContact: preferredContact,
+            timeoutSeconds: timeoutSeconds
+        ).snapshot
     }
 
     @available(iOS 15.0, macOS 12.0, *)
     static func setLiveFocus(
         config: GoutouConfig,
         contactName: String,
-        timeoutSeconds: TimeInterval = 3.0
+        timeoutSeconds: TimeInterval = 6.5
     ) async -> GoutouLiveInboxSnapshot? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
         let clean = contactName.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -33,7 +33,7 @@ from typing import Any, Callable, Dict, List, Optional
 # MARK: - Pure Cross-Platform Parsers (100% unit-testable on macOS / Linux / Windows)
 
 _TIME_TOKEN_RE = re.compile(
-    r"^(?:\d{1,2}:\d{2}|昨天(?:\s*\d{1,2}:\d{2})?|星期[一二三四五六日天]|周[一二三四五六日天]|\d{2,4}/\d{1,2}/\d{1,2}|刚刚)$"
+    r"^(?:\d{1,2}\s*[:：]\s*\d{2}|昨天(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|星期[一二三四五六日天]|周[一二三四五六日天]|\d{2,4}/\d{1,2}/\d{1,2}|刚刚)$"
 )
 _UNREAD_RE = re.compile(r"(\d+)\s*条未读|未读\s*(\d+)")
 _ME_PREFIXES = ("你:", "你：", "我:", "我：", "[我]", "You:")
@@ -272,7 +272,7 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
         # Centered timestamp / system banner detection (narrow text centered around pane middle, not green)
         center_ratio = ((ln["x"] + ln["w"] / 2.0) - pane_x) / pane_w
         if not ln["is_green"] and 0.42 <= center_ratio <= 0.58 and ln["w"] < pane_w * 0.45 and len(txt) <= 18:
-            if re.search(r"\d{1,2}:\d{2}|撤回|拍了拍|语音通话|视频通话|以下为新消息", txt):
+            if re.search(r"\d{1,2}\s*[:：]\s*\d{2}|撤回|拍了拍|语音通话|视频通话|以下为新消息", txt):
                 continue
 
         role = classify_bubble_role(
@@ -494,10 +494,25 @@ public class GoutouWinHelper {
         return false;
     }
 
-    public static byte[] EncodePngBytes(Bitmap bmp) {
-        using (var ms = new MemoryStream()) {
-            bmp.Save(ms, ImageFormat.Png);
-            return ms.ToArray();
+    public static byte[] EncodePngBytes(Bitmap bmp, int scale) {
+        if (scale <= 1) {
+            using (var ms = new MemoryStream()) {
+                bmp.Save(ms, ImageFormat.Png);
+                return ms.ToArray();
+            }
+        }
+        int sw = bmp.Width * scale, sh = bmp.Height * scale;
+        using (var up = new Bitmap(sw, sh, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(up)) {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                g.DrawImage(bmp, 0, 0, sw, sh);
+            }
+            using (var ms = new MemoryStream()) {
+                up.Save(ms, ImageFormat.Png);
+                return ms.ToArray();
+            }
         }
     }
 }
@@ -540,7 +555,8 @@ function Invoke-GoutouWindowOcr([long]$hwndVal, [bool]$isFg) {
         $divX = [GoutouWinHelper]::FindVerticalDivider($bmp)
         $inputY = [GoutouWinHelper]::FindInputDividerY($bmp, $divX)
         $railX = [int]([Math]::Max(46, $winW * 0.055))
-        $pngBytes = [GoutouWinHelper]::EncodePngBytes($bmp)
+        $ocrScale = if ($winW -le 1400) { 2 } else { 1 }
+        $pngBytes = [GoutouWinHelper]::EncodePngBytes($bmp, $ocrScale)
 
         $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
         $writer = New-Object Windows.Storage.Streams.DataWriter($stream.GetOutputStreamAt(0))
@@ -551,6 +567,7 @@ function Invoke-GoutouWindowOcr([long]$hwndVal, [bool]$isFg) {
         $sbmp = Await-GoutouRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
         $ocrRes = Await-GoutouRT ($script:OcrEngine.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
 
+        $invScale = 1.0 / [double]$ocrScale
         $linesOut = @()
         foreach ($ln in $ocrRes.Lines) {
             $txt = ($ln.Text + "").Trim()
@@ -563,6 +580,10 @@ function Invoke-GoutouWindowOcr([long]$hwndVal, [bool]$isFg) {
                 if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
                 if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
             }
+            $minX = $minX * $invScale
+            $minY = $minY * $invScale
+            $maxX = $maxX * $invScale
+            $maxY = $maxY * $invScale
             $bw = [Math]::Max(1.0, $maxX - $minX)
             $bh = [Math]::Max(1.0, $maxY - $minY)
             $isGreen = $false

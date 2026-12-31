@@ -1349,6 +1349,9 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if let latestCfg = GoutouConfig.load() {
+            config = latestCfg
+        }
         syncDocumentContextIfNeeded()
         updateReturnKeyTitle()
         if hasFullAccess && !isTypingOrEditingDraft {
@@ -3081,6 +3084,9 @@ extension KeyboardViewController {
     private func openDeluxeHub(tab: GoutouDeluxeHubView.Tab) {
         flushComposing()
         flushFullPinyin()
+        if let latestCfg = GoutouConfig.load() {
+            config = latestCfg
+        }
         activeRewriteDraft = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !deluxeLoading { deluxeBanner = nil }
         if activeRewriteDraft.isEmpty {
@@ -3089,6 +3095,9 @@ extension KeyboardViewController {
         }
         deluxeHubView?.selectTab(tab)
         setOverlay(.deluxeHub)
+        if hasFullAccess, config?.hasBrainServer == true {
+            syncLiveInboxFromBrainServer(force: activeLiveContacts.isEmpty)
+        }
     }
 
     private func refreshDeluxeHub() {
@@ -3627,39 +3636,87 @@ extension KeyboardViewController {
 
         case .switchLiveContact(let contactName):
             switchLiveContactFromBrainServer(contactName)
+
+        case .refreshLiveInbox:
+            syncLiveInboxFromBrainServer(force: true, userRequested: true)
         }
     }
 
-    // MARK: - v5.0.10 PC 微信无感伴侣实时收件箱（自动追焦切换联系人 + 零截屏出句）
+    // MARK: - v5.0.10/v5.0.14 PC 微信无感伴侣实时收件箱（自动追焦切换联系人 + 零截屏出句）
 
-    private func syncLiveInboxFromBrainServer(force: Bool) {
+    private func syncLiveInboxFromBrainServer(force: Bool, userRequested: Bool = false) {
+        if let latestCfg = GoutouConfig.load() {
+            config = latestCfg
+        }
         guard hasFullAccess,
-              keyboardPrefs.smartBarAutoDetect,
               let cfg = config,
               cfg.hasBrainServer else { return }
+        if !userRequested && !keyboardPrefs.smartBarAutoDetect { return }
         if textDocumentProxy.isSecureTextEntry == true { return }
-        if !force && isTypingOrEditingDraft { return }
+        if !force && !userRequested && isTypingOrEditingDraft { return }
         let nowMono = CACurrentMediaTime()
-        if !force && (nowMono - lastLiveInboxPollAt) < 1.5 { return }
+        if !force && !userRequested && (nowMono - lastLiveInboxPollAt) < 1.5 { return }
         lastLiveInboxPollAt = nowMono
-        let sinceRev = force ? 0 : lastLiveInboxRevision
+        let sinceRev = (force || userRequested || activeLiveContacts.isEmpty) ? 0 : lastLiveInboxRevision
         let capturedSessionID = typingSessionGuard.sessionID
         let capturedDocID = typingSessionGuard.documentID
 
+        if userRequested {
+            deluxeBanner = "📡 正在同步 PC 微信实聊列表…"
+            refreshDeluxeHub()
+        }
+
         Task { [weak self] in
-            guard let snap = await GoutouSovereignBrainClient.fetchLiveInbox(
+            let res = await GoutouSovereignBrainClient.fetchLiveInboxDetailed(
                 config: cfg,
                 sinceRevision: sinceRev,
-                timeoutSeconds: 3.0
-            ) else { return }
+                timeoutSeconds: 6.5
+            )
             await MainActor.run {
-                guard let self, self.typingSessionGuard.sessionID == capturedSessionID else { return }
+                guard let self else { return }
+                guard let snap = res.snapshot else {
+                    if userRequested {
+                        if res.statusCode == 401 || res.statusCode == 403 {
+                            self.deluxeBanner = "🔑 私有大脑连接密码未同步（HTTP \(res.statusCode)），请打开主 App「模型接口」点一下「测试连通」自动同步"
+                        } else if res.statusCode > 0 {
+                            self.deluxeBanner = "⚠️ 私有大脑返回 HTTP \(res.statusCode)，请检查电脑端服务状态"
+                        } else {
+                            self.deluxeBanner = "⚠️ 暂未连上电脑私有大脑（超时/断网），请确认樱花穿透与 PC 服务在线后重试"
+                        }
+                        self.refreshDeluxeHub()
+                    }
+                    return
+                }
+                // 全局 PC 活跃联系人目录（📡 实聊）不受冷启动 documentID/sessionID 切换影响，确保随时可见且绝不打断输入！
+                if snap.revision >= self.lastLiveInboxRevision {
+                    if !snap.companionDetail.isEmpty {
+                        self.activeLiveCompanionDetail = snap.companionDetail
+                    }
+                    if !snap.unchanged && !snap.activeContacts.isEmpty {
+                        self.activeLiveContacts = snap.activeContacts
+                    }
+                }
+                if userRequested {
+                    let count = self.activeLiveContacts.count
+                    self.deluxeBanner = count > 0
+                        ? "📡 已同步 \(count) 个 PC 微信会话，点上方联系人即可一键切换"
+                        : "📡 私有大脑已连通，但 PC 微信暂未读取到会话（请确认电脑已登录微信）"
+                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
+                }
+                guard self.typingSessionGuard.sessionID == capturedSessionID else {
+                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
+                    return
+                }
                 self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: false, capturedDocumentID: capturedDocID)
+                if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
             }
         }
     }
 
     private func switchLiveContactFromBrainServer(_ contactName: String) {
+        if let latestCfg = GoutouConfig.load() {
+            config = latestCfg
+        }
         guard hasFullAccess, let cfg = config, cfg.hasBrainServer else { return }
         let capturedDocID = typingSessionGuard.documentID
         deluxeBanner = "📡 正在切换到「\(contactName)」…"
@@ -3668,8 +3725,14 @@ extension KeyboardViewController {
             guard let snap = await GoutouSovereignBrainClient.setLiveFocus(
                 config: cfg,
                 contactName: contactName,
-                timeoutSeconds: 3.0
-            ) else { return }
+                timeoutSeconds: 6.5
+            ) else {
+                await MainActor.run {
+                    self?.deluxeBanner = "⚠️ 切换「\(contactName)」超时，请确认电脑端私有大脑在线后重试"
+                    self?.refreshDeluxeHub()
+                }
+                return
+            }
             await MainActor.run {
                 self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
             }

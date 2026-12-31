@@ -135,8 +135,9 @@ enum GoutouDeluxeAction {
     case runDynamicSwarm
     case runDeepDream
     case runSpokenIntentTransform
-    /// v5.0.10：PC 微信无感实时收件箱一键切换活跃联系人
+    /// v5.0.10：PC 微信无感实时收件箱一键切换活跃联系人 / v5.0.14 手动刷新实聊列表
     case switchLiveContact(String)
+    case refreshLiveInbox
 }
 
 final class GoutouDeluxeHubView: UIView {
@@ -482,7 +483,7 @@ final class GoutouDeluxeHubView: UIView {
             return
         }
 
-        if snap.liveContacts.count >= 2 {
+        if snap.isBrainServerConnected || !snap.liveContacts.isEmpty {
             contentStack.addArrangedSubview(makeLiveContactSwitcherBar(snap))
         }
 
@@ -908,7 +909,7 @@ final class GoutouDeluxeHubView: UIView {
         }
 
         // v5.0.3：私密跟进目标区（离线无模型也可用，仅留本地，绝不写入微信）
-        if snap.liveContacts.count >= 2 {
+        if snap.isBrainServerConnected || !snap.liveContacts.isEmpty {
             contentStack.addArrangedSubview(makeLiveContactSwitcherBar(snap))
         }
 
@@ -1428,7 +1429,7 @@ final class GoutouDeluxeHubView: UIView {
             return
         }
 
-        if snap.liveContacts.count >= 2 {
+        if snap.isBrainServerConnected || !snap.liveContacts.isEmpty {
             contentStack.addArrangedSubview(makeLiveContactSwitcherBar(snap))
         }
 
@@ -3063,7 +3064,7 @@ final class GoutouDeluxeHubView: UIView {
         return btn
     }
 
-    /// v5.0.10：PC 微信无感伴侣活跃联系人快切条（仅 ≥2 位活跃联系人时显示，0.05s 切换预生成回复，零重算等待）。
+    /// v5.0.14：PC 微信无感伴侣活跃联系人快切条（连通私有大脑即显示，支持 1+ 联系人与一键 ↻ 实时刷新）。
     private func makeLiveContactSwitcherBar(_ snap: GoutouDeluxeSnapshot) -> UIView {
         let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
@@ -3083,26 +3084,56 @@ final class GoutouDeluxeHubView: UIView {
         badge.setContentHuggingPriority(.required, for: .horizontal)
         row.addArrangedSubview(badge)
 
-        for contact in snap.liveContacts.prefix(6) {
-            let isCurrent = contact.contactName == snap.personName
-            let btn = NineKeyButton(type: .system)
-            var title = isCurrent ? "🟢 \(contact.contactName)" : contact.contactName
-            if contact.unreadCount > 0 {
-                title += "(\(contact.unreadCount))"
-            }
-            btn.setTitle(title, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: isCurrent ? .bold : .medium)
-            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-            btn.applyStyle(
-                background: isCurrent ? GoutouTheme.brand.withAlphaComponent(0.18) : GoutouTheme.panelControl,
+        if snap.liveContacts.isEmpty {
+            let syncBtn = NineKeyButton(type: .system)
+            syncBtn.setTitle("↻ 同步 PC 微信", for: .normal)
+            syncBtn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
+            syncBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+            syncBtn.applyStyle(
+                background: GoutouTheme.brand.withAlphaComponent(0.14),
                 cornerRadius: 13,
-                foreground: isCurrent ? GoutouTheme.brand : GoutouTheme.text
+                foreground: GoutouTheme.brand
             )
-            btn.layer.borderWidth = isCurrent ? 0.9 : 0.5
-            btn.layer.borderColor = (isCurrent ? GoutouTheme.brand : GoutouTheme.divider).withAlphaComponent(0.45).cgColor
-            btn.accessibilityIdentifier = contact.contactName
-            btn.addTarget(self, action: #selector(didTapLiveContactChip(_:)), for: .touchUpInside)
-            row.addArrangedSubview(btn)
+            syncBtn.layer.borderWidth = 0.7
+            syncBtn.layer.borderColor = GoutouTheme.brand.withAlphaComponent(0.4).cgColor
+            syncBtn.addTarget(self, action: #selector(didTapRefreshLiveInbox), for: .touchUpInside)
+            row.addArrangedSubview(syncBtn)
+        } else {
+            for contact in snap.liveContacts.prefix(6) {
+                let isCurrent = contact.contactName == snap.personName
+                let btn = NineKeyButton(type: .system)
+                var title = isCurrent ? "🟢 \(contact.contactName)" : contact.contactName
+                if contact.unreadCount > 0 {
+                    title += "(\(contact.unreadCount))"
+                }
+                btn.setTitle(title, for: .normal)
+                btn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: isCurrent ? .bold : .medium)
+                btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+                btn.applyStyle(
+                    background: isCurrent ? GoutouTheme.brand.withAlphaComponent(0.18) : GoutouTheme.panelControl,
+                    cornerRadius: 13,
+                    foreground: isCurrent ? GoutouTheme.brand : GoutouTheme.text
+                )
+                btn.layer.borderWidth = isCurrent ? 0.9 : 0.5
+                btn.layer.borderColor = (isCurrent ? GoutouTheme.brand : GoutouTheme.divider).withAlphaComponent(0.45).cgColor
+                btn.accessibilityIdentifier = contact.contactName
+                btn.addTarget(self, action: #selector(didTapLiveContactChip(_:)), for: .touchUpInside)
+                row.addArrangedSubview(btn)
+            }
+
+            let refreshBtn = NineKeyButton(type: .system)
+            refreshBtn.setTitle("↻", for: .normal)
+            refreshBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+            refreshBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+            refreshBtn.applyStyle(
+                background: GoutouTheme.panelControl,
+                cornerRadius: 13,
+                foreground: GoutouTheme.secondary
+            )
+            refreshBtn.layer.borderWidth = 0.5
+            refreshBtn.layer.borderColor = GoutouTheme.divider.withAlphaComponent(0.45).cgColor
+            refreshBtn.addTarget(self, action: #selector(didTapRefreshLiveInbox), for: .touchUpInside)
+            row.addArrangedSubview(refreshBtn)
         }
 
         NSLayoutConstraint.activate([
@@ -3119,5 +3150,10 @@ final class GoutouDeluxeHubView: UIView {
         guard let name = sender.accessibilityIdentifier, !name.isEmpty else { return }
         GoutouHaptics.light()
         onAction?(.switchLiveContact(name))
+    }
+
+    @objc private func didTapRefreshLiveInbox() {
+        GoutouHaptics.light()
+        onAction?(.refreshLiveInbox)
     }
 }
