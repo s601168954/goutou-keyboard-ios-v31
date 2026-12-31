@@ -1296,7 +1296,17 @@ class GoutouBrainServer:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Goutou OS Ultra Private Brain Server (v5.0.10)")
+    # Under Windows pythonw.exe (windowless background service), stdout/stderr are None; redirect safely to log file.
+    if sys.stdout is None or sys.stderr is None:
+        log_dir = Path.home() / ".goutou_brain"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_fh = open(log_dir / "brain_server.log", "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = log_fh
+        if sys.stderr is None:
+            sys.stderr = log_fh
+
+    parser = argparse.ArgumentParser(description="Goutou OS Ultra Private Brain Server (v5.0.11)")
     parser.add_argument("--host", default=os.environ.get("GOUTOU_BRAIN_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("GOUTOU_BRAIN_PORT", "8765")))
     parser.add_argument("--data-dir", default=os.environ.get("GOUTOU_BRAIN_DATA", ""))
@@ -1312,11 +1322,22 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    resolved_token = args.token.strip()
+    if not resolved_token:
+        token_file = Path.home() / ".goutou_brain" / "brain_token.txt"
+        if token_file.exists():
+            try:
+                saved = token_file.read_text(encoding="utf-8-sig").strip()
+                if len(saved) >= 12:
+                    resolved_token = saved
+            except Exception:
+                pass
+
     srv = GoutouBrainServer(
         host=args.host,
         port=args.port,
         data_dir=Path(args.data_dir) if args.data_dir else None,
-        auth_token=args.token,
+        auth_token=resolved_token,
         llm_base_url=os.environ.get("LLM_BASE_URL", ""),
         llm_api_key=os.environ.get("LLM_API_KEY", ""),
         fast_model=os.environ.get("FAST_MODEL", ""),

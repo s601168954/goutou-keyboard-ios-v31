@@ -846,11 +846,13 @@ class _PersistentWindowsUIAWorker:
             return
         self._kill_locked()
         script_file = self._ensure_script_file_locked()
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
         self._proc = subprocess.Popen(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_file)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            creationflags=creationflags,
         )
         ready_line = self._readline_with_timeout_locked(timeout=timeout)
         if not ready_line or '"ready":true' not in ready_line:
