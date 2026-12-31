@@ -133,14 +133,12 @@ enum GoutouPrivacyTermsStore {
         if let explicit = defaults {
             return explicit.stringArray(forKey: defaultsKey) ?? []
         }
-        var merged: [String] = []
-        if let shared = SharedConstants.sharedDefaults?.stringArray(forKey: defaultsKey) {
-            merged.append(contentsOf: shared)
+        if let shared = SharedConstants.sharedDefaults,
+           let sharedList = shared.stringArray(forKey: defaultsKey) {
+            return Array(Set(sharedList.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 })).sorted()
         }
-        if let local = UserDefaults.standard.stringArray(forKey: defaultsKey) {
-            merged.append(contentsOf: local)
-        }
-        return Array(Set(merged.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 })).sorted()
+        let local = UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []
+        return Array(Set(local.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 })).sorted()
     }
 
     static func save(_ terms: [String], defaults: UserDefaults? = nil) {

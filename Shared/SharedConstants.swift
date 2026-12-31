@@ -143,6 +143,10 @@ enum SharedConstants {
         sharedContainerURL() != nil
     }
 
+    static var sharedDefaults: UserDefaults? {
+        isSharedContainerAvailable ? UserDefaults(suiteName: appGroupID) : nil
+    }
+
     static let probeDirectory = "com.example.goutouinput.diagnostics"
     static let probeFilename = "app_group_probe.json"
     static let chatDirectory = "com.example.goutouinput.chat"
