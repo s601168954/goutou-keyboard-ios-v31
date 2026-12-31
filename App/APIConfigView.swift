@@ -594,16 +594,29 @@ struct APIConfigView: View {
         defer { isTestingMainModel = false }
 
         do {
-            let req = try GoutouAIClient.buildURLRequest(
-                config: cfg,
-                systemPrompt: "你是连通性测试助手，只回复 OK 两个字母。",
-                userMessage: "ping",
-                temperature: 0.0,
-                stream: false,
-                maxTokens: 16
-            )
-            var timedReq = req
+            guard let url = cfg.chatCompletionsURL else {
+                mainModelTestMessage = "⚠️ 接口地址格式无效，请检查 Base URL"
+                return
+            }
+            var timedReq = URLRequest(url: url)
+            timedReq.httpMethod = "POST"
             timedReq.timeoutInterval = 18
+            timedReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let trimmedKey = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                timedReq.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+            }
+            let payload: [String: Any] = [
+                "model": cfg.model,
+                "temperature": 0.0,
+                "max_tokens": 16,
+                "stream": false,
+                "messages": [
+                    ["role": "system", "content": "你是连通性测试助手，只回复 OK 两个字母。"],
+                    ["role": "user", "content": "ping"]
+                ]
+            ]
+            timedReq.httpBody = try JSONSerialization.data(withJSONObject: payload)
             let (data, response) = try await URLSession.shared.data(for: timedReq)
             let elapsed = String(format: "%.2f", Date().timeIntervalSince(start))
             guard let http = response as? HTTPURLResponse else {
