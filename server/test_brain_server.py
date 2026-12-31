@@ -736,6 +736,50 @@ class GoutouBrainServerTests(unittest.TestCase):
             srv2.stop()
             shutil.rmtree(od_dir, ignore_errors=True)
 
+    def test_15_wechat42_native_ocr_layout_parser(self) -> None:
+        from server.wechat_companion import clean_win_ocr_cjk_spaces, parse_ocr_window_snapshot
+
+        # Windows.Media.Ocr inserts spaces between CJK glyphs; must collapse cleanly while preserving English spaces
+        self.assertEqual(clean_win_ocr_cjk_spaces("今 晚 去 看 展 吗 ？"), "今晚去看展吗？")
+        self.assertEqual(clean_win_ocr_cjk_spaces("hello world 见 面"), "hello world 见面")
+
+        raw_ocr_win = {
+            "width": 896,
+            "height": 648,
+            "div_x": 308,
+            "input_y": 466,
+            "is_foreground": False,
+            "lines": [
+                # Left session row 1 (with red unread dot!)
+                {"text": "林 夏", "x": 115, "y": 82, "w": 42, "h": 18, "is_green": False, "has_red_badge": True},
+                {"text": "17:08", "x": 255, "y": 82, "w": 36, "h": 14, "is_green": False, "has_red_badge": False},
+                {"text": "周 末 去 吃 寿 喜 烧 呀", "x": 115, "y": 106, "w": 135, "h": 16, "is_green": False, "has_red_badge": False},
+                # Left session row 2
+                {"text": "王 总", "x": 115, "y": 152, "w": 40, "h": 18, "is_green": False, "has_red_badge": False},
+                {"text": "方 案 发 我 一 下", "x": 115, "y": 176, "w": 110, "h": 16, "is_green": False, "has_red_badge": False},
+                # Right chat header
+                {"text": "林 夏", "x": 330, "y": 24, "w": 44, "h": 20, "is_green": False, "has_red_badge": False},
+                # Timestamp (must be filtered!)
+                {"text": "17:05", "x": 580, "y": 80, "w": 38, "h": 14, "is_green": False, "has_red_badge": False},
+                # Multi-line OTHER bubble (must merge into 1 message!)
+                {"text": "刚 下 班 好 累 呀", "x": 365, "y": 112, "w": 120, "h": 18, "is_green": False, "has_red_badge": False},
+                {"text": "周 末 去 吃 寿 喜 烧 呀", "x": 365, "y": 134, "w": 150, "h": 18, "is_green": False, "has_red_badge": False},
+                # Green ME bubble
+                {"text": "好 呀 我 来 订 位", "x": 690, "y": 190, "w": 125, "h": 18, "is_green": True, "has_red_badge": False},
+                # Input box draft below input_y (must be ignored!)
+                {"text": "还 没 发 出 去 的 草 稿", "x": 340, "y": 510, "w": 140, "h": 18, "is_green": False, "has_red_badge": False},
+            ],
+        }
+        parsed = parse_ocr_window_snapshot(raw_ocr_win)
+        self.assertEqual(len(parsed["sessions"]), 2)
+        self.assertEqual(parsed["sessions"][0]["contact_name"], "林夏")
+        self.assertEqual(parsed["sessions"][0]["unread_count"], 1)
+        self.assertEqual(parsed["sessions"][0]["latest_preview"], "周末去吃寿喜烧呀")
+        self.assertEqual(parsed["open_chat"]["contact_name"], "林夏")
+        self.assertEqual(len(parsed["open_chat"]["messages"]), 2)
+        self.assertEqual(parsed["open_chat"]["messages"][0], {"role": "other", "text": "刚下班好累呀周末去吃寿喜烧呀"})
+        self.assertEqual(parsed["open_chat"]["messages"][1], {"role": "me", "text": "好呀我来订位"})
+
 
 if __name__ == "__main__":
     unittest.main()

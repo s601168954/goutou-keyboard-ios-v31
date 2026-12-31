@@ -12,18 +12,33 @@ $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $serverPy = Join-Path $scriptDir "goutou_brain_server.py"
 
+$tokenDir = Join-Path $env:USERPROFILE ".goutou_brain"
+$tokenFile = Join-Path $tokenDir "brain_token.txt"
+
 if ($Token -ne "") {
     $env:GOUTOU_BRAIN_TOKEN = $Token
 } elseif (-not $env:GOUTOU_BRAIN_TOKEN) {
-    # 为樱花内网穿透公网入口自动生成强随机 Bearer Token（可自行通过 -Token 固定）
-    $bytes = New-Object byte[] 18
-    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $env:GOUTOU_BRAIN_TOKEN = [Convert]::ToBase64String($bytes).Replace('+','-').Replace('/','_').TrimEnd('=')
-    Write-Host "[SECURITY] 已自动生成私有大脑 Bearer Token（请在手机端 狗头军师 -> AI接口 -> 私有大脑 粘贴）：" -ForegroundColor Cyan
-    Write-Host "           $env:GOUTOU_BRAIN_TOKEN" -ForegroundColor Yellow
+    if (Test-Path $tokenFile) {
+        $saved = (Get-Content -Path $tokenFile -Raw -Encoding UTF8).Trim()
+        if ($saved.Length -ge 12) {
+            $env:GOUTOU_BRAIN_TOKEN = $saved
+            Write-Host "[SECURITY] 已加载本机永久连接密码（电脑重启也不用重新填手机）：" -ForegroundColor Cyan
+            Write-Host "           $env:GOUTOU_BRAIN_TOKEN" -ForegroundColor Yellow
+        }
+    }
+    if (-not $env:GOUTOU_BRAIN_TOKEN) {
+        # 首次启动自动生成强随机永久连接密码并保存在本地 ~/.goutou_brain/brain_token.txt（不入 Git）
+        if (-not (Test-Path $tokenDir)) { New-Item -ItemType Directory -Path $tokenDir -Force | Out-Null }
+        $bytes = New-Object byte[] 18
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $env:GOUTOU_BRAIN_TOKEN = [Convert]::ToBase64String($bytes).Replace('+','-').Replace('/','_').TrimEnd('=')
+        Set-Content -Path $tokenFile -Value $env:GOUTOU_BRAIN_TOKEN -Encoding UTF8 -NoNewline
+        Write-Host "[SECURITY] 已生成并保存永久连接密码（请在手机端 狗头军师 -> AI接口 -> 私有大脑 粘贴，以后电脑重启也不用改）：" -ForegroundColor Cyan
+        Write-Host "           $env:GOUTOU_BRAIN_TOKEN" -ForegroundColor Yellow
+    }
 }
 
-# 1. 官方 Windows 无障碍标志唤醒微信 4.x Qt UIA 树（零注入、零改文件、零封号风险）
+# 1. 检测 PC 微信（微信 3.9 自动走极速 UIA，微信 4.2+ 自动切换 Windows 原生离线直读，无需任何特殊重启！）
 if (-not $SkipWeChatRestart) {
     $weixinCandidates = @(
         "C:\Program Files\Tencent\Weixin\Weixin.exe",
@@ -34,22 +49,11 @@ if (-not $SkipWeChatRestart) {
     if ($wechatExe) {
         $existing = Get-Process -Name "Weixin","WeChat" -ErrorAction SilentlyContinue
         if ($existing) {
-            Write-Host "提示：检测到微信已在运行。若需激活微信 4.x 原生 UIA 控件树，请先右键托盘退出微信再重新运行本脚本，或加 -SkipWeChatRestart 直接启动大脑。" -ForegroundColor Yellow
+            Write-Host "已检测到运行中的 PC 微信（无需重启，桌面 1 按需直读已就绪）" -ForegroundColor Green
         } else {
-            Write-Host "正在以官方 Qt 无障碍模式在桌面 1 启动 PC 微信：$wechatExe" -ForegroundColor Green
+            Write-Host "正在启动 PC 微信：$wechatExe" -ForegroundColor Green
             $env:QT_ACCESSIBILITY = "1"
-            Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class GoutouA11yWake {
-    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
-}
-"@
-            [void][GoutouA11yWake]::SystemParametersInfo(0x0047, 1, [IntPtr]::Zero, 0x0002)
-            Start-Process -FilePath $wechatExe
-            Start-Sleep -Seconds 3
-            # 微信启动初始化 UIA 桥接后立即恢复全局系统参数，不干扰其他程序
-            [void][GoutouA11yWake]::SystemParametersInfo(0x0047, 0, [IntPtr]::Zero, 0x0002)
+            Start-Process -FilePath "explorer.exe" -ArgumentList "`"$wechatExe`""
         }
     }
 }

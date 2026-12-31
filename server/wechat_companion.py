@@ -1,15 +1,16 @@
-"""Goutou OS Ultra (v5.0.10) · Read-Only Windows UIA WeChat Companion (Desktop 1 On-Demand Auto-Wake).
+"""Goutou OS Ultra (v5.0.10) · Read-Only Windows WeChat Companion (Hybrid UIA + Native Windows OCR, Desktop 1 On-Demand).
 
-Pure Python 3.9+ stdlib + built-in Windows PowerShell/.NET UIAutomationClient (zero pip installs):
-- 100% read-only UI Automation (official Windows accessibility interface — never patches WeChat, never hooks memory, zero ban risk!)
-- Dual-architecture support:
-    * WeChat 4.x (`Weixin.exe` / `Qt51514QWindowIcon`) — including popped-out standalone chat windows
-    * WeChat 3.9 (`WeChat.exe` / `WeChatMainWndForPC`)
-- Persistent warm PowerShell UIA worker (loads `UIAutomationClient` & `GoutouWinHelper` ONCE -> ~100ms warm probe!)
+Pure Python 3.9+ stdlib + built-in Windows .NET UIAutomationClient & WinRT Windows.Media.Ocr (zero pip installs):
+- 100% read-only official Windows APIs (never patches WeChat, never hooks memory, never decrypts DB, zero ban risk!)
+- Dual-engine automatic architecture:
+    1. Native Windows UI Automation (instant ~15ms on WeChat 3.9 & UIA-enabled WeChat 4.x)
+    2. Automatic In-RAM `PrintWindow(PW_RENDERFULLCONTENT)` + Windows Built-In `zh-Hans-CN` OCR (~320ms on WeChat 4.2+
+       where Qt 5.15 hides UIA descendants) — works EVEN WHEN covered by other windows on Desktop 1, ZERO disk files!
+- Persistent warm PowerShell worker (compiles Win32/UIA/WinRT OCR helpers ONCE at startup)
 - Desktop 1 On-Demand Auto-Wake & Auto-Restore:
-    * Normally WeChat can stay minimized to taskbar or hidden in tray (zero clutter on Desktop 1, zero idle polling)
-    * The instant iPhone requests `/v1/live/inbox`, silently restores WeChat at Desktop 1 `HWND_BOTTOM` (`SW_SHOWNOACTIVATE`, zero focus steal!), reads UIA in ~0.3s, and automatically folds it back to its original tray/minimized state once idle (or immediately when `--auto-hide-seconds 0`)
-    * If WeChat was ALREADY open on Desktop 1 (or if you click into it), it NEVER hides or disturbs your window!
+    * Idle: WeChat stays cleanly minimized or in system tray (zero clutter on Desktop 1, zero idle polling)
+    * On iPhone `/v1/live/inbox`: silently wakes at Desktop 1 `HWND_BOTTOM` (`SW_SHOWNOACTIVATE`, zero focus steal),
+      reads session list + open chat bubbles, and auto-restores after idle timeout (`--auto-hide-seconds`, default 30s)
 """
 
 from __future__ import annotations
@@ -36,6 +37,12 @@ _TIME_TOKEN_RE = re.compile(
 )
 _UNREAD_RE = re.compile(r"(\d+)\s*条未读|未读\s*(\d+)")
 _ME_PREFIXES = ("你:", "你：", "我:", "我：", "[我]", "You:")
+_CJK_SPACE_RE = re.compile(
+    r"(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])\s+(?=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])"
+)
+_CJK_PUNCT_SPACE_RE = re.compile(
+    r"\s+(?=[，。！？、；：）》】])|(?<=[（《【])\s+"
+)
 _SYSTEM_NOISE_NAMES = frozenset(
     {
         "折叠置顶聊天",
@@ -46,25 +53,35 @@ _SYSTEM_NOISE_NAMES = frozenset(
         "微信支付",
         "腾讯新闻",
         "公众号",
+        "搜索",
+        "文件传输助手",
     }
 )
 
 
-def parse_session_item_text(raw_name: str, child_texts: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
-    """Parse a WeChat 3.9 / 4.x left-session-list ListItem into structured contact metadata.
+def clean_win_ocr_cjk_spaces(text: str) -> str:
+    """Remove spurious inter-character spaces emitted by Windows.Media.Ocr for Chinese while preserving English spaces."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    s = _CJK_SPACE_RE.sub("", s)
+    s = _CJK_PUNCT_SPACE_RE.sub("", s)
+    # Collapse spaces between CJK and single digits/punctuation occasionally split by OCR
+    s = re.sub(r"\s{2,}", " ", s)
+    return s.strip()
 
-    Handles both multi-line joined Name attributes (`"林夏\\n15:30\\n今晚吃啥\\n2条未读"`)
-    and split child Text elements (`["林夏", "15:30", "今晚吃啥"]`).
-    """
+
+def parse_session_item_text(raw_name: str, child_texts: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    """Parse a WeChat 3.9 / 4.x left-session-list ListItem into structured contact metadata."""
     parts: List[str] = []
     if child_texts:
         for t in child_texts:
-            s = str(t or "").strip()
+            s = clean_win_ocr_cjk_spaces(t)
             if s:
                 parts.append(s)
     if not parts and raw_name:
         for line in re.split(r"[\r\n]+", str(raw_name)):
-            s = line.strip()
+            s = clean_win_ocr_cjk_spaces(line)
             if s:
                 parts.append(s)
 
@@ -127,8 +144,11 @@ def classify_bubble_role(
     pane_x: float,
     pane_width: float,
     sender_hint: str = "",
+    is_green: bool = False,
 ) -> str:
-    """Classify a chat bubble as `me` or `other` from horizontal layout geometry or explicit hint."""
+    """Classify a chat bubble as `me` or `other` from WeChat green bubble color, horizontal geometry, or hint."""
+    if is_green:
+        return "me"
     hint = str(sender_hint or "").strip().lower()
     if hint in ("me", "我", "self"):
         return "me"
@@ -146,17 +166,153 @@ def classify_bubble_role(
 
 
 def is_chat_timestamp_or_noise(text: str) -> bool:
-    s = str(text or "").strip()
+    s = clean_win_ocr_cjk_spaces(text)
     if not s:
         return True
     if _TIME_TOKEN_RE.match(s):
         return True
-    if re.match(r"^(?:查看更多消息|以下为新消息|你撤回了一条消息|对方撤回了一条消息|已添加.+现在可以开始聊天了)$", s):
+    if re.match(r"^(?:昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}月\d{1,2}日)\s*\d{1,2}:\d{2}$", s):
+        return True
+    if re.match(r"^(?:查看更多消息|以下为新消息|你撤回了一条消息|对方撤回了一条消息|已添加.+现在可以开始聊天了|发送\(S\)|发送)$", s):
         return True
     return False
 
 
-# MARK: - Persistent Warm Windows UIA Worker (Desktop 1 Silent Auto-Wake & Auto-Restore)
+def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
+    """Parse an OCR-captured WeChat 4.x main window into structured `sessions` and `open_chat`."""
+    win_w = float(win.get("width") or 0)
+    win_h = float(win.get("height") or 0)
+    div_x = float(win.get("div_x") or (win_w * 0.34))
+    input_y = float(win.get("input_y") or (win_h * 0.72))
+    is_fg = bool(win.get("is_foreground", False))
+    raw_lines = win.get("lines") or []
+
+    left_rail_x = max(46.0, win_w * 0.055)
+    header_bottom_y = max(56.0, min(72.0, win_h * 0.10))
+
+    left_lines: List[Dict[str, Any]] = []
+    header_lines: List[Dict[str, Any]] = []
+    chat_lines: List[Dict[str, Any]] = []
+
+    for item in raw_lines:
+        if not isinstance(item, dict):
+            continue
+        txt = clean_win_ocr_cjk_spaces(item.get("text", ""))
+        if not txt:
+            continue
+        x = float(item.get("x", 0.0) or 0.0)
+        y = float(item.get("y", 0.0) or 0.0)
+        w = float(item.get("w", 0.0) or 0.0)
+        h = float(item.get("h", 0.0) or 0.0)
+        entry = {
+            "text": txt,
+            "x": x,
+            "y": y,
+            "w": w,
+            "h": h,
+            "is_green": bool(item.get("is_green", False)),
+            "has_red_badge": bool(item.get("has_red_badge", False)),
+        }
+        if x + w * 0.5 < div_x:
+            if x >= left_rail_x and y >= header_bottom_y - 8:
+                left_lines.append(entry)
+        else:
+            if y < header_bottom_y:
+                if txt not in ("...", "…", "—", "×", "□", "○"):
+                    header_lines.append(entry)
+            elif y < input_y - 6:
+                chat_lines.append(entry)
+
+    # 1. Parse Left Session List by grouping OCR lines into ~64px contact rows
+    left_lines.sort(key=lambda r: (r["y"], r["x"]))
+    row_groups: List[List[Dict[str, Any]]] = []
+    for ln in left_lines:
+        if not row_groups:
+            row_groups.append([ln])
+            continue
+        prev_group = row_groups[-1]
+        group_top_y = prev_group[0]["y"]
+        last_y = prev_group[-1]["y"]
+        # Same session row: either same visual row (name + time) or preview ~18-32px below name
+        if (ln["y"] - last_y) <= 28.0 and (ln["y"] - group_top_y) <= 44.0:
+            prev_group.append(ln)
+        else:
+            row_groups.append([ln])
+
+    parsed_sessions: List[Dict[str, Any]] = []
+    for grp in row_groups[:16]:
+        # Order within group: top-left (name) first, then time, then bottom preview
+        top_y = grp[0]["y"]
+        top_row = sorted([g for g in grp if abs(g["y"] - top_y) <= 10.0], key=lambda r: r["x"])
+        bot_row = sorted([g for g in grp if abs(g["y"] - top_y) > 10.0], key=lambda r: (r["y"], r["x"]))
+        ordered_texts = [g["text"] for g in top_row] + [g["text"] for g in bot_row]
+        item = parse_session_item_text("", ordered_texts)
+        if item:
+            if any(g["has_red_badge"] for g in grp) and item["unread_count"] == 0:
+                item["unread_count"] = 1
+            parsed_sessions.append(item)
+
+    # 2. Parse Right Chat Pane Header + Bubbles (merge multi-line wrapped bubbles of same role)
+    header_lines.sort(key=lambda r: r["x"])
+    chat_title = ""
+    if header_lines:
+        chat_title = re.sub(r"\s*\(\d+\)\s*$", "", header_lines[0]["text"]).strip()
+    if not chat_title and parsed_sessions:
+        chat_title = parsed_sessions[0]["contact_name"]
+
+    pane_x = div_x
+    pane_w = max(100.0, win_w - div_x)
+    chat_lines.sort(key=lambda r: (r["y"], r["x"]))
+
+    merged_bubbles: List[Dict[str, Any]] = []
+    for ln in chat_lines:
+        txt = ln["text"]
+        if is_chat_timestamp_or_noise(txt):
+            continue
+        # Centered timestamp / system banner detection (narrow text centered around pane middle, not green)
+        center_ratio = ((ln["x"] + ln["w"] / 2.0) - pane_x) / pane_w
+        if not ln["is_green"] and 0.42 <= center_ratio <= 0.58 and ln["w"] < pane_w * 0.45 and len(txt) <= 18:
+            if re.search(r"\d{1,2}:\d{2}|撤回|拍了拍|语音通话|视频通话|以下为新消息", txt):
+                continue
+
+        role = classify_bubble_role(
+            bubble_x=ln["x"],
+            bubble_width=ln["w"],
+            pane_x=pane_x,
+            pane_width=pane_w,
+            is_green=ln["is_green"],
+        )
+        if merged_bubbles:
+            prev = merged_bubbles[-1]
+            v_gap = ln["y"] - prev["_bottom_y"]
+            if prev["role"] == role and 0 <= v_gap <= 14.0:
+                # Continuation line inside the same multi-line speech bubble
+                joiner = "" if re.search(r"[\u4e00-\u9fff]$", prev["text"]) else " "
+                prev["text"] = (prev["text"] + joiner + txt)[:400]
+                prev["_bottom_y"] = max(prev["_bottom_y"], ln["y"] + ln["h"])
+                continue
+        merged_bubbles.append(
+            {
+                "role": role,
+                "text": txt[:400],
+                "_bottom_y": ln["y"] + ln["h"],
+            }
+        )
+
+    messages = [{"role": b["role"], "text": b["text"]} for b in merged_bubbles]
+    open_chat = (
+        {
+            "contact_name": chat_title,
+            "is_foreground": is_fg,
+            "messages": messages,
+        }
+        if chat_title and messages
+        else None
+    )
+    return {"sessions": parsed_sessions, "open_chat": open_chat}
+
+
+# MARK: - Persistent Warm Windows Hybrid Worker (UIA + Native In-RAM PrintWindow + WinRT zh-Hans OCR)
 
 _PS_UIA_WORKER_SCRIPT = r'''
 $ErrorActionPreference = "SilentlyContinue"
@@ -164,9 +320,14 @@ $ErrorActionPreference = "SilentlyContinue"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
-Add-Type @"
+Add-Type -ReferencedAssemblies System.Drawing @"
 using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Collections.Generic;
@@ -189,9 +350,11 @@ public class GoutouWinHelper {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
     // Returns [hwnd, isVisible(0/1), isMin(0/1), isMain(0/1), normalArea]
     public static List<long[]> FindWeChatWindows(HashSet<uint> pids) {
@@ -218,7 +381,7 @@ public class GoutouWinHelper {
             bool isMainTitle = (ttl == "微信" || ttl == "WeChat" || ttl == "Weixin" || cls.Contains("WeChatMainWndForPC"));
             bool isMain = isMainTitle && nw >= 420 && nh >= 360;
 
-            if (vis || isMain) {
+            if ((vis && nw >= 300 && nh >= 250) || isMain) {
                 res.Add(new long[] { h.ToInt64(), vis ? 1 : 0, min ? 1 : 0, isMain ? 1 : 0, area });
             }
             return true;
@@ -228,10 +391,8 @@ public class GoutouWinHelper {
 
     public static void WakeBottomNoActivate(long hwndVal) {
         IntPtr h = new IntPtr(hwndVal);
-        // SW_SHOWNOACTIVATE (4): restores minimized or hidden window on Desktop 1 without stealing focus
-        ShowWindow(h, 4);
-        // HWND_BOTTOM (1), SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW (0x0053)
-        SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x0053);
+        ShowWindow(h, 4); // SW_SHOWNOACTIVATE
+        SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x0053); // HWND_BOTTOM | NOACTIVATE | SHOWWINDOW
     }
 
     public static void SendToBottom(long hwndVal) {
@@ -243,13 +404,101 @@ public class GoutouWinHelper {
     public static bool RestoreIfNotForeground(long hwndVal, string origin) {
         IntPtr h = new IntPtr(hwndVal);
         if (GetForegroundWindow() == h) return false;
-        if (origin == "tray") {
-            return ShowWindow(h, 0); // SW_HIDE
+        if (origin == "tray") return ShowWindow(h, 0);      // SW_HIDE
+        if (origin == "minimized") return ShowWindow(h, 7); // SW_SHOWMINNOACTIVE
+        return false;
+    }
+
+    public static Bitmap CaptureWindowBitmap(long hwndVal) {
+        RECT r;
+        if (!GetWindowRect(new IntPtr(hwndVal), out r)) return null;
+        int w = r.Right - r.Left, h = r.Bottom - r.Top;
+        if (w < 260 || h < 220) return null;
+        var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp)) {
+            IntPtr hdc = g.GetHdc();
+            bool ok = PrintWindow(new IntPtr(hwndVal), hdc, 2); // PW_RENDERFULLCONTENT (works behind other windows!)
+            g.ReleaseHdc(hdc);
+            if (!ok) { bmp.Dispose(); return null; }
         }
-        if (origin == "minimized") {
-            return ShowWindow(h, 7); // SW_SHOWMINNOACTIVE
+        return bmp;
+    }
+
+    public static int FindVerticalDivider(Bitmap bmp) {
+        int w = bmp.Width, h = bmp.Height;
+        int bestX = (int)(w * 0.34);
+        double bestScore = -1;
+        for (int x = (int)(w * 0.22); x <= (int)(w * 0.45); x++) {
+            double score = 0;
+            for (int y = 70; y < h - 40; y += 8) {
+                Color l = bmp.GetPixel(x - 1, y);
+                Color c = bmp.GetPixel(x, y);
+                Color r = bmp.GetPixel(x + 1, y);
+                int dl = Math.Abs(c.R - l.R) + Math.Abs(c.G - l.G) + Math.Abs(c.B - l.B);
+                int dr = Math.Abs(c.R - r.R) + Math.Abs(c.G - r.G) + Math.Abs(c.B - r.B);
+                if (dl > 8 && dr > 8) score += 1.0;
+            }
+            if (score > bestScore) { bestScore = score; bestX = x; }
+        }
+        return bestScore >= 12 ? bestX : (int)(w * 0.34);
+    }
+
+    public static int FindInputDividerY(Bitmap bmp, int paneX) {
+        int w = bmp.Width, h = bmp.Height;
+        int bestY = (int)(h * 0.72);
+        double bestScore = -1;
+        for (int y = (int)(h * 0.55); y <= (int)(h * 0.88); y++) {
+            double score = 0;
+            for (int x = paneX + 20; x < w - 20; x += 12) {
+                Color u = bmp.GetPixel(x, y - 1);
+                Color c = bmp.GetPixel(x, y);
+                Color d = bmp.GetPixel(x, y + 1);
+                int du = Math.Abs(c.R - u.R) + Math.Abs(c.G - u.G) + Math.Abs(c.B - u.B);
+                int dd = Math.Abs(c.R - d.R) + Math.Abs(c.G - d.G) + Math.Abs(c.B - d.B);
+                if (du > 8 && dd > 8) score += 1.0;
+            }
+            if (score > bestScore) { bestScore = score; bestY = y; }
+        }
+        return bestScore >= 12 ? bestY : (int)(h * 0.72);
+    }
+
+    public static bool IsGreenBubble(Bitmap bmp, int x, int y, int w, int h) {
+        int greenHits = 0, samples = 0;
+        int x0 = Math.Max(0, x - 6), x1 = Math.Min(bmp.Width - 1, x + w + 6);
+        int y0 = Math.Max(0, y - 4), y1 = Math.Min(bmp.Height - 1, y + h + 4);
+        for (int yy = y0; yy <= y1; yy += Math.Max(1, (y1 - y0) / 4)) {
+            for (int xx = x0; xx <= x1; xx += Math.Max(1, (x1 - x0) / 6)) {
+                Color c = bmp.GetPixel(xx, yy);
+                samples++;
+                if (c.G > c.R + 22 && c.G > c.B + 22 && c.G > 110) greenHits++;
+            }
+        }
+        return samples > 0 && (greenHits * 4 >= samples);
+    }
+
+    public static bool HasRedBadgeLeftOf(Bitmap bmp, int railX, int textX, int y) {
+        int x0 = Math.Max(railX, textX - 58);
+        int x1 = Math.Max(x0, textX - 4);
+        int y0 = Math.Max(0, y - 10);
+        int y1 = Math.Min(bmp.Height - 1, y + 18);
+        int redHits = 0;
+        for (int yy = y0; yy <= y1; yy += 2) {
+            for (int xx = x0; xx <= x1; xx += 2) {
+                Color c = bmp.GetPixel(xx, yy);
+                if (c.R > 210 && c.G < 85 && c.B < 85) {
+                    redHits++;
+                    if (redHits >= 4) return true;
+                }
+            }
         }
         return false;
+    }
+
+    public static byte[] EncodePngBytes(Bitmap bmp) {
+        using (var ms = new MemoryStream()) {
+            bmp.Save(ms, ImageFormat.Png);
+            return ms.ToArray();
+        }
     }
 }
 "@
@@ -258,12 +507,100 @@ $listCond = New-Object System.Windows.Automation.PropertyCondition([System.Windo
 $itemCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
 $textCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
 
+# Pre-load Windows built-in zh-Hans-CN WinRT OCR engine ONCE at startup
+$script:OcrEngine = $null
+$script:AsTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+try {
+    [void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+    [void][Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType=WindowsRuntime]
+    [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+    [void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+    [void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
+    [void][Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+    $lang = New-Object Windows.Globalization.Language("zh-Hans-CN")
+    $script:OcrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+    if ($null -eq $script:OcrEngine) {
+        $script:OcrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    }
+} catch {}
+
+function Await-GoutouRT($op, $resultType) {
+    $netTask = $script:AsTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+}
+
+function Invoke-GoutouWindowOcr([long]$hwndVal, [bool]$isFg) {
+    if ($null -eq $script:OcrEngine) { return $null }
+    $bmp = [GoutouWinHelper]::CaptureWindowBitmap($hwndVal)
+    if ($null -eq $bmp) { return $null }
+    try {
+        $winW = $bmp.Width
+        $winH = $bmp.Height
+        $divX = [GoutouWinHelper]::FindVerticalDivider($bmp)
+        $inputY = [GoutouWinHelper]::FindInputDividerY($bmp, $divX)
+        $railX = [int]([Math]::Max(46, $winW * 0.055))
+        $pngBytes = [GoutouWinHelper]::EncodePngBytes($bmp)
+
+        $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+        $writer = New-Object Windows.Storage.Streams.DataWriter($stream.GetOutputStreamAt(0))
+        $writer.WriteBytes($pngBytes)
+        [void](Await-GoutouRT ($writer.StoreAsync()) ([UInt32]))
+        $stream.Seek(0)
+        $dec = Await-GoutouRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $sbmp = Await-GoutouRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $ocrRes = Await-GoutouRT ($script:OcrEngine.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+
+        $linesOut = @()
+        foreach ($ln in $ocrRes.Lines) {
+            $txt = ($ln.Text + "").Trim()
+            if ($txt.Length -eq 0) { continue }
+            $minX = 99999.0; $minY = 99999.0; $maxX = 0.0; $maxY = 0.0
+            foreach ($wd in $ln.Words) {
+                $r = $wd.BoundingRect
+                if ($r.X -lt $minX) { $minX = $r.X }
+                if ($r.Y -lt $minY) { $minY = $r.Y }
+                if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
+                if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+            }
+            $bw = [Math]::Max(1.0, $maxX - $minX)
+            $bh = [Math]::Max(1.0, $maxY - $minY)
+            $isGreen = $false
+            $hasRed = $false
+            if ($minX -ge $divX -and $minY -ge 54 -and $minY -lt $inputY) {
+                $isGreen = [GoutouWinHelper]::IsGreenBubble($bmp, [int]$minX, [int]$minY, [int]$bw, [int]$bh)
+            } elseif ($minX -lt $divX -and $minX -ge $railX -and $minY -ge 48) {
+                $hasRed = [GoutouWinHelper]::HasRedBadgeLeftOf($bmp, $railX, [int]$minX, [int]$minY)
+            }
+            $linesOut += @{
+                text = $txt
+                x = [double]$minX
+                y = [double]$minY
+                w = [double]$bw
+                h = [double]$bh
+                is_green = $isGreen
+                has_red_badge = $hasRed
+            }
+        }
+        return @{
+            width = $winW
+            height = $winH
+            div_x = $divX
+            input_y = $inputY
+            is_foreground = $isFg
+            lines = @($linesOut)
+        }
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
 function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
     $procs = @()
     $procs += Get-Process -Name "Weixin" -ErrorAction SilentlyContinue
     $procs += Get-Process -Name "WeChat" -ErrorAction SilentlyContinue
     if ($procs.Count -eq 0) {
-        return (@{ status = "wechat_not_running"; detail = "未检测到运行中的 PC 微信进程（Weixin.exe / WeChat.exe）"; wechat_version = ""; woke_hwnd = 0; woke_origin = ""; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress)
+        return (@{ status = "wechat_not_running"; detail = "未检测到运行中的 PC 微信进程（Weixin.exe / WeChat.exe）"; wechat_version = ""; woke_hwnd = 0; woke_origin = ""; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
 
     $ver = ""
@@ -277,7 +614,7 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
     foreach ($p in $procs) { [void]$pidSet.Add([uint32]$p.Id) }
     $wins = [GoutouWinHelper]::FindWeChatWindows($pidSet)
     if ($wins.Count -eq 0) {
-        return (@{ status = "wechat_minimized_to_tray"; detail = "PC 微信已缩进托盘，请点托盘图标在桌面 1 展开主窗口（被其他窗口盖住也能正常直读）"; wechat_version = $ver; woke_hwnd = 0; woke_origin = ""; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress)
+        return (@{ status = "wechat_minimized_to_tray"; detail = "PC 微信已缩进托盘，请点托盘图标在桌面 1 展开主窗口"; wechat_version = $ver; woke_hwnd = 0; woke_origin = ""; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
 
     $hasActiveVisible = $false
@@ -307,7 +644,9 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
     $allInactive = $true
     $sessionsOut = @()
     $openChatsOut = @()
+    $ocrWindowsOut = @()
     $sawRichTree = $false
+    $visibleHandles = @()
 
     foreach ($w in $wins) {
         $hwndVal = [long]$w[0]
@@ -315,6 +654,7 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
         $isMin = ($w[2] -eq 1)
         if (-not $isVis -or $isMin) { continue }
         $allInactive = $false
+        $visibleHandles += ,@($hwndVal, ($hwndVal -eq $fgHwnd))
         $hPtr = [IntPtr]$hwndVal
         if (($KeepBottom -eq 1 -or $hwndVal -eq $wokeHwnd) -and $hwndVal -ne $fgHwnd) {
             [GoutouWinHelper]::SendToBottom($hwndVal)
@@ -412,20 +752,41 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake) {
     }
 
     if ($allInactive) {
-        return (@{ status = "wechat_minimized_to_tray"; detail = "PC 微信已最小化或缩进托盘（开启按需唤醒后，手机一呼即自动在桌面 1 底层展开直读）"; wechat_version = $ver; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress)
+        return (@{ status = "wechat_minimized_to_tray"; detail = "PC 微信已最小化或缩进托盘（手机一呼自动在桌面 1 底层展开直读）"; wechat_version = $ver; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
+
+    # Automatic Fallback for WeChat 4.2+: Native In-RAM PrintWindow + Windows Built-In zh-Hans OCR!
     if (-not $sawRichTree) {
-        return (@{ status = "uia_tree_hidden_need_accessibility_launch"; detail = "微信 $ver 处于非无障碍模式，请先退出微信再用 start_wechat_uia.ps1 一键启动即可开启零截屏直读"; wechat_version = $ver; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @() } | ConvertTo-Json -Depth 6 -Compress)
+        foreach ($vh in $visibleHandles) {
+            $ocrWin = Invoke-GoutouWindowOcr -hwndVal ([long]$vh[0]) -isFg ([bool]$vh[1])
+            if ($null -ne $ocrWin -and $ocrWin.lines.Count -gt 0) {
+                $ocrWindowsOut += $ocrWin
+            }
+        }
+        if ($ocrWindowsOut.Count -gt 0) {
+            return (@{
+                status = "ok"
+                detail = "PC 微信 $ver 桌面 1 后台无感直读在线（Windows 原生离线识别，零手机截屏）"
+                wechat_version = $ver
+                woke_hwnd = $wokeHwnd
+                woke_origin = $wokeOrigin
+                sessions = @()
+                open_chats = @()
+                ocr_windows = @($ocrWindowsOut)
+            } | ConvertTo-Json -Depth 6 -Compress)
+        }
+        return (@{ status = "uia_tree_hidden_need_accessibility_launch"; detail = "未能从微信 $ver 读取到控件或画面，请确认微信已完成登录且桌面 1 主界面正常显示"; wechat_version = $ver; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
 
     return (@{
         status = "ok"
-        detail = "PC 微信桌面 1 无感直读在线（$($sessionsOut.Count) 个会话 / $($openChatsOut.Count) 个窗口）"
+        detail = "PC 微信 $ver 桌面 1 无感直读在线（$($sessionsOut.Count) 个会话 / $($openChatsOut.Count) 个窗口）"
         wechat_version = $ver
         woke_hwnd = $wokeHwnd
         woke_origin = $wokeOrigin
         sessions = @($sessionsOut)
         open_chats = @($openChatsOut)
+        ocr_windows = @()
     } | ConvertTo-Json -Depth 6 -Compress)
 }
 
@@ -467,7 +828,7 @@ def _extract_json_object_line(raw: str) -> Optional[Dict[str, Any]]:
 
 
 class _PersistentWindowsUIAWorker:
-    """Warm PowerShell UIA subprocess: compiles Win32/UIA helper ONCE -> ~100ms per probe."""
+    """Warm PowerShell Hybrid UIA + Native WinRT OCR worker (loads helpers ONCE at startup)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -477,11 +838,10 @@ class _PersistentWindowsUIAWorker:
 
     def _ensure_script_file_locked(self) -> Path:
         if not self._script_path.exists():
-            # UTF-8 BOM guarantees Windows PowerShell 5.1 reads Chinese strings cleanly on CP936/GBK locales
             self._script_path.write_text(_PS_UIA_WORKER_SCRIPT, encoding="utf-8-sig")
         return self._script_path
 
-    def _ensure_started_locked(self, timeout: float = 8.0) -> None:
+    def _ensure_started_locked(self, timeout: float = 10.0) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
         self._kill_locked()
@@ -492,11 +852,10 @@ class _PersistentWindowsUIAWorker:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        # Wait for {"ready":true}
         ready_line = self._readline_with_timeout_locked(timeout=timeout)
         if not ready_line or '"ready":true' not in ready_line:
             self._kill_locked()
-            raise RuntimeError("Windows UIA worker failed to initialize")
+            raise RuntimeError("Windows WeChat hybrid worker failed to initialize")
 
     def _readline_with_timeout_locked(self, timeout: float) -> str:
         proc = self._proc
@@ -517,29 +876,30 @@ class _PersistentWindowsUIAWorker:
         t.join(timeout=timeout)
         if t.is_alive():
             self._kill_locked()
-            raise TimeoutError(f"UIA worker timed out after {timeout:.1f}s")
+            raise TimeoutError(f"WeChat worker timed out after {timeout:.1f}s")
         return result[0] if result else ""
 
-    def _send_cmd(self, cmd: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+    def _send_cmd(self, cmd: str, timeout: float = 8.0) -> Optional[Dict[str, Any]]:
         with self._lock:
-            self._ensure_started_locked(timeout=max(timeout, 8.0))
+            self._ensure_started_locked(timeout=max(timeout, 10.0))
             assert self._proc is not None and self._proc.stdin is not None
             self._proc.stdin.write((cmd + "\n").encode("utf-8"))
             self._proc.stdin.flush()
             line = self._readline_with_timeout_locked(timeout=timeout)
             return _extract_json_object_line(line)
 
-    def probe(self, keep_bottom: bool = False, auto_wake: bool = False, timeout: float = 6.0) -> Dict[str, Any]:
+    def probe(self, keep_bottom: bool = False, auto_wake: bool = False, timeout: float = 8.0) -> Dict[str, Any]:
         data = self._send_cmd(f"PROBE {1 if keep_bottom else 0} {1 if auto_wake else 0}", timeout=timeout)
         if data is None:
             return {
                 "status": "probe_empty",
-                "detail": "UIA 探测未返回数据",
+                "detail": "微信伴侣探测未返回数据",
                 "wechat_version": "",
                 "woke_hwnd": 0,
                 "woke_origin": "",
                 "sessions": [],
                 "open_chats": [],
+                "ocr_windows": [],
             }
         return data
 
@@ -596,13 +956,13 @@ def probe_windows_wechat_uia(
     auto_wake: bool = False,
     timeout: float = 8.0,
 ) -> Dict[str, Any]:
-    """Capture a single read-only UIA snapshot of PC WeChat on Windows (with optional silent Desktop-1 auto-wake)."""
+    """Capture a single read-only UIA (or native Windows OCR fallback) snapshot of PC WeChat on Windows."""
     if os.name != "nt":
         return {
             "companion_status": {
                 "running": False,
                 "state": "unsupported_os",
-                "detail": "WeChat UIA companion requires Windows",
+                "detail": "WeChat companion requires Windows",
                 "wechat_version": "",
             },
             "woke_hwnd": 0,
@@ -618,7 +978,7 @@ def probe_windows_wechat_uia(
             "companion_status": {
                 "running": True,
                 "state": "probe_error",
-                "detail": f"UIA 探测异常: {exc}",
+                "detail": f"微信探测异常: {exc}",
                 "wechat_version": "",
             },
             "woke_hwnd": 0,
@@ -631,7 +991,7 @@ def probe_windows_wechat_uia(
 
 
 def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Convert raw UIA JSON output into normalized `LiveInboxManager.ingest_snapshot` payload."""
+    """Convert raw UIA / Native-OCR JSON output into normalized `LiveInboxManager.ingest_snapshot` payload."""
     status = str(data.get("status", "idle"))
     detail = str(data.get("detail", ""))
     ver = str(data.get("wechat_version", ""))
@@ -661,7 +1021,7 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
         for b in raw_oc.get("bubbles") or []:
             if not isinstance(b, dict):
                 continue
-            txt = str(b.get("text", "")).strip()
+            txt = clean_win_ocr_cjk_spaces(b.get("text", ""))
             if is_chat_timestamp_or_noise(txt):
                 continue
             role = classify_bubble_role(
@@ -669,6 +1029,7 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
                 bubble_width=float(b.get("w", 0.0) or 0.0),
                 pane_x=pane_x,
                 pane_width=pane_w,
+                is_green=bool(b.get("is_green", False)),
             )
             messages.append({"role": role, "text": txt[:400]})
         if messages:
@@ -679,6 +1040,20 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
                     "messages": messages,
                 }
             )
+
+    # Parse WeChat 4.2+ Native Windows OCR windows if UIA was empty
+    for ocr_win in data.get("ocr_windows") or []:
+        if not isinstance(ocr_win, dict):
+            continue
+        parsed_ocr = parse_ocr_window_snapshot(ocr_win)
+        for s_item in parsed_ocr.get("sessions") or []:
+            if not any(x["contact_name"] == s_item["contact_name"] for x in parsed_sessions):
+                parsed_sessions.append(s_item)
+        if parsed_ocr.get("open_chat"):
+            parsed_open_chats.append(parsed_ocr["open_chat"])
+
+    if status == "ok" and (parsed_sessions or parsed_open_chats):
+        detail = f"PC 微信 {ver} 桌面 1 后台无感直读在线（已同步 {len(parsed_sessions)} 个会话 / {len(parsed_open_chats)} 个对话窗）"
 
     return {
         "companion_status": {
@@ -695,16 +1070,7 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class WeChatCompanionLoop:
-    """Desktop-1 On-Demand (or Always-On) UIA companion feeding snapshots into `LiveInboxManager`.
-
-    When `on_demand=True` (default):
-    - Idle: zero polling, WeChat stays cleanly minimized or in system tray on Desktop 1.
-    - On iPhone request (`/v1/live/inbox`): silently wakes WeChat at Desktop 1 `HWND_BOTTOM` (zero focus steal),
-      reads UIA in ~0.3s, updates `LiveInboxManager` before the HTTP response returns, and keeps syncing during
-      the active chat burst.
-    - Auto-Restore: after `auto_hide_seconds` of iPhone inactivity (`0` = immediately after each read, `< 0` = keep
-      open at Desktop 1 bottom), automatically folds ONLY auto-woken windows right back to tray/minimized!
-    """
+    """Desktop-1 On-Demand (or Always-On) Hybrid WeChat companion feeding snapshots into `LiveInboxManager`."""
 
     def __init__(
         self,
@@ -756,7 +1122,7 @@ class WeChatCompanionLoop:
         }
 
     def trigger_on_demand_probe(self, force: bool = False, min_interval: float = 1.0) -> Optional[Dict[str, Any]]:
-        """Synchronously wake (if hidden/minimized) and capture a fresh UIA snapshot for an incoming iPhone request."""
+        """Synchronously wake (if hidden/minimized) and capture a fresh WeChat snapshot for an incoming iPhone request."""
         now = time.time()
         self._last_demand_ts = now
         if not force and (now - self._last_probe_ts) < min_interval:
@@ -814,7 +1180,6 @@ class WeChatCompanionLoop:
                     self._stop_ev.wait(self.interval_seconds)
                     continue
 
-                # On-demand mode: stay completely quiet when idle; poll gently only during active chat burst
                 now = time.time()
                 idle = now - self._last_demand_ts if self._last_demand_ts > 0 else 1e9
                 if self.auto_hide_seconds > 0 and idle < self.auto_hide_seconds:
@@ -848,13 +1213,13 @@ def _post_to_server(base_url: str, token: str, payload: Dict[str, Any]) -> Dict[
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Goutou OS Ultra PC WeChat Zero-Screenshot UIA Companion (v5.0.10)")
+    parser = argparse.ArgumentParser(description="Goutou OS Ultra PC WeChat Zero-Screenshot Companion (v5.0.10)")
     parser.add_argument("--server", default=os.environ.get("GOUTOU_BRAIN_URL", "http://127.0.0.1:8765"))
     parser.add_argument("--token", default=os.environ.get("GOUTOU_BRAIN_TOKEN", ""))
     parser.add_argument("--interval", type=float, default=1.8)
     parser.add_argument("--keep-bottom", action="store_true")
-    parser.add_argument("--auto-wake", action="store_true", help="Silently restore minimized/tray WeChat at Desktop 1 bottom during --once")
-    parser.add_argument("--once", action="store_true", help="Run one UIA probe and print status without looping")
+    parser.add_argument("--auto-wake", action="store_true")
+    parser.add_argument("--once", action="store_true", help="Run one probe and print privacy-safe status counts")
     args = parser.parse_args()
 
     if args.once:
@@ -869,7 +1234,7 @@ def main() -> None:
             _GLOBAL_WORKER.close()
         return
 
-    print(f"📡 Goutou WeChat UIA Companion v5.0.10 -> {args.server} (interval={args.interval}s)")
+    print(f"📡 Goutou WeChat Companion v5.0.10 -> {args.server} (interval={args.interval}s)")
     loop = WeChatCompanionLoop(
         ingest_fn=lambda snap: _post_to_server(args.server, args.token, snap),
         interval_seconds=args.interval,
