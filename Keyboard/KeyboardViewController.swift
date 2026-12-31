@@ -62,15 +62,35 @@ final class KeyboardViewController: UIInputViewController {
 
     private static let modeStorageKey = "goutou.keyboard.mode"
     private static let lastChineseModeKey = "goutou.keyboard.lastChineseMode"
-    /// 恒定苹果/微信标准人体工学零跳动尺寸（v5.0.1）：
-    /// 空闲 / 拼字 / 智能回复 / 耳语 / 私密问答统一固定为 44pt 顶栏 + 216pt 饱满键区 = 260pt，全程零上下跳动且大拇指盲打舒展不局促！
-    /// 军师工作台 332pt，经典全屏军师面板保持 302pt 兼容 GoutouPanelTests。
-    private let weTypeIdleHeight: CGFloat = 260
-    private let weTypeComposingHeight: CGFloat = 260
-    private let weTypeSmartHeight: CGFloat = 260
+    /// v5.0.17 紧凑人体工学尺寸（默认 236pt = 38pt 顶栏 + 198pt 键区；设置可切标准 252pt = 40pt + 212pt）。
+    /// 经典全屏军师面板保持 302pt 兼容 GoutouPanelTests。
+    private var weTypeIdleHeight: CGFloat { keyboardPrefs.compactHeightEnabled ? 236 : 252 }
+    private var weTypeComposingHeight: CGFloat { weTypeIdleHeight }
+    private var weTypeSmartHeight: CGFloat { weTypeIdleHeight }
     private let deluxeHubHeight: CGFloat = 332
     private let mentorPanelHeight: CGFloat = 302
     private var nineKeyHeight: CGFloat { weTypeIdleHeight }
+
+    /// v5.0.17：常驻游戏模式「选词 → 自由删增 → 实发回流」闭环状态
+    struct ActiveAdoptedDraft: Equatable {
+        let contactName: String
+        let candidateID: String
+        let originalCandidate: String
+        var latestDraftText: String
+        let documentID: UUID
+        let insertedAt: Date
+    }
+    private var isShowingLiveContactSwitcher = false
+    private var activeLiveCandidateIDs: [String] = []
+    private var activeLiveIntimacyScore: Int?
+    private var activeLiveStage: String = ""
+    private var activeLiveStopLossLevel: Int = 0
+    private var activeAdoptedDraft: ActiveAdoptedDraft?
+    private var lastObservedHostDraftBefore: String = ""
+    private var lastObservedHostDraftDocID: UUID?
+    private var lastBackspaceTimestamp: CFTimeInterval = 0
+    /// 仅单测拦截实发回流上报
+    var onSentFeedbackReportedForTesting: ((String, String, String, String, String) -> Void)?
     /// 原生 iOS 内联拼音高亮（setMarkedText）状态标记 + 英文双击空格句号时间戳 + v5.0.12 输入会话/防打断守卫
     private var typingSessionGuard = GoutouTypingInterruptionGuard()
     private var hasMarkedComposingText: Bool { typingSessionGuard.markedTextTracker.isMarked }
@@ -297,6 +317,10 @@ final class KeyboardViewController: UIInputViewController {
         nineKeyEngine.clear()
         fullPinyinEngine.clear()
         activeAssociations = []
+        isShowingLiveContactSwitcher = false
+        activeAdoptedDraft = nil
+        lastObservedHostDraftBefore = ""
+        lastObservedHostDraftDocID = docID
         invalidateComposingSnapshot()
         invalidateInlineTabAndRewriteState()
         backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
@@ -1318,6 +1342,7 @@ final class KeyboardViewController: UIInputViewController {
         heightConstraint = height
 
         weTypeTopBar = topBar
+        topBar.setCompactHeight(keyboardPrefs.compactHeightEnabled)
         contentAreaView = contentArea
         candidateGridView = candGrid
         symbolPanelView = symPanel
@@ -1472,6 +1497,27 @@ final class KeyboardViewController: UIInputViewController {
         guard nineKeyEngine.digits.isEmpty,
               fullPinyinEngine.isEmpty,
               !hasMarkedComposingText else { return }
+        // v5.0.17：双通道实发捕获——覆盖用户点微信原生绿色「发送」键（未经过键盘 Return，输入框瞬间从非空清空）
+        if textDocumentProxy.isSecureTextEntry != true {
+            let curBefore = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let curAfter = (textDocumentProxy.documentContextAfterInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let curDoc = effectiveDocumentID
+            if lastObservedHostDraftDocID == curDoc,
+               curBefore.isEmpty, curAfter.isEmpty,
+               lastObservedHostDraftBefore.count >= 2,
+               (CACurrentMediaTime() - lastBackspaceTimestamp) > 0.35 {
+                let sentSnapshot = lastObservedHostDraftBefore
+                lastObservedHostDraftBefore = ""
+                flushSentFeedbackIfEligible(finalText: sentSnapshot, triggerSource: "host_send_detected")
+            } else {
+                lastObservedHostDraftBefore = curBefore
+                lastObservedHostDraftDocID = curDoc
+                if var adopted = activeAdoptedDraft, adopted.documentID == curDoc, !curBefore.isEmpty {
+                    adopted.latestDraftText = curBefore
+                    activeAdoptedDraft = adopted
+                }
+            }
+        }
         // 光标移动或宿主内容变更：立即使待确认的回溯改字失效并递增草稿修订号（G10-04 / G05-07）
         if let prop = backCorrectionEngine.pendingProposal {
             let curBefore = String(effectiveHostDraftBeforeInput.suffix(32))
@@ -2100,6 +2146,7 @@ final class KeyboardViewController: UIInputViewController {
             refreshTopBarAndComposing()
         } else {
             clearInlineMarkedText()
+            lastBackspaceTimestamp = CACurrentMediaTime()
             textDocumentProxy.deleteBackward()
             if var draftOverride = hostDraftOverrideForTesting, !draftOverride.isEmpty {
                 draftOverride.removeLast()
@@ -2659,6 +2706,10 @@ extension KeyboardViewController {
         WeTypeSoundPlayer.shared.activePackID = prefs.soundPackID
         GoutouPinyinTable.shared.fuzzyPinyinEnabled = prefs.fuzzyPinyinEnabled
         fullKeyboardView?.keyPopupEnabled = prefs.keyPopupEnabled
+        weTypeTopBar?.setCompactHeight(prefs.compactHeightEnabled)
+        if !isPanelVisible && activeOverlay != .deluxeHub {
+            updateKeyboardHeight(for: weTypeIdleHeight)
+        }
         if skinChanged && rebuildIfSkinChanged {
             rebuildKeyboard()
         } else {
@@ -2799,6 +2850,16 @@ extension KeyboardViewController {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeIdleHeight)
             weTypeTopBar?.render(.privateAgentInput(query: privateAgentQuery, isGoalMode: isPrivateGoalInputMode))
+            return
+        }
+
+        if isShowingLiveContactSwitcher {
+            draftAdvisor.interrupted()
+            updateKeyboardHeight(for: weTypeIdleHeight)
+            weTypeTopBar?.render(.contactSwitcher(
+                contacts: activeLiveContacts,
+                activeContact: activeSmartPersonName ?? activeLiveContacts.first?.contactName
+            ))
             return
         }
 
@@ -3013,20 +3074,28 @@ extension KeyboardViewController {
                 semanticTabGeneration &+= 1
                 lastScheduledSemanticDraft = ""
             }
-            let directURL: URL? = (!isCurrentContactSuppressed && keyboardPrefs.shortcutScanEnabled && hasFullAccess)
+            let isBrainOnline = (config?.hasBrainServer == true)
+            let directURL: URL? = (!isBrainOnline && !isCurrentContactSuppressed && keyboardPrefs.shortcutScanEnabled && hasFullAccess)
                 ? KeyboardSwiftUILinkHost.shortcutURL(named: keyboardPrefs.shortcutScanName)
                 : nil
+            let effectiveScore = activeLiveIntimacyScore ?? (pb.intimacyScore > 0 ? pb.intimacyScore : nil)
+            let effectiveStopLoss = max(activeLiveStopLossLevel, isCurrentContactSuppressed ? 3 : pb.stopLoss.level)
             let badgeDisplay: String? = {
                 if isCurrentContactSuppressed { return "已停联" }
+                if let sc = effectiveScore {
+                    let stg = activeLiveStage.isEmpty ? pb.stage.shortTitle : activeLiveStage
+                    return stg.isEmpty ? "\(sc)°" : "\(sc)° \(stg)"
+                }
                 if name == nil && pb.intimacyScore == 0 { return nil }
                 return pb.topBarBadgeText
             }()
             weTypeTopBar?.render(.toolbar(
-                personName: name,
+                personName: name ?? activeLiveContacts.first?.contactName,
                 hasUnreadSmartReply: !isCurrentContactSuppressed && hasUnreadSmartReply,
                 intimacyBadge: badgeDisplay,
-                stopLossLevel: isCurrentContactSuppressed ? 3 : pb.stopLoss.level,
-                directShortcutURL: directURL
+                stopLossLevel: effectiveStopLoss,
+                directShortcutURL: directURL,
+                isBrainOnline: isBrainOnline
             ))
         }
     }
@@ -3201,29 +3270,68 @@ extension KeyboardViewController {
         hub.render(snap)
     }
 
-    /// v5.0.2 (B2/B4)：回车/清空输入框绝不自动把未经实发核实的草稿写进 Tone DNA 语料！
-    /// 仅保留纯本地常用字频优化（不记作实发证据，防止回音室污染）。
-    private func captureOutgoingSentenceIfEligible() {
-        guard toneDNA.autoLearnFromKeyboard else { return }
+    /// v5.0.17：选词删改实发闭环上报（供 PC 私有大脑与真实绿色 `.me` 气泡核验，自动写入 `edit_pairs` 进化真实口癖）。
+    private func flushSentFeedbackIfEligible(finalText: String, triggerSource: String) {
         if textDocumentProxy.isSecureTextEntry == true { return }
-        guard let raw = textDocumentProxy.documentContextBeforeInput?.trimmingCharacters(in: .whitespacesAndNewlines),
-              raw.count >= 4, raw.count <= 60 else { return }
-        if raw.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
-        if raw.lowercased().contains("http") || raw.contains("@") { return }
-        GoutouUserFrequencyStore.shared.recordSentText(raw)
-        // 回车/换行后使本轮过期候选和待发草稿自动失效，绝不假定微信已发（G02-01）
-        backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
-        showingBackCorrectionUndo = false
-        invalidateInlineTabAndRewriteState()
-        // v5.0.10：发送消息后 1 秒异步复查 PC 微信实时焦点，自动跟随你正在发消息的对象
-        if hasFullAccess, keyboardPrefs.smartBarAutoDetect, config?.hasBrainServer == true {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        let clean = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2, clean.count <= 400 else { return }
+        if clean.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
+        if clean.lowercased().contains("http") || clean.contains("@") { return }
+
+        let curDoc = effectiveDocumentID
+        var contactName = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
+        var candID = ""
+        var origCand = ""
+        if let adopted = activeAdoptedDraft,
+           adopted.documentID == curDoc,
+           Date().timeIntervalSince(adopted.insertedAt) < 600 {
+            if !adopted.contactName.isEmpty { contactName = adopted.contactName }
+            candID = adopted.candidateID
+            origCand = adopted.originalCandidate
+            activeAdoptedDraft = nil
+        }
+        onSentFeedbackReportedForTesting?(contactName, candID, origCand, clean, triggerSource)
+
+        guard hasFullAccess, let cfg = config, cfg.hasBrainServer else { return }
+        let targetContact = contactName
+        let targetCandID = candID
+        let targetOrig = origCand
+        Task { [weak self] in
+            _ = await GoutouSovereignBrainClient.reportSentFeedback(
+                config: cfg,
+                contactName: targetContact,
+                candidateID: targetCandID,
+                originalCandidate: targetOrig,
+                finalSentText: clean,
+                triggerSource: triggerSource
+            )
+            // 1.2 秒后复查 PC 微信，触发绿色 `.me` 气泡真发核验与焦点自动追随
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await MainActor.run {
                 self?.syncLiveInboxFromBrainServer(force: true)
             }
         }
     }
 
-    /// v5.0.2 (B2)：插入拆条首段仅把实插的第 1 泡标为 `.drafted`，绝不把未发出的后续泡提前写入 `.me` 实发历史！
+    /// v5.0.2 (B2/B4) + v5.0.17 实发回流：回车/发送记录本地常用字频并向 PC 后端上报改写实发闭环。
+    private func captureOutgoingSentenceIfEligible() {
+        if textDocumentProxy.isSecureTextEntry == true { return }
+        let raw = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastObservedHostDraftBefore = ""
+        if raw.count >= 2 && raw.count <= 400 {
+            flushSentFeedbackIfEligible(finalText: raw, triggerSource: "keyboard_return")
+        }
+        guard toneDNA.autoLearnFromKeyboard else { return }
+        guard raw.count >= 4, raw.count <= 60 else { return }
+        if raw.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
+        if raw.lowercased().contains("http") || raw.contains("@") { return }
+        GoutouUserFrequencyStore.shared.recordSentText(raw)
+        backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
+        showingBackCorrectionUndo = false
+        invalidateInlineTabAndRewriteState()
+    }
+
+    /// v5.0.2 (B2) + v5.0.17 常驻游戏模式：插句即记录 `activeAdoptedDraft`，支持用户继续自由删增后实发回流！
     private func insertSmartBurstReply(_ rawReply: String) {
         guard !isCurrentContactSuppressed else {
             clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，已停止插入候选。")
@@ -3236,9 +3344,24 @@ extension KeyboardViewController {
         isStreamingCandidates = false
         let bubbles = GoutouToneDNA.splitIntoBubbles(rawReply, enabled: keyboardPrefs.multiBubbleEnabled)
         guard let first = bubbles.first else { return }
+        let matchedIdx = activeSmartReplies.firstIndex(of: rawReply)
+        let matchedCandID = matchedIdx.flatMap { $0 < activeLiveCandidateIDs.count ? activeLiveCandidateIDs[$0] : nil } ?? ""
+        activeAdoptedDraft = ActiveAdoptedDraft(
+            contactName: activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? "",
+            candidateID: matchedCandID,
+            originalCandidate: first,
+            latestDraftText: first,
+            documentID: effectiveDocumentID,
+            insertedAt: Date()
+        )
+        lastObservedHostDraftBefore = first
+        lastObservedHostDraftDocID = effectiveDocumentID
         draftPartLedger.stageSuggestions(bubbles)
         _ = draftPartLedger.markInserted(first)
         insertHostText(first)
+        if bubbles.count <= 1 {
+            activeSmartReplies = []
+        }
         // 若当前处于临时调教回合，按 `(personID, steerKey, turnID)` 记录一次采用（同一回合多次仍只计 1 次，G03-01）
         if let steerKey = scopedFeedback.activeEphemeralSteer,
            let steer = GoutouVibeSteer(rawValue: steerKey) {
@@ -3722,23 +3845,29 @@ extension KeyboardViewController {
         }
     }
 
-    private func switchLiveContactFromBrainServer(_ contactName: String) {
+    private func switchLiveContactFromBrainServer(_ contactName: String, waitForReplies: Bool = true) {
         if let latestCfg = GoutouConfig.load() {
             config = latestCfg
         }
         guard hasFullAccess, let cfg = config, cfg.hasBrainServer else { return }
         let capturedDocID = typingSessionGuard.documentID
         deluxeBanner = "📡 正在切换到「\(contactName)」…"
-        refreshDeluxeHub()
+        if activeOverlay == .deluxeHub {
+            refreshDeluxeHub()
+        } else {
+            weTypeTopBar?.render(.loading("正在切换到 \(String(contactName.prefix(6)))…"))
+        }
         Task { [weak self] in
             guard let snap = await GoutouSovereignBrainClient.setLiveFocus(
                 config: cfg,
                 contactName: contactName,
-                timeoutSeconds: 6.5
+                waitForReplies: waitForReplies,
+                timeoutSeconds: 8.5
             ) else {
                 await MainActor.run {
                     self?.deluxeBanner = "⚠️ 切换「\(contactName)」超时，请确认电脑端私有大脑在线后重试"
                     self?.refreshDeluxeHub()
+                    self?.refreshTopBarAndComposing()
                 }
                 return
             }
@@ -3854,6 +3983,10 @@ extension KeyboardViewController {
         }
 
         let cleanedReplies = sanitizeSmartReplies(thread.replies)
+        activeLiveCandidateIDs = thread.candidateIDs
+        activeLiveIntimacyScore = thread.intimacyScore
+        activeLiveStage = thread.stage
+        activeLiveStopLossLevel = thread.stopLossLevel
         if !cleanedReplies.isEmpty {
             activeSmartReplies = cleanedReplies
             activeReplyOptions = thread.replyOptions.isEmpty
@@ -7049,7 +7182,62 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBarDidTapRegenerate(_ bar: WeTypeTopBarView) {
         hasUnreadSmartReply = false
+        if hasFullAccess, let cfg = config, cfg.hasBrainServer {
+            let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
+            let draft = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let capturedDocID = typingSessionGuard.documentID
+            weTypeTopBar?.render(.loading("正在换一批自然回复…"))
+            Task { [weak self] in
+                if let snap = await GoutouSovereignBrainClient.regenerateLiveReplies(
+                    config: cfg,
+                    contactName: contact,
+                    draft: draft,
+                    timeoutSeconds: 12.0
+                ) {
+                    await MainActor.run {
+                        self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                    }
+                } else {
+                    await MainActor.run {
+                        self?.runQuickNextSentence(skipDraftDirectives: true)
+                    }
+                }
+            }
+            return
+        }
         runQuickNextSentence(skipDraftDirectives: true)
+    }
+
+    func weTypeTopBarDidTapLiveContactPill(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        setOverlay(.none)
+        isShowingLiveContactSwitcher.toggle()
+        refreshTopBarAndComposing()
+        if isShowingLiveContactSwitcher {
+            syncLiveInboxFromBrainServer(force: true, userRequested: false)
+        }
+    }
+
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectLiveContact contactName: String) {
+        isShowingLiveContactSwitcher = false
+        switchLiveContactFromBrainServer(contactName, waitForReplies: true)
+    }
+
+    func weTypeTopBarDidTapRefreshLiveContacts(_ bar: WeTypeTopBarView) {
+        syncLiveInboxFromBrainServer(force: true, userRequested: true)
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidDismissContactSwitcher(_ bar: WeTypeTopBarView) {
+        isShowingLiveContactSwitcher = false
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBarDidTapClipboardHistory(_ bar: WeTypeTopBarView) {
+        flushComposing()
+        flushFullPinyin()
+        setOverlay(activeOverlay == .clipboard ? .none : .clipboard)
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSlashCommand command: String) {
@@ -7616,6 +7804,16 @@ extension KeyboardViewController {
     var currentPendingCapsuleForTesting: GoutouPendingDraftCapsule? { activePendingCapsule }
     var currentTwoStepPreviewForTesting: GoutouTwoStepPreview? { activeTwoStepPreview }
     var currentSmartRepliesForTesting: [String] { activeSmartReplies }
+    var currentKeyboardHeightForTesting: CGFloat { heightConstraint?.constant ?? weTypeIdleHeight }
+    var currentAdoptedDraftForTesting: ActiveAdoptedDraft? { activeAdoptedDraft }
+    func triggerSmartReplySelectForTesting(_ text: String, isRewrite: Bool = false) {
+        guard let bar = weTypeTopBar else { return }
+        weTypeTopBar(bar, didSelectSmartReply: text, isRewrite: isRewrite)
+    }
+    func triggerHostSendClearForTesting() {
+        hostDraftOverrideForTesting = ""
+        textDidChange(nil)
+    }
     var currentConfigForTesting: GoutouConfig? { config }
     var isPrivateInputActiveForTesting: Bool { isPrivateAgentInputActive }
     var currentMemoriesForTesting: [String] { currentMemories }
@@ -7770,6 +7968,10 @@ extension KeyboardViewController {
     func setTypingPrefsForTesting(_ prefs: GoutouKeyboardPrefs) {
         keyboardPrefs = prefs
         GoutouPinyinTable.shared.fuzzyPinyinEnabled = prefs.fuzzyPinyinEnabled
+        weTypeTopBar?.setCompactHeight(prefs.compactHeightEnabled)
+        if !isPanelVisible && activeOverlay != .deluxeHub {
+            updateKeyboardHeight(for: weTypeIdleHeight)
+        }
         invalidateComposingSnapshot()
         if mode == .chineseNineKey {
             refreshNineKeyView()

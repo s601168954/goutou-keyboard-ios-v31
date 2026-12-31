@@ -1476,8 +1476,8 @@ final class PanelTests: XCTestCase {
         let controlsAfter = descendants(fpView).compactMap { $0 as? UIControl }.map(ObjectIdentifier.init)
         XCTAssertEqual(controlsBefore, controlsAfter, "切换大小写不得销毁重建全部按键")
 
-        // 6. 顶栏恒定 44pt + 候选网格「只看单字」过滤
-        XCTAssertEqual(WeTypeTopBarView.fixedHeight, 44)
+        // 6. 顶栏恒定紧凑 38pt + 候选网格「只看单字」过滤
+        XCTAssertEqual(WeTypeTopBarView.fixedHeight, 38)
         let grid = WeTypeCandidateGridView(frame: CGRect(x: 0, y: 0, width: 390, height: 216))
         grid.render(candidates: ["我想去", "我想", "我", "握", "窝"])
         grid.layoutIfNeeded()
@@ -1495,18 +1495,18 @@ final class PanelTests: XCTestCase {
         // 1. 回溯改字（想 → 像）与撤销态均严格保持 44pt 零跳动
         bar.render(.backCorrection(from: "想", to: "像", canUndo: false))
         bar.layoutIfNeeded()
-        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
+        XCTAssertEqual(bar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5)
         XCTAssertTrue(descendants(bar).compactMap { ($0 as? UIButton)?.title(for: .normal) }.contains { $0.contains("想 → 像") })
 
         bar.render(.backCorrection(from: "想", to: "像", canUndo: true))
         bar.layoutIfNeeded()
-        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
+        XCTAssertEqual(bar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5)
         XCTAssertTrue(descendants(bar).compactMap { ($0 as? UIButton)?.title(for: .normal) }.contains { $0.contains("撤销") })
 
         // 2. SSE 流式首句状态：第一条到达即可点选且顶栏恒定 44pt
         bar.render(.streamingReplies(personName: "小夏", items: ["行，那周六见"], isStillStreaming: true, isRewrite: false))
         bar.layoutIfNeeded()
-        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
+        XCTAssertEqual(bar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5)
         XCTAssertTrue(descendants(bar).compactMap { ($0 as? UIButton)?.title(for: .normal) }.contains("行，那周六见"))
 
         // 3. 通用剪贴板安全胶囊绝不外泄 API Key 或私密字段，且 8193B 自动拒收

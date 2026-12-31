@@ -203,9 +203,15 @@ final class NineKeyButton: UIButton {
     var swipeUpPayload: String?
     var normalColor: UIColor = .clear
     var pressedColor: UIColor = GoutouTheme.pressed
+    private var lastStyleKey: String?
+
+    static func makeZeroAnim() -> NineKeyButton {
+        NineKeyButton(type: .custom)
+    }
 
     override var isHighlighted: Bool {
         didSet {
+            guard isHighlighted != oldValue else { return }
             backgroundColor = isHighlighted ? pressedColor : normalColor
         }
     }
@@ -213,27 +219,47 @@ final class NineKeyButton: UIButton {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            lastStyleKey = nil
             backgroundColor = isHighlighted ? pressedColor : normalColor
         }
     }
 
-    /// 面板卡片 / 胶囊风格
+    private static func colorKey(_ c: UIColor) -> String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if c.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return "\(Int(r * 255)),\(Int(g * 255)),\(Int(b * 255)),\(Int(a * 255))"
+        }
+        return c.description
+    }
+
+    /// 面板卡片 / 胶囊风格（带样式脏标记缓存，避免打字期间无意义的图层与标题色重复提交导致闪烁）
     func applyStyle(background: UIColor, cornerRadius: CGFloat = 10, foreground: UIColor? = nil) {
+        let resolvedText = foreground ?? Self.defaultForeground(for: background)
+        let styleKey = "p|\(Self.colorKey(background))|\(Int(cornerRadius * 10))|\(Self.colorKey(resolvedText))"
+        if lastStyleKey == styleKey {
+            return
+        }
+        lastStyleKey = styleKey
         normalColor = background
-        backgroundColor = background
+        backgroundColor = isHighlighted ? pressedColor : background
         layer.cornerRadius = cornerRadius
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
         layer.borderWidth = 0
         layer.shadowOpacity = 0
-        let resolvedText = foreground ?? Self.defaultForeground(for: background)
         setTitleColor(resolvedText, for: .normal)
     }
 
-    /// 微信输入法键帽风格：利落 7.5pt 连续圆角 + 轻盈 0.8pt 底部投影
+    /// 微信输入法键帽风格：利落 7.5pt 连续圆角 + 轻盈 0.8pt 底部投影（带脏标记缓存）
     func applyKeycapStyle(background: UIColor, cornerRadius: CGFloat = 7.5, foreground: UIColor? = nil) {
+        let resolvedText = foreground ?? Self.defaultForeground(for: background)
+        let styleKey = "k|\(Self.colorKey(background))|\(Int(cornerRadius * 10))|\(Self.colorKey(resolvedText))"
+        if lastStyleKey == styleKey {
+            return
+        }
+        lastStyleKey = styleKey
         normalColor = background
-        backgroundColor = background
+        backgroundColor = isHighlighted ? pressedColor : background
         layer.cornerRadius = cornerRadius
         layer.cornerCurve = .continuous
         layer.masksToBounds = false
@@ -242,7 +268,6 @@ final class NineKeyButton: UIButton {
         layer.shadowOpacity = 0.12
         layer.shadowRadius = 0.4
         layer.shadowOffset = CGSize(width: 0, height: 0.8)
-        let resolvedText = foreground ?? Self.defaultForeground(for: background)
         setTitleColor(resolvedText, for: .normal)
     }
 
@@ -311,8 +336,8 @@ final class NineKeyKeyboardView: UIView {
     private var syllableButtonsPool: [NineKeyButton] = []
     private var syllableDividersPool: [UIView] = []
 
-    private let contextRightButton = NineKeyButton(type: .system)
-    private let returnButton = NineKeyButton(type: .system)
+    private let contextRightButton = NineKeyButton(type: .custom)
+    private let returnButton = NineKeyButton(type: .custom)
     private var deleteRepeatTimer: Timer?
     private var deleteRepeatTickCount: Int = 0
     private var spaceTrackAccumX: CGFloat = 0
@@ -350,11 +375,15 @@ final class NineKeyKeyboardView: UIView {
     }
 
     func setReturnTitle(_ title: String, emphasized: Bool = false) {
-        returnButton.setTitle(title, for: .normal)
-        if emphasized {
-            returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 8.5, foreground: .white)
-        } else {
-            returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 8.5, foreground: GoutouTheme.text)
+        UIView.performWithoutAnimation {
+            if returnButton.title(for: .normal) != title {
+                returnButton.setTitle(title, for: .normal)
+            }
+            if emphasized {
+                returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 8.5, foreground: .white)
+            } else {
+                returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 8.5, foreground: GoutouTheme.text)
+            }
         }
     }
 
@@ -385,15 +414,13 @@ final class NineKeyKeyboardView: UIView {
     }
 
     private func updateContextRightButton() {
-        if isComposingState {
-            contextRightButton.setTitle("重输", for: .normal)
+        let nextTitle = isComposingState ? "重输" : "换行"
+        UIView.performWithoutAnimation {
+            if contextRightButton.title(for: .normal) != nextTitle {
+                contextRightButton.setTitle(nextTitle, for: .normal)
+            }
             contextRightButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
-            contextRightButton.accessibilityLabel = "重输拼音"
-            contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
-        } else {
-            contextRightButton.setTitle("换行", for: .normal)
-            contextRightButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
-            contextRightButton.accessibilityLabel = "换行"
+            contextRightButton.accessibilityLabel = isComposingState ? "重输拼音" : "换行"
             contextRightButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
         }
     }
@@ -479,8 +506,8 @@ final class NineKeyKeyboardView: UIView {
             rightCol.widthAnchor.constraint(equalTo: leftCol.widthAnchor, constant: 8),
             mainHStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: outerPadding),
             mainHStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -outerPadding),
-            mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            mainHStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            mainHStack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            mainHStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
         ])
     }
 
@@ -606,48 +633,56 @@ final class NineKeyKeyboardView: UIView {
         }
 
         let count = rows.count
-        while syllableButtonsPool.count < count {
-            let idx = syllableButtonsPool.count
-            if idx > 0 {
-                let sep = UIView()
-                sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.24)
-                sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-                syllableDividersPool.append(sep)
-                syllableStack.addArrangedSubview(sep)
-            }
-            let btn = NineKeyButton(type: .system)
-            btn.isExclusiveTouch = false
-            btn.titleLabel?.adjustsFontSizeToFitWidth = true
-            btn.titleLabel?.minimumScaleFactor = 0.72
-            btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-            btn.addTarget(self, action: #selector(didTapSyllable(_:)), for: .touchUpInside)
-            syllableButtonsPool.append(btn)
-            syllableStack.addArrangedSubview(btn)
-        }
-
-        for idx in 0..<syllableButtonsPool.count {
-            let btn = syllableButtonsPool[idx]
-            let visible = idx < count
-            if idx > 0 {
-                syllableDividersPool[idx - 1].isHidden = !visible
-            }
-            btn.isHidden = !visible
-            guard visible else { continue }
-
-            let row = rows[idx]
-            if btn.payload != row.payload || btn.title(for: .normal) != row.title {
-                UIView.performWithoutAnimation {
-                    btn.setTitle(row.title, for: .normal)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            while syllableButtonsPool.count < count {
+                let idx = syllableButtonsPool.count
+                if idx > 0 {
+                    let sep = UIView()
+                    sep.backgroundColor = GoutouTheme.divider.withAlphaComponent(0.24)
+                    sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                    syllableDividersPool.append(sep)
+                    syllableStack.addArrangedSubview(sep)
                 }
-                btn.payload = row.payload
+                let btn = NineKeyButton(type: .custom)
+                btn.isExclusiveTouch = false
+                btn.titleLabel?.adjustsFontSizeToFitWidth = true
+                btn.titleLabel?.minimumScaleFactor = 0.72
+                btn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+                btn.addTarget(self, action: #selector(didTapSyllable(_:)), for: .touchUpInside)
+                syllableButtonsPool.append(btn)
+                syllableStack.addArrangedSubview(btn)
             }
-            btn.titleLabel?.font = .systemFont(ofSize: row.title.count >= 5 ? 12.5 : 14.5, weight: row.isSelected ? .bold : .medium)
-            btn.applyStyle(
-                background: row.isUndoChip ? GoutouTheme.brand.withAlphaComponent(0.20) : (row.isSelected ? GoutouTheme.candidatePrimary : .clear),
-                cornerRadius: 0,
-                foreground: row.isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
-            )
+
+            for idx in 0..<syllableButtonsPool.count {
+                let btn = syllableButtonsPool[idx]
+                let visible = idx < count
+                if idx > 0 {
+                    let sep = syllableDividersPool[idx - 1]
+                    if sep.isHidden != !visible { sep.isHidden = !visible }
+                }
+                if btn.isHidden != !visible { btn.isHidden = !visible }
+                guard visible else { continue }
+
+                let row = rows[idx]
+                if btn.payload != row.payload || btn.title(for: .normal) != row.title {
+                    btn.setTitle(row.title, for: .normal)
+                    btn.payload = row.payload
+                }
+                let targetFont = UIFont.systemFont(ofSize: row.title.count >= 5 ? 12 : 14, weight: row.isSelected ? .bold : .medium)
+                if btn.titleLabel?.font != targetFont {
+                    btn.titleLabel?.font = targetFont
+                }
+                btn.applyStyle(
+                    background: row.isUndoChip ? GoutouTheme.brand.withAlphaComponent(0.20) : (row.isSelected ? GoutouTheme.candidatePrimary : .clear),
+                    cornerRadius: 0,
+                    foreground: row.isSelected ? GoutouTheme.candidatePrimaryText : GoutouTheme.text
+                )
+            }
+            syllableStack.layoutIfNeeded()
         }
+        CATransaction.commit()
         if syllableScroll.contentOffset.y != 0 {
             syllableScroll.setContentOffset(.zero, animated: false)
         }

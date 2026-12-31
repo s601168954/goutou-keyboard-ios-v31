@@ -74,6 +74,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     var clipboardBridgeTransferEnabled: Bool = true
     /// v5.0.15：打字停顿自动在顶栏弹出 AI 耳语/续写钩子（默认关闭，把顶栏 100% 让给纯净打字，按需开启）
     var proactiveWhisperEnabled: Bool = false
+    /// v5.0.17：默认紧凑高度 236pt（38pt 顶栏 + 198pt 键区）；关闭则切回标准 252pt（40pt 顶栏 + 212pt 键区）
+    var compactHeightEnabled: Bool = true
 
     static let storageKey = "goutou.keyboard.prefs.v3"
 
@@ -98,7 +100,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         sseStreamingEnabled: Bool = true,
         localBackCorrectionEnabled: Bool = true,
         clipboardBridgeTransferEnabled: Bool = true,
-        proactiveWhisperEnabled: Bool = false
+        proactiveWhisperEnabled: Bool = false,
+        compactHeightEnabled: Bool = true
     ) {
         self.skin = skin
         self.hapticsEnabled = hapticsEnabled
@@ -121,6 +124,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         self.localBackCorrectionEnabled = localBackCorrectionEnabled
         self.clipboardBridgeTransferEnabled = clipboardBridgeTransferEnabled
         self.proactiveWhisperEnabled = proactiveWhisperEnabled
+        self.compactHeightEnabled = compactHeightEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -146,6 +150,7 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         localBackCorrectionEnabled = (try? c.decode(Bool.self, forKey: .localBackCorrectionEnabled)) ?? true
         clipboardBridgeTransferEnabled = (try? c.decode(Bool.self, forKey: .clipboardBridgeTransferEnabled)) ?? true
         proactiveWhisperEnabled = (try? c.decode(Bool.self, forKey: .proactiveWhisperEnabled)) ?? false
+        compactHeightEnabled = (try? c.decode(Bool.self, forKey: .compactHeightEnabled)) ?? true
     }
 
     private static let v409AutoScanMigratedKey = "goutou.keyboard.prefs.v409.autoscan.migrated"

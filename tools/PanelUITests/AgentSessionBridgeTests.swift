@@ -894,7 +894,7 @@ final class AgentSessionBridgeTests: XCTestCase {
             return XCTFail("命中共享旧梗应返回 .ghost 幽灵续写")
         }
         topBar.layoutIfNeeded()
-        XCTAssertEqual(topBar.bounds.height, 44, accuracy: 0.5, "44pt 顶栏幽灵补全态严禁高度跳动")
+        XCTAssertEqual(topBar.bounds.height, WeTypeTopBarView.fixedHeight, accuracy: 0.5, "顶栏幽灵补全态严禁高度跳动")
 
         let acceptBtn = try XCTUnwrap(
             allViews(in: topBar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "topBar.ghostTab.accept" },

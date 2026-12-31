@@ -699,4 +699,100 @@ final class TypingStabilityTests: XCTestCase {
         XCTAssertEqual(GoutouIMEInvariantGuard.sanitizePinyinPreview("8e'9mo"), "e mo")
         XCTAssertFalse(GoutouKeyboardPrefs().proactiveWhisperEnabled, "默认应关闭停顿自动顶栏耳语，保持纯净打字心流")
     }
+
+    /// 回归 8（v5.0.17 Phase 2）：紧凑高度 236pt 默认与 252pt 两档切换、候选/拼音全 .custom 零闪烁按钮、顶栏内联 1 点切人与选词删改实发闭环。
+    @MainActor
+    func testV5017CompactHeightZeroFlickerAndResidentEditFeedbackLoop() throws {
+        let (vc, window) = makeController(table: makeSyntheticTable())
+        defer { window.isHidden = true }
+
+        // 8a. 默认紧凑高度 236pt（顶栏 38pt + 键区 198pt）；切标准档升至 252pt
+        let defaultPrefs = GoutouKeyboardPrefs()
+        XCTAssertTrue(defaultPrefs.compactHeightEnabled, "默认应开启 236pt 紧凑人体工学高度")
+        vc.setTypingPrefsForTesting(defaultPrefs)
+        XCTAssertEqual(WeTypeTopBarView.fixedHeight, 38)
+        XCTAssertEqual(vc.currentKeyboardHeightForTesting, 236, accuracy: 0.5, "默认整机高度应为 236pt")
+        var stdPrefs = GoutouKeyboardPrefs()
+        stdPrefs.compactHeightEnabled = false
+        vc.setTypingPrefsForTesting(stdPrefs)
+        XCTAssertEqual(vc.currentKeyboardHeightForTesting, 252, accuracy: 0.5, "关闭紧凑模式后应切换至 252pt 标准档")
+        stdPrefs.compactHeightEnabled = true
+        vc.setTypingPrefsForTesting(stdPrefs)
+        XCTAssertEqual(vc.currentKeyboardHeightForTesting, 236, accuracy: 0.5)
+
+        // 8b. 零闪烁门禁：顶栏候选按钮与九键左侧拼音按钮均不得使用 .system（彻底杜绝 UIKit 隐式淡入淡出）
+        let topBar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: WeTypeTopBarView.fixedHeight))
+        topBar.render(.composing(pinyin: "wo xiang", candidates: ["我想", "我", "握"], expanded: false))
+        topBar.layoutIfNeeded()
+        func walkViews(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(walkViews) }
+        let topButtons = walkViews(topBar).compactMap { $0 as? UIButton }
+        XCTAssertFalse(topButtons.isEmpty)
+        XCTAssertTrue(topButtons.allSatisfy { $0.buttonType == .custom }, "顶栏按钮必须全部为 .custom 零闪烁类型")
+
+        let nineKey = NineKeyKeyboardView(showsGlobeKey: false)
+        nineKey.frame = CGRect(x: 0, y: 0, width: 390, height: 198)
+        nineKey.render(digits: "96", pinyinHint: "wo", candidates: ["我"], page: .nineKey, syllableOptions: ["wo", "yo"], lockedSyllable: nil, lockedSyllables: [])
+        nineKey.layoutIfNeeded()
+        let sylButtons = walkViews(nineKey).compactMap { $0 as? NineKeyButton }.filter { $0.title(for: .normal) == "wo" || $0.title(for: .normal) == "yo" }
+        XCTAssertEqual(sylButtons.count, 2)
+        XCTAssertTrue(sylButtons.allSatisfy { $0.buttonType == .custom }, "九键左侧拼音列必须为 .custom 零闪烁按钮")
+
+        // 8c. 顶栏内联 1 点快切 PC 联系人条：严格保持 38pt 零跳高并展示全部活跃会话
+        let sampleContacts = [
+            GoutouLiveContactSummary(contactName: "林知夏", personID: "", unreadCount: 1, latestPreview: "今晚吃啥", latestRole: "other", hasReplies: true, revision: 2),
+            GoutouLiveContactSummary(contactName: "苏晚", personID: "", unreadCount: 0, latestPreview: "好呀", latestRole: "other", hasReplies: false, revision: 1),
+        ]
+        topBar.render(.contactSwitcher(contacts: sampleContacts, activeContact: "林知夏"))
+        topBar.layoutIfNeeded()
+        XCTAssertEqual(topBar.bounds.height, 38, accuracy: 0.5, "内联切人条必须严格保持 38pt 零跳高")
+        let chipTitles = walkViews(topBar).compactMap { ($0 as? UIButton)?.title(for: .normal) }
+        XCTAssertTrue(chipTitles.contains { $0.contains("林知夏") } && chipTitles.contains { $0.contains("苏晚") })
+
+        // 8d. 常驻游戏模式闭环：选候选 -> 自由增删修改 -> 微信绿色发送清空输入框 -> 精准上报原候选与最终实发文本
+        let doc1 = UUID()
+        vc.setDocumentIdentifierForTesting(doc1)
+        let personID = UUID()
+        let liveSnap = GoutouLiveInboxSnapshot(
+            unchanged: false,
+            revision: 30,
+            activeContact: "林知夏",
+            activeContacts: sampleContacts,
+            activeThread: GoutouLiveThreadPayload(
+                contactName: "林知夏",
+                personID: personID.uuidString,
+                messages: [GoutouChatClipboardMessage(role: .other, text: "今晚去哪吃呀")],
+                replies: ["行呀，今晚老地方见"],
+                replyOptions: [GoutouAgentReplyOption(tag: "稳接", text: "行呀，今晚老地方见", expectedReaction: "")],
+                analysis: "轻松定地点",
+                repliesFingerprint: "fp-30",
+                candidateIDs: ["cand_abc12345"],
+                intimacyScore: 68,
+                stage: "暧昧",
+                stopLossLevel: 0
+            ),
+            companionState: "ok",
+            companionDetail: "RapidOCR 在线",
+            llmConfigured: true
+        )
+        vc.applyLiveInboxSnapshotForTesting(liveSnap, userInitiatedSwitch: true, capturedDocumentID: doc1, now: Date())
+        XCTAssertEqual(vc.currentSmartRepliesForTesting, ["行呀，今晚老地方见"])
+
+        var reported: [(contact: String, candID: String, orig: String, final: String, trigger: String)] = []
+        vc.onSentFeedbackReportedForTesting = { reported.append(($0, $1, $2, $3, $4)) }
+
+        vc.triggerSmartReplySelectForTesting("行呀，今晚老地方见")
+        XCTAssertEqual(vc.currentAdoptedDraftForTesting?.candidateID, "cand_abc12345")
+        XCTAssertEqual(vc.currentAdoptedDraftForTesting?.originalCandidate, "行呀，今晚老地方见")
+
+        // 用户自由修改草稿后点微信绿色发送清空输入框
+        vc.hostDraftOverrideForTesting = "行，今晚7点老地方见，我先占座"
+        vc.textDidChange(nil)
+        vc.triggerHostSendClearForTesting()
+        XCTAssertEqual(reported.count, 1, "点微信绿色发送清空输入框时应触发一次实发回流上报")
+        XCTAssertEqual(reported.first?.contact, "林知夏")
+        XCTAssertEqual(reported.first?.candID, "cand_abc12345")
+        XCTAssertEqual(reported.first?.orig, "行呀，今晚老地方见")
+        XCTAssertEqual(reported.first?.final, "行，今晚7点老地方见，我先占座")
+        XCTAssertEqual(reported.first?.trigger, "host_send_detected")
+    }
 }

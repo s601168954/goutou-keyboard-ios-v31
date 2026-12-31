@@ -114,7 +114,7 @@ final class FullPinyinKeyboardView: UIView {
         clipsToBounds = false
 
         rowsStack.axis = .vertical
-        rowsStack.spacing = 7
+        rowsStack.spacing = 5.5
         rowsStack.distribution = .fillEqually
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rowsStack)
@@ -125,8 +125,8 @@ final class FullPinyinKeyboardView: UIView {
         NSLayoutConstraint.activate([
             rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
+            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5),
         ])
 
         rebuildKeys()

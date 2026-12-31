@@ -142,6 +142,17 @@ struct SettingsView: View {
                     }
                     .padding(.vertical, 4)
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("键盘高度（直接控制键盘）")
+                            .font(.subheadline.weight(.semibold))
+                        Picker("键盘高度", selection: $vault.keyboardPrefs.compactHeightEnabled) {
+                            Text("紧凑 236pt（推荐）").tag(true)
+                            Text("标准 252pt").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 2)
+
                     Toggle(isOn: $vault.keyboardPrefs.hapticsEnabled) {
                         Label("按键细腻触感震动", systemImage: "iphone.radiowaves.left.and.right")
                     }
