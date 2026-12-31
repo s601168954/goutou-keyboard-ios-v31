@@ -7,9 +7,18 @@ struct GoutouInputApp: App {
 
     init() {
         GoutouAIClient.outboundPrivacyMasker = { texts in
-            var vault = GoutouPrivacyVault(customTerms: GoutouPrivacyTermsStore.load())
-            let masked = texts.map { vault.mask($0) }
-            return (masked, { vault.unmask($0) })
+            let terms = GoutouPrivacyTermsStore.load()
+            var session: GoutouPrivacyMaskSession?
+            let masked = texts.map { text -> String in
+                let res = GoutouPrivacyVault.mask(text, customTerms: terms, reusing: session)
+                session = res.session
+                return res.masked
+            }
+            let finalSession = session
+            return (masked, { raw in
+                guard let finalSession else { return raw }
+                return GoutouPrivacyVault.unmask(raw, session: finalSession)
+            })
         }
     }
 

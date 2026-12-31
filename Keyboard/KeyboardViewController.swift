@@ -583,9 +583,18 @@ final class KeyboardViewController: UIInputViewController {
         GoutouPinyinTable.shared.preloadAsync()
         // v5.0.9：全键盘出句直连统一挂载本地 PII 脱敏引擎（纯 Foundation 钩子，零外部耦合）
         GoutouAIClient.outboundPrivacyMasker = { texts in
-            var vault = GoutouPrivacyVault(customTerms: GoutouPrivacyTermsStore.load())
-            let masked = texts.map { vault.mask($0) }
-            return (masked, { vault.unmask($0) })
+            let terms = GoutouPrivacyTermsStore.load()
+            var session: GoutouPrivacyMaskSession?
+            let masked = texts.map { text -> String in
+                let res = GoutouPrivacyVault.mask(text, customTerms: terms, reusing: session)
+                session = res.session
+                return res.masked
+            }
+            let finalSession = session
+            return (masked, { raw in
+                guard let finalSession else { return raw }
+                return GoutouPrivacyVault.unmask(raw, session: finalSession)
+            })
         }
         // 上次没清掉的上下文接着用（退出面板、键盘被回收都不会丢）
         refreshProfiles()
