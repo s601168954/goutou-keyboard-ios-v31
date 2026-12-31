@@ -85,6 +85,7 @@ final class KeyboardViewController: UIInputViewController {
     private var activeLiveIntimacyScore: Int?
     private var activeLiveStage: String = ""
     private var activeLiveStopLossLevel: Int = 0
+    private var activeLiveProbeQuestion: String = ""
     private var activeAdoptedDraft: ActiveAdoptedDraft?
     private var lastObservedHostDraftBefore: String = ""
     private var lastObservedHostDraftDocID: UUID?
@@ -3083,7 +3084,7 @@ extension KeyboardViewController {
             let badgeDisplay: String? = {
                 if isCurrentContactSuppressed { return "已停联" }
                 if let sc = effectiveScore {
-                    let stg = activeLiveStage.isEmpty ? pb.stage.shortTitle : activeLiveStage
+                    let stg = activeLiveStage.isEmpty ? pb.stage.shortName : activeLiveStage
                     return stg.isEmpty ? "\(sc)°" : "\(sc)° \(stg)"
                 }
                 if name == nil && pb.intimacyScore == 0 { return nil }
@@ -3139,10 +3140,25 @@ extension KeyboardViewController {
             case .chineseFullPinyin: tag = 1
             case .englishQWERTY: tag = 2
             }
+            let activeName = activeSmartPersonName ?? activeLiveContacts.first?.contactName
+            let pb = currentLivePlaybook(forName: activeName ?? currentPersonName)
+            let effScore = activeLiveIntimacyScore ?? (pb.intimacyScore > 0 ? pb.intimacyScore : nil)
+            let effStage = activeLiveStage.isEmpty ? pb.stage.shortName : activeLiveStage
+            let effStop = max(activeLiveStopLossLevel, isCurrentContactSuppressed ? 3 : pb.stopLoss.level)
+            let effAnalysis = activeSmartHeadline.isEmpty ? pb.strategyBrief : activeSmartHeadline
+            let effProbe = activeLiveProbeQuestion.isEmpty ? (pb.missingIntel.first?.naturalProbe ?? "") : activeLiveProbeQuestion
             quickMenuView?.render(
                 activeModeTag: tag,
                 skinName: keyboardPrefs.skin.title,
-                shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled
+                shortcutScanEnabled: keyboardPrefs.shortcutScanEnabled,
+                contactName: activeName,
+                isBrainOnline: config?.hasBrainServer == true,
+                intimacyScore: effScore,
+                stage: effStage,
+                stopLossLevel: effStop,
+                analysis: effAnalysis,
+                probeQuestion: effProbe,
+                hardConstraints: activeMergedHardConstraints().map(\.label)
             )
         case .deluxeHub:
             refreshDeluxeHub()
@@ -3987,6 +4003,7 @@ extension KeyboardViewController {
         activeLiveIntimacyScore = thread.intimacyScore
         activeLiveStage = thread.stage
         activeLiveStopLossLevel = thread.stopLossLevel
+        activeLiveProbeQuestion = thread.probeQuestion
         if !cleanedReplies.isEmpty {
             activeSmartReplies = cleanedReplies
             activeReplyOptions = thread.replyOptions.isEmpty
@@ -4357,9 +4374,75 @@ extension KeyboardViewController {
             setOverlay(.none)
             showMentorPanel()
             mentorPanel?.openLocalConfigScreen()
+        case .openContactSwitcher:
+            setOverlay(.none)
+            isShowingLiveContactSwitcher = true
+            refreshTopBarAndComposing()
+            if hasFullAccess, config?.hasBrainServer == true {
+                syncLiveInboxFromBrainServer(force: true, userRequested: false)
+            }
+        case .regenerateWithTone(let tone):
+            setOverlay(.none)
+            runToneRegenerateFromBrainOrLocal(toneHint: tone)
+        case .openPrivateAsk:
+            setOverlay(.none)
+            isPrivateAgentInputActive = true
+            isPrivateGoalInputMode = false
+            privateAgentQuery = ""
+            refreshTopBarAndComposing()
+        case .triggerShortcutScanFallback:
+            setOverlay(.none)
+            if keyboardPrefs.shortcutScanEnabled {
+                triggerAutoCollapseShortcutScan()
+            } else {
+                runQuickNextSentence()
+            }
+        case .insertProbeQuestion(let question):
+            setOverlay(.none)
+            insertHostText(question)
+            refreshTopBarAndComposing()
+        case .cycleInputMode:
+            let nextMode: Mode
+            switch mode {
+            case .chineseNineKey: nextMode = .chineseFullPinyin
+            case .chineseFullPinyin: nextMode = .englishQWERTY
+            case .englishQWERTY: nextMode = .chineseNineKey
+            }
+            switchToMode(nextMode)
+            setOverlay(.quickMenu)
         case .close:
             setOverlay(.none)
         }
+    }
+
+    /// v5.0.18 Phase 3：军师菜单「换语气 / 润色」优先直连 PC 后端单次极速出 3 句到 38pt 顶栏，不跳 332pt 大屏！
+    private func runToneRegenerateFromBrainOrLocal(toneHint: String) {
+        let draft = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasFullAccess, let cfg = config, cfg.hasBrainServer {
+            let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
+            let capturedDocID = typingSessionGuard.documentID
+            let label = toneHint == "rewrite" ? "正在润色草稿…" : "正在按新语气生成 3 句…"
+            weTypeTopBar?.render(.loading(label))
+            Task { [weak self] in
+                if let snap = await GoutouSovereignBrainClient.regenerateLiveReplies(
+                    config: cfg,
+                    contactName: contact,
+                    toneHint: toneHint,
+                    draft: draft,
+                    timeoutSeconds: 12.0
+                ) {
+                    await MainActor.run {
+                        self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                    }
+                } else {
+                    await MainActor.run {
+                        self?.runQuickNextSentence(skipDraftDirectives: true)
+                    }
+                }
+            }
+            return
+        }
+        runQuickNextSentence(skipDraftDirectives: true)
     }
 
     /// v5.0.3 / v5.0.12 安全加固版静默桥接同步：读取最新桥接包并统一走 `applyBridgePayload` 生产门禁。
@@ -5803,6 +5886,32 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         if goalMode || isNaturalLanguageGoalProposal(q) {
             proposePrivateGoal(q)
+            return
+        }
+        // v5.0.18 Phase 3：连接 PC 私有大脑时，「问军师」全程托管给 PC 后端，3 句直出 38pt 顶栏零跳高！
+        if hasFullAccess, let cfg = config, cfg.hasBrainServer {
+            let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
+            let draft = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let capturedDocID = typingSessionGuard.documentID
+            weTypeTopBar?.render(.loading("军师后端思考中…"))
+            Task { [weak self] in
+                if let snap = await GoutouSovereignBrainClient.askLiveBrain(
+                    config: cfg,
+                    contactName: contact,
+                    query: q,
+                    draft: draft,
+                    timeoutSeconds: 14.0
+                ) {
+                    await MainActor.run {
+                        self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                    }
+                } else {
+                    await MainActor.run {
+                        self?.openDeluxeHub(tab: .askAgent)
+                        self?.runKeyboardAgentChat(query: q)
+                    }
+                }
+            }
             return
         }
         openDeluxeHub(tab: .askAgent)

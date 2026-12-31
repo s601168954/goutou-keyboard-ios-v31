@@ -780,7 +780,7 @@ final class WeTypeClipboardPanelView: UIView {
     }
 }
 
-// MARK: - 5. 微信输入法风格：2×4 快捷功能抽屉（点击左上角 🐶 弹出）
+// MARK: - 5. v5.0.18 极简 236pt 同高 2×4 军师菜单（点击左上角 🐶 零跳高展开）
 
 enum WeTypeQuickMenuAction {
     case modeNineKey
@@ -793,12 +793,42 @@ enum WeTypeQuickMenuAction {
     case cycleSkin
     case openLocalConfig
     case close
+    /// v5.0.18 Phase 3：瘦键盘·厚后端 236pt 同高军师菜单动作
+    case openContactSwitcher
+    case regenerateWithTone(String)
+    case openPrivateAsk
+    case triggerShortcutScanFallback
+    case insertProbeQuestion(String)
+    case cycleInputMode
 }
 
 final class WeTypeQuickMenuView: UIView {
+    enum SubPage {
+        case main
+        case tonePicker
+        case statusCard
+        case moreTools
+    }
+
     var onAction: ((WeTypeQuickMenuAction) -> Void)?
 
-    private let grid = UIStackView()
+    private let titleLabel = UILabel()
+    private let backButton = NineKeyButton(type: .custom)
+    private let closeButton = NineKeyButton(type: .custom)
+    private let contentStack = UIStackView()
+
+    private var currentSubPage: SubPage = .main
+    private var lastActiveModeTag: Int = 0
+    private var lastSkinName: String = ""
+    private var lastShortcutScanEnabled: Bool = false
+    private var lastContactName: String?
+    private var lastBrainOnline: Bool = false
+    private var lastIntimacyScore: Int?
+    private var lastStage: String = ""
+    private var lastStopLossLevel: Int = 0
+    private var lastAnalysis: String = ""
+    private var lastProbeQuestion: String = ""
+    private var lastHardConstraints: [String] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -814,91 +844,259 @@ final class WeTypeQuickMenuView: UIView {
         let header = UIView()
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let title = UILabel()
-        title.text = "🐶 快捷切换"
-        title.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        title.textColor = GoutouTheme.text
-        title.translatesAutoresizingMaskIntoConstraints = false
+        backButton.setTitle("←", for: .normal)
+        backButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        backButton.applyStyle(background: GoutouTheme.panelControl.withAlphaComponent(0.85), cornerRadius: 12, foreground: GoutouTheme.text)
+        backButton.accessibilityLabel = "返回军师菜单"
+        backButton.isHidden = true
+        backButton.addTarget(self, action: #selector(didTapBack), for: .touchUpInside)
+        backButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let close = NineKeyButton(type: .system)
-        close.setImage(
-            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)),
+        titleLabel.text = "🐶 军师菜单"
+        titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        titleLabel.textColor = GoutouTheme.text
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        closeButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .bold)),
             for: .normal
         )
-        close.accessibilityLabel = "完成"
-        close.applyStyle(background: GoutouTheme.panelControl.withAlphaComponent(0.85), cornerRadius: 14, foreground: GoutouTheme.secondary)
-        close.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
-        close.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.accessibilityLabel = "关闭菜单"
+        closeButton.applyStyle(background: GoutouTheme.panelControl.withAlphaComponent(0.85), cornerRadius: 12, foreground: GoutouTheme.secondary)
+        closeButton.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        header.addSubview(title)
-        header.addSubview(close)
+        header.addSubview(backButton)
+        header.addSubview(titleLabel)
+        header.addSubview(closeButton)
 
-        grid.axis = .vertical
-        grid.spacing = 10
-        grid.distribution = .fillEqually
-        grid.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .vertical
+        contentStack.spacing = 8
+        contentStack.distribution = .fillEqually
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(header)
-        addSubview(grid)
+        addSubview(contentStack)
 
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            header.heightAnchor.constraint(equalToConstant: 28),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            header.heightAnchor.constraint(equalToConstant: 24),
 
-            title.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            close.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-            close.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            close.widthAnchor.constraint(equalToConstant: 28),
-            close.heightAnchor.constraint(equalToConstant: 28),
+            backButton.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            backButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            backButton.widthAnchor.constraint(equalToConstant: 26),
+            backButton.heightAnchor.constraint(equalToConstant: 24),
 
-            grid.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
-            grid.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            grid.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            grid.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
+            titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+
+            closeButton.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            closeButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 24),
+            closeButton.heightAnchor.constraint(equalToConstant: 24),
+
+            contentStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
         ])
     }
 
-    /// 精简快捷中控：仅保留最实用、零冗余的 5 项（上排 3 种输入键盘，下排 剪贴板 + 外观皮肤）。
-    func render(activeModeTag: Int, skinName: String, shortcutScanEnabled: Bool = false) {
+    func render(
+        activeModeTag: Int,
+        skinName: String,
+        shortcutScanEnabled: Bool = false,
+        contactName: String? = nil,
+        isBrainOnline: Bool = false,
+        intimacyScore: Int? = nil,
+        stage: String = "",
+        stopLossLevel: Int = 0,
+        analysis: String = "",
+        probeQuestion: String = "",
+        hardConstraints: [String] = [],
+        resetToMain: Bool = true
+    ) {
+        lastActiveModeTag = activeModeTag
+        lastSkinName = skinName
+        lastShortcutScanEnabled = shortcutScanEnabled
+        lastContactName = contactName
+        lastBrainOnline = isBrainOnline
+        lastIntimacyScore = intimacyScore
+        lastStage = stage
+        lastStopLossLevel = stopLossLevel
+        lastAnalysis = analysis
+        lastProbeQuestion = probeQuestion
+        lastHardConstraints = hardConstraints
+        if resetToMain {
+            currentSubPage = .main
+        }
+        rebuildCurrentPage()
+    }
+
+    func switchSubPageForTesting(_ page: SubPage) {
+        currentSubPage = page
+        rebuildCurrentPage()
+    }
+
+    private func rebuildCurrentPage() {
         backgroundColor = GoutouTheme.panelBackground
-        for v in grid.arrangedSubviews {
-            grid.removeArrangedSubview(v)
+        for v in contentStack.arrangedSubviews {
+            contentStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
 
-        let row1: [(String, String, WeTypeQuickMenuAction, Bool)] = [
-            ("square.grid.3x3.fill", "九宫格", .modeNineKey, activeModeTag == 0),
-            ("keyboard", "26键全拼", .modeFullPinyin, activeModeTag == 1),
-            ("textformat.abc", "英文键盘", .modeEnglish, activeModeTag == 2),
-        ]
-        let row2: [(String, String, WeTypeQuickMenuAction, Bool)] = [
-            ("doc.on.clipboard.fill", "剪贴板历史", .openClipboard, false),
-            ("paintpalette.fill", "皮肤 · \(skinName)", .cycleSkin, false),
-            ("gearshape.fill", "接口设置", .openLocalConfig, false),
-        ]
+        let isSub = (currentSubPage != .main)
+        backButton.isHidden = !isSub
+        titleLabel.transform = isSub ? CGAffineTransform(translationX: 32, y: 0) : .identity
 
-        grid.addArrangedSubview(makeRow(row1))
-        grid.addArrangedSubview(makeRow(row2))
+        switch currentSubPage {
+        case .main:
+            contentStack.distribution = .fillEqually
+            let target = (lastContactName?.isEmpty == false) ? String(lastContactName!.prefix(6)) : "未选对象"
+            let scorePart = lastIntimacyScore.map { " · \($0)°" } ?? ""
+            let pcTag = lastBrainOnline ? "PC在线" : "纯手机"
+            titleLabel.text = "🐶 \(target)\(scorePart) · \(pcTag)"
+
+            let modeTitle: String = {
+                switch lastActiveModeTag {
+                case 0: return "九宫格"
+                case 1: return "26键"
+                default: return "英文"
+                }
+            }()
+
+            let row1: [(String, String, () -> Void, Bool)] = [
+                ("antenna.radiowaves.left.and.right", "切对象", { [weak self] in self?.onAction?(.openContactSwitcher) }, lastBrainOnline),
+                ("theatermasks.fill", "换语气", { [weak self] in self?.currentSubPage = .tonePicker; self?.rebuildCurrentPage() }, false),
+                ("bubble.left.and.text.bubble.right.fill", "问军师", { [weak self] in self?.onAction?(.openPrivateAsk) }, false),
+                ("chart.bar.xaxis", "局势", { [weak self] in self?.currentSubPage = .statusCard; self?.rebuildCurrentPage() }, lastStopLossLevel >= 2),
+            ]
+            let row2: [(String, String, () -> Void, Bool)] = [
+                ("keyboard", modeTitle, { [weak self] in self?.onAction?(.cycleInputMode) }, false),
+                ("bolt.circle.fill", "识屏兜底", { [weak self] in self?.onAction?(.triggerShortcutScanFallback) }, !lastBrainOnline),
+                ("paintpalette.fill", lastSkinName.isEmpty ? "换皮肤" : String(lastSkinName.prefix(4)), { [weak self] in self?.onAction?(.cycleSkin) }, false),
+                ("ellipsis.circle.fill", "更多", { [weak self] in self?.currentSubPage = .moreTools; self?.rebuildCurrentPage() }, false),
+            ]
+            contentStack.addArrangedSubview(makeClosureRow(row1))
+            contentStack.addArrangedSubview(makeClosureRow(row2))
+
+        case .tonePicker:
+            contentStack.distribution = .fillEqually
+            titleLabel.text = "🎭 换语气 / 润色（直出 3 句到顶栏）"
+            let row1: [(String, String, () -> Void, Bool)] = [
+                ("bolt.fill", "极简自然", { [weak self] in self?.onAction?(.regenerateWithTone("shorter")) }, true),
+                ("sparkles", "轻趣推拉", { [weak self] in self?.onAction?(.regenerateWithTone("playful")) }, false),
+            ]
+            let row2: [(String, String, () -> Void, Bool)] = [
+                ("shield.lefthalf.filled", "稳重克制", { [weak self] in self?.onAction?(.regenerateWithTone("steady")) }, false),
+                ("wand.and.stars", "润色当前草稿", { [weak self] in self?.onAction?(.regenerateWithTone("rewrite")) }, false),
+            ]
+            contentStack.addArrangedSubview(makeClosureRow(row1))
+            contentStack.addArrangedSubview(makeClosureRow(row2))
+
+        case .statusCard:
+            contentStack.distribution = .fill
+            let name = (lastContactName?.isEmpty == false) ? lastContactName! : "当前对象"
+            let sc = lastIntimacyScore.map { "\($0)°" } ?? "--°"
+            let stg = lastStage.isEmpty ? "了解中" : lastStage
+            titleLabel.text = "📊 \(String(name.prefix(6))) · \(sc) \(stg)"
+
+            let card = UIStackView()
+            card.axis = .vertical
+            card.spacing = 6
+            card.alignment = .fill
+            card.isLayoutMarginsRelativeArrangement = true
+            card.layoutMargins = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+            card.backgroundColor = GoutouTheme.card
+            card.layer.cornerRadius = 12
+            card.layer.cornerCurve = .continuous
+
+            let summaryLbl = UILabel()
+            if lastStopLossLevel >= 2 {
+                summaryLbl.text = "⚠️ 止损预警（级别 \(lastStopLossLevel)）：\(lastAnalysis.isEmpty ? "近期互动偏单向消耗，建议降频保边界" : lastAnalysis)"
+                summaryLbl.textColor = .systemOrange
+            } else {
+                summaryLbl.text = lastAnalysis.isEmpty
+                    ? "PC 后端收到最新消息后，会自动推算亲密度、阶段与一句话建议。"
+                    : "💡 \(lastAnalysis)"
+                summaryLbl.textColor = GoutouTheme.text
+            }
+            summaryLbl.font = .systemFont(ofSize: 12.5, weight: .medium)
+            summaryLbl.numberOfLines = 2
+            card.addArrangedSubview(summaryLbl)
+
+            if !lastHardConstraints.isEmpty {
+                let hcLbl = UILabel()
+                hcLbl.text = "🚫 硬雷区：\(lastHardConstraints.prefix(4).joined(separator: " · "))"
+                hcLbl.font = .systemFont(ofSize: 11.5, weight: .semibold)
+                hcLbl.textColor = .systemRed
+                hcLbl.lineBreakMode = .byTruncatingTail
+                card.addArrangedSubview(hcLbl)
+            }
+
+            if !lastProbeQuestion.isEmpty {
+                let qBtn = NineKeyButton(type: .custom)
+                qBtn.setTitle("💬 顺嘴了解：\(lastProbeQuestion)", for: .normal)
+                qBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+                qBtn.titleLabel?.lineBreakMode = .byTruncatingTail
+                qBtn.contentHorizontalAlignment = .left
+                qBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+                qBtn.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.14), cornerRadius: 9, foreground: GoutouTheme.brand)
+                qBtn.payload = lastProbeQuestion
+                qBtn.addTarget(self, action: #selector(didTapProbeQuestion(_:)), for: .touchUpInside)
+                card.addArrangedSubview(qBtn)
+            }
+            contentStack.addArrangedSubview(card)
+
+        case .moreTools:
+            contentStack.distribution = .fillEqually
+            titleLabel.text = "⚙️ 输入切换与高级入口"
+            let row1: [(String, String, () -> Void, Bool)] = [
+                ("square.grid.3x3.fill", "九宫格", { [weak self] in self?.onAction?(.modeNineKey) }, lastActiveModeTag == 0),
+                ("keyboard", "26键全拼", { [weak self] in self?.onAction?(.modeFullPinyin) }, lastActiveModeTag == 1),
+                ("textformat.abc", "英文键盘", { [weak self] in self?.onAction?(.modeEnglish) }, lastActiveModeTag == 2),
+            ]
+            let row2: [(String, String, () -> Void, Bool)] = [
+                ("doc.on.clipboard.fill", "剪贴板", { [weak self] in self?.onAction?(.openClipboard) }, false),
+                ("gearshape.fill", "接口设置", { [weak self] in self?.onAction?(.openLocalConfig) }, false),
+                ("slider.horizontal.3", "高级工作台", { [weak self] in self?.onAction?(.openDeluxeHub) }, false),
+            ]
+            contentStack.addArrangedSubview(makeClosureRow(row1))
+            contentStack.addArrangedSubview(makeClosureRow(row2))
+        }
     }
 
-    private func makeRow(_ entries: [(String, String, WeTypeQuickMenuAction, Bool)]) -> UIStackView {
+    private func makeClosureRow(_ entries: [(String, String, () -> Void, Bool)]) -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
-        row.spacing = 10
+        row.spacing = 8
         row.distribution = .fillEqually
 
-        for (symbol, title, action, highlighted) in entries {
+        for (symbol, title, handler, highlighted) in entries {
             let tile = MenuTileButton(symbol: symbol, title: title, highlighted: highlighted)
-            tile.onTap = { [weak self] in
+            tile.onTap = {
                 GoutouHaptics.light()
-                self?.onAction?(action)
+                handler()
             }
             row.addArrangedSubview(tile)
         }
         return row
+    }
+
+    @objc private func didTapBack() {
+        GoutouHaptics.light()
+        currentSubPage = .main
+        rebuildCurrentPage()
+    }
+
+    @objc private func didTapProbeQuestion(_ sender: NineKeyButton) {
+        GoutouHaptics.selection()
+        guard let q = sender.payload, !q.isEmpty else { return }
+        onAction?(.insertProbeQuestion(q))
     }
 
     @objc private func didTapClose() {
@@ -922,19 +1120,21 @@ private final class MenuTileButton: UIControl {
         layer.shadowRadius = 3
         layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)))
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17.5, weight: .semibold)))
         icon.tintColor = highlighted ? GoutouTheme.brand : GoutouTheme.brand.withAlphaComponent(0.88)
         icon.contentMode = .scaleAspectFit
 
         let label = UILabel()
         label.text = title
-        label.font = .systemFont(ofSize: 13, weight: highlighted ? .bold : .medium)
+        label.font = .systemFont(ofSize: 11.5, weight: highlighted ? .bold : .medium)
         label.textColor = highlighted ? GoutouTheme.brand : GoutouTheme.text
         label.textAlignment = .center
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.8
 
         let stack = UIStackView(arrangedSubviews: [icon, label])
         stack.axis = .vertical
-        stack.spacing = 6
+        stack.spacing = 4
         stack.alignment = .center
         stack.isUserInteractionEnabled = false
         stack.translatesAutoresizingMaskIntoConstraints = false

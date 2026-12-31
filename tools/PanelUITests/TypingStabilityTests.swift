@@ -795,4 +795,55 @@ final class TypingStabilityTests: XCTestCase {
         XCTAssertEqual(reported.first?.final, "行，今晚7点老地方见，我先占座")
         XCTAssertEqual(reported.first?.trigger, "host_send_detected")
     }
+
+    /// 回归 9（v5.0.18 Phase 3）：236pt 同高 2×4 极简军师菜单（切对象/换语气/问军师/局势/切排/识屏/皮肤/更多）零跳高与子页切换。
+    @MainActor
+    func testV5018ZeroJumpStrategistQuickMenuAndSubPages() throws {
+        let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
+        var actions: [String] = []
+        menu.onAction = { act in
+            switch act {
+            case .openContactSwitcher: actions.append("switch")
+            case .regenerateWithTone(let t): actions.append("tone:\(t)")
+            case .openPrivateAsk: actions.append("ask")
+            case .insertProbeQuestion(let q): actions.append("probe:\(q)")
+            case .cycleInputMode: actions.append("cycleMode")
+            default: break
+            }
+        }
+        menu.render(
+            activeModeTag: 0,
+            skinName: "微信极简",
+            shortcutScanEnabled: true,
+            contactName: "林知夏",
+            isBrainOnline: true,
+            intimacyScore: 68,
+            stage: "暧昧",
+            stopLossLevel: 0,
+            analysis: "互动升温，适合轻邀约",
+            probeQuestion: "你平时下班一般几点能撤",
+            hardConstraints: ["不吃辣"]
+        )
+        menu.layoutIfNeeded()
+        func walk(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(walk) }
+        let mainLabels = walk(menu).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(mainLabels.contains { $0.contains("切对象") } && mainLabels.contains { $0.contains("换语气") } && mainLabels.contains { $0.contains("问军师") } && mainLabels.contains { $0.contains("局势") })
+
+        // 切到换语气子页：显示 4 个直白语气按钮
+        menu.switchSubPageForTesting(.tonePicker)
+        menu.layoutIfNeeded()
+        let toneLabels = walk(menu).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(toneLabels.contains("极简自然") && toneLabels.contains("轻趣推拉") && toneLabels.contains("稳重克制") && toneLabels.contains("润色当前草稿"))
+
+        // 切到局势只读卡：展示硬雷区 + 可一键上屏的顺嘴问题
+        menu.switchSubPageForTesting(.statusCard)
+        menu.layoutIfNeeded()
+        let statusLabels = walk(menu).compactMap { ($0 as? UILabel)?.text }
+        let statusButtons = walk(menu).compactMap { $0 as? UIButton }
+        XCTAssertTrue(statusLabels.contains { $0.contains("不吃辣") }, "局势卡应展示硬雷区提醒")
+        let probeBtn = statusButtons.first { ($0.title(for: .normal) ?? "").contains("你平时下班一般几点能撤") }
+        XCTAssertNotNil(probeBtn, "局势卡应展示一键可点的顺嘴了解问题")
+        probeBtn?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(actions, ["probe:你平时下班一般几点能撤"])
+    }
 }
