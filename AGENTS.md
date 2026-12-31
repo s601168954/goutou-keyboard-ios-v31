@@ -123,35 +123,25 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
-- **当前工作区源码改动 v5.0.12（普通文字输入准确度、跨度一致与防打断稳定性增强，仅本机源码未提交/未触发 CI 出包/未签名安装）**（2026-12-31，基于 `ca7a9bb` / 源码 `5.0.11 → 5.0.12`）：
-  - 使用临时 Windows Swift 6.1.3 工具链编译运行九键和 26 键 Foundation 输入核心，真实仓库词库及合成用例共通过 107 项断言。会话保护及候选排序用合成桥接数据运行 18 项断言，全部通过。变更的 8 个 Swift 文件通过语法解析，142 个 Swift 文件通过括号检查，`git diff --check` 通过，`KeyboardViewController.swift` 的禁用定时器与无界循环扫描 0 命中，15 项 Python 后端测试通过。
-  - macOS 完整 `NineKeyCheck`、`GoutouPanelTests`、IPA 打包及 iPhone 实测待跑。真机重点验证微信输入框内联拼音、跨输入框切换及首击延迟。后台预热尚未结束时，首次查表仍可能等待索引构建。
+- **最新已产出成品 v5.0.12（普通文字输入准确度、顶栏/空格统一快照、精确跨度扣位、防打断稳定性与 `documentIdentifier` 空值防崩加固）**（2026-12-31，[Run #63](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52956051825)，构建提交 `cc6a5aa`（含核心提交 `f4d9399`），`build` + `vision-regression` 双 Job 全绿）：
+  - 桌面未签名产物 `GoutouInput-v5.0.12-unsigned.ipa`（110,879,058 bytes，105.74 MiB，SHA-256 `9EE493A658DC3F6258D8822CBBC9412F16EBEF94D095EADFF53DCC286444E7CD`，CRC `None` 无损，`PlugIns == ['GoutouKeyboard.appex']`，主 App 与键盘扩展均为 `5.0.12 (1)`，已注册 `CFBundleURLSchemes: ['goutouinput']`，含 54 个 `.wav` 机械音效资源，`AreAccessRulesProtected: False`）；本地已完成满血双描述文件签名产出 `GoutouInput-v5.0.12-signed.ipa`（111,171,699 bytes，106.02 MiB，SHA-256 `55356EDC9BA1D7D197CA659E653FBD96DAD639EF5AD71C228587ECCF4A2DDCDC`，CRC `None`，`PlugIns == ['GoutouKeyboard.appex']`，`AreAccessRulesProtected: False`；待连回 USB 数据线执行 3 秒直装）。
+  - 全量 CI 验证全绿通关：Swift 括号配平（142 文件 0 错）、18 套纯 Foundation 合约测试（含 `NineKeyCheck` v5.0.12 跨度/残尾/多段锁音断言与 `AgentSovereign508Check` **67/67**，智能体总计 **501/501**）、**15/15** 项 Python 私有大脑与混合伴侣单测、`FINAL baseline regression proof`、`vision-regression`、Xcode 模拟器 Debug 编译、**47/47** 项 UIKit 模拟器全量测试（含新增 **6/6** `TypingStabilityTests`）及 Release arm64 IPA 打包全绿通过。
   1. **统一修订绑定候选快照、精确跨度扣位与快捷短语优先级（`Keyboard/GoutouPinyinTable.swift`、`Keyboard/NineKeyInputEngine.swift`、`Keyboard/FullPinyinInputEngine.swift`、`Keyboard/GoutouTypingSessionCoordinator.swift`、`Shared/GoutouLexiconPro.swift`、`Keyboard/KeyboardViewController.swift`）**：
      - 引入 `GoutouCandidateItem` / `GoutouComposingSnapshot` / `GoutouComposingSnapshotBuilder`，让顶栏展示、展开候选网格、候选点选与九键/26 键空格上屏共享同一份按 `(documentID, inputRevision)` 绑定的候选快照，并保留联系人上下文提权与个人习惯重排元数据；
      - 为全部九键/26 键候选绑定可核验的 `consumedInputCount` 与 `consumedSegments`，修复 `commitCandidate` 按 `word.count` 和全局 `bestSegments` 误扣其他切分（如 `fangan` 选「反」/`xianzai` 选「西安」/`54268426` 选「里」）及空格/冲刷无条件清尾丢失未完成输入（如 `96942647`/`nihaoxx`）的问题；统一写入与学频入口杜绝双路径重复写/重复学频，且快捷短语/内置模板/简拼/混拼/纠错/英文不污染词频；
-     - 点选仅提交当前对应候选栏或展开网格仍有的词条，过期点击保留当前拼音与草稿。
+     - 点选仅提交当前对应候选栏或展开网格仍有的词条，过期点击保留当前拼音与草稿；
      - `GoutouCustomPhrase` 新增向后兼容的 `isBuiltIn`（旧 JSON 无此字段时兼容识别内置默认模板），内置模板（如 `wa`）在合法精确词后展示供显式点选而不抢占「哇」首选，用户自建快捷短语保持可预期最高优先级且顶栏首选与空格上屏严格一致；
      - `GoutouPinyinTable` 拆分微秒级 `stateLock` 与 `buildLock`，词库与网格索引全部锁外构建后原子发布，消除冷加载建索引期间阻塞 `isLoaded` 及重复磁盘读取，并保持 `NineKeyCheck` 原有 `pinyinHint` / `candidates` / `flushText()` / `syllablesByDigits` 契约不变。
   2. **手机输入会话、文档/修订绑定、内联标记去重与外部异步回传防打断（`Keyboard/GoutouTypingSessionCoordinator.swift`、`Keyboard/KeyboardViewController.swift`）**：
-     - 新增 `GoutouTypingInterruptionGuard` 与 `GoutouMarkedTextTracker`，监听 `textWillChange`/`textDidChange`/`viewWillAppear` 文档身份切换，避免相同内联拼音重复 `setMarkedText` 及切入新输入框后误写/误清旧标记；普通拼字与编辑草稿期间不触发被动磁盘/剪贴板同步或网络等待；
+     - 新增 `GoutouTypingInterruptionGuard` 与 `GoutouMarkedTextTracker`，监听 `textWillChange`/`textDidChange`/`viewWillAppear` 文档身份切换，避免相同内联拼音重复 `setMarkedText` 及切入新输入框后误写/误清旧标记；安全读取可空 `UITextDocumentProxy.documentIdentifier`（通过 `NSObject.perform(_:)` 避开测试宿主及键盘冷启动 XPC 未就绪时的 Swift `nil` 强解包崩溃，并回落稳定会话文档 ID）；
      - 拼字、选词、私密输入或编辑非空宿主草稿期间，PC 实时收件箱、识屏桥接与军师异步结果按文档/修订安全暂存或校验失效，绝不切当前联系人、覆盖候选、自动开工作台或改写宿主草稿；空闲时仅同一明确联系人可展示，绝不把 PC 侧其他联系人最新来信误认为 iOS 当前输入对象，同时保留主动切人与同人明确停联 `.stop` 保护；
-     - 打开工作台或把光标放在草稿开头时继续保护草稿，发送后清除上条草稿的联想词并释放同文档未过期回传。主动切人请求也按发起的输入框校验。只有联系人 UUID 一致的 PC 结果才能自动流入当前会话，仅有姓名的 PC 记录可在列表主动查看。
+     - 打开工作台或把光标放在草稿开头时继续保护草稿，发送后清除上条草稿的联想词并释放同文档未过期回传；只有联系人 UUID 一致的 PC 结果才能自动流入当前会话，仅有姓名的 PC 记录可在列表主动查看。
   3. **针对性本地合成回归（`tools/NineKeyCheck/main.swift`、`tools/PanelUITests/TypingStabilityTests.swift`、`project.yml`）**：
      - 在 `tools/NineKeyCheck/main.swift` 保留全部既有检查基础上追加 v5.0.12 九键跨度、残尾保留、不同首音节扣位与多段锁音断言；
-     - 新增 `tools/PanelUITests/TypingStabilityTests.swift`（已注册至 `project.yml` 的 `GoutouPanelTests` Target），纯本地合成词表与合成文本覆盖 `wa` 内置模板/用户快捷短语/上下文提权与空格一致、九键与 26 键不同切分/未完成尾部/人工锁音与分词/简拼混拼纠错中英混打、快速输入期间旧/新 PC 与桥接回传防打断/停联保护/安全空闲释放、内联 `setMarkedText` 去重与跨输入框隔离及词库冷加载兼容。
-- **最新已产出成品 v5.0.10（PC 微信零截屏 UIA 无感伴侣 + 多联系人自动追焦实时收件箱 + 樱花内网穿透 HTTPS 安全直连）**（2026-12-31，[Run #60](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52928371954)，构建提交 `8ca4f21`，`build` + `vision-regression` 双 Job 一次全绿）：
-  - 桌面未签名产物 `GoutouInput-v5.0.10-unsigned.ipa`（110,787,416 bytes，105.66 MiB，SHA-256 `B72F091A4BAED70D541CD2DFAE0A2BE1C77CEB53AE05901E8CFF6CF96F8F9A97`，CRC `None` 无损，`PlugIns == ['GoutouKeyboard.appex']`，主 App 与键盘扩展均为 `5.0.10 (1)`，已注册 `CFBundleURLSchemes: ['goutouinput']`，含 54 个 `.wav` 机械音效资源，`AreAccessRulesProtected: False`）；本地已完成满血双描述文件签名产出 `GoutouInput-v5.0.10-signed.ipa`（111,079,585 bytes，105.93 MiB，SHA-256 `9017B3AEC5C639856D3F05C80ADF12ACEC4CB26D76BC4A2C0781D4B3598FCB1B`，CRC `None`，`PlugIns == ['GoutouKeyboard.appex']`）。
-  - 全量 CI 验证一次通过：Swift 括号配平（140 文件 0 错）、18 套纯 Foundation 合约测试（含 `AgentSovereign508Check` **67/67**，新增 S12.1–S12.4 四项 `GoutouLiveInboxSnapshot` 合约，智能体总计 **501/501** 项断言）、**13/13** 项 Python 私有大脑与实时收件箱/UIA 解析单测、`FINAL baseline regression proof`、`vision-regression`、Xcode 模拟器 Debug 编译、**41/41** 项 UIKit 模拟器全量测试及 Release arm64 IPA 打包全绿通关。
-  1. **🖥️ PC 微信 100% 只读混合伴侣 · 桌面 1 按需静默唤醒（`server/wechat_companion.py`、`server/start_wechat_uia.ps1`）**：
-     - 双引擎自动适配：微信 3.9/UIA 开放版走持久化 `.NET UIAutomationClient`（热读取 ~15ms）；**微信 4.2+（含 `4.2.2.16` 实测）自动无缝降级为内存 `PrintWindow(PW_RENDERFULLCONTENT)` + Windows 原生 C++ `Windows.Media.Ocr`（`zh-Hans-CN`）离线直读**（~320ms，无需退出重启微信、零磁盘截图文件、被其他窗口盖住照样可读、绿泡泡像素+几何双判 `me`/`other`、红点像素检未读、零 pip 依赖、零注入/零解密/零封号风险）；
-     - **桌面 1 按需自动打开 + 自动收回（默认开启）** + **本机永久连接密码落盘（`~/.goutou_brain/brain_token.txt`）**：平时微信可随意最小化或缩进托盘（桌面 1 干干净净、后台零轮询）；手机键盘一请求 `/v1/live/inbox`，精准锁定主窗口在**桌面 1 最底层静默唤醒**（`SW_SHOWNOACTIVATE` + `HWND_BOTTOM`，绝不抢焦点/不盖当前办公窗）直读并回传，聊完默认 30 秒无请求自动折叠回原托盘/最小化状态；若原本就开在桌面 1 或你主动点了微信，绝不擅自隐藏。
-  2. **🧠 私有大脑实时收件箱与多对象 3 信号自动追焦（`server/live_inbox.py`、`server/goutou_brain_server.py`、`server/web_console.html`、`server/start_server.ps1`）**：
-     - 新增 `/v1/live/ingest`、`/v1/live/inbox?since_rev=N`（增量无变更返回 `unchanged:true` 零冗余流量）、`/v1/live/focus`（0.05s 秒切对象）、`/v1/live/status` 及 `--with-wechat-companion` / `--keep-bottom`；
-     - 3 信号自动切人仲裁：对方最新来信 `.other`（自动跟随）→ 用户最新回复 `.me` → 展开前景窗口 / 手机端一键钉选焦点，支持异步预生成候选句与 SQLite 持久化；Web 控制台新增「📲 PC 微信无感实时收件箱」状态卡与「⚡ 推手机测试」联调模拟器。
-  3. **⌨️ iPhone 零截屏自动切人与实时出句（`Shared/GoutouSovereignOS.swift`、`Keyboard/KeyboardViewController.swift`、`Keyboard/GoutouDeluxeHubView.swift`、`App/APIConfigView.swift`）**：
-     - 键盘切出（1.5s 节流）与发消息后 1.0s 自动异步拉取 `/v1/live/inbox`（严格零新增 `Timer`），自动切换对应联系人档案、写入 `recognizedChat` 与对话日志、执行停联红线 `.stop` 守卫；服务端有预生成句直接秒显，若仅手机端配了大模型 Key 则自动用本机流式模型极速出 3 句；
-     - 仅当 ≥2 位活跃联系人在线时，军师工作台顶部浮现 `📡 实聊` 0.05s 快切胶囊条（单联系人时零 UI 干扰）；宿主 App 私有大脑配置页升级支持樱花内网穿透 `https://` 域名 + Bearer Token 一键双探 `/v1/health` 与 `/v1/live/status`。
+     - 新增 `tools/PanelUITests/TypingStabilityTests.swift`（6/6 全绿），纯本地合成词表与合成文本覆盖 `wa` 内置模板/用户快捷短语/上下文提权与空格一致、九键与 26 键不同切分/未完成尾部/人工锁音与分词/简拼混拼纠错中英混打、快速输入期间旧/新 PC 与桥接回传防打断/停联保护/安全空闲释放、内联 `setMarkedText` 去重与跨输入框隔离及词库冷加载兼容。
 - **历史版本**：
+  - **`v5.0.11`**（2026-12-31，[Run #61](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52942565988)，构建提交 `1c08f65`，`build` + `vision-regression` 双 Job 全绿）：修复主 App「模型接口」页 `List` 内 `DisclosureGroup` 点击穿透劫持（将私有大脑拆分为独立 `Section`、新增可见密码框/小眼睛开关与测试连通前自动保存，并将进阶折叠行拍平；已合并包含于 `v5.0.12` 成品包中）。
+  - **`v5.0.10`**（2026-12-31，[Run #60](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52928371954)，构建提交 `8ca4f21`，`105.66 MiB` / `110,787,416` bytes，未签名 SHA-256 `B72F091A4BAED70D541CD2DFAE0A2BE1C77CEB53AE05901E8CFF6CF96F8F9A97`，已签名 SHA-256 `9017B3AEC5C639856D3F05C80ADF12ACEC4CB26D76BC4A2C0781D4B3598FCB1B`）：PC 微信零截屏混合无感伴侣（UIA + Windows 原生 WinRT OCR 内存 `PrintWindow` 自动降级适配微信 4.2+ + 桌面 1 按需静默唤醒/自动收回）+ 多联系人 3 信号自动追焦实时收件箱 + 樱花内网穿透 HTTPS 安全直连 + 键盘 0.05s `📡 实聊` 快切胶囊（501/501 合约 + 13/13 后端单测 + 41/41 UIKit 测试全绿）。
   - **`v5.0.9`**（2026-12-31，[Run #59](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52899143095)，构建提交 `d12a126`，`105.63 MiB` / `110,764,091` bytes，未签名 SHA-256 `BB29ED553ED6794070799BA68084B259D2D93A43EBEB8FB52A23CCBA8DF8E2E5`，已签名 SHA-256 `534E80A6BB25B4376F4F5895BEACF40FEC35028D04876ADBE5988E1C1A1D8B63`）：六大维度全栈深度打磨合集版（全链路出网脱敏还原 + 消除 5Hz 磁盘风暴 + 键盘按人缓存与 0 记忆 `/` 斜杠终端 + 主 App 极简引导与语音嘴替直推回流 + PC 私有大脑 AST/SSRF/Token 安全加固，497/497 合约 + 12/12 后端单测 + 41/41 UIKit 测试全绿）。
   - **`v5.0.8`**（2026-12-31，[Run #52](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52809186509)，构建提交 `9c705fb`，`105.54 MiB` / `110,667,731` bytes，IPA SHA-256 `7C8231C09984173D7FB91718F8612E374C5CABDEEEEA6594A9EC5F833B4E89FD`）：Goutou Sovereign Agent OS 第一弹满载版（隔离 Python 沙盒+AST安全门禁+SVG出图 + 自主写代码造工具 Tool Forge 热注册 MCP + 2 轮工具武装动态多智能体蜂群 + 44pt 顶栏语义 Cursor-Tab 外科 Diff 与共享旧梗幽灵补全 + 本地双射 PII 脱敏还原网关 + 真正的深度做梦与防误报微指纹雷达 + 动态活体目标 DAG + 主 App 原生语音嘴替提词室，488/488 合约 + 11/11 后端单测 + 41/41 UIKit 测试全绿）。
   - **`v5.0.7`**（2026-12-30，[Run #49](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52770507445)，构建提交 `d30e841`，`105.34 MiB` / `110,457,938` bytes，IPA SHA-256 `5AE2EDE44B68B5F9B9BF6FA28674872E58739AC22A8750C5D345B2B095F2CAA0`）：Goutou OS Ultra 端云一体全自主智能体键盘（44pt 原位外科 Diff + `async let` 并发 3 专家 + 0.12s 预推演缓存 + 因果胜率/睡眠压缩/目标 DAG/技能锻造/全盘雷达 + 零依赖 MCP 私有大脑后端与 PC Web IDE，434/434 合约 + 6/6 后端单测 + 39/39 UIKit 测试全绿）。
@@ -190,8 +180,7 @@
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 手机插回电脑数据线后，一条命令直装已签名的 `GoutouInput-v5.0.10-signed.ipa`，并按 3 步开启「PC 微信零截屏无感伴侣」：
-     - **PC 端**：退出当前微信后运行 `.\repo\server\start_wechat_uia.ps1`（默认桌面 1 按需静默唤醒模式：平时微信可最小化/缩进托盘，手机一呼自动在桌面 1 底层展开直读不抢焦点，聊完 30 秒自动收回原状；传 `-AutoHideSeconds 0` 为读完秒收回，`-AutoHideSeconds -1` 为展开后留在桌面 1 垫底）；
-     - **樱花内网穿透**：将本机 `127.0.0.1:8765` 映射为国内同省/邻省 HTTPS 隧道；
-     - **手机端**：在主 App「AI 接口 → 进阶 → 私有大脑」填入樱花 `https://...` 域名与 Bearer Token，点「测试私有大脑连通 & PC 微信伴侣」，显示在线后回微信点输入框即可零截屏自动切人出句！
+  1. 手机插回电脑数据线后，一条命令直装已满血双签的 `GoutouInput-v5.0.12-signed.ipa`（合并包含 `v5.0.11` 独立私有大脑配置卡与 `v5.0.12` 打字核心升级）：
+     - 重点实测真机打字手感：输入 `wa` 候选首项「哇」与空格一致性、九键/26 键多音节分段选词（如 `fangan`/`xianzai`/`54268426`）跨度与残尾保留、微信内联拼音与跨输入框切换、以及高速连打中途不跳联系人/不抢焦点；
+     - 在主 App「模型接口」独立私有大脑卡片中填入樱花 HTTPS 域名与本机永久 Token，点「测试私有大脑连通 & PC 微信伴侣」并验证零截屏自动同步。
   2. 后续如继续演进 `v5.0.11+`，可结合真实 PC 微信 4.x UIA 树实测结果微调特殊消息类型（引用回复/语音转文字/表情包摘要）与长对话滚动补全，严格保持 `+0.0.1` 小步节奏与 `PlugIns == ['GoutouKeyboard.appex']`。
