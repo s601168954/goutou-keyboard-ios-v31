@@ -32,7 +32,7 @@ struct SuperHubView: View {
                 hubRow(icon: "wand.and.stars.inverse", color: Color.goutouAmber, title: "无限自定义技能工坊", subtitle: "12 套进阶插件 + 无限自建专属 Skill 与斜杠短令") {
                     SkillStudioView()
                 }
-                hubRow(icon: "books.vertical.fill", color: Color(hex: 0xD97706), title: "军师典籍 (63 篇高手实战 Skill)", subtitle: "20 篇全网严选高手实战招式与正反对话 + 43 篇完整典籍 + 自定义秘籍") {
+                hubRow(icon: "books.vertical.fill", color: Color(hex: 0xD97706), title: "军师典籍 (73 篇高手实战 Skill)", subtitle: "30 篇全网严选高手实战招式与正反对话 + 43 篇完整典籍 + 自定义秘籍") {
                     SkillLibraryView()
                 }
             }

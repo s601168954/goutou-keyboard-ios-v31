@@ -97,9 +97,9 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             settingsIcon("books.vertical.fill", color: Color.goutouAmber)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("狗头军师典籍 (63 篇实战 Skill)")
+                                Text("狗头军师典籍 (73 篇实战 Skill)")
                                     .font(.subheadline.weight(.semibold))
-                                Text("20 篇全网严选高手实战 + 43 篇典籍 + 自定义导入，键盘 AI 实时调用")
+                                Text("30 篇全网严选高手实战 + 43 篇典籍 + 自定义导入，键盘 AI 实时调用")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)

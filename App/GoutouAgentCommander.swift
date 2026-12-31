@@ -304,7 +304,7 @@ final class GoutouAgentCommander: ObservableObject {
         5. `run_adversarial_simulation` — 参数 `{"person_name": "姓名", "draft_reply": "准备测试的微信原话"}`：启动第二大模型 1:1 克隆对方，模拟她的真实回复、内心 OS、心动/防备变化并给出必杀精修版！
         6. `push_replies_to_keyboard` — 参数 `{"person_name": "姓名", "replies": ["原话1", "原话2", "原话3"], "timing_action": "立刻回|延迟回|先晾着不回", "timing_window": "如晾20分钟再回", "subtext": "潜台词总结"}`：直接把最终成品回复推送到用户的微信键盘（用户切微信立刻多行弹出点选）！
         7. `create_timed_mission` — 参数 `{"person_name": "姓名", "title": "任务标题", "action_type": "延迟回复|朋友圈狙击|黄金破冰|邀约落地|战略冷冻", "delay_minutes": 整数分钟, "script": "到点直接发送的原话或文案", "reason": "为什么此时出手"}`：创建真实定时任务并注册 iOS 本地推送提醒，同步到键盘倒计时！
-        8. `search_skill_kb` — 参数 `{"query": "心理或场景关键词"}`：检索内置 63 篇军师典籍（含 20 篇全网严选恋爱高手实战招式与正反对话库 + 43 篇心理实战指南）。
+        8. `search_skill_kb` — 参数 `{"query": "心理或场景关键词"}`：检索内置 73 篇军师典籍（含 30 篇全网严选恋爱高手实战招式与正反对话库 + 43 篇心理实战指南）。
         9. `search_live_world` — 参数 `{"query": "要查的电影/餐厅/地标/热梗/节日/展览关键词"}`：实时联网查询现实世界百科/地点/热点，避免胡编乱造，让约会建议与接梗真实接地气！
 
         【输出协议（严格合法 JSON，绝不加 Markdown 代码块）】
@@ -648,7 +648,7 @@ final class GoutouAgentCommander: ObservableObject {
             let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: query, maxDocs: 2)
             let trace = GoutouAgentToolTrace(
                 toolName: name,
-                displayTitle: "📚 检索 63 篇军师实战典籍",
+                displayTitle: "📚 检索 73 篇军师实战典籍",
                 inputSummary: query,
                 outputSummary: routed.titles.isEmpty ? "无强匹配专题" : "命中：\(routed.titles.joined(separator: " / "))",
                 icon: "books.vertical.fill"
@@ -783,7 +783,7 @@ final class GoutouAgentCommander: ObservableObject {
         case "run_adversarial_simulation": return "⚔️ 正在克隆对方启动双核对抗压力测试…"
         case "push_replies_to_keyboard": return "⌨️ 正在把精修回复直推到微信键盘…"
         case "create_timed_mission": return "⏰ 正在设定节奏倒计时与系统出手提醒…"
-        case "search_skill_kb": return "📚 正在检索 63 篇军师实战典籍…"
+        case "search_skill_kb": return "📚 正在检索 73 篇军师实战典籍…"
         case "search_live_world": return "🌐 正在实时联网检索现实世界地点与热梗…"
         default: return thought.isEmpty ? "🧠 智能体正在深度推理…" : "🧠 \(String(thought.prefix(24)))…"
         }

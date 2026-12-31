@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - v5.0.13 全网严选 20 篇恋爱高手实战 Skill + 43 篇 goutoujunshi 完整知识库与四维智能路由引擎
+// MARK: - v5.0.13 全网严选 30 篇恋爱高手实战 Skill + 43 篇 goutoujunshi 完整知识库与四维智能路由引擎
 
 struct GoutouSkillDocument: Codable, Equatable, Identifiable {
     let id: String
@@ -60,9 +60,10 @@ struct GoutouOfflineTacticDeck: Identifiable, Equatable {
 /// 狗头军师全栈 Skill 智能路由引擎（App 与键盘共用，纯 Foundation）。
 ///
 /// v5.0.13 深度升级：
-/// 1. 内置 63 篇典籍 = **20 篇全网深度严选「高手实战」Skill**（融合 Grice 语用学、Spence 信号博弈论、
+/// 1. 内置 73 篇典籍 = **30 篇全网深度严选「高手实战」Skill**（融合 Grice 语用学、Spence 信号博弈论、
 ///    Gottman 连接/修复、Chris Voss 战术共情、Vanessa Van Edwards 多线话题、Arthur Aron 36问、
-///    Mark Manson 低需求感、Matthew Hussey 故意曲解/反选、蔡格尼克/峰终定律与双闸门去 AI 味口语铁律）
+///    Mark Manson 低需求感、Matthew Hussey 故意曲解/反选、主导式语言与6级调情梯、防爆金币双向投资、
+///    反朋友区、翻车急救、三级量化止损、展示面、长期关系脱钝化、已读不回重启与双闸门去 AI 味口语铁律）
 ///    + **43 篇完整 `goutoujunshi` 参考指南** + **用户自定义秘籍持久化同步**；
 /// 2. 四维按需路由：**真实微信微信号意图检测 + 关键词匹配 + 亲密度阶段(S1–S6)校准 + 高手实战/安全红线提权**；
 /// 3. 按整行边界注入（绝不拦腰截断半句话），并新增超紧凑 `routedCompactStyleCue` 赋能 0.3s 极速流式润色。
@@ -370,6 +371,66 @@ final class GoutouSkillRouter {
         let paceCues = ["晚安", "早点睡", "不早了", "聊太久", "流水账", "拆条", "发语音"]
         if paceCues.contains(where: { lower.contains($0) }) {
             hits.append(("combat/09-", 14))
+        }
+
+        // 17. 主导式语言 & 6级调情升级梯（进攻推进）
+        let leadEscalateCues = ["怎么推进", "太被动", "再直接", "进攻", "梭哈", "调情", "想追", "不够主动"]
+        if leadEscalateCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/21-", 17))
+        }
+
+        // 18. 女方主动开口要请客 / 发红包 / 双向投资
+        let treatCues = ["请我喝", "请我吃", "请客", "你约我", "发红包", "给我买", "帮我买", "爆金币", "谁付钱"]
+        if treatCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/22-", 18))
+        }
+
+        // 19. 防滑入朋友区 / 树洞 / 聊工作太正经
+        let friendzoneCues = ["朋友区", "好哥们", "树洞", "男闺蜜", "没火花", "像朋友", "聊工作"]
+        if friendzoneCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/23-", 17))
+        }
+
+        // 20. 搞砸翻车急救 / 表白被拒后同事同学见面尴尬
+        let damageCues = ["搞砸", "翻车", "表白被拒", "太急了", "还不熟", "发长文", "说重了", "怎么救", "补救"]
+        if damageCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/24-", 18))
+        }
+
+        // 21. 三级量化止损 & 自我踩坑复盘
+        let stopLossCues = ["该放弃吗", "还有机会吗", "要不要继续", "没戏", "我错在哪", "复盘", "自我诊断"]
+        if stopLossCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/25-", 17))
+        }
+
+        // 22. 线下约会流程 / 牵手进挪 / 转场 / 二约张力
+        let irlDateCues = ["第一次约会", "约会流程", "见面聊什么", "牵手", "肢体接触", "进挪", "转场", "约会冷场", "二约"]
+        if irlDateCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/26-", 17))
+        }
+
+        // 23. 朋友圈高价值展示面怎么发
+        let showcaseCues = ["展示面", "怎么发朋友圈", "发动态", "配文", "换头像", "拍照"]
+        if showcaseCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/27-", 17))
+        }
+
+        // 24. 长期关系保鲜 / 钝化 / 彩礼家务见家长
+        let ltrCues = ["在一起久", "长期关系", "平淡", "钝化", "倦怠", "老夫老妻", "见家长", "同居", "家务", "彩礼", "纪念日"]
+        if ltrCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/28-", 17))
+        }
+
+        // 25. 已读不回 / 断联复联重启
+        let reviveCues = ["已读不回", "没回我", "断联", "复联", "隔了几天", "好久没聊", "重新联系", "冷掉了"]
+        if reviveCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/29-", 17))
+        }
+
+        // 26. 六层卡点诊断 & 聊天四步法
+        let bottleneckCues = ["卡点", "瓶颈", "为什么聊不动", "聊不下去", "接话方法", "总是冷场", "提高聊天"]
+        if bottleneckCues.contains(where: { lower.contains($0) }) {
+            hits.append(("combat/30-", 17))
         }
 
         return hits

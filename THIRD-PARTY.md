@@ -18,7 +18,7 @@
 
 - 本项目初始最小工程骨架参考自上游项目 [`wennnjieee/goutou-keyboard-ios`](https://github.com/wennnjieee/goutou-keyboard-ios)（基于 `tiantianlaolao/ios-cicd-no-mac` 的 CI 思路）。
 - 军师实战指南与知识库参考源自 [`shengjidaguai-china/goutoujunshi`](https://github.com/shengjidaguai-china/goutoujunshi)（`Keyboard/GoutouSkill.md` 与 `SkillKB` 离线索引）。
-- `v5.0.13` 深度整合的 20 篇「高手实战」Skill 方法论体系（`tools/master_skills/*.md`）在经典关系心理学、谈判学与沟通学研究基础上，同时调研并致谢以下 **MIT 许可** 开源社区 Skill 项目的方法论框架启发：
+- `v5.0.13` 深度整合的 30 篇「高手实战」Skill 方法论体系（`tools/master_skills/*.md`）在经典关系心理学、谈判学与沟通学研究基础上，调研并致谢以下开源社区项目的方法论框架启发（全部正文与正反对话范例均为独立原创编写，未直接拷贝受版权保护原文）：
   - [`YixiaJack/dating-master-skill`](https://github.com/YixiaJack/dating-master-skill)（MIT — Grice 语用学、Spence 信号博弈与依恋分析框架）
   - [`863401402/she-love-me`](https://github.com/863401402/she-love-me)（MIT — 双阈值关系危险预警与止损红线思路）
   - [`WUMING-H/love-reply`](https://github.com/WUMING-H/love-reply)（MIT — 微信口语长度指标、中文潜台词陷阱与策略差异化双闸门思路）
@@ -26,4 +26,6 @@
   - [`cozer-1024/openclaw-relationship-coach`](https://github.com/cozer-1024/openclaw-relationship-coach)（MIT — 聊天四步法与女生类型细分视角）
   - [`lgl1996521/love-advise-skill`](https://github.com/lgl1996521/love-advise-skill)（MIT — 社交软件黄金窗口与表白时机清单）
   - [`replyher/replyher-skill`](https://github.com/replyher/replyher-skill)（MIT — 纯正文零标签回复输出规范）
+  - [`nelonmelons/dating-coach-skill`](https://github.com/nelonmelons/dating-coach-skill)（MIT — 证据分级约会与翻车恢复框架）
+  - 其余公开社区实战框架灵感参考（仅参考分类维度与方法论思路，不复刻原文）：`Mayuqi-crypto/HowToGetAlongWithGirls`（三级止损模型与翻车急救场景）、`yubowen123/guanxi-skills`（长期关系冲突五分型）、`ddyuan-spec/dating-coach-skill`（反朋友区前提与请客双向投资）、`a16689525392-prog/Claude-Code-skill`（主导式语言与六级调情升级梯）。
 - 上述第三方及上游部分归各自原作者所有；本仓库中新增与重构的全部代码、界面、架构、提示词系统与原创资源均受根目录 [`LICENSE`](LICENSE) 保护（**保留所有权利，禁止二开、分发与商用**）。

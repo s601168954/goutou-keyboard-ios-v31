@@ -478,9 +478,9 @@ do {
 
         let router = GoutouSkillRouter()
         let loadedCount = router.loadFromBundleData(kbData, customDefaults: defaults13)
-        expect(loadedCount == 63, "S13.2", "应完整装载 63 篇典籍（20 篇高手实战 + 43 篇原版指南），当前=\(loadedCount)")
-        expect(router.combatDocs.count == 20 && router.practicalDocs.count == 23 && router.knowledgeDocs.count == 20, "S13.3", "三类典籍数量应为 20/23/20")
-        expect(router.combatDocs.allSatisfy { !$0.promptExcerpt.isEmpty && !($0.streamCue ?? "").isEmpty }, "S13.4", "全部 20 篇高手实战 Skill 均须携带非空实战速查卡与流式紧凑口诀")
+        expect(loadedCount == 73, "S13.2", "应完整装载 73 篇典籍（30 篇高手实战 + 43 篇原版指南），当前=\(loadedCount)")
+        expect(router.combatDocs.count == 30 && router.practicalDocs.count == 23 && router.knowledgeDocs.count == 20, "S13.3", "三类典籍数量应为 30/23/20")
+        expect(router.combatDocs.allSatisfy { !$0.promptExcerpt.isEmpty && !($0.streamCue ?? "").isEmpty }, "S13.4", "全部 30 篇高手实战 Skill 均须携带非空实战速查卡与流式紧凑口诀")
 
         // 隐性微信微信号精准路由（即使不含字面分类词也能精准命中对应高手实战卡）
         let hitShort = router.route(for: "对方: 哈哈", warmthScore: 40, limit: 2)
@@ -523,6 +523,22 @@ do {
 
         // GoutouOSWorkspace 内置通用技能已扩充至 10 套（保留旧 6 套 + 新增 4 套恋爱实战技能）
         expect(GoutouWorkspaceSkill.builtInUniversalSkills.count == 10, "S13.15", "工作区内置通用技能应升级为 10 套且兼容全部原有触发")
+
+        // 新增 21~30 篇深度实战路由校验（请客反框架 / 表白翻车急救 / 已读不回重启 / 长期关系脱钝化 / 主导升级）
+        let hitTreat = router.route(for: "对方: 请我喝奶茶呀，顺便发个红包", warmthScore: 45, limit: 1)
+        expect(hitTreat.first?.id.hasPrefix("combat/22-") == true, "S13.16", "女方要请客/发红包应命中 combat/22 引导双向投资卡，实际=\(hitTreat.first?.id ?? "nil")")
+
+        let hitDamage = router.route(for: "表白太急了被拒了，对方说还不熟，明天公司还要见面怎么救", warmthScore: 30, limit: 1)
+        expect(hitDamage.first?.id.hasPrefix("combat/24-") == true, "S13.17", "表白被拒翻车急救应命中 combat/24 Damage Control 卡，实际=\(hitDamage.first?.id ?? "nil")")
+
+        let hitRevive = router.route(for: "她已读不回三天了，断联好久没聊怎么复联", warmthScore: 40, limit: 1)
+        expect(hitRevive.first?.id.hasPrefix("combat/29-") == true, "S13.18", "已读不回/断联复联应命中 combat/29 零包袱重启卡，实际=\(hitRevive.first?.id ?? "nil")")
+
+        let hitLTR = router.route(for: "在一起久了感觉很平淡钝化，最近还因为家务彩礼见家长有分歧", warmthScore: 95, limit: 1)
+        expect(hitLTR.first?.id.hasPrefix("combat/28-") == true, "S13.19", "长期关系钝化与家庭冲突应命中 combat/28 长期保鲜卡，实际=\(hitLTR.first?.id ?? "nil")")
+
+        let hitLead = router.route(for: "总觉得自己太被动不够主动，怎么推进调情再直接点", warmthScore: 55, limit: 1)
+        expect(hitLead.first?.id.hasPrefix("combat/21-") == true, "S13.20", "主导推进与调情升级应命中 combat/21 主导式语言与6级调情梯卡，实际=\(hitLead.first?.id ?? "nil")")
     }
 }
 
