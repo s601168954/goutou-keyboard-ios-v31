@@ -126,17 +126,27 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
-- **最新已产出成品 v5.0.14（修复真实苹果描述文件 `com.apple.token` 劫持共享 Keychain 导致键盘拉取 `📡 实聊` 401、工作台自动同步与一键刷新实聊条 + PC 微信 4.2 WinRT OCR 2× 高清放大识别）**（2026-12-31，[Run #67](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52994309079)，构建提交 `eb1335d`，`build` + `vision-regression` 双 Job 全绿）：
-  - 桌面未签名产物 `GoutouInput-v5.0.14-unsigned.ipa`（110,981,678 bytes，105.84 MiB，SHA-256 `170B75C72778E9BC827E8E21A996DCB6D55EFFB6894541064A930EA83C72BB63`，CRC `None` 无损，`PlugIns == ['GoutouKeyboard.appex']`，主 App 与键盘扩展均为 `5.0.14 (1)`，已注册 `CFBundleURLSchemes: ['goutouinput']`，含 54 个 `.wav` 机械音效资源，`AppSkillKB=73(combat=30)`，`ExtSkillKB=73(combat=30)`）；本地已完成 1 年期满血双描述文件签名产出 `GoutouInput-v5.0.14-signed.ipa`（111,275,463 bytes，106.12 MiB，SHA-256 `A51E0184A4175C5F2C64ABB3D91996D8590295C8ADDD5267AC5C42A4AAAE1B08`，CRC `None`，`PlugIns == ['GoutouKeyboard.appex']`，主 App 与键盘扩展均为 `5.0.14 (1)`，`AppSkillKB=73(combat=30)`，`ExtSkillKB=73(combat=30)`；待插回 USB 数据线执行 3 秒直装）。
-  - 全量 CI 验证全绿通关：Swift 括号配平（142 文件 0 错）、18 套纯 Foundation 合约测试（含 `AgentFull505Check` **80/80** 新增 `F01-12` `com.apple.token` 防劫持回归，智能体总计 **522/522**）、**15/15** 项 Python 私有大脑与混合伴侣单测、`vision-regression`、**47/47** 项 UIKit 模拟器全量测试及 Release arm64 IPA 打包全绿通过。
-  1. **根治 Shared Keychain 被 `com.apple.token` 劫持（`Shared/SharedConstants.swift`、`tools/AgentFull505Check/main.swift`）**：
-     - 真实 Apple 开发者 `.mobileprovision` 的 `keychain-access-groups` 恒包含 `['<TEAMID>.*', 'com.apple.token']`，此前误选只读系统组 `com.apple.token` 导致主 App 保存的 `brainServerToken`/`apiKey` 无法写入共享 Keychain、键盘端读到空密码返回 `HTTP 401`；现已过滤 `com.apple.*` 并按 Team 前缀正确推导 `<TEAMID>.goutouinput.shared`，打开主 App 一次即可无缝把本地旧密钥升格至共享 Keychain。
-  2. **工作台 `📡 实聊` 常显、自动同步、一键 `↻` 刷新与 6.5s 超时（`Shared/GoutouSovereignOS.swift`、`Keyboard/GoutouDeluxeHubView.swift`、`Keyboard/KeyboardViewController.swift`）**：
-     - 新增 `fetchLiveInboxDetailed` 返回 HTTP 状态码并放宽超时至 `6.5s`，键盘 `viewWillAppear`/`openDeluxeHub` 自动重载共享配置并立即触发实聊同步，冷启动 `documentID`/`sessionID` 切换不再丢弃全局 PC 联系人目录（仍完整保留 `v5.0.12` 打字防打断守卫）；
-     - 连通私有大脑即在 `⚡出句 / 🧠问军师 / 🎯局势` 顶部常显 `📡 实聊`（1+ 联系人即展示胶囊与 `↻` 按钮，0 联系人显示 `↻ 同步 PC 微信`，401/断网给出明确中文诊断横幅）。
-  3. **PC 微信 4.2 WinRT OCR 2× 高清放大与全角时间戳过滤（`server/wechat_companion.py`）**：
-     - 对宽度 ≤1400px 的微信 4.2 `PrintWindow` 画面先做 2× HighQualityBicubic 放大再送 WinRT `zh-Hans-CN` OCR 并将坐标按比例还原，同时过滤全角冒号时间戳（如 `23： 19`），显著提升 PC 端中文会话与聊天气泡清晰度（电脑后台守护任务已同步热重启生效）。
+- **最新已产出成品 v5.0.19（系统级重建与减法 4 阶段合集：PC 常驻 RapidOCR 引擎 + 236pt/252pt 零闪烁 5 槽键盘 + 选词删改实发闭环 + 同高 2×4 极简军师菜单 + 主 App 极简 3 Tab 与折叠归档）**（2027-01-01，[Run #73](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/53026152082)，构建提交 `e912116`（含 `59c04be` / `88fdeab` / `6785c51` / `b77de78` / `c400b70` / `fd01e01`），`build` + `vision-regression` 双 Job 全绿）：
+  - 桌面未签名产物 `GoutouInput-v5.0.19-unsigned.ipa`（112,357,034 bytes，107.15 MiB，SHA-256 `A22A4014B99A56D9C805A108AAD0B0332B1670049F4B22B07D6988D17230671C`，CRC `None` 无损，`PlugIns == ['GoutouKeyboard.appex']`，主 App 与键盘扩展均为 `5.0.19 (1)`，已注册 `CFBundleURLSchemes: ['goutouinput']`，含 54 个 `.wav` 机械音效、4 个 Pro 词库与语言模型二进制 `goutou_bigram_pro.bin` / `goutou_lexicon_pro.bin` / `goutou_lm_pro.bin` / `goutou_t9_pro.bin`，`AppSkillKB=73(combat=30)`，`ExtSkillKB=73(combat=30)`）；本地已完成 1 年期满血双描述文件签名产出 `GoutouInput-v5.0.19-signed.ipa`（112,653,754 bytes，107.43 MiB，SHA-256 `F52CD2999EE0761E6D77CE062E808F7F560EA67A0D39861DF512D26CE0409B21`，CRC `None`，`PlugIns == ['GoutouKeyboard.appex']`，XML+DER 权限与双签校验通过；待插回 USB 数据线执行 3 秒直装）。
+  - 全量 CI 验证全绿通关：Swift 括号配平（143 文件 0 错）、18 套纯 Foundation 合约测试（含 `NineKeyCheck` 18/18 黄金整句 + 25 组 Fuzz，智能体总计 **522/522**）、**21/21** 项 Python 私有大脑与常驻反馈单测、`vision-regression`、**50/50** 项 UIKit 模拟器全量测试（含 `TypingStabilityTests` **9/9**，新增 `v5.0.17` 236pt 零闪烁/实发闭环与 `v5.0.18` 同高 2×4 军师菜单回归）及 Release arm64 IPA 打包全绿通过。
+  1. **Phase 0–1（`v5.0.15`–`v5.0.16`，[Run #69](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/53011359821)）— 输入手感与 PC 常驻 RapidOCR 引擎**：
+     - 止血九宫格拼写态上滑出数字误触、提亮深色候选对比度、默认关闭停顿 AI 耳语并接入 `GTD9`/`GTLM` 统计语言模型整句解码；
+     - PC 后端新增 `server/reply_engine.py`（73 篇 Skill 路由 + 单次 Fast 1.5s 3 候选预生成 + 亲密度/阶段/止损/顺嘴问题 + 硬约束防火墙 + 联系人纠偏 + `sent_feedback` 改写闭环自动晋升 `style_rules`）；
+     - 新增 `POST /v1/config/llm`、`POST /v1/live/regenerate`、`POST /v1/live/ask`、`POST /v1/live/sent-feedback` 与规范 SQLite 表（`chat_messages` / `sent_feedback` / `style_rules` / `contact_aliases`）；
+     - PC 微信伴侣接入分区高清 `rapidocr-onnxruntime`（无 pip 环境自动回退 WinRT OCR）+ 像素帧哈希 0% CPU 空闲跳过 + 托盘自动唤醒（本机守护进程已热更新至 `v5.0.16` RapidOCR 常驻运行）。
+  2. **Phase 2（`v5.0.17`）— 键盘降高 + 零闪烁 + 5 槽工具栏 + 实发改写闭环**：
+     - 键盘总高默认压至 **`236pt`**（`38pt` 顶栏 + `198pt` 键区），设置内提供 **`紧凑 236pt` / `标准 252pt`** 两档切换；
+     - 顶栏与九宫格左侧拼音列全部按钮切换 `.custom` + `CATransaction` 禁用隐式动画 + 脏检查去重，彻底消灭打字候选与拼音闪烁；
+     - 顶栏精简为 5 槽（`[🐶] [📡 对象·亲密度 / 离线⚡识屏] [😊] [📋] [⌄]`）并新增 38pt 内联 1 点切人条，支持选词后自由增删修改并捕获键盘发送与微信原生绿色发送回传 `/v1/live/sent-feedback`。
+  3. **Phase 3（`v5.0.18`）— 键盘军师大减法（`236pt` 同高 2×4 极简菜单）**：
+     - 点左上角 `🐶` 原地展开 `236pt` 同高零跳动 2×4 军师菜单（`切对象 / 换语气 / 问军师 / 局势 / 布局轮切 / 识屏兜底 / 换皮肤 / 更多`）及 3 个同高子页（4 档直白语气、只读局势与 1 点顺嘴了解问题、布局与高级入口）；
+     - 连接 PC 后端时「换语气 / 润色 / 问军师」全程托管给 PC 后端，3 条候选直出 38pt 顶栏不再弹出 332pt 大屏。
+  4. **Phase 4（`v5.0.19`）— 主 App 极简 3 Tab 重建（旧页保留折叠归档）**：
+     - Tab 1 `状态`：去营销大卡，重建为「三灯就绪卡（键盘权限 / AI 模型 / PC 微信伴侣，打开即自动探测并在需要时一键下发 LLM 至电脑）+ PC 实聊动态预览 + 手感测试框」；
+     - Tab 2 `对象`：叠加 `📡 实聊` 在线标识、PC 正在聊联系人一键建档条与右上角截图导入；
+     - Tab 3 `设置`：明确划分「⌨️ 直接控制键盘」「🧠 控制 AI 与电脑大脑」「📱 无 PC 备选、权限与数据」与默认折叠的「📦 旧版工具与实验室归档（保留）」，0 重复入口且完整保留旧页面代码。
 - **历史版本**：
+  - **`v5.0.14`**（2026-12-31，[Run #67](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52994309079)，构建提交 `eb1335d`，`105.84 MiB` / `110,981,678` bytes，未签名 SHA-256 `170B75C72778E9BC827E8E21A996DCB6D55EFFB6894541064A930EA83C72BB63`，已签名 SHA-256 `A51E0184A4175C5F2C64ABB3D91996D8590295C8ADDD5267AC5C42A4AAAE1B08`）：根治真实描述文件 `com.apple.token` 劫持共享 Keychain 导致键盘拉取 `📡 实聊` 401、工作台自动同步与一键刷新实聊条 + PC 微信 4.2 WinRT OCR 2× 高清放大识别（522/522 合约 + 15/15 后端单测 + 47/47 UIKit 测试全绿）。
   - **`v5.0.13`**（2026-12-31，[Run #66](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52982661784)，构建提交 `4f978bf`（含核心提交 `78a644f`、`88a6c14`），`105.84 MiB` / `110,978,865` bytes，未签名 SHA-256 `4FCB2DB41CD631BC257B7A47BAFF408A8980C17E59A9EAE2E3AC9F948D358982`，已签名 SHA-256 `7C25D2DD8DF1C7795B2A00B8BBCEFEAE0560CECC1647DBC3331A577806696824`）：73 篇全网深度严选高手实战 Skill 典籍（新增 30 篇 🔥高手实战 + 43 篇原版典籍）、4D 智能微信号路由与去 AI 味门禁、0.3s SSE 流式口诀注入及主 App「我的专属秘籍」导入与 Darwin IPC 毫秒同步（521/521 合约 + 15/15 后端单测 + 47/47 UIKit 测试全绿；已合并包含于 `v5.0.14` 成品包中）。
   - **`v5.0.12`**（2026-12-31，[Run #63](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52956051825)，构建提交 `cc6a5aa`（含核心提交 `f4d9399`），`105.74 MiB` / `110,879,058` bytes，未签名 SHA-256 `9EE493A658DC3F6258D8822CBBC9412F16EBEF94D095EADFF53DCC286444E7CD`，已签名 SHA-256 `55356EDC9BA1D7D197CA659E653FBD96DAD639EF5AD71C228587ECCF4A2DDCDC`）：普通文字输入准确度、顶栏/空格统一修订绑定快照、精确跨度扣位与快捷短语优先级重构 + `UITextDocumentProxy.documentIdentifier` 空值安全防崩 + 快速输入期间防外部异步回传打断（501/501 合约 + 15/15 后端单测 + 47/47 UIKit 测试含 6/6 `TypingStabilityTests` 全绿；已合并包含于 `v5.0.13` 成品包中）。
   - **`v5.0.11`**（2026-12-31，[Run #61](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52942565988)，构建提交 `1c08f65`，`build` + `vision-regression` 双 Job 全绿）：修复主 App「模型接口」页 `List` 内 `DisclosureGroup` 点击穿透劫持（将私有大脑拆分为独立 `Section`、新增可见密码框/小眼睛开关与测试连通前自动保存，并将进阶折叠行拍平；已合并包含于 `v5.0.12` 成品包中）。
@@ -179,6 +189,8 @@
   - 仓库 `s601168954/goutou-keyboard-ios-v31` 已配备中英双语严格 [`LICENSE`](LICENSE)（Source-Available / All Rights Reserved，严禁二开、修改、重新分发与商用）并在 [`README.md`](README.md) 顶部与 [`THIRD-PARTY.md`](THIRD-PARTY.md) 补全版权声明；
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
-  1. 手机插回电脑数据线后，一条命令直装已满血双签的 `GoutouInput-v5.0.14-signed.ipa`：
-     - 装完后先打开一次主 App（自动把本地连接密码与 API Key 无缝升格至共享 Keychain），然后去微信弹出狗头键盘点 `📖` 打开工作台，核验顶部立即浮出 **`📡 实聊`** PC 微信活跃会话胶囊并可一键切人/刷新。
-  2. 后续如用户拍板启动输入体验优化（`v5.0.15+`）：优先止血九宫格 `dy >= 24pt` 上滑出数字误触（拼写态禁用）、默认关闭停顿 AI 耳语打扰、提亮深色候选对比度与中性化默认换行键，再评估接入 `librime` 或真语料词级 N-gram 整句解码，严格保持 `+0.0.1` 节奏与 `PlugIns == ['GoutouKeyboard.appex']`。
+  1. 手机插回电脑数据线后，一条命令直装已满血双签的 `GoutouInput-v5.0.19-signed.ipa`：
+     - 装完后先打开一次主 App「状态」页：页面会自动探测 PC 私有大脑并把手机已配好的 LLM 接口静默同步给 PC 后端（`POST /v1/config/llm`），三盏灯全绿即正式开启常驻游戏模式；
+     - 实测微信收消息 → 狗头键盘 38pt 顶栏零点击浮出 3 条预生成候选 → 点选任意一条自由删改发送 → 核验电脑后端记入 `sent_feedback` / `style_rules`；
+     - 实测 236pt 紧凑高度（及设置内 252pt 标准档切换）、连续打字零闪烁与左上角 `🐶` 同高 2×4 极简军师菜单。
+  2. 后续如用户确认旧版折叠归档内功能不再需要，再按 `+0.0.1` 做物理删减减包体（当前严格按用户要求保留折叠归档，零删除旧页面）。
