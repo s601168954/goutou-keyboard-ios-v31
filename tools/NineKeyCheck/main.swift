@@ -1632,7 +1632,7 @@ expect(proLM.lmTransitionScore(from: "越", to: "来") >= 60, "GTLM 应含高置
 expect(proLM.lmTransitionScore(from: "今天", to: "晚上") >= 50, "GTLM 应含 今天→晚上 词级转移概率")
 
 let lmTable = GoutouPinyinTable()
-lmTable.load(charsText: charsText, wordsText: wordsText)
+lmTable.load(charsText: repoChars, wordsText: repoWords)
 lmTable.externalExactLookup = { proLM.exactWords(forPinyin: $0) }
 lmTable.externalPrefixLookup = { proLM.prefixWords(forPinyin: $0, limit: $1) }
 lmTable.externalNextWordLookup = { proLM.nextWordPredictions(after: $0, limit: $1) }
