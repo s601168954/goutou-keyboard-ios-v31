@@ -1296,6 +1296,8 @@ class GoutouBrainServer:
 
 
 def main() -> None:
+    import sys
+
     # Under Windows pythonw.exe (windowless background service), stdout/stderr are None; redirect safely to log file.
     if sys.stdout is None or sys.stderr is None:
         log_dir = Path.home() / ".goutou_brain"
