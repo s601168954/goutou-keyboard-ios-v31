@@ -631,6 +631,111 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(len(focus_data["active_contacts"]), 2)
         self.assertEqual(focus_data["active_thread"]["contact_name"], "王总")
 
+    def test_14_on_demand_desktop1_wake_and_auto_restore(self) -> None:
+        import shutil
+        from server.wechat_companion import WeChatCompanionLoop
+
+        # 1. Instant-restore mode (auto_hide_seconds=0): wakes from tray, reads, and restores immediately!
+        probed_calls = []
+        restored_calls = []
+        ingested = []
+
+        def fake_probe(keep_bottom: bool = False, auto_wake: bool = False):
+            probed_calls.append((keep_bottom, auto_wake))
+            return convert_raw_uia_probe(
+                {
+                    "status": "ok",
+                    "detail": "桌面 1 按需唤醒直读成功",
+                    "wechat_version": "4.2.1.11",
+                    "woke_hwnd": 81199174 if auto_wake else 0,
+                    "woke_origin": "tray" if auto_wake else "",
+                    "sessions": [{"raw_name": "林夏\n16:55\n晚上吃什么呀\n1条未读"}],
+                    "open_chats": [],
+                }
+            )
+
+        def fake_restore(hwnd: int, origin: str) -> bool:
+            restored_calls.append((hwnd, origin))
+            return True
+
+        loop_instant = WeChatCompanionLoop(
+            ingest_fn=lambda s: ingested.append(s) or {"ok": True},
+            keep_bottom=True,
+            on_demand=True,
+            auto_hide_seconds=0.0,
+            probe_fn=fake_probe,
+            restore_fn=fake_restore,
+        )
+        loop_instant.trigger_on_demand_probe(force=True)
+        self.assertEqual(probed_calls, [(True, True)])
+        self.assertEqual(len(ingested), 1)
+        self.assertEqual(restored_calls, [(81199174, "tray")])
+
+        # 2. Already-open Desktop 1 window (woke_hwnd == 0) MUST NEVER be auto-hidden!
+        restored_open = []
+        loop_open = WeChatCompanionLoop(
+            ingest_fn=lambda s: {"ok": True},
+            keep_bottom=True,
+            on_demand=True,
+            auto_hide_seconds=0.0,
+            probe_fn=lambda keep_bottom=False, auto_wake=False: convert_raw_uia_probe(
+                {"status": "ok", "woke_hwnd": 0, "woke_origin": "", "sessions": [], "open_chats": []}
+            ),
+            restore_fn=lambda h, o: restored_open.append((h, o)) or True,
+        )
+        loop_open.trigger_on_demand_probe(force=True)
+        self.assertEqual(restored_open, [])
+
+        # 3. HTTP /v1/live/inbox synchronously triggers on-demand wake (unless ?passive=1)!
+        od_dir = Path(tempfile.mkdtemp(prefix="goutou_ondemand_"))
+        srv2 = GoutouBrainServer(
+            host="127.0.0.1",
+            port=0,
+            data_dir=od_dir,
+            auth_token="od-secret",
+            allow_network=False,
+            enable_wechat_companion=True,
+            keep_wechat_bottom=True,
+            on_demand_wechat=True,
+            auto_hide_seconds=0.0,
+        )
+        http_probes = []
+        srv2.wechat_companion._probe_fn = lambda keep_bottom=False, auto_wake=False: (
+            http_probes.append(auto_wake)
+            or convert_raw_uia_probe(
+                {
+                    "status": "ok",
+                    "detail": "按需唤醒完成",
+                    "wechat_version": "4.2.1.11",
+                    "woke_hwnd": 9999,
+                    "woke_origin": "minimized",
+                    "sessions": [{"raw_name": "苏晚\n17:00\n到了叫我\n1条未读"}],
+                    "open_chats": [],
+                }
+            )
+        )
+        http_restores = []
+        srv2.wechat_companion._restore_fn = lambda h, o: http_restores.append((h, o)) or True
+        port2 = srv2.start_background()
+        try:
+            url_passive = f"http://127.0.0.1:{port2}/v1/live/inbox?passive=1"
+            req_p = urllib.request.Request(url_passive, headers={"Authorization": "Bearer od-secret"})
+            with urllib.request.urlopen(req_p, timeout=5) as resp_p:
+                d_p = json.loads(resp_p.read().decode("utf-8"))
+            self.assertEqual(http_probes, [])  # passive=1 MUST NOT wake WeChat!
+            self.assertIsNone(d_p["active_contact"])
+
+            url_active = f"http://127.0.0.1:{port2}/v1/live/inbox?since_rev=0"
+            req_a = urllib.request.Request(url_active, headers={"Authorization": "Bearer od-secret"})
+            with urllib.request.urlopen(req_a, timeout=5) as resp_a:
+                d_a = json.loads(resp_a.read().decode("utf-8"))
+            self.assertEqual(http_probes, [True])  # iPhone request triggers wake+probe synchronously!
+            self.assertEqual(d_a["active_contact"], "苏晚")
+            self.assertEqual(http_restores, [(9999, "minimized")])
+        finally:
+            srv2.stop()
+            shutil.rmtree(od_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

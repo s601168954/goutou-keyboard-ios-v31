@@ -106,6 +106,7 @@
         <div class="row">
           <input id="simContact" value="林夏" placeholder="联系人" style="width:84px" />
           <input id="simMsg" value="刚下班好累，周末想去逛逛展" placeholder="模拟微信来信测试手机自动切人" style="flex:1" />
+          <button class="secondary" onclick="wakeWeChatOnce()">👁️ 按需唤醒读一次</button>
           <button class="secondary" onclick="simulateLiveIncoming()">⚡ 推手机测试</button>
         </div>
       </div>
@@ -278,11 +279,11 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
 
     async function refreshLiveInbox() {
       try {
-        const res = await fetch("/v1/live/inbox", { headers: authHeaders() });
+        const res = await fetch("/v1/live/inbox?passive=1", { headers: authHeaders() });
         const d = await res.json();
         const st = d.companion_status || {};
         document.getElementById("liveStateTag").textContent = (st.state || "idle") + " · rev " + (d.revision || 0);
-        document.getElementById("liveStatusBox").textContent = st.detail || "已就绪，等待 PC 微信 UIA 伴侣或模拟推送";
+        document.getElementById("liveStatusBox").textContent = st.detail || "桌面 1 按需待命中（平时零打扰，手机一呼自动底层唤醒直读）";
         const box = document.getElementById("liveContactsBox");
         const list = d.active_contacts || [];
         box.innerHTML = list.length ? list.map(c => {
@@ -290,6 +291,12 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
           return `<button class="${active ? '' : 'secondary'}" onclick="focusLiveContact('${c.contact_name.replace(/'/g, "\\'")}')">${active ? '🟢 ' : ''}${c.contact_name}${c.unread_count ? ' (' + c.unread_count + ')' : ''}</button>`;
         }).join("") : '<span class="muted">暂无实时活跃会话</span>';
       } catch (e) {}
+    }
+
+    async function wakeWeChatOnce() {
+      document.getElementById("liveStatusBox").textContent = "👁️ 正在桌面 1 底层静默唤醒微信并直读…";
+      await fetch("/v1/live/wake", { method: "POST", headers: authHeaders(), body: "{}" });
+      refreshLiveInbox();
     }
 
     async function focusLiveContact(name) {

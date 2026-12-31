@@ -126,10 +126,9 @@
 - **最新已产出成品 v5.0.10（PC 微信零截屏 UIA 无感伴侣 + 多联系人自动追焦实时收件箱 + 樱花内网穿透 HTTPS 安全直连）**（2026-12-31，[Run #60](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/52928371954)，构建提交 `8ca4f21`，`build` + `vision-regression` 双 Job 一次全绿）：
   - 桌面未签名产物 `GoutouInput-v5.0.10-unsigned.ipa`（110,787,416 bytes，105.66 MiB，SHA-256 `B72F091A4BAED70D541CD2DFAE0A2BE1C77CEB53AE05901E8CFF6CF96F8F9A97`，CRC `None` 无损，`PlugIns == ['GoutouKeyboard.appex']`，主 App 与键盘扩展均为 `5.0.10 (1)`，已注册 `CFBundleURLSchemes: ['goutouinput']`，含 54 个 `.wav` 机械音效资源，`AreAccessRulesProtected: False`）；本地已完成满血双描述文件签名产出 `GoutouInput-v5.0.10-signed.ipa`（111,079,585 bytes，105.93 MiB，SHA-256 `9017B3AEC5C639856D3F05C80ADF12ACEC4CB26D76BC4A2C0781D4B3598FCB1B`，CRC `None`，`PlugIns == ['GoutouKeyboard.appex']`）。
   - 全量 CI 验证一次通过：Swift 括号配平（140 文件 0 错）、18 套纯 Foundation 合约测试（含 `AgentSovereign508Check` **67/67**，新增 S12.1–S12.4 四项 `GoutouLiveInboxSnapshot` 合约，智能体总计 **501/501** 项断言）、**13/13** 项 Python 私有大脑与实时收件箱/UIA 解析单测、`FINAL baseline regression proof`、`vision-regression`、Xcode 模拟器 Debug 编译、**41/41** 项 UIKit 模拟器全量测试及 Release arm64 IPA 打包全绿通关。
-  1. **🖥️ PC 微信 100% 只读无障碍伴侣（`server/wechat_companion.py`、`server/start_wechat_uia.ps1`）**：
-     - 纯 Python 标准库 + Windows 原生 `.NET UIAutomationClient`（UTF-16LE `-EncodedCommand` 彻底免疫中文 CP936 乱码，零 pip 依赖、零 DLL 注入、零内存 Hook、零截屏、零封号风险），兼容微信 4.x（`Weixin.exe` Qt515）与 3.9（`WeChat.exe`）；
-     - 同步读取左侧会话列表（不点击、不消手机端红点）与展开窗口全量多轮气泡（几何左右自动区分 `me`/`other`），内置自诊断状态（`ok` / `wechat_not_running` / `wechat_minimized_to_tray` / `uia_tree_hidden_need_accessibility_launch`）；
-     - `start_wechat_uia.ps1` 支持官方 `QT_ACCESSIBILITY=1` + 瞬时 `SPI_SETSCREENREADER` 唤醒微信 4.x 原生 UIA 树（启动后即刻恢复系统参数）、未设 Token 自动生成强随机 Bearer Token、`--keep-bottom` 后台垫底不挡办公窗。
+  1. **🖥️ PC 微信 100% 只读无障碍伴侣 · 桌面 1 按需静默唤醒（`server/wechat_companion.py`、`server/start_wechat_uia.ps1`）**：
+     - 持久化常驻 PowerShell UIA Worker（启动时单次加载 `.NET UIAutomationClient` 与 Win32 助手，热读取仅 **~15ms**；UTF-8 BOM 脚本免疫中文 CP936 乱码，零 pip 依赖、零 DLL 注入、零内存 Hook、零截屏、零封号风险），兼容微信 4.x（`Weixin.exe` Qt515）与 3.9（`WeChat.exe`）；
+     - **桌面 1 按需自动打开 + 自动收回（默认开启）**：平时微信可随意最小化或缩进托盘（桌面 1 干干净净、后台零轮询）；手机键盘一请求 `/v1/live/inbox`，通过 `GetWindowPlacement` 精准锁定主窗口，在**桌面 1 最底层静默唤醒**（`SW_SHOWNOACTIVATE` + `HWND_BOTTOM`，绝不抢焦点/不盖当前办公窗）并直读会话列表与多轮气泡，聊完默认 30 秒无请求（支持 `-AutoHideSeconds 0` 读完秒收回 / `-1` 展开后不自动收回）自动折叠回原托盘/最小化状态；若原本就开在桌面 1 或你主动点了微信，绝不擅自隐藏。
   2. **🧠 私有大脑实时收件箱与多对象 3 信号自动追焦（`server/live_inbox.py`、`server/goutou_brain_server.py`、`server/web_console.html`、`server/start_server.ps1`）**：
      - 新增 `/v1/live/ingest`、`/v1/live/inbox?since_rev=N`（增量无变更返回 `unchanged:true` 零冗余流量）、`/v1/live/focus`（0.05s 秒切对象）、`/v1/live/status` 及 `--with-wechat-companion` / `--keep-bottom`；
      - 3 信号自动切人仲裁：对方最新来信 `.other`（自动跟随）→ 用户最新回复 `.me` → 展开前景窗口 / 手机端一键钉选焦点，支持异步预生成候选句与 SQLite 持久化；Web 控制台新增「📲 PC 微信无感实时收件箱」状态卡与「⚡ 推手机测试」联调模拟器。
@@ -176,7 +175,7 @@
   - 已彻底清理 `repo/` 与提交历史中的个人设备 UDID / Apple ID 邮箱信息（仅本地外层 `AGENTS.md` 保存，不入 Git）。
 - **下一步待办**：
   1. 手机插回电脑数据线后，一条命令直装已签名的 `GoutouInput-v5.0.10-signed.ipa`，并按 3 步开启「PC 微信零截屏无感伴侣」：
-     - **PC 端**：退出当前微信后运行 `.\repo\server\start_wechat_uia.ps1 -KeepBottom`（以官方无障碍标志在桌面 1 启动微信 4.x/3.9 并启动监听 `127.0.0.1:8765` 的大脑与伴侣，复制控制台打印的强随机 Bearer Token；微信直接留在桌面 1 保持非最小化即可，被其他窗口盖住也能 24h 正常直读）；
+     - **PC 端**：退出当前微信后运行 `.\repo\server\start_wechat_uia.ps1`（默认桌面 1 按需静默唤醒模式：平时微信可最小化/缩进托盘，手机一呼自动在桌面 1 底层展开直读不抢焦点，聊完 30 秒自动收回原状；传 `-AutoHideSeconds 0` 为读完秒收回，`-AutoHideSeconds -1` 为展开后留在桌面 1 垫底）；
      - **樱花内网穿透**：将本机 `127.0.0.1:8765` 映射为国内同省/邻省 HTTPS 隧道；
      - **手机端**：在主 App「AI 接口 → 进阶 → 私有大脑」填入樱花 `https://...` 域名与 Bearer Token，点「测试私有大脑连通 & PC 微信伴侣」，显示在线后回微信点输入框即可零截屏自动切人出句！
   2. 后续如继续演进 `v5.0.11+`，可结合真实 PC 微信 4.x UIA 树实测结果微调特殊消息类型（引用回复/语音转文字/表情包摘要）与长对话滚动补全，严格保持 `+0.0.1` 小步节奏与 `PlugIns == ['GoutouKeyboard.appex']`。

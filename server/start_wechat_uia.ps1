@@ -2,6 +2,8 @@
     [int]$Port = 8765,
     [string]$Token = "",
     [string]$BindHost = "127.0.0.1",
+    [double]$AutoHideSeconds = 30,
+    [switch]$AlwaysPoll,
     [switch]$KeepBottom,
     [switch]$SkipWeChatRestart
 )
@@ -34,7 +36,7 @@ if (-not $SkipWeChatRestart) {
         if ($existing) {
             Write-Host "提示：检测到微信已在运行。若需激活微信 4.x 原生 UIA 控件树，请先右键托盘退出微信再重新运行本脚本，或加 -SkipWeChatRestart 直接启动大脑。" -ForegroundColor Yellow
         } else {
-            Write-Host "正在以官方 Qt 无障碍模式启动 PC 微信：$wechatExe" -ForegroundColor Green
+            Write-Host "正在以官方 Qt 无障碍模式在桌面 1 启动 PC 微信：$wechatExe" -ForegroundColor Green
             $env:QT_ACCESSIBILITY = "1"
             Add-Type @"
 using System;
@@ -53,15 +55,23 @@ public class GoutouA11yWake {
 }
 
 Write-Host ""
-Write-Host "=== Goutou OS Ultra v5.0.10 · PC 微信无感伴侣 + 私有大脑 ===" -ForegroundColor Green
+Write-Host "=== Goutou OS Ultra v5.0.10 · PC 微信桌面 1 按需无感伴侣 + 私有大脑 ===" -ForegroundColor Green
 Write-Host "1. 本机监听地址  : http://$BindHost`:$Port" -ForegroundColor White
 Write-Host "2. 樱花内网穿透  : 请将本机 $BindHost`:$Port 映射到国内同省/邻省 HTTPS 隧道" -ForegroundColor White
 Write-Host "3. 手机端填写    : AI 接口 -> 进阶 -> 私有大脑地址填樱花 https://... 域名，Token 填上方密钥" -ForegroundColor White
-Write-Host "4. 桌面 1 常驻   : 微信直接留在桌面 1 保持展开即可（别点最小化，被其他窗口盖住也 100% 实时直读，加 -KeepBottom 自动垫底不挡手）" -ForegroundColor Cyan
+if ($AlwaysPoll) {
+    Write-Host "4. 运行模式      : 常驻轮询模式（桌面 1 展开即可）" -ForegroundColor Cyan
+} elseif ($AutoHideSeconds -eq 0) {
+    Write-Host "4. 运行模式      : 桌面 1 瞬时按需唤醒（平时可缩进托盘/最小化；手机一呼底层静默展开 0.3s 读完即刻收回，不抢焦点）" -ForegroundColor Cyan
+} elseif ($AutoHideSeconds -lt 0) {
+    Write-Host "4. 运行模式      : 桌面 1 按需唤醒常驻（平时可缩进托盘/最小化；手机一呼自动在桌面 1 底层展开垫底）" -ForegroundColor Cyan
+} else {
+    Write-Host "4. 运行模式      : 桌面 1 智能按需唤醒（平时可缩进托盘/最小化；手机一呼底层静默展开不抢焦点，聊完 $AutoHideSeconds 秒无请求自动收回原状）" -ForegroundColor Cyan
+}
 Write-Host ""
 
-$pyArgs = @($serverPy, "--host", $BindHost, "--port", "$Port", "--with-wechat-companion")
-if ($KeepBottom) {
-    $pyArgs += "--keep-bottom"
+$pyArgs = @($serverPy, "--host", $BindHost, "--port", "$Port", "--with-wechat-companion", "--keep-bottom", "--auto-hide-seconds", "$AutoHideSeconds")
+if ($AlwaysPoll) {
+    $pyArgs += "--always-poll"
 }
 python @pyArgs
