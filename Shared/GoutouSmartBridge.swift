@@ -729,7 +729,7 @@ enum GoutouSmartBridge {
 /// 轻量事件/低功耗桥接监听器：仅观察 `UIPasteboard.general.changeCount` 整数变化（绝不触发 iOS 粘贴提示），
 /// App Group 文件仅在 `stat(mtime,size)` 真正变化或低频兜底（≥2s）时才触发解码，彻底消除 5Hz 主线程 I/O 风暴！
 final class GoutouSmartBridgeWatcher {
-    static let defaultIntervalSeconds: Double = 0.25
+    static let defaultIntervalSeconds: Double = 0.2
 
     private var source: DispatchSourceTimer?
     private var lastChangeCount: Int = -1
@@ -766,8 +766,8 @@ final class GoutouSmartBridgeWatcher {
                 }
             } else {
                 self.groupCheckTicks += 1
-                // 每 4 拍 (~1s) 做一次极轻量 stat 对比，仅当共享文件 mtime/size 真正改变时才触发 JSON 读取！
-                if self.groupCheckTicks >= 4 {
+                // 每 5 拍 (~1s) 做一次极轻量 stat 对比，仅当共享文件 mtime/size 真正改变时才触发 JSON 读取！
+                if self.groupCheckTicks >= 5 {
                     self.groupCheckTicks = 0
                     let stamp = GoutouSmartBridge.currentAppGroupFileStamp()
                     if stamp != self.lastGroupStamp {
