@@ -272,7 +272,13 @@ _SERVICE_EXACT_NAMES = _SYSTEM_NOISE_NAMES | frozenset(
 )
 _SERVICE_SUFFIX_RE = re.compile(r"(?:服务号|订阅号|公众号|官方账号|官方客服|客服中心|通知中心|小助手|助手)$")
 _GROUP_COUNT_SUFFIX_RE = re.compile(r"[（(]\s*\d{1,4}\s*[）)]\s*$")
-_GROUP_PREVIEW_SENDER_RE = re.compile(r"^([^\s:：\[\]()（）]{1,16})\s*[:：]\s*\S")
+# Muted chats prefix the preview with an unread count, e.g. `[99条] 昵称: ...` (the closing bracket may be lost in OCR).
+_PREVIEW_COUNT_PREFIX_RE = re.compile(r"^[\[【]\s*(\d{1,4})\s*\+?\s*条\s*[\]】)）]?\s*")
+# Nicknames may contain spaces, brackets and `[@所有人]`, but never sentence punctuation.
+_GROUP_PREVIEW_SENDER_RE = re.compile(r"^([^:：，。！？、,!?；;\n]{1,24}?)\s*[:：]\s*\S")
+_NON_SENDER_LABEL_RE = re.compile(
+    r"(?:https?|草稿|提醒|引用|有人@我|时间|地点|地址|电话|手机号?|账号|密码|链接|备注|价格|金额|验证码|单号|主题|内容|日期|姓名)$", re.I
+)
 _GROUP_NAME_KEYWORD_RE = re.compile(r"(?:群聊|交流群|工作群|开黑群|通知群|家人群|校友群|项目群|讨论群)$")
 _UNKNOWN_NAME_NOISE_RE = re.compile(r"(?:https?://|://|\.(?:com|cn|net|org|io|py|swift|js|ts|json)\b|[{}<>\\]|^\s*[\d\W_]+\s*$)", re.I)
 
@@ -303,12 +309,11 @@ def classify_contact_kind(raw_name: str, latest_preview: str = "", extra_hint: s
     if has_group_count:
         return "group"
 
-    preview_s = str(latest_preview or "").strip()
+    preview_s = _PREVIEW_COUNT_PREFIX_RE.sub("", str(latest_preview or "").strip())
     if preview_s and not preview_s.startswith("[") and not any(preview_s.startswith(p) for p in _ME_PREFIXES):
         m_sender = _GROUP_PREVIEW_SENDER_RE.match(preview_s)
         if m_sender:
-            sender_tok = m_sender.group(1).lower()
-            if sender_tok not in ("http", "https", "草稿", "提醒", "引用", "有人@我"):
+            if not _NON_SENDER_LABEL_RE.search(m_sender.group(1).strip()):
                 return "group"
 
     if len(base_name) >= 3 and (base_name.endswith("群") or _GROUP_NAME_KEYWORD_RE.search(base_name)):
@@ -376,6 +381,10 @@ def parse_session_item_text(raw_name: str, child_texts: Optional[List[str]] = No
 
     raw_title = filtered[0]
     preview = " ".join(filtered[1:]).strip() if len(filtered) > 1 else ""
+    m_count = _PREVIEW_COUNT_PREFIX_RE.match(preview)
+    if m_count:
+        unread = max(unread, int(m_count.group(1)))
+        preview = preview[m_count.end() :].strip()
     latest_role = "other"
     for prefix in _ME_PREFIXES:
         if preview.startswith(prefix):

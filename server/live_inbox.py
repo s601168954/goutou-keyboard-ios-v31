@@ -202,8 +202,9 @@ def compute_thread_fingerprint(contact_name: str, messages: List[Dict[str, str]]
     return hashlib.sha1(payload.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
-def _merge_contact_kind(existing_kind: str, incoming_kind: str, has_dossier: bool) -> str:
-    if has_dossier and existing_kind != "group" and incoming_kind != "group":
+def _merge_contact_kind(existing_kind: str, incoming_kind: str, has_dossier: bool, raw_name: str = "") -> str:
+    # A contact with a dossier is a person unless the NAME itself says group; a `xxx: yyy` preview is not enough.
+    if has_dossier and classify_contact_kind(raw_name) != "group":
         return "person"
     if "group" in (existing_kind, incoming_kind):
         return "group"
@@ -471,7 +472,7 @@ class LiveInboxManager:
 
                 is_new_thread = cname not in self._threads or not (self._threads[cname].get("messages"))
                 thread = self._threads.get(cname) or self._new_thread(cname, now_ts, now_iso, kind=in_kind)
-                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None)
+                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None, raw_name)
                 if dossier and dossier.get("person_id"):
                     thread["person_id"] = dossier["person_id"]
                 if cname in self._user_focused_contacts:
@@ -534,7 +535,7 @@ class LiveInboxManager:
                 dossier = self._find_matching_dossier(cname)
                 in_kind = str(item.get("kind") or "").strip().lower() or classify_contact_kind(raw_name, preview)
                 thread = self._threads.get(cname) or self._new_thread(cname, now_ts - idx * 0.001, now_iso, kind=in_kind)
-                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None)
+                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None, raw_name)
                 if dossier and dossier.get("person_id"):
                     thread["person_id"] = dossier["person_id"]
                 if cname in self._user_focused_contacts:

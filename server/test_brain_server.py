@@ -1589,6 +1589,42 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(proc.returncode, 0, f"C# frame hash test failed: {proc.stdout}\n{proc.stderr}")
         self.assertIn("OK:bg245=0,bg237=0,dark=0", proc.stdout)
 
+    def test_28_muted_group_preview_count_prefix_is_group(self):
+        """免打扰会话预览带 `[N条]` 前缀：不得遮住群发言人判断，也不得进入消息正文。"""
+        try:
+            from server.wechat_companion import classify_contact_kind, parse_session_item_text
+        except ImportError:
+            from wechat_companion import classify_contact_kind, parse_session_item_text
+
+        for preview in (
+            "[99条] ab小明同学: 晚上发版",
+            "[132条] 小明:收到",
+            "[2条] 一号楼-小明: [图片]",
+            "小明 [@所有人] :[链接]",
+            "Li Ming: 明天见",
+        ):
+            self.assertEqual(classify_contact_kind("开发小分队", preview), "group", preview)
+        for preview in ("[3条] 晚上一起吃饭吗", "[动画表情]", "地址：人民路一号", "你看，时间: 周六", ""):
+            self.assertEqual(classify_contact_kind("小明", preview), "person", preview)
+
+        item = parse_session_item_text("", ["开发小分队", "[12条] 小明: 晚上发版", "16:40"])
+        self.assertEqual(item["kind"], "group")
+        self.assertEqual(item["latest_preview"], "小明: 晚上发版")
+        self.assertEqual(item["unread_count"], 12)
+        mine = parse_session_item_text("", ["小红", "[2条] 我: 马上到", "16:41"])
+        self.assertEqual((mine["latest_role"], mine["latest_preview"]), ("me", "马上到"))
+        scarf = parse_session_item_text("", ["小红", "3条围巾都好看", "16:42"])
+        self.assertEqual((scarf["latest_preview"], scarf["unread_count"]), ("3条围巾都好看", 0))
+
+        try:
+            from server.live_inbox import _merge_contact_kind
+        except ImportError:
+            from live_inbox import _merge_contact_kind
+        self.assertEqual(_merge_contact_kind("person", "group", True, "小红"), "person")
+        self.assertEqual(_merge_contact_kind("group", "group", True, "小红"), "person")
+        self.assertEqual(_merge_contact_kind("person", "group", True, "周末出游(8)"), "group")
+        self.assertEqual(_merge_contact_kind("person", "group", False, "开发小分队"), "group")
+
 
 if __name__ == "__main__":
     unittest.main()
