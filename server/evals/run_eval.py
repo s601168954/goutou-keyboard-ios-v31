@@ -357,7 +357,7 @@ def judge_case_blind(
         user_prompt=usr,
         temperature=0.1,
         max_tokens=4096,
-        timeout=30.0,
+        timeout=90.0,
     )
     return parsed, meta
 
@@ -381,6 +381,7 @@ def evaluate_one_case(
     use_judge: bool,
     pass_relationship: bool,
     replay: Optional[Dict[str, Any]] = None,
+    judge_model: str = "",
 ) -> Dict[str, Any]:
     """replay: 已存档的记录；给了就不重新生成，只用当前评分规则重判（保证前后两次同一把尺子）。"""
     last_meta: Dict[str, Any] = {}
@@ -480,7 +481,7 @@ def evaluate_one_case(
     judge_res: Optional[Dict[str, Any]] = None
     judge_meta: Dict[str, Any] = {}
     if use_judge:
-        judge_res, judge_meta = judge_case_blind(base_url, model, case, cards)
+        judge_res, judge_meta = judge_case_blind(base_url, judge_model or model, case, cards)
 
     raw_score = 0
     judge_fab = False
@@ -619,6 +620,7 @@ def main() -> int:
     parser.add_argument("--cases", default=str(Path(__file__).resolve().parent / "eval_cases.json"))
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--judge-model", default="", help="Blind judge model (default: same as --model)")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--limit", type=int, default=0, help="Run only first N cases (0 = all)")
     parser.add_argument("--ids", default="", help="Comma-separated case IDs to run, e.g. E01,E03,E53")
@@ -657,6 +659,7 @@ def main() -> int:
                 not args.no_judge,
                 args.pass_relationship,
                 replay_by_id.get(c["id"]),
+                args.judge_model,
             ): c["id"]
             for c in cases
         }
@@ -692,7 +695,7 @@ def main() -> int:
     json_path = out_dir / f"{args.tag}.json"
     md_path = out_dir / f"{args.tag}.md"
     json_path.write_text(
-        json.dumps({"tag": args.tag, "model": args.model, "summary": summary, "records": ordered}, ensure_ascii=False, indent=2),
+        json.dumps({"tag": args.tag, "model": args.model, "judge_model": args.judge_model or args.model, "summary": summary, "records": ordered}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     md_path.write_text(render_markdown_checklist(args.tag, summary, ordered), encoding="utf-8")

@@ -160,7 +160,48 @@ def _read_sse_as_completion(resp: Any, on_text: Callable[[str], None], deadline:
     return {"choices": [{"finish_reason": finish, "message": {"content": text}}]}
 
 
+# 这些错误换个模型就可能好；超时、格式错不在内，免得一次请求拖成几倍时间
+_SWITCH_MODEL_ERRORS = ("account_signed_out", "invalid_api_key", "quota_exceeded", "http_")
+_MODEL_REST_SECONDS = 60.0
+_FALLBACK_TIMEOUT = 25.0  # 备用模型普遍更慢；手机最多等 28 秒
+_model_rest_until: Dict[Tuple[str, str], float] = {}
+
+
 def _call_openai_json_detailed(
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.45,
+    max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
+    timeout: float = 20.0,
+    on_text: Optional[Callable[[str], None]] = None,
+) -> Tuple[Optional[Dict[str, Any]], str, str]:
+    """模型名可以写成「首选,备用1,备用2」：前一个掉登录、没额度或报错时自动用下一个，1 分钟后再试首选。"""
+    models = [m.strip() for m in str(model or "").split(",") if m.strip()] or [""]
+    now = time.monotonic()
+    rested = [m for m in models if _model_rest_until.get((base_url, m), 0.0) <= now] or models
+    deadline = now + timeout
+    if rested[0] != models[0]:
+        deadline = now + max(timeout, _FALLBACK_TIMEOUT)
+    res: Tuple[Optional[Dict[str, Any]], str, str] = (None, "no_llm", "没配模型")
+    for m in rested:
+        left = deadline - time.monotonic()
+        if left < 2.0 and m is not rested[0]:
+            break
+        res = _call_one_model(
+            base_url, api_key, m, system_prompt, user_prompt,
+            temperature=temperature, max_tokens=max_tokens, timeout=left, on_text=on_text,
+        )
+        if not res[1].startswith(_SWITCH_MODEL_ERRORS):
+            break
+        _model_rest_until[(base_url, m)] = time.monotonic() + _MODEL_REST_SECONDS
+        deadline = max(deadline, now + _FALLBACK_TIMEOUT)
+    return res
+
+
+def _call_one_model(
     base_url: str,
     api_key: str,
     model: str,

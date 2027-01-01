@@ -2339,6 +2339,45 @@ Write-Output ("OK:" + ($results -join ","))
         store.forget_contact("测试甲")
         self.assertEqual(store.list_refused("测试甲"), [])
 
+    def test_50_model_falls_back_and_comes_back(self) -> None:
+        import http.server
+        import threading
+        from server import goutou_brain_server as gbs
+        calls, down = [], {"a"}
+
+        class Mock(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_POST(self):
+                model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+                calls.append(model)
+                bad = model in down
+                out = {"error": "account is held signed out"} if bad else {"choices": [{"message": {"content": json.dumps({"by": model})}}]}
+                raw = json.dumps(out).encode()
+                self.send_response(401 if bad else 200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{httpd.server_port}/v1"
+            ask = lambda: gbs._call_openai_json_detailed(base, "", "a, b,c", "s", "u")
+            self.assertEqual(ask()[0], {"by": "b"})
+            self.assertEqual(ask()[0], {"by": "b"})
+            self.assertEqual(calls, ["a", "b", "b"])  # 掉登录的那个先歇着，不用每次都撞一遍
+            down.clear()
+            gbs._model_rest_until.clear()
+            self.assertEqual(ask()[0], {"by": "a"})  # 歇够了就回到首选
+            down.update("abc")
+            self.assertEqual(ask()[1], "account_signed_out")  # 全不行才报错
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
