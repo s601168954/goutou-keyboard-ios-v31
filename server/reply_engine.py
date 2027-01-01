@@ -497,7 +497,7 @@ class FastReplyEngine:
                 draft=draft,
                 user_query=user_query,
             )
-            raw = self.llm_json_fn(sys_prompt, usr_prompt, model, 0.55, 420)
+            raw = self.llm_json_fn(sys_prompt, usr_prompt, model, 0.55, 4096)
             parsed = self._parse_and_vet_llm_output(raw, cname, hard_constraints)
             if parsed:
                 parsed["used_llm"] = True

@@ -1626,5 +1626,22 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(_merge_contact_kind("person", "group", False, "开发小分队"), "group")
 
 
+    def test_29_reply_llm_output_cap_leaves_room_for_reasoning(self) -> None:
+        """思考型模型先消耗输出额度：出句上限过小会把 JSON 截断成空候选。"""
+        import inspect
+        from server.goutou_brain_server import BrainStore, _call_openai_json
+        from server.reply_engine import FastReplyEngine
+
+        self.assertGreaterEqual(inspect.signature(_call_openai_json).parameters["max_tokens"].default, 4096)
+        seen = []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            engine = FastReplyEngine(
+                BrainStore(Path(tmp)), violates_hard_constraints,
+                llm_json_fn=lambda s, u, m, temp, cap: seen.append(cap), fast_model="m", deep_model="m",
+            )
+            engine.generate_for_inbox({"person_name": "小红", "messages": [{"role": "other", "text": "周六有空吗"}]})
+        self.assertTrue(seen and min(seen) >= 4096, seen)
+
+
 if __name__ == "__main__":
     unittest.main()

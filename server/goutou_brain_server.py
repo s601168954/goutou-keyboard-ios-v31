@@ -103,6 +103,10 @@ def _strip_reasoning_blocks(text: str) -> str:
     return cleaned.strip()
 
 
+# Reasoning models spend output tokens on thinking first; a small cap silently truncates the JSON.
+LLM_MAX_OUTPUT_TOKENS = 4096
+
+
 def _call_openai_json(
     base_url: str,
     api_key: str,
@@ -110,8 +114,8 @@ def _call_openai_json(
     system_prompt: str,
     user_prompt: str,
     temperature: float = 0.45,
-    max_tokens: int = 320,
-    timeout: float = 12.0,
+    max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
+    timeout: float = 20.0,
 ) -> Optional[Dict[str, Any]]:
     if not base_url or not model:
         return None
