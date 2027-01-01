@@ -20,6 +20,7 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapIntimacyBadge(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTriggerDirectShortcut(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String)
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didLongPressCandidate word: String)
     func weTypeTopBarDidTapExpandCandidates(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectSmartReply text: String, isRewrite: Bool)
     func weTypeTopBarDidDismissSmartReplies(_ bar: WeTypeTopBarView)
@@ -1306,6 +1307,9 @@ final class WeTypeTopBarView: UIView {
             }
             let btn = NineKeyButton(type: .custom)
             btn.addTarget(self, action: #selector(didTapCandidate(_:)), for: .touchUpInside)
+            let long = UILongPressGestureRecognizer(target: self, action: #selector(didLongPressCandidate(_:)))
+            long.minimumPressDuration = 0.8
+            btn.addGestureRecognizer(long)
             candidateButtonsPool.append(btn)
             candidateStack.addArrangedSubview(btn)
         }
@@ -1458,6 +1462,11 @@ final class WeTypeTopBarView: UIView {
         GoutouHaptics.selection()
         guard let word = sender.payload else { return }
         delegate?.weTypeTopBar(self, didSelectCandidate: word)
+    }
+
+    @objc private func didLongPressCandidate(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let word = (gesture.view as? NineKeyButton)?.payload else { return }
+        delegate?.weTypeTopBar(self, didLongPressCandidate: word)
     }
 
     @objc private func didTapExpand() {

@@ -27,6 +27,7 @@ on:
       - 'Keyboard/Resources/LexiconPro/**'
       - 'Shared/GoutouLexiconPro.swift'
       - 'Shared/GoutouIMEProvider.swift'
+      - 'Shared/GoutouUserFrequencyStore.swift'
       - 'tools/TypingBench/**'
       - 'tools/NineKeyCheck/**'
       - '.github/workflows/lm-bench-swift.yml'
@@ -61,6 +62,7 @@ jobs:
             Keyboard/GoutouPinyinTable.swift \
             Keyboard/NineKeyInputEngine.swift \
             Keyboard/FullPinyinInputEngine.swift \
+            Shared/GoutouUserFrequencyStore.swift \
             tools/TypingBench/main.swift \
             -o "$RUNNER_TEMP/typingbench"
 
@@ -75,6 +77,14 @@ jobs:
           msg=$(grep -E '^(load_ms|rss_mb|FAIL|selfcheck|Fatal)' "$RUNNER_TEMP/selfcheck.txt" | head -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
           echo "::$lvl title=selfcheck rc=$rc::$msg"
           exit $rc
+
+      - name: Personal learning simulation (200 fictional sentences)
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        shell: bash
+        run: |
+          out=$("$RUNNER_TEMP/typingbench" . tools/TypingBench/persona.tsv learn | grep '^learn')
+          echo "$out"
+          echo "::notice title=learn::$(echo "$out" | sed 's/%/%25/g')"
 
       - name: Smoke test nine-key logic
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}

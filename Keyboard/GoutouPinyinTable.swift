@@ -140,6 +140,7 @@ final class GoutouPinyinTable {
         let maxCharsPerSpan: Int
         let maxWordsPerSpan: Int
         let grammarBonusScale: Int
+        let userLexiconRevision: Int
     }
 
     private struct IncrementalDPSession {
@@ -211,6 +212,8 @@ final class GoutouPinyinTable {
     var externalPrecedingContextProvider: (() -> String)?
     var externalFuzzyVariants: ((String) -> [String])?
     var externalUserBoostLookup: ((String, [String]) -> [String])?
+    /// 个人词库快照：你的词在整句解码里加分，不只是事后置顶
+    var externalUserLexicon: (() -> GoutouUserLexicon?)?
     /// 控制 Viterbi 网格内是否启用音节级模糊音（默认开启，精确拼音始终优先于模糊音）
     var fuzzyPinyinEnabled: Bool = true
 
@@ -2109,12 +2112,40 @@ final class GoutouPinyinTable {
         let boostedTexts = externalUserBoostLookup?(habitKey, boostedByPinyin) ?? boostedByPinyin
         return Self.reorderItemsPreservingMetadata(
             items: items,
-            orderedTexts: boostedTexts,
+            orderedTexts: withoutBlocked(boostedTexts),
             totalInputUnits: totalDigits,
             fallbackSegments: fallbackSegments,
             learnPinyinKey: pinyinKey,
             learnDigitKey: habitKey
         )
+    }
+
+    /// 你长按选了「不再出现」的词；全被拉黑时保留原样，不能让候选栏空掉
+    private func withoutBlocked(_ texts: [String]) -> [String] {
+        guard let blocked = externalUserLexicon?()?.blocked, !blocked.isEmpty else { return texts }
+        let kept = texts.filter { !blocked.contains($0) }
+        return kept.isEmpty ? texts : kept
+    }
+
+    /// 汉字串的拼音读法（联系人名字进词库用）。多音字最多取 2 种读法、总共 4 种组合；有生僻字读不出来就返回空。
+    func readings(of word: String) -> [[String]] {
+        var combos: [[String]] = [[]]
+        for ch in word {
+            let syls = syllableSet
+                .filter { syl in
+                    !Self.nonCompositionalSyllables.contains(syl)
+                        && (charsTextBySyllable[syl]?.contains(ch) == true || secondaryCharsBySyllable[syl]?.contains(ch) == true)
+                }
+                .sorted { lhs, rhs in
+                    let l = secondaryCharsBySyllable[lhs]?.contains(ch) == true
+                    let r = secondaryCharsBySyllable[rhs]?.contains(ch) == true
+                    return l == r ? lhs < rhs : !l
+                }
+                .prefix(2)
+            guard !syls.isEmpty else { return [] }
+            combos = Array(combos.flatMap { head in syls.map { head + [$0] } }.prefix(4))
+        }
+        return combos
     }
 
     private static func reorderItemsPreservingMetadata(
@@ -2315,7 +2346,7 @@ final class GoutouPinyinTable {
             let boostedTexts = externalUserBoostLookup?(joinedLetters, resultItems.map(\.text)) ?? resultItems.map(\.text)
             let finalItems = Array(Self.reorderItemsPreservingMetadata(
                 items: resultItems,
-                orderedTexts: boostedTexts,
+                orderedTexts: withoutBlocked(boostedTexts),
                 totalInputUnits: n,
                 fallbackSegments: [joinedLetters],
                 learnPinyinKey: joinedLetters,
@@ -2785,7 +2816,7 @@ final class GoutouPinyinTable {
         let boostedTexts = externalUserBoostLookup?(joinedLetters, resultItems.map(\.text)) ?? resultItems.map(\.text)
         let finalItems = Array(Self.reorderItemsPreservingMetadata(
             items: resultItems,
-            orderedTexts: boostedTexts,
+            orderedTexts: withoutBlocked(boostedTexts),
             totalInputUnits: n,
             fallbackSegments: displaySegments,
             learnPinyinKey: joinedLetters,
@@ -3177,6 +3208,31 @@ final class GoutouPinyinTable {
 
     /// 统一 2/3-gram 量化对数概率转移（支持 BOS、前文语境混合、3-gram -> 2-gram -> 1-gram ARPA 回退与可选语法规则）。
     @inline(__always)
+    /// 把个人词库并进这一段的候选词：已有的词加分，词库里没有的（人名、店名）补进来，被你拉黑的去掉。
+    private static func applyUserLexicon(
+        _ user: GoutouUserLexicon,
+        entries: [GoutouUserLexicon.Entry],
+        lm: GoutouLexiconPro,
+        to merged: inout [V2SpanWord],
+        accepts: ([String]) -> Bool
+    ) {
+        if !user.blocked.isEmpty {
+            merged.removeAll { user.blocked.contains($0.word) }
+        }
+        merged = merged.map { item in
+            let bonus = user.bonus(for: item.word)
+            guard bonus != 0 else { return item }
+            return V2SpanWord(word: item.word, wordId: item.wordId, uniLogP: item.uniLogP, syllables: item.syllables, penalty: item.penalty + bonus)
+        }
+        for entry in entries where accepts(entry.syllables) && !merged.contains(where: { $0.word == entry.word }) {
+            let wid = lm.wordId(for: entry.word)
+            let lp = (wid != GoutouLexiconPro.oovWordId)
+                ? lm.unigramLogProbQ16(wordId: wid)
+                : GoutouUserLexicon.unknownWordLogProbQ16
+            merged.append(V2SpanWord(word: entry.word, wordId: wid, uniLogP: lp, syllables: entry.syllables, penalty: user.bonus(for: entry.word)))
+        }
+    }
+
     private static func v2ScoreTransition(
         lm: GoutouLexiconPro,
         params: LMDecodingParams,
@@ -3287,6 +3343,7 @@ final class GoutouPinyinTable {
         let clippedDigits = n == digits.count ? digits : Array(digits.prefix(n))
         let params = lmDecodingParams
         let activeV2LM: GoutouLexiconPro? = (externalLexiconPro?.hasV2LanguageModel == true) ? externalLexiconPro : nil
+        let userLexicon = externalUserLexicon?()
 
         // 构建已锁定音节的精确边界映射
         var lockedBoundarySet = Set<Int>()
@@ -3332,7 +3389,8 @@ final class GoutouPinyinTable {
             fuzzyPenaltyQ16: params.fuzzyPenaltyQ16,
             maxCharsPerSpan: params.nineKeyMaxCharsPerSpan,
             maxWordsPerSpan: params.nineKeyMaxWordsPerSpan,
-            grammarBonusScale: params.grammarBonusScale
+            grammarBonusScale: params.grammarBonusScale,
+            userLexiconRevision: userLexicon?.revision ?? 0
         )
 
         var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
@@ -3478,9 +3536,15 @@ final class GoutouPinyinTable {
                                     }
                                 }
                             }
+                            if let user = userLexicon {
+                                Self.applyUserLexicon(user, entries: user.entries(forDigits: sub), lm: lm, to: &merged) { syls in
+                                    matchesLocks(syllables: syls, start: start)
+                                        && (cuts.isEmpty || Self.wordRespectsBoundaries(syllables: syls, start: start, end: end, cuts: cuts))
+                                }
+                            }
                             guard !merged.isEmpty else { continue }
                             if merged.count > maxWords {
-                                merged.sort { $0.uniLogP > $1.uniLogP }
+                                merged.sort { ($0.uniLogP + $0.penalty) > ($1.uniLogP + $1.penalty) }
                                 merged = Array(merged.prefix(maxWords))
                             }
 
@@ -3495,7 +3559,7 @@ final class GoutouPinyinTable {
                                         fallbackUniLogP: entry.uniLogP,
                                         ctxStartWordId: ctxStartWordId,
                                         precedingContext: precedingContext,
-                                        extraPenalty: 0
+                                        extraPenalty: entry.penalty
                                     )
                                     bucket.append(LatticeHypothesis(
                                         score: res.score,
@@ -3727,6 +3791,7 @@ final class GoutouPinyinTable {
         let cuts = boundaries.filter { $0 > 0 && $0 < n }.sorted()
         let params = lmDecodingParams
         let activeV2LM: GoutouLexiconPro? = (externalLexiconPro?.hasV2LanguageModel == true) ? externalLexiconPro : nil
+        let userLexicon = externalUserLexicon?()
 
         let cacheKey = IncrementalDPKey(
             isNineKey: false,
@@ -3742,7 +3807,8 @@ final class GoutouPinyinTable {
             fuzzyPenaltyQ16: params.fuzzyPenaltyQ16,
             maxCharsPerSpan: params.fullPinyinMaxCharsPerSpan,
             maxWordsPerSpan: params.fullPinyinMaxWordsPerSpan,
-            grammarBonusScale: params.grammarBonusScale
+            grammarBonusScale: params.grammarBonusScale,
+            userLexiconRevision: userLexicon?.revision ?? 0
         )
 
         var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
@@ -3918,6 +3984,11 @@ final class GoutouPinyinTable {
                                             }
                                         }
                                     }
+                                }
+                            }
+                            if let user = userLexicon {
+                                Self.applyUserLexicon(user, entries: user.entries(forPinyin: sub), lm: lm, to: &merged) { syls in
+                                    cuts.isEmpty || Self.wordRespectsBoundaries(syllables: syls, start: start, end: end, cuts: cuts)
                                 }
                             }
                             guard !merged.isEmpty else { continue }

@@ -363,17 +363,19 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "enen", limit: 8).candidates.first, "嗯嗯")
         XCTAssertEqual(table.weTypeFullPinyinState(rawPinyin: "haha", limit: 8).candidates.first, "哈哈")
 
-        // 4. 个人习惯点选 1 次立即记住并置顶（支持九宫格数字键 d:5426，优先覆盖跨键盘同拼音记录）
+        // 4. 个人习惯：误选 1 次不顶掉首选，选到第 2 次才靠前（支持九宫格数字键 d:5426）
         let suite = "test.habit.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = GoutouUserFrequencyStore(defaults: defaults)
-        store.recordCommit(pinyin: "jian", word: "见")
-        store.recordCommit(pinyin: "jian", word: "聊", extraKey: "d:5426")
         table.externalUserBoostLookup = { py, cands in
             store.boostCandidates(forPinyin: py, candidates: cands)
         }
         defer { table.externalUserBoostLookup = nil }
+        let untouched = table.weTypeNineKeyState(digits: "5426", limit: 8).candidates.first
+        store.recordCommit(pinyin: "jian", word: "聊", extraKey: "d:5426")
+        XCTAssertEqual(table.weTypeNineKeyState(digits: "5426", limit: 8).candidates.first, untouched)
+        store.recordCommit(pinyin: "jian", word: "聊", extraKey: "d:5426")
         XCTAssertEqual(table.weTypeNineKeyState(digits: "5426", limit: 8).candidates.first, "聊")
     }
 

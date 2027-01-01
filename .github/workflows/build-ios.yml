@@ -187,6 +187,7 @@ jobs:
             Keyboard/GoutouPinyinTable.swift \
             Keyboard/NineKeyInputEngine.swift \
             Keyboard/FullPinyinInputEngine.swift \
+            Shared/GoutouUserFrequencyStore.swift \
             tools/TypingBench/main.swift \
             -o "$RUNNER_TEMP/typingbench"
 

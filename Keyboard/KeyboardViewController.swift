@@ -258,6 +258,8 @@ final class KeyboardViewController: UIInputViewController {
     private var consumedLiveRepliesFingerprint = ""
     /// v5.0.21 (4.3)：自动换候选的时刻，0.6 秒内的点击不算数
     private var lastAutoCandidateSwapAt: TimeInterval = -.infinity
+    /// 当前这串拼音里已经一段段选出来的部分
+    private var composedRun: [(text: String, syllables: [String])] = []
     private static let autoCandidateTapShieldSeconds: TimeInterval = 0.6
     private var isReleasingDeferredUpdates = false
     private enum BrainReachability { case unknown, online, badPassword, offline }
@@ -442,6 +444,8 @@ final class KeyboardViewController: UIInputViewController {
         // 切入新输入框：清空旧拼字缓冲、旧文档异步请求与上一个聊天的 AI 候选/连发队列/私密提问态（2.8 换聊天就清场），绝不把旧 markedText 写入或误清到新输入框！
         nineKeyEngine.clear()
         fullPinyinEngine.clear()
+        composedRun = []
+        GoutouUserFrequencyStore.shared.resetContext()
         activeAssociations = []
         activeSmartReplies = []
         activeReplyOptions = []
@@ -980,6 +984,7 @@ final class KeyboardViewController: UIInputViewController {
         GoutouPinyinTable.shared.externalUserBoostLookup = { py, cands in
             GoutouUserFrequencyStore.shared.boostCandidates(forPinyin: py, candidates: cands)
         }
+        GoutouPinyinTable.shared.externalUserLexicon = { GoutouUserFrequencyStore.shared.lexicon }
         GoutouPinyinTable.shared.fuzzyPinyinEnabled = keyboardPrefs.fuzzyPinyinEnabled
         if documentIdentifierOverrideForTesting == nil, let live = liveProxyDocumentID() {
             lastObservedProxyDocumentID = live
@@ -1723,6 +1728,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         resetComposingAfterExternalEvent(clearHostMarkedText: true)
         bridgeWatcher.stop()
+        GoutouUserFrequencyStore.shared.flush()
         isKeyboardOnScreen = false
         liveInboxPoller.stop()
     }
@@ -2448,6 +2454,7 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 统一键盘输出路由器：若正处于「私密问军师 / 交代目标」模式，所有打字只写入私密提问框，绝不泄露进微信输入框！
     private func emitTypedText(_ text: String, explicitlyPicked: Bool = false) {
+        GoutouUserFrequencyStore.shared.noteOtherInput()
         if isPrivateAgentInputActive {
             privateAgentQuery += text
             refreshTopBarAndComposing()
@@ -2486,6 +2493,7 @@ final class KeyboardViewController: UIInputViewController {
             lastBackspaceTimestamp = CACurrentMediaTime()
             markOwnProxyMutation()
             textDocumentProxy.deleteBackward()
+            GoutouUserFrequencyStore.shared.noteBackspace()
             onHostDeleteBackwardForTesting?()
             if var draftOverride = hostDraftOverrideForTesting, !draftOverride.isEmpty {
                 draftOverride.removeLast()
@@ -4370,6 +4378,7 @@ extension KeyboardViewController {
         if !thread.messages.isEmpty {
             let chatSnap = SharedChatSnapshot(messages: thread.messages, updatedAt: now)
             _ = recognizedChat.adoptActive(chatSnap)
+            noteConversationForTyping(names: [resolvedName] + activeLiveContacts.map(\.contactName))
             knownSharedChatFingerprint = SharedChatFingerprint.make(messages: thread.messages)
             activeTimingAdvice = GoutouPreSendGuard.timingAdvice(
                 forIncoming: thread.messages.last?.text ?? ""
@@ -4440,6 +4449,15 @@ extension KeyboardViewController {
             refreshTopBarAndComposing()
         }
         if activeOverlay == .deluxeHub { refreshDeluxeHub() }
+    }
+
+    /// 打字参考聊天内容：对方刚说过的店名、地点、人名在候选里小幅加分。只放内存。
+    private func noteConversationForTyping(names: [String]) {
+        let heard = (recognizedChat.active?.messages ?? []).filter { $0.role == .other }.suffix(6).map(\.text)
+        GoutouUserFrequencyStore.shared.setConversationContext(heard.joined(separator: "\n"))
+        let table = GoutouPinyinTable.shared
+        guard table.isLoaded else { return }
+        GoutouUserFrequencyStore.shared.setContactNames(names.map(GoutouContactNameSanitizer.clean)) { table.readings(of: $0) }
     }
 
     // MARK: - v5.0.21 第 3 步：键盘零点击（长轮询 / 认人 / 让位 / 在线状态）
@@ -4768,6 +4786,12 @@ extension KeyboardViewController {
     ) {
         let currentDocID = effectiveDocumentID
         guard snapshot.documentID == currentDocID else { return }
+        // 你特意绕开首选、选了同样长短的另一个：原首选的老本打折
+        let passedOver: String? = {
+            guard explicitlyPicked, let top = snapshot.items.first, top.text != item.text,
+                  top.consumedInputCount == item.consumedInputCount, top.text.count == item.text.count else { return nil }
+            return top.text
+        }()
 
         switch mode {
         case .chineseNineKey:
@@ -4780,10 +4804,13 @@ extension KeyboardViewController {
                 GoutouUserFrequencyStore.shared.recordCommit(
                     pinyin: consumed.pinyinKey,
                     word: item.text,
-                    extraKey: consumed.digitKey
+                    extraKey: consumed.digitKey,
+                    syllables: item.consumedSegments,
+                    passedOver: passedOver
                 )
                 onFrequencyRecordForTesting?(consumed.pinyinKey, item.text, consumed.digitKey)
             }
+            noteComposedSegment(item, finished: nineKeyEngine.digits.isEmpty)
             if nineKeyEngine.digits.isEmpty {
                 setOverlay(.none)
                 activeAssociations = (!isPrivateAgentInputActive && keyboardPrefs.bigramPredictionEnabled)
@@ -4803,10 +4830,13 @@ extension KeyboardViewController {
             if consumed.shouldLearn && !consumed.pinyinKey.isEmpty {
                 GoutouUserFrequencyStore.shared.recordCommit(
                     pinyin: consumed.pinyinKey,
-                    word: item.text
+                    word: item.text,
+                    syllables: item.consumedSegments,
+                    passedOver: passedOver
                 )
                 onFrequencyRecordForTesting?(consumed.pinyinKey, item.text, nil)
             }
+            noteComposedSegment(item, finished: fullPinyinEngine.isEmpty)
             if fullPinyinEngine.isEmpty {
                 setOverlay(.none)
                 activeAssociations = (!isPrivateAgentInputActive && keyboardPrefs.bigramPredictionEnabled)
@@ -4822,6 +4852,23 @@ extension KeyboardViewController {
             setOverlay(.none)
             refreshTopBarAndComposing()
         }
+    }
+
+    /// 一段拼音分几次选完（林 → 知 → 夏）：拼起来记成一个新词，第 2 次出现才生效。
+    private func noteComposedSegment(_ item: GoutouCandidateItem, finished: Bool) {
+        if item.consumedSegments.count == item.text.count {
+            composedRun.append((item.text, item.consumedSegments))
+        } else {
+            composedRun = []
+        }
+        guard finished else { return }
+        if composedRun.count >= 2, !isPrivateAgentInputActive {
+            GoutouUserFrequencyStore.shared.recordComposedWord(
+                composedRun.map(\.text).joined(),
+                syllables: composedRun.flatMap(\.syllables)
+            )
+        }
+        composedRun = []
     }
 
     private func commitExpandedCandidate(_ word: String, limit: Int = 28) {
@@ -5446,14 +5493,14 @@ extension KeyboardViewController {
         }
         // 1. 实时/识屏聊天记录最高优先（绝不被剪贴板抢占）
         if let messages = recognizedChat.active?.messages, !messages.isEmpty {
-            let recent = messages.suffix(12)
+            let recent = messages.suffix(20)
             let text = recent.map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
             return (text, recent.contains { $0.role == .other && !$0.text.trimmed.isEmpty })
         }
         // 2. 仅当剪贴板是结构化聊天包（GoutouChatClipboardCodec）时才作为聊天记录读取；普通复制文本绝不当成对方说的话！
         let clip = hasFullAccess ? clipboardText() : nil
         if let copiedChat = clip.flatMap({ try? GoutouChatClipboardCodec.decode($0) }), !copiedChat.messages.isEmpty {
-            let recent = copiedChat.messages.suffix(12)
+            let recent = copiedChat.messages.suffix(20)
             let text = recent.map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
             return (text, recent.contains { $0.role == .other && !$0.text.trimmed.isEmpty })
         }
@@ -5584,7 +5631,9 @@ extension KeyboardViewController {
         let pluginHeader = activePluginBlock.isEmpty ? "" : "【用户已启用的自定义军师插件】\n\(activePluginBlock)"
         let memoryHints = currentMemories.prefix(8).map { "- \($0)" }.joined(separator: "\n")
         let priorOps = activeLovePlaybook?.agentPlan?.selfLearning
-        let grandmasterBlock: String = isRomantic
+        // 出句只要一行判断 + 3 条候选；约 30 个字段的操盘表只在打开军师面板时才要，否则白白多等几秒
+        let wantsPlaybook = isRomantic && activeOverlay == .deluxeHub
+        let grandmasterBlock: String = wantsPlaybook
             ? GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
                 personName: currentPersonName,
                 relationship: relLabel,
@@ -5593,6 +5642,7 @@ extension KeyboardViewController {
                 previousScore: currentScore,
                 priorSelfLearning: priorOps
             )
+            : isRomantic ? "【当前对象关系：\(relLabel)】语气自然有温度，不油腻、不越界。"
             : "【当前对象关系：\(relLabel)（非恋爱关系）】请保持得体自然的分寸，严禁暧昧、撩人或恋爱推拉腔，聚焦当下实际问题。"
         let latestAnchorBlock: String = {
             if let msgs = recognizedChat.active?.messages, !msgs.isEmpty {
@@ -5603,6 +5653,9 @@ extension KeyboardViewController {
                     }
                 }
                 let latest = msgs.suffix(max(1, tailCount)).map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+                if msgs.last?.role == .me {
+                    return "【现在轮到对方】最后一句是我自己说的，对方还没回。要写的是「再补一句」：承接我刚说的，不重复、不催、不假装对方刚说了话。\n\(latest)"
+                }
                 return "【绝对锚定最底端最新消息（严禁再去回前情旧句！）】\n\(latest)"
             }
             return ""
@@ -5638,7 +5691,7 @@ extension KeyboardViewController {
             {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."}
           ],
           "replies": ["回复1", "回复2", "回复3"],
-          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."]\(isRomantic ? ",\n          \"playbook\": { ...完整智能体操盘结构... }" : "")
+          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."]\(wantsPlaybook ? ",\n          \"playbook\": { ...完整智能体操盘结构... }" : "")
         }
         要求：reply_options 给 3~4 条角度明显拉开、可直接发微信、零 AI 味、绝不编造未确认事实的真人口语成品，不带序号。
         """
@@ -7513,6 +7566,18 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectCandidate word: String) {
         commitExpandedCandidate(word)
+    }
+
+    /// 长按候选：不再出现。以后自己拼出来用它会自动恢复，所以不再多问一步。
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didLongPressCandidate word: String) {
+        guard word.count >= 2, currentComposingInfo() != nil,
+              !keyboardPrefs.customPhrases.contains(where: { $0.text == word }) else { return }
+        GoutouHaptics.medium()
+        GoutouUserFrequencyStore.shared.block(word)
+        nineKeyEngine.reloadAfterTableReady()
+        fullPinyinEngine.reloadAfterTableReady()
+        invalidateComposingSnapshot()
+        if mode == .chineseNineKey { refreshNineKeyView() } else { refreshTopBarAndComposing() }
     }
 
     func weTypeTopBarDidTapExpandCandidates(_ bar: WeTypeTopBarView) {

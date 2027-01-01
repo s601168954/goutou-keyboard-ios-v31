@@ -1,9 +1,9 @@
 import Foundation
 
-/// 个人打字习惯自学习引擎（v4.0.8）：
-/// 1. 记录每个拼音/前缀下用户实际点选的字词频次与最近使用时间（LRU + 词频加权）；
-/// 2. 记录全局常用字词与个人上下文 Bigram（上一个词 → 下一个词）；
-/// 3. 实时把用户最常打、最常选的字词自动置顶到候选栏第 1、第 2 位！
+/// 个人打字习惯自学习引擎：
+/// 1. 记录每个拼音下你实际点选的字词；选 1 次只轻推，2～3 次才稳居前排，误选一次不顶掉首选；
+/// 2. 你的词（含自动合成的新词、联系人名字、对方刚说过的词）通过 `lexicon` 参与整句解码；
+/// 3. 选完马上删掉 = 降权；长按「不再出现」= 拉黑。
 /// 纯 Foundation 零外部依赖，内存占用极小，100% 本地持久化。
 final class GoutouUserFrequencyStore {
 
@@ -14,10 +14,28 @@ final class GoutouUserFrequencyStore {
         var lastUsed: TimeInterval
     }
 
+    private struct WordRecord: Codable {
+        var syllables: [String]
+        var count: Int
+        var lastUsed: TimeInterval
+        /// 一段段选出来拼成的新词：出现 2 次才算数
+        var composed: Bool
+    }
+
     private struct Snapshot: Codable {
         var byPinyin: [String: [String: UsageRecord]]
         var globalWord: [String: UsageRecord]
         var bigram: [String: [String: Int]]
+        // 旧版本存档没有下面两项
+        var words: [String: WordRecord]?
+        var blocked: [String]?
+    }
+
+    private struct CommitTrace {
+        let keys: [String]
+        let word: String
+        let at: TimeInterval
+        var remaining: Int
     }
 
     private let storageKey = "goutou.user.freq.v408"
@@ -26,16 +44,147 @@ final class GoutouUserFrequencyStore {
     private var byPinyin: [String: [String: UsageRecord]] = [:]
     private var globalWord: [String: UsageRecord] = [:]
     private var bigram: [String: [String: Int]] = [:]
+    private var words: [String: WordRecord] = [:]
+    private var blocked: Set<String> = []
+    private var contactNames: [GoutouUserLexicon.Entry] = []
+    private var contextText = ""
+    private var lastCommit: CommitTrace?
+    private var lexiconRevision = 1
+    private var cachedLexicon: GoutouUserLexicon?
     private var lastCommittedWord: String = ""
     private var dirtyWrites = 0
+    private let now: () -> TimeInterval
     private let saveQueue = DispatchQueue(label: "goutou.userfreq.save", qos: .utility)
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, now: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
         self.defaults = defaults
+        self.now = now
         load()
     }
 
     var currentPreviousWord: String { lastCommittedWord }
+
+    // MARK: - 参与整句解码的词库快照
+
+    /// 解码器每轮取一次；没变化就返回同一份，不重建。
+    var lexicon: GoutouUserLexicon {
+        if let cachedLexicon { return cachedLexicon }
+        let t = now()
+        var entries: [GoutouUserLexicon.Entry] = []
+        for (word, rec) in words where !(rec.composed && rec.count < 2) {
+            let bonus = GoutouUserLexicon.bonusQ16(count: rec.count, ageDays: (t - rec.lastUsed) / 86400)
+            if bonus > 0 { entries.append(.init(word: word, syllables: rec.syllables, bonusQ16: bonus)) }
+        }
+        entries.append(contentsOf: contactNames)
+        let built = GoutouUserLexicon(revision: lexiconRevision, entries: entries, blocked: blocked, contextText: contextText)
+        cachedLexicon = built
+        return built
+    }
+
+    private func lexiconChanged() {
+        lexiconRevision += 1
+        cachedLexicon = nil
+    }
+
+    /// 对方刚说过的话：只在内存里用，不落盘、不上传。
+    func setConversationContext(_ text: String) {
+        guard text != contextText else { return }
+        contextText = text
+        lexiconChanged()
+    }
+
+    /// 联系人名字（2～4 个汉字）自动进词库；只放内存，名单本来就存在别处。
+    func setContactNames(_ names: [String], readings: (String) -> [[String]]) {
+        let entries = Set(names).sorted().flatMap { name -> [GoutouUserLexicon.Entry] in
+            guard (2...4).contains(name.count), Self.isAllHan(name) else { return [] }
+            return readings(name).map { .init(word: name, syllables: $0, bonusQ16: 1800) }
+        }
+        guard entries != contactNames else { return }
+        contactNames = entries
+        lexiconChanged()
+    }
+
+    /// 连续几段选出来的字词拼成一个新词（人名、店名），第 2 次出现才生效。
+    func recordComposedWord(_ word: String, syllables: [String]) {
+        guard (2...6).contains(word.count), syllables.count == word.count, Self.isAllHan(word) else { return }
+        blocked.remove(word)
+        learnWord(word, syllables: syllables, composed: true)
+    }
+
+    private func learnWord(_ word: String, syllables: [String], composed: Bool) {
+        let t = now()
+        var rec = words[word] ?? WordRecord(syllables: syllables, count: 0, lastUsed: t, composed: composed)
+        rec.count = min(rec.count + 1, 999)
+        rec.lastUsed = t
+        if !syllables.isEmpty { rec.syllables = syllables }
+        if !composed { rec.composed = false }
+        words[word] = rec
+        lexiconChanged()
+    }
+
+    /// 长按候选 →「不再出现」。以后你自己拼出来用它，会自动解除。
+    func block(_ word: String) {
+        blocked.insert(word)
+        words[word] = nil
+        globalWord[word] = nil
+        for key in Array(byPinyin.keys) { byPinyin[key]?[word] = nil }
+        lexiconChanged()
+        flush()
+    }
+
+    func unblock(_ word: String) {
+        guard blocked.remove(word) != nil else { return }
+        lexiconChanged()
+        flush()
+    }
+
+    /// 正文里每退一格调一次。刚上屏的词在 6 秒内被整个删掉：这次不但不算数，还要再降一格。
+    func noteBackspace() {
+        guard var last = lastCommit else { return }
+        guard now() - last.at <= 6 else { lastCommit = nil; return }
+        last.remaining -= 1
+        lastCommit = last.remaining > 0 ? last : nil
+        guard last.remaining <= 0 else { return }
+        for key in last.keys {
+            guard var rec = byPinyin[key]?[last.word] else { continue }
+            rec.count -= 2
+            byPinyin[key]?[last.word] = rec.count > 0 ? rec : nil
+        }
+        if var rec = words[last.word] {
+            rec.count -= 2
+            words[last.word] = rec.count > 0 ? rec : nil
+        }
+        if var rec = globalWord[last.word] {
+            rec.count -= 1
+            globalWord[last.word] = rec.count > 0 ? rec : nil
+        }
+        lastCommittedWord = ""
+        lexiconChanged()
+    }
+
+    /// 又打了别的字：后面再退格删的就不是刚才那个词了。
+    func noteOtherInput() {
+        lastCommit = nil
+    }
+
+    /// 切换输入框：前一个聊天的最后一个词和聊天内容不能影响下一个。
+    func resetContext() {
+        lastCommittedWord = ""
+        lastCommit = nil
+        setConversationContext("")
+    }
+
+    /// 收键盘时立刻写盘，系统随时可能杀掉键盘进程。
+    func flush() {
+        dirtyWrites = 0
+        pruneIfNeeded()
+        saveQueue.sync {}
+        writeSnapshot()
+    }
+
+    private static func isAllHan(_ s: String) -> Bool {
+        s.unicodeScalars.allSatisfy { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
+    }
 
     /// 归一化个人习惯键（支持普通拼音 `xiang` 与九宫格数字键 `d:5426`）。
     private func normalizeHabitKey(_ raw: String) -> String {
@@ -47,11 +196,16 @@ final class GoutouUserFrequencyStore {
         return lower.filter { $0 >= "a" && $0 <= "z" }
     }
 
-    /// 用户每选一次候选词/字时调用，实时学习个人用字习惯（点选 1 次即生效，越打越懂你）。
-    func recordCommit(pinyin: String, word: String, extraKey: String? = nil) {
+    /// 每选一次候选就记一笔。`syllables` 给出逐字读音时才会进整句词库；`passedOver` 是你跳过没要的那个首选。
+    func recordCommit(pinyin: String, word: String, extraKey: String? = nil, syllables: [String] = [], passedOver: String? = nil) {
         let cleanWord = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanWord.isEmpty, cleanWord.count <= 16 else { return }
-        let now = Date().timeIntervalSince1970
+        let now = self.now()
+        var usedKeys: [String] = []
+        if blocked.remove(cleanWord) != nil { lexiconChanged() }
+        if (2...6).contains(cleanWord.count), syllables.count == cleanWord.count, Self.isAllHan(cleanWord) {
+            learnWord(cleanWord, syllables: syllables, composed: false)
+        }
 
         // 1. 精确拼音 / 九宫格数字键 → 字词频次
         for rawKey in [pinyin, extraKey ?? ""] {
@@ -62,8 +216,15 @@ final class GoutouUserFrequencyStore {
             rec.count = min(rec.count + 1, 9999)
             rec.lastUsed = now
             map[cleanWord] = rec
+            // 你特意绕开了原来的首选：它的老本打折，否则选三次也翻不了身
+            if let passedOver, passedOver != cleanWord, var old = map[passedOver] {
+                old.count = old.count / 2
+                map[passedOver] = old.count > 0 ? old : nil
+            }
             byPinyin[cleanPy] = map
+            usedKeys.append(cleanPy)
         }
+        lastCommit = CommitTrace(keys: usedKeys, word: cleanWord, at: now, remaining: cleanWord.count)
 
         // 2. 全局字词频次（含单字拆解，确保常打单字在单音节和连打中都自动靠前）
         var gRec = globalWord[cleanWord] ?? UsageRecord(count: 0, lastUsed: now)
@@ -101,7 +262,7 @@ final class GoutouUserFrequencyStore {
     func recordSentText(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2, trimmed.count <= 40 else { return }
-        let now = Date().timeIntervalSince1970
+        let now = self.now()
         for ch in trimmed {
             if let scalar = ch.unicodeScalars.first, scalar.value >= 0x4E00 && scalar.value <= 0x9FFF {
                 let s = String(ch)
@@ -119,7 +280,7 @@ final class GoutouUserFrequencyStore {
     func boostCandidates(forPinyin rawPinyin: String, candidates: [String]) -> [String] {
         guard !candidates.isEmpty else { return candidates }
         let cleanPy = normalizeHabitKey(rawPinyin)
-        let now = Date().timeIntervalSince1970
+        let now = self.now()
         let pyRecords = cleanPy.isEmpty ? nil : byPinyin[cleanPy]
         let bgRecords = lastCommittedWord.isEmpty ? nil : bigram[lastCommittedWord]
 
@@ -129,7 +290,7 @@ final class GoutouUserFrequencyStore {
         if let pyRecords {
             let learnedExtras = pyRecords
                 .filter { rec in
-                    guard rec.value.count >= 1 else { return false }
+                    guard rec.value.count >= 2 else { return false }
                     // 多字输入时，绝不把更短的单字/残词插队到更长整句前面
                     if leadWordLength >= 2 && rec.key.count < leadWordLength { return false }
                     return true
@@ -147,18 +308,15 @@ final class GoutouUserFrequencyStore {
         for (idx, word) in pool.enumerated() {
             let isShorterHijack = (leadWordLength >= 2 && word.count < leadWordLength)
             var s: Double = 0
-            if let rec = pyRecords?[word], !isShorterHijack {
+            if let rec = pyRecords?[word], rec.count >= 2, !isShorterHijack {
                 s += score(rec, now: now) * 3.2
             }
-            if let bgCount = bgRecords?[word], bgCount > 0, !isShorterHijack {
+            if let bgCount = bgRecords?[word], bgCount > 1, !isShorterHijack {
                 s += Double(min(bgCount, 20)) * 28.0
             }
-            if let gRec = globalWord[word], gRec.count >= 2 {
-                // 全局字词频次：仅在长度 >= 主候选长度（或本身就是单字输入）时才参与提权，杜绝打久了「我/的/你/我想」反杀「我想去/你的」
-                if word.count >= leadWordLength {
-                    let globalWeight: Double = (word.count == 1) ? 1.0 : 1.35
-                    s += score(gRec, now: now) * globalWeight
-                }
+            // 全局字频只管单字输入；多字词的习惯已经在整句解码里加过分
+            if leadWordLength == 1, word.count == 1, let gRec = globalWord[word], gRec.count >= 3 {
+                s += score(gRec, now: now)
             }
             if s > 0 {
                 scored.append((idx, word, s))
@@ -203,8 +361,21 @@ final class GoutouUserFrequencyStore {
             globalWord = globalWord.filter { keep.contains($0.key) }
         }
         if bigram.count > 300 {
-            let keep = Set(Array(bigram.keys.prefix(240)))
+            let keep = Set(bigram
+                .map { (key: $0.key, total: $0.value.values.reduce(0, +)) }
+                .sorted { $0.total != $1.total ? $0.total > $1.total : $0.key < $1.key }
+                .prefix(240).map(\.key))
             bigram = bigram.filter { keep.contains($0.key) }
+        }
+        if words.count > 800 {
+            // 留下最近、最常用的
+            let t = now()
+            let keep = Set(words
+                .map { (key: $0.key, value: Double(min($0.value.count, 30)) - (t - $0.value.lastUsed) / 86400 / 7) }
+                .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+                .prefix(640).map(\.key))
+            words = words.filter { keep.contains($0.key) }
+            lexiconChanged()
         }
     }
 
@@ -215,11 +386,23 @@ final class GoutouUserFrequencyStore {
         byPinyin = snap.byPinyin
         globalWord = snap.globalWord
         bigram = snap.bigram
+        words = snap.words ?? [:]
+        blocked = Set(snap.blocked ?? [])
+    }
+
+    private var snapshot: Snapshot {
+        Snapshot(byPinyin: byPinyin, globalWord: globalWord, bigram: bigram, words: words, blocked: blocked.sorted())
+    }
+
+    private func writeSnapshot() {
+        if let data = try? JSONEncoder().encode(snapshot) {
+            defaults.set(data, forKey: storageKey)
+        }
     }
 
     /// 后台串行队列异步落盘，彻底避免快速打字时在主线程同步 JSON 编码卡顿
     private func saveAsync() {
-        let snap = Snapshot(byPinyin: byPinyin, globalWord: globalWord, bigram: bigram)
+        let snap = snapshot
         let key = storageKey
         let targetDefaults = defaults
         saveQueue.async {

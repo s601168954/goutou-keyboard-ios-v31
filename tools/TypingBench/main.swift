@@ -9,7 +9,7 @@ import Glibc
 #endif
 
 // Usage: typingbench <repoDir> <evalTsv> <mode>
-// Modes: t9 | py | latT9 | latPY | selfcheck
+// Modes: t9 | py | latT9 | latPY | selfcheck | learn
 guard CommandLine.arguments.count >= 4 else {
     fputs("Usage: typingbench <repoDir> <evalTsv> <t9|py|latT9|latPY|selfcheck>\n", stderr)
     exit(2)
@@ -248,6 +248,71 @@ func runSelfCheck() {
     }
     assertCheck(threadErrors == 0, "Concurrent multi-thread decode 100% deterministic (errors=\(threadErrors))")
 
+    // 8. 个人词库参与整句解码
+    var clock: TimeInterval = 1_800_000_000
+    func freshStore() -> GoutouUserFrequencyStore {
+        let suite = "goutou.bench.\(UUID().uuidString)"
+        return GoutouUserFrequencyStore(defaults: UserDefaults(suiteName: suite)!, now: { clock })
+    }
+    func t9First(_ digits: String) -> [String] {
+        table.weTypeNineKeyState(digits: digits, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12).candidates
+    }
+    // wo gen lin zhi xia chi fan
+    let nameSent = "我跟林知夏吃饭"
+    var store = freshStore()
+    table.externalUserLexicon = { store.lexicon }
+    table.externalUserBoostLookup = { store.boostCandidates(forPinyin: $0, candidates: $1) }
+    let nameKey = "96436546944942244326"
+    assertCheck(t9First(nameKey).first != nameSent, "name sentence must not be solvable before learning")
+    store.recordComposedWord("林知夏", syllables: ["lin", "zhi", "xia"])
+    assertCheck(t9First(nameKey).first != nameSent, "a composed word seen once must not take effect")
+    store.recordComposedWord("林知夏", syllables: ["lin", "zhi", "xia"])
+    store.recordComposedWord("林知夏", syllables: ["lin", "zhi", "xia"])
+    assertCheck(t9First(nameKey).first == nameSent, "learned name must appear inside a whole sentence (got \(t9First(nameKey).prefix(3)))")
+    assertCheck(prov.decodeFullPinyin(rawPinyin: "wogenlinzhixiachifan", precedingContext: "", limit: 12).candidates.first == nameSent, "26-key must use the same learned name")
+    store.block("林知夏")
+    assertCheck(!t9First(nameKey).contains(nameSent), "blocked word must disappear")
+
+    // 误选一次不改变首选；选完马上删掉等于没选
+    store = freshStore()
+    let wordKeys = ["94269", "546842", "94664", "74436", "59464", "43542"]
+    for key in wordKeys {
+        let before = t9First(key)
+        guard before.count >= 2, let wrong = before.dropFirst().first(where: { $0.count == before[0].count }) else { continue }
+        store.recordCommit(pinyin: "", word: wrong, extraKey: "d:\(key)", passedOver: before[0])
+        assertCheck(t9First(key).first == before[0], "one wrong pick must not change rank 1 for \(key) (got \(t9First(key).prefix(3)))")
+        for _ in wrong { store.noteBackspace() }
+        store.recordCommit(pinyin: "", word: wrong, extraKey: "d:\(key)", passedOver: before[0])
+        assertCheck(t9First(key).first == before[0], "a pick that was deleted must not count for \(key)")
+        store.recordCommit(pinyin: "", word: wrong, extraKey: "d:\(key)", passedOver: before[0])
+        store.recordCommit(pinyin: "", word: wrong, extraKey: "d:\(key)", passedOver: before[0])
+        assertCheck(t9First(key).first == wrong, "three deliberate picks must win for \(key) (got \(t9First(key).prefix(3)))")
+    }
+
+    // 切换输入框后，上一个聊天的词和内容不再影响
+    store = freshStore()
+    let plain = t9First(nameKey)
+    store.setConversationContext("林知夏说周末去爬山")
+    store.recordCommit(pinyin: "", word: "爬山")
+    store.resetContext()
+    assertCheck(store.currentPreviousWord.isEmpty && t9First(nameKey) == plain, "context must be cleared on field switch")
+
+    // 联系人名字、落盘再读
+    let suite = "goutou.bench.persist.\(UUID().uuidString)"
+    let shared = UserDefaults(suiteName: suite)!
+    store = GoutouUserFrequencyStore(defaults: shared, now: { clock })
+    store.setContactNames(["沈见微"], readings: { table.readings(of: $0) })
+    let weiKey = "74365426934" // shen jian wei
+    assertCheck(t9First(weiKey).contains("沈见微"), "contact name must be offered (readings=\(table.readings(of: "沈见微")), got \(t9First(weiKey).prefix(4)))")
+    for _ in 0..<3 { store.recordCommit(pinyin: "linzhixia", word: "林知夏", syllables: ["lin", "zhi", "xia"]) }
+    store.flush()
+    store = GoutouUserFrequencyStore(defaults: shared, now: { clock })
+    assertCheck(t9First(nameKey).first == nameSent, "learned words must survive a restart")
+    clock += 86400 * 60
+    shared.removePersistentDomain(forName: suite)
+    table.externalUserLexicon = nil
+    table.externalUserBoostLookup = nil
+
     print(String(format: "selfcheck passed=%d/%d rss_after=%.2f MB", checks - fails, checks, currentRSSMB()))
     if fails > 0 { exit(1) }
 }
@@ -358,7 +423,55 @@ case "latT9", "latPY":
         long.count, pct(long, 0.5), pct(long, 0.95)
     ))
     print(String(format: "rss_mb after_lat%@=%.2f", nm, currentRSSMB()))
+case "learn":
+    // 虚构用户连续打 200 句：数按键（数字键 + 选词点击 + 每翻 6 个候选多划一下），学习开/关各跑一遍
+    func simulate(learning: Bool) -> [Int] {
+        let suite = "goutou.bench.learn.\(UUID().uuidString)"
+        let store = GoutouUserFrequencyStore(defaults: UserDefaults(suiteName: suite)!)
+        table.externalUserLexicon = learning ? { store.lexicon } : nil
+        table.externalUserBoostLookup = learning ? { store.boostCandidates(forPinyin: $0, candidates: $1) } : nil
+        table.clearIncrementalDecodeCache()
+        return rows.map { r in
+            var syls = r[1].split(separator: " ").map(String.init)
+            var rest = r[0]
+            let engine = NineKeyInputEngine(table: table)
+            for d in r[2] { engine.appendDigit(d) }
+            var presses = r[2].count
+            var run: [(String, [String])] = []
+            while !rest.isEmpty {
+                let items = engine.weTypeState(limit: 120).candidateItems
+                var best: (idx: Int, item: GoutouCandidateItem)?
+                for (idx, item) in items.enumerated() where rest.hasPrefix(item.text) {
+                    let need = syls.prefix(item.text.count).reduce(0) { $0 + $1.count }
+                    guard item.consumedInputCount == need || (item.consumesAllInput && item.text == rest) else { continue }
+                    if best == nil || item.text.count > best!.item.text.count { best = (idx, item) }
+                }
+                guard let pick = best else { presses += 2 * rest.count; engine.clear(); run = []; break }
+                presses += 1 + pick.idx / 6
+                let used = Array(syls.prefix(pick.item.text.count))
+                let consumed = engine.commitCandidateItem(pick.item)
+                if consumed.shouldLearn {
+                    let top = items[0]
+                    store.recordCommit(
+                        pinyin: consumed.pinyinKey, word: pick.item.text, extraKey: consumed.digitKey, syllables: used,
+                        passedOver: pick.idx > 0 && top.text.count == pick.item.text.count ? top.text : nil
+                    )
+                }
+                run.append((pick.item.text, used))
+                syls.removeFirst(min(syls.count, pick.item.text.count))
+                rest.removeFirst(pick.item.text.count)
+            }
+            if run.count >= 2 { store.recordComposedWord(run.map(\.0).joined(), syllables: run.flatMap(\.1)) }
+            return presses
+        }
+    }
+    let on = simulate(learning: true), off = simulate(learning: false)
+    let half = rows.count / 2
+    func mean(_ a: ArraySlice<Int>) -> Double { Double(a.reduce(0, +)) / Double(max(1, a.count)) }
+    print(String(format: "learn first100 %.2f later100 %.2f (%.1f%%) | no-learning first100 %.2f later100 %.2f | later100 on-vs-off %.1f%%",
+                 mean(on[..<half]), mean(on[half...]), (mean(on[half...]) / mean(on[..<half]) - 1) * 100,
+                 mean(off[..<half]), mean(off[half...]), (mean(on[half...]) / mean(off[half...]) - 1) * 100))
 default:
-    fputs("Unknown mode: \(mode) (expected t9|py|latT9|latPY|selfcheck)\n", stderr)
+    fputs("Unknown mode: \(mode) (expected t9|py|latT9|latPY|selfcheck|learn)\n", stderr)
     exit(2)
 }

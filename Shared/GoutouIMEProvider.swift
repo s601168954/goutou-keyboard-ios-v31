@@ -172,3 +172,100 @@ enum GoutouChineseGrammarScorer {
         return bonus
     }
 }
+
+// MARK: - 个人词库快照（参与整句解码）
+
+/// 不可变快照：你常用的词、联系人名字、对方刚说过的词。解码器每轮只取一次，`revision` 变了就作废增量缓存。
+final class GoutouUserLexicon {
+
+    struct Entry: Equatable {
+        let word: String
+        let syllables: [String]
+        let bonusQ16: Int
+    }
+
+    /// 词库里没有的词（人名、店名）给的底分，约等于一个不常用的普通词
+    static let unknownWordLogProbQ16 = -9000
+    /// 对方刚说过的词小幅加分（2000 = 10 倍概率）
+    static let contextBonusQ16 = 900
+    static let maxBonusQ16 = 3600
+
+    let revision: Int
+    let blocked: Set<String>
+    private let byPinyin: [String: [Entry]]
+    private let byDigits: [String: [Entry]]
+    private let bonusByWord: [String: Int]
+    private let contextGrams: Set<String>
+
+    init(revision: Int, entries: [Entry], blocked: Set<String> = [], contextText: String = "") {
+        self.revision = revision
+        self.blocked = blocked
+        var py: [String: [Entry]] = [:]
+        var dg: [String: [Entry]] = [:]
+        var bonus: [String: Int] = [:]
+        for e in entries where !blocked.contains(e.word) {
+            bonus[e.word] = max(bonus[e.word] ?? 0, e.bonusQ16)
+            guard !e.syllables.isEmpty else { continue }
+            let joined = e.syllables.joined()
+            py[joined, default: []].append(e)
+            dg[Self.digits(of: joined), default: []].append(e)
+        }
+        byPinyin = py
+        byDigits = dg
+        bonusByWord = bonus
+        contextGrams = Self.grams(of: contextText)
+    }
+
+    func entries(forPinyin key: String) -> [Entry] { byPinyin[key] ?? [] }
+    func entries(forDigits key: String) -> [Entry] { byDigits[key] ?? [] }
+
+    func bonus(for word: String) -> Int {
+        let habit = bonusByWord[word] ?? 0
+        guard !contextGrams.isEmpty, contextGrams.contains(word) else { return habit }
+        return min(Self.maxBonusQ16, habit + Self.contextBonusQ16)
+    }
+
+    /// 选 1 次只是轻轻推一下，2～3 次才真正靠前；长时间不用会淡下去。
+    static func bonusQ16(count: Int, ageDays: Double) -> Int {
+        let base: Int
+        switch count {
+        case ..<1: return 0
+        case 1: base = 250
+        case 2: base = 1500
+        case 3: base = 2300
+        case 4: base = 2800
+        default: base = 3200
+        }
+        return ageDays > 45 ? base / 2 : base
+    }
+
+    private static func grams(of text: String) -> Set<String> {
+        var out = Set<String>()
+        var run: [Character] = []
+        func flush() {
+            if run.count >= 2 {
+                for start in 0..<(run.count - 1) {
+                    for len in 2...4 where start + len <= run.count {
+                        out.insert(String(run[start..<(start + len)]))
+                    }
+                }
+            }
+            run.removeAll(keepingCapacity: true)
+        }
+        for ch in text.suffix(400) {
+            if let v = ch.unicodeScalars.first?.value, v >= 0x4E00, v <= 0x9FFF { run.append(ch) } else { flush() }
+        }
+        flush()
+        return out
+    }
+
+    private static let letterDigits: [Character: Character] = [
+        "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3", "g": "4", "h": "4", "i": "4",
+        "j": "5", "k": "5", "l": "5", "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+        "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+    ]
+
+    private static func digits(of pinyin: String) -> String {
+        String(pinyin.compactMap { letterDigits[$0] })
+    }
+}
