@@ -2105,8 +2105,8 @@ struct GoutouLiveContactSummary: Codable, Equatable, Identifiable {
     let latestRole: String
     let hasReplies: Bool
     let revision: Int
-    /// 还不知道 TA 是你的谁
-    var needsRelation: Bool? = nil
+    /// 电脑从聊天里看出来的：聊得来、同事……还没看出来为空
+    var stage: String? = nil
 }
 
 /// 你发出去的那句，出现在了谁的聊天里。只在手机本地比对。
@@ -2266,7 +2266,7 @@ struct GoutouLiveInboxSnapshot: Equatable {
                 latestRole: (item["latest_role"] as? String) ?? "other",
                 hasReplies: (item["has_replies"] as? Bool) ?? false,
                 revision: (item["revision"] as? Int) ?? 0,
-                needsRelation: item["needs_relation"] as? Bool
+                stage: item["stage"] as? String
             )
         }
 

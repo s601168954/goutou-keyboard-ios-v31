@@ -769,6 +769,57 @@ final class GoutouLexiconPro {
         ).logProbQ16
     }
 
+    // MARK: - 真人会不会这么说（算法和电脑端 `server/spoken_lm.py` 一致，用同一份模型文件）
+
+    /// 平均每个字的 log10 概率：-1 左右是常说的话，低于 -2 就少有人这么说。没有语言模型返回 nil
+    func spokenScore(_ text: String) -> Double? {
+        guard hasV2LanguageModel else { return nil }
+        var total = 0, chars = 0, clauses = 0
+        // 只看汉字；标点、英文、数字当停顿
+        for clause in text.unicodeScalars.split(whereSeparator: { !(0x4E00...0x9FFF).contains($0.value) }) {
+            total += clauseLogProbQ16(clause.map { String($0) })
+            chars += clause.count
+            clauses += 1
+        }
+        return clauses == 0 ? 0 : Double(total) / Double(lmQuantScaleValue) / Double(chars + clauses)
+    }
+
+    /// 最顺的断词下，整个分句的概率
+    private func clauseLogProbQ16(_ units: [String]) -> Int {
+        struct State {
+            let word: UInt32
+            var score: Int
+            var bgIdx: Int32
+            var bgBowQ16: Int
+        }
+        let unknown = -12000
+        var best = [[State]](repeating: [], count: units.count + 1)
+        best[0] = [State(word: Self.bosWordId, score: 0, bgIdx: -1, bgBowQ16: 0)]
+        for start in units.indices where !best[start].isEmpty {
+            var word = ""
+            for end in start..<min(units.count, start + 6) {
+                word += units[end]
+                let id = wordId(for: word)
+                if id == Self.oovWordId && end > start { continue }
+                for state in best[start] {
+                    let step = trigramStep(
+                        prevBgIdx: state.bgIdx, prevBgBowQ16: state.bgBowQ16, prevWordId: state.word, nextWordId: id, fallbackUniLogProb: unknown
+                    )
+                    let score = state.score + step.logProbQ16
+                    let next = State(word: id, score: score, bgIdx: step.nextBgIdx, bgBowQ16: step.nextBgBowQ16)
+                    if let old = best[end + 1].firstIndex(where: { $0.word == id }) {
+                        if score > best[end + 1][old].score { best[end + 1][old] = next }
+                    } else {
+                        best[end + 1].append(next)
+                    }
+                }
+            }
+        }
+        return best[units.count].map {
+            $0.score + eosLogProbQ16(prevBgIdx: $0.bgIdx, prevBgBowQ16: $0.bgBowQ16, prevWordId: $0.word)
+        }.max() ?? unknown
+    }
+
     @inline(__always)
     private func bigramStepRaw(
         _ raw: UnsafeRawBufferPointer,

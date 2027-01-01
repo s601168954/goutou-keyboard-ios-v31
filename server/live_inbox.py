@@ -19,11 +19,9 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
-    from server.rapport import card as rapport_card, signals as rapport_signals
     from server.reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from server.wechat_companion import classify_contact_kind
 except ImportError:
-    from rapport import card as rapport_card, signals as rapport_signals
     from reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from wechat_companion import classify_contact_kind
 
@@ -32,7 +30,8 @@ _MSG_NORM_RE = re.compile(r"[\s，。！？、；：,.!?;:'\"“”‘’（）(
 _PREVIEW_ELLIPSIS_RE = re.compile(r"(?:\.{2,}|…+|⋯+|·\.{1,}|。\.{1,})\s*$")
 
 
-DEFAULT_RELATIONS = ("", "普通熟人", "其他", "未知", "熟悉中")
+AUTO_RELATION = "自动判断"  # 你在键盘里点了「自动判断」：之前手动标的作废，App 里的旧标签也不算
+DEFAULT_RELATIONS = ("", "普通熟人", "其他", "未知", "熟悉中", AUTO_RELATION)
 
 
 def _plain_relation(dossier: Optional[Dict[str, Any]]) -> str:
@@ -213,6 +212,53 @@ def merge_incremental_messages(
     return merged, len(clean_in)
 
 
+_CHAT_TIME_RE = re.compile(
+    r"^(?:(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日|(\d{2,4})/(\d{1,2})/(\d{1,2})|(昨天|前天)|(?:星期|周)([一二三四五六日天]))?\s*(凌晨|早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*[:：]\s*(\d{2})$"
+)
+
+
+def parse_chat_time(label: Any, now: float) -> Optional[float]:
+    """聊天窗口中间那行时间（昨天 21:30、星期三 08:05、12月28日 21:30）→ 时间戳。看不懂返回 None。"""
+    m = _CHAT_TIME_RE.match(str(label or "").strip())
+    if not m:
+        return None
+    year, month, day, y2, mo2, d2, near, week, part, hour, minute = m.groups()
+    today = _dt.datetime.fromtimestamp(now)
+    h, mi = int(hour), int(minute)
+    if part in ("下午", "晚上") and h < 12:
+        h += 12
+    if h > 23 or mi > 59:
+        return None
+    base = today
+    try:
+        if month:
+            base = today.replace(month=int(month), day=int(day), year=int(year or today.year))
+        elif y2:
+            base = today.replace(month=int(mo2), day=int(d2), year=int(y2) + (2000 if len(y2) == 2 else 0))
+        elif near:
+            base = today - _dt.timedelta(days={"昨天": 1, "前天": 2}[near])
+        elif week:
+            base = today - _dt.timedelta(days=(today.weekday() - "一二三四五六日".index(week.replace("天", "日"))) % 7 or 7)
+        at = base.replace(hour=h, minute=mi, second=0, microsecond=0)
+        if at.timestamp() > now + 60:  # 没写年份的去年日期；刚过零点时窗口里还是昨天的钟点
+            at = at.replace(year=at.year - 1) if month and not year else at - _dt.timedelta(days=1)
+    except ValueError:
+        return None
+    return at.timestamp()
+
+
+def stamp_messages(messages: Sequence[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
+    """给每句话补上它真正的时间：窗口里写着 10 分钟以前的，就不能算成刚刚说的。"""
+    out: List[Dict[str, Any]] = []
+    for i, m in enumerate(messages):
+        item = {k: v for k, v in m.items() if k != "time_label"}
+        at = parse_chat_time(m.get("time_label"), now)
+        if at is not None and now - at > 600:
+            item["created_at"] = _dt.datetime.fromtimestamp(at + min(i, 59) * 0.5, _dt.timezone.utc).isoformat()
+        out.append(item)
+    return out
+
+
 def parse_list_time(label: Any, now: float) -> float:
     """会话列表右上角的时间 → 时间戳（只精确到分钟，取那一分钟的末尾）。看不懂就当是刚刚。"""
     text = re.sub(r"\s+", "", str(label or "")).replace("：", ":")
@@ -385,14 +431,18 @@ class LiveInboxManager:
             found = {**(found or {"name": contact_name, "facts": [], "hard_constraints": []}), "relationship": marked, "scene": ""}
         return found
 
-    def _needs_relation_locked(self, cname: str, thread: Dict[str, Any]) -> bool:
-        """还不知道 TA 是你的谁：同事和暧昧对象的回法差很多，值得问一次。"""
-        if thread.get("kind", "unknown") in ("group", "service"):
-            return False
+    def dossier_for_reply(self, cname: str) -> Optional[Dict[str, Any]]:
+        """出候选用的档案：你没手动改过关系，就用系统从聊天里看出来的。"""
         dossier = self._find_matching_dossier(cname)
-        return dossier is None or (
-            str(dossier.get("relationship") or "") in DEFAULT_RELATIONS and not self.store.get_phone_relation(cname)
-        )
+        if self.rapport is None or _plain_relation(dossier):
+            return dossier
+        try:
+            relation = self.rapport.view(cname)["relation"]
+        except Exception:
+            relation = ""
+        if not relation:
+            return dossier
+        return {**(dossier or {"name": cname, "facts": [], "hard_constraints": []}), "relationship": relation, "scene": ""}
 
     def set_relation(self, contact_name: str, relation: str, wait_for_replies: bool = False) -> Dict[str, Any]:
         """你在键盘里标了 TA 是谁：记下来，并按新关系重写这一轮候选。"""
@@ -402,13 +452,10 @@ class LiveInboxManager:
             if not thread:
                 return {"ok": False, "error": f"未找到活跃联系人「{normalize_contact_name(contact_name)}」"}
             before = _plain_relation(self._find_matching_dossier(cname))
-            self.store.set_phone_relation(cname, relation)
-            if _plain_relation(self._find_matching_dossier(cname)) == before:
-                self._revision += 1
-                changed = False
-            else:
-                changed = True
-        if not changed:  # 点了「跳过」：只是记下别再问，正在写的候选照用
+            self.store.set_phone_relation(cname, AUTO_RELATION if relation in DEFAULT_RELATIONS else relation)
+            changed = _plain_relation(self._find_matching_dossier(cname)) != before
+            self._revision += 1
+        if not changed:  # 本来就是这样：正在写的候选照用
             return self.get_inbox(since_rev=0, preferred_contact=cname)
         with self._lock:
             thread.update(replies=[], reply_options=[], replies_fingerprint="", last_reply_error="", last_reply_error_fp="")
@@ -419,18 +466,23 @@ class LiveInboxManager:
     def dossier_of(self, contact_name: str) -> Optional[Dict[str, Any]]:
         return self._find_matching_dossier(contact_name)
 
-    def _rapport_card_locked(self, cname: str) -> Optional[Dict[str, Any]]:
-        """追求或恋爱关系才有：现在走到哪、下一步、先别做。"""
-        if self.rapport is None:
+    def _rapport_card_locked(self, cname: str, thread: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """你俩现在怎样：是什么关系、走到哪、凭什么、下一步、先别做。"""
+        if self.rapport is None or thread.get("kind", "unknown") in ("group", "service"):
             return None
         try:
-            romantic, together, _facts = self.rapport.is_romantic(cname)
-            if not romantic:
-                return None
-            history = self.store.list_recent_messages(cname, limit=60)
-            return rapport_card(self.store.get_rapport(cname), rapport_signals(history), history, together)
+            return self.rapport.card(cname)
         except Exception:
             return None
+
+    def _stage_locked(self, cname: str, thread: Dict[str, Any]) -> str:
+        """名单里跟在名字后面的两三个字；还没看出来就空着。"""
+        if self.rapport is None or thread.get("kind", "unknown") in ("group", "service"):
+            return ""
+        try:
+            return self.rapport.label(cname)
+        except Exception:
+            return ""
 
     def _note_unread_cleared_locked(self, cname: str, prev_unread: int, opened_on_pc: bool) -> None:
         """Log of badges that went away on their own (usually: read on the phone). No names or text are kept."""
@@ -595,10 +647,12 @@ class LiveInboxManager:
             for oc in open_list:
                 raw_name = str(oc.get("raw_contact_name") or oc.get("contact_name") or "")
                 cname = self._resolve_contact_name_locked(raw_name, on_screen)
-                msgs = oc.get("messages") if isinstance(oc.get("messages"), list) else []
+                msgs = stamp_messages([m for m in oc["messages"] if isinstance(m, dict)], now_ts) if isinstance(oc.get("messages"), list) else []
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
                 open_chat_contacts.add(cname)
+                if oc.get("added_label") is not None and self.rapport is not None:
+                    self.rapport.note_met(cname, parse_chat_time(oc["added_label"], now_ts) or now_ts)
                 dossier = self._find_matching_dossier(cname)
                 in_kind = str(oc.get("kind") or "").strip().lower() or classify_contact_kind(raw_name)
                 if oc.get("is_foreground", True) and foreground_open_contact is None:
@@ -794,6 +848,8 @@ class LiveInboxManager:
             self._companion_status["tracked_contacts"] = len(self._threads)
             if changed_contacts or self._active_contact != prev_active:
                 self._persist_locked()
+            # 只看你跟进的人（有档案、点开过、用键盘回过）；别人的聊天不送去分析
+            to_read = [c for c in dict.fromkeys(name for name, _, _ in newly_persisted_msgs) if self._is_followed_person_locked(c, self._threads.get(c))]
 
             snapshot_summary = {
                 "ok": True,
@@ -818,9 +874,8 @@ class LiveInboxManager:
                     pass
 
         if self.rapport is not None:
-            for cname, _msgs, _src in newly_persisted_msgs:
+            for cname in to_read:
                 self.rapport.touch(cname)
-            self.rapport.tick()
 
         # Run reply prefetch OUTSIDE lock (fast background LLM thread)
         for cname, fp, th_copy in jobs_to_generate:
@@ -964,6 +1019,7 @@ class LiveInboxManager:
         applied: Optional[Dict[str, Any]] = None
         try:
             dossier = self._find_matching_dossier(cname)
+            for_reply = self.dossier_for_reply(cname)
             messages = list(th_copy.get("messages") or [])
             if len(messages) < 20 and hasattr(self.store, "list_recent_messages"):
                 try:
@@ -980,11 +1036,11 @@ class LiveInboxManager:
                 "query": user_query or f"对方刚发来：「{last_other}」，结合最近聊天直接给出自然、零 AI 味的高情商微信回复",
                 "user_query": user_query,
                 "person_name": cname,
-                "scene": (dossier or {}).get("scene") or "general",
-                "relationship": (dossier or {}).get("relationship") or "普通熟人",
-                "hard_constraints": list((dossier or {}).get("hard_constraints") or []),
-                "facts": list((dossier or {}).get("facts") or []),
-                "dossier": dossier,
+                "scene": (for_reply or {}).get("scene") or "general",
+                "relationship": (for_reply or {}).get("relationship") or "普通熟人",
+                "hard_constraints": list((for_reply or {}).get("hard_constraints") or []),
+                "facts": list((for_reply or {}).get("facts") or []),
+                "dossier": for_reply,
                 "messages": messages,
                 "public_context": public_ctx,
                 "tone_hint": tone_hint,
@@ -1129,6 +1185,8 @@ class LiveInboxManager:
             self._pinned_contact = matched
             self._pinned_until = time.time() + max(10.0, pin_seconds)
             self._user_focused_contacts.add(matched)
+            if self.rapport is not None:
+                self.rapport.touch(matched)  # 刚开始跟进的人，之前聊过的也看一遍
             self._revision += 1
             th = self._threads[matched]
             th["user_focused"] = True
@@ -1173,10 +1231,10 @@ class LiveInboxManager:
         out["kind"] = out.get("kind") or "person"
         out["reply_state"] = r_state
         out["reply_error"] = r_err
-        plan = self._rapport_card_locked(cname)
+        plan = self._rapport_card_locked(cname, thread)
         if plan:
             out["plan"] = plan
-            out["stage"] = plan["name"]
+            out["stage"] = plan["name"] if plan["who"] or plan["step"] else ""
             if chosen and r_state == "not_needed" and not out["replies"] and plan.get("openers"):
                 lines = plan["openers"]
                 out["replies"] = list(lines)
@@ -1281,12 +1339,12 @@ class LiveInboxManager:
                         "unread_count": int(t.get("unread_count", 0) or 0),
                         "latest_preview": str(t.get("latest_preview", ""))[:60],
                         "latest_role": str(t.get("latest_role", "other")),
-                        "needs_relation": self._needs_relation_locked(t_name, t),
+                        "needs_relation": False,  # 老版本键盘看到 false 就不会再问「TA 是你的？」
                         "updated_at": str(t.get("updated_at", "")),
                         "has_replies": t_state == "ready",
                         "reply_state": t_state,
                         "intimacy_score": t.get("intimacy_score"),
-                        "stage": str(t.get("stage") or ""),
+                        "stage": self._stage_locked(t_name, t),
                         "stop_loss_level": int(t.get("stop_loss_level") or 0),
                         "revision": int(t.get("revision", 0) or 0),
                     }
@@ -1373,6 +1431,11 @@ class LiveInboxManager:
             now = time.time()
             self._confirm_contact_locked(cname)
             th["answered_ts"] = now
+            if th.get("kind", "unknown") not in ("group", "service"):  # 用键盘回过的人，以后自动跟进，不用先点一下
+                self._user_focused_contacts.add(cname)
+                th["user_focused"] = True
+                if self.rapport is not None:
+                    self.rapport.touch(cname)
             if sent_text:
                 self._expect_mine[cname] = (_normalize_msg_text(sent_text), now)
             mine = ""

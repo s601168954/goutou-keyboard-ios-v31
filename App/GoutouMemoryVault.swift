@@ -16,6 +16,9 @@ enum RelationshipTag: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// 没手动选过的，由军师从聊天里自己看
+    var title: String { self == .other ? "自动判断" : rawValue }
+
     var symbol: String {
         switch self {
         case .crush: return "sparkles"
@@ -691,7 +694,7 @@ final class GoutouMemoryVault: ObservableObject {
                 activePersonID = existing.id
                 return existing
             }
-            return addPerson(name: raw, relationship: .friend, toneStyle: .naturalEQ)
+            return addPerson(name: raw, relationship: .other, toneStyle: .naturalEQ)  // 没说过是谁就不替你定成「朋友」
         }
         if let active = activePerson {
             return active
@@ -1304,7 +1307,7 @@ final class GoutouMemoryVault: ObservableObject {
                 )
             }
             if createIfMissing {
-                let created = addPerson(name: name, relationship: .friend, toneStyle: .naturalEQ)
+                let created = addPerson(name: name, relationship: .other, toneStyle: .naturalEQ)
                 return ScanIdentityResolution(
                     sanitizedHeader: sanitizedHeader,
                     ambiguousIdentity: false,

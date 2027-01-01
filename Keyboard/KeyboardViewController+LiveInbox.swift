@@ -85,8 +85,6 @@ extension KeyboardViewController {
         deluxeBanner = "📡 正在切换到「\(contactName)」…"
         if activeOverlay == .deluxeHub {
             refreshDeluxeHub()
-        } else if askRelationIfNeeded(for: contactName) {
-            refreshTopBarAndComposing()  // 反正要等几秒，顺便问一句 TA 是你的谁
         } else {
             weTypeTopBar?.render(.loading("正在切换到 \(String(contactName.prefix(6)))…"))
         }
@@ -110,7 +108,6 @@ extension KeyboardViewController {
             }
             await MainActor.run {
                 guard let self, self.liveSwitchGeneration == generation else { return }
-                self.relationPickerName = nil  // 候选先到了，问句让位；下次切到 TA 再问
                 self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
             }
         }

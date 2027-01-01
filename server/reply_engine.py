@@ -50,11 +50,14 @@ _AI_CLICHE_BANLIST = (
 # 首轮超过这个耗时就不再补跑第二次（6s + 单次上限 22s = 手机端等待 28s）
 RETRY_BUDGET_SECONDS = 6.0
 
-# 最高思考强度偶尔会想过头。到点还没动静，就再派一路低强度的，谁先出来用谁（11s + 16s < 手机端等待 28s）
-BACKUP_AFTER_SECONDS = 11.0
-BACKUP_TIMEOUT_SECONDS = 16.0
+# 同一句话同时问两遍：一遍想得深，一遍想得快。两份里都冒出来的说法往往最像真人，合在一起挑。
+# 深的那份偶尔会想过头，到点就不等了；深的先到，也只多等快的一小会儿。
+PATIENCE_SECONDS = 11.0
+LINGER_SECONDS = 1.5
+QUICK_TIMEOUT_SECONDS = 16.0
 
 _NON_ROMANTIC_RELATIONSHIPS = ("同事", "老板", "客户", "朋友", "家人", "其他", "普通熟人", "未知")
+_FRESH_RELATIONSHIPS = ("刚认识", "聊得来", "走近了")  # 系统自己看出来的：还没到暧昧
 _ROMANTIC_RELATIONSHIPS = ("恋爱", "暧昧", "对象", "女友", "男友", "恋人", "伴侣", "dating", "crush", "partner")
 
 _ROMANTIC_SKILL_TITLE_KWS = (
@@ -102,6 +105,8 @@ def normalize_relationship_and_scene(relationship: str = "", scene: str = "") ->
         return rel, "negotiation"
     if "家人" in rel or any(k in rel for k in ("爸", "妈", "哥", "姐", "弟", "妹", "亲戚")):
         return rel, "family"
+    if rel in _FRESH_RELATIONSHIPS:
+        return rel, "fresh"
     if "朋友" in rel:
         return rel, "friendship"
     return rel, (sc if sc in ("workplace", "negotiation", "friendship", "family", "general") else "general")
@@ -647,7 +652,7 @@ class FastReplyEngine:
         self.fast_model = str(fast_model or "").strip()
         self.deep_model = str(deep_model or "").strip()
 
-    def _invoke_llm(
+    def _ask(
         self,
         sys_prompt: str,
         usr_prompt: str,
@@ -655,84 +660,68 @@ class FastReplyEngine:
         temp: float,
         max_tokens: int,
         on_text: Optional[Callable[[str], None]] = None,
-    ) -> Tuple[Optional[Dict[str, Any]], str, str]:
-        lighter = re.sub(r"([:#])max\b", r"\1low", model)
-        if on_text is not None and self.llm_stream_fn is not None:
-            stream = self.llm_stream_fn
-            if lighter != model:
-                return self._race(
-                    lambda relay: stream(sys_prompt, usr_prompt, model, temp, max_tokens, relay),
-                    lambda relay: stream(sys_prompt, usr_prompt, lighter, temp, max_tokens, relay, timeout=BACKUP_TIMEOUT_SECONDS),
-                    on_text,
-                )
-            return stream(sys_prompt, usr_prompt, model, temp, max_tokens, on_text)
-        if self.llm_detailed_fn is not None:
-            ask = self.llm_detailed_fn
-            if lighter != model:
-                return self._race(
-                    lambda _relay: ask(sys_prompt, usr_prompt, model, temp, max_tokens),
-                    lambda _relay: ask(sys_prompt, usr_prompt, lighter, temp, max_tokens, timeout=BACKUP_TIMEOUT_SECONDS),
-                    lambda _text: None,
-                )
-            return ask(sys_prompt, usr_prompt, model, temp, max_tokens)
-        if self.llm_json_fn is not None:
+    ) -> List[Tuple[Optional[Dict[str, Any]], str, str]]:
+        """问模型，返回一到两份答案（想得深的在前）。"""
+        if self.llm_stream_fn is None and self.llm_detailed_fn is None:
+            if self.llm_json_fn is None:
+                return [(None, "no_llm", "没配模型")]
             raw = self.llm_json_fn(sys_prompt, usr_prompt, model, temp, max_tokens)
-            if raw is None:
-                return None, "llm_call_failed", "超时或返回异常"
-            return raw, "", ""
-        return None, "no_llm", "没配模型"
+            return [(raw, "", "") if raw is not None else (None, "llm_call_failed", "超时或返回异常")]
+
+        def call(which: str, **kw: Any) -> Tuple[Optional[Dict[str, Any]], str, str]:
+            if on_text is not None and self.llm_stream_fn is not None:
+                return self.llm_stream_fn(sys_prompt, usr_prompt, which, temp, max_tokens, on_text, **kw)
+            return (self.llm_detailed_fn or self.llm_stream_fn)(sys_prompt, usr_prompt, which, temp, max_tokens, **kw)
+
+        lighter = re.sub(r"([:#])max\b", r"\1low", model)
+        if lighter == model:  # 没写思考强度的模型：就问一遍
+            return [call(model)]
+        return self._ask_both(lambda: call(model), lambda: call(lighter, timeout=QUICK_TIMEOUT_SECONDS))
 
     @staticmethod
-    def _race(
-        main: Callable[[Callable[[str], None]], Tuple[Optional[Dict[str, Any]], str, str]],
-        backup: Callable[[Callable[[str], None]], Tuple[Optional[Dict[str, Any]], str, str]],
-        on_text: Callable[[str], None],
-    ) -> Tuple[Optional[Dict[str, Any]], str, str]:
-        """主力先跑；到点还一个字没出，备用的也跑，谁先动笔听谁的。先动笔的写坏了，再看另一路。"""
+    def _ask_both(
+        deep: Callable[[], Tuple[Optional[Dict[str, Any]], str, str]],
+        quick: Callable[[], Tuple[Optional[Dict[str, Any]], str, str]],
+    ) -> List[Tuple[Optional[Dict[str, Any]], str, str]]:
         changed = threading.Condition()
-        writing: List[str] = []  # 先动笔的那一路
         results: Dict[str, Any] = {}
+        landed: Dict[str, float] = {}
+        started = time.monotonic()
 
-        def run(name: str, call: Callable[[Callable[[str], None]], Any]) -> None:
-            def relay(text: str) -> None:
-                with changed:
-                    if not writing:
-                        writing.append(name)
-                        changed.notify_all()
-                    mine = writing[0] == name
-                if mine:
-                    on_text(text)
-
+        def run(name: str, ask: Callable[[], Any]) -> None:
             try:
-                out: Any = call(relay)
+                out: Any = ask()
             except BaseException as exc:  # 交给外面原样抛出
                 out = exc
             with changed:
-                results[name] = out
+                results[name], landed[name] = out, time.monotonic()
                 changed.notify_all()
 
         def good(name: str) -> bool:
             return isinstance(results.get(name), tuple) and results[name][0] is not None
 
-        def settled(running: int) -> bool:
-            if writing:
-                return writing[0] in results and (good(writing[0]) or len(results) >= running)
-            return good("main") or good("backup") or len(results) >= running
+        def patience() -> Optional[float]:
+            """还要等多久；0 = 不等了，None = 一直等"""
+            if len(results) == 2:
+                return 0.0
+            if good("deep"):
+                return max(0.0, landed["deep"] + LINGER_SECONDS - time.monotonic())
+            if good("quick"):
+                return max(0.0, started + PATIENCE_SECONDS - time.monotonic())
+            return None
 
-        threading.Thread(target=run, args=("main", main), name="goutou-llm", daemon=True).start()
+        for name, ask in (("deep", deep), ("quick", quick)):
+            threading.Thread(target=run, args=(name, ask), name=f"goutou-llm-{name}", daemon=True).start()
         with changed:
-            changed.wait_for(lambda: bool(writing) or "main" in results, timeout=BACKUP_AFTER_SECONDS)
-            need_backup = not writing and "main" not in results
-        if need_backup:
-            threading.Thread(target=run, args=("backup", backup), name="goutou-llm-backup", daemon=True).start()
-        running = 2 if need_backup else 1
-        with changed:
-            changed.wait_for(lambda: settled(running))
-            order = [*writing, "main", "backup"]
-            best = next((results[n] for n in order if good(n)), None) or next(results[n] for n in order if n in results)
-        if isinstance(best, BaseException):
-            raise best
-        return best
+            while True:
+                left = patience()
+                if left == 0.0:
+                    break
+                changed.wait(left)
+            got = [results[n] for n in ("deep", "quick") if good(n)] or [results[n] for n in ("deep", "quick") if n in results][:1]
+        if isinstance(got[0], BaseException):
+            raise got[0]
+        return got
 
     @staticmethod
     def _pick_distinct_cards(cards: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
@@ -796,9 +785,6 @@ class FastReplyEngine:
                         extra.append("你俩的梗：" + "、".join(plan["jokes"]))
                     facts = [*extra, *facts][:10]
                     known_text += "\n" + "\n".join(extra)
-        her_past = "\n".join(
-            [*[str(m.get("text") or "") for m in recent_msgs if m.get("role") != "me" and m.get("text") != last_other], *facts]
-        )
 
         scoped_pairs = self._scoped_edit_pairs(cname, relationship)
         style_rules = scoped_style_rules(scoped_pairs)
@@ -871,42 +857,52 @@ class FastReplyEngine:
         def pick(cards: List[Dict[str, Any]], pinned: int = 0) -> List[Dict[str, Any]]:
             """多出来的候选里去掉意思重复的，再挑最像人的 3 条。"""
             return voice.choose(
-                self._pick_distinct_cards(cards, limit=12), last_other, group, pinned=pinned,
-                her_past=her_past, step=int((plan or {}).get("step") or 0), ask_streak=ask_streak,
+                self._pick_distinct_cards(cards, limit=16), last_other, group, pinned=pinned,
+                step=int((plan or {}).get("step") or 0), ask_streak=ask_streak,
             )
 
         # 第一条一写完就先送出去，不等三条齐；送出去的那条在最终结果里永远排第一，屏上不会换来换去
         started = time.monotonic()
         first_cards: List[Dict[str, Any]] = []
         first_ms: List[int] = []
+        gate = threading.Lock()
 
         def on_text(partial: str) -> None:
-            if first_cards:
-                return
-            for obj in complete_reply_objects(partial):
-                early = vet({"replies": [obj]})
-                # 整包最多晚来半秒，所以第一条要够好才抢先上屏，不然等齐了再挑
-                if early and voice.good_enough_first(early["reply_cards"][0], last_other, group, her_past):
-                    first_cards.append(early["reply_cards"][0])
-                    first_ms.append(int((time.monotonic() - started) * 1000))
-                    on_first_card(early)
+            with gate:  # 两份同时在写，谁先写出像样的就用谁的
+                if first_cards:
                     return
+                for order, obj in enumerate(complete_reply_objects(partial)):
+                    early = vet({"replies": [obj]})
+                    if early and voice.good_enough_first(early["reply_cards"][0], last_other, group, order):
+                        first_cards.append(early["reply_cards"][0])
+                        first_ms.append(int((time.monotonic() - started) * 1000))
+                        on_first_card(early)
+                        return
 
-        raw, err_code, err_human = self._invoke_llm(
-            sys_prompt, usr_prompt, model, 0.55, 4096, on_text=on_text if on_first_card else None
-        )
-        parsed = vet(raw)
+        def merge(answers: List[Tuple[Optional[Dict[str, Any]], str, str]]) -> Optional[Dict[str, Any]]:
+            """两份答案合成一份：局势以想得深的为准，候选放在一起并标好一致度。"""
+            good = [p for p in (vet(raw) for raw, _, _ in answers) if p]
+            if not good:
+                return None
+            if len(good) == 2:
+                voice.mark_agreement(good[0]["reply_cards"], good[1]["reply_cards"])
+            return {**good[0], "reply_cards": [c for p in good for c in p["reply_cards"]]}
+
+        answers = self._ask(sys_prompt, usr_prompt, model, 0.55, 4096, on_text=on_text if on_first_card else None)
+        _, err_code, err_human = answers[0]
+        parsed = merge(answers)
         # 手机端最多等 28s、单次模型调用上限 22s：首轮太慢就不再重出，否则手机先超时、结果白跑
         can_retry = time.monotonic() - started <= RETRY_BUDGET_SECONDS
 
         # 首轮格式坏了或全军覆没（不是密钥/额度/网络问题）时补跑一次
         if parsed is None and can_retry and err_code in ("", "bad_json", "empty", "truncated"):
             can_retry = False
-            raw, err_code, err_human = self._invoke_llm(
+            answers = self._ask(
                 sys_prompt, usr_prompt + "\n\n【重出要求】只输出那一个 JSON 对象，严守全部规则。", model, 0.5,
                 8192 if err_code == "truncated" else 4096,
             )
-            parsed = vet(raw)
+            _, err_code, err_human = answers[0]
+            parsed = merge(answers)
 
         # 挑完不够 3 条（撞车、碰雷、编造或太像 AI）：补跑一次
         if parsed and can_retry and len(pick(first_cards + parsed["reply_cards"], len(first_cards))) < 3:
@@ -917,16 +913,19 @@ class FastReplyEngine:
                 + " / ".join(prev_texts)
                 + "。换动作、换说法重写 6 条，更短更随口，规则一条都不能破。"
             )
-            raw2, _, _ = self._invoke_llm(sys_prompt, retry_usr, model, 0.65, 4096)
-            parsed2 = vet(raw2)
+            parsed2 = merge(self._ask(sys_prompt, retry_usr, model, 0.65, 4096))
             if parsed2:
                 parsed["reply_cards"] = parsed["reply_cards"] + parsed2["reply_cards"]
 
-        if first_cards:
-            if parsed is None:  # 后半截坏了，已经给出去的第一条照样算数
-                parsed = vet({"replies": [first_cards[0]]})
+        with gate:  # 迟到的那份不能再往屏上塞
+            if first_cards:
+                if parsed is None:  # 后半截坏了，已经给出去的第一条照样算数
+                    parsed = vet({"replies": [first_cards[0]]})
+                else:
+                    parsed["reply_cards"] = first_cards + parsed["reply_cards"]
             else:
-                parsed["reply_cards"] = first_cards + parsed["reply_cards"]
+                first_cards.append({})
+        first_cards = [c for c in first_cards if c]
         if parsed:
             parsed["reply_cards"] = pick(parsed["reply_cards"], len(first_cards))
             parsed["replies"] = [c["text"] for c in parsed["reply_cards"]]
@@ -939,7 +938,7 @@ class FastReplyEngine:
             return parsed
 
         reason_code = err_code or "bad_json"
-        human_reason = err_human or ("返回格式异常" if raw is None else "结果未通过雷区或格式校验")
+        human_reason = err_human or ("返回格式异常" if answers[0][0] is None else "结果未通过雷区或格式校验")
         self.last_error = human_reason
         return {
             "ok": False,
@@ -1036,7 +1035,7 @@ class FastReplyEngine:
         habit: str = "",
     ) -> str:
         group = voice.scene_group(scene, romantic_ok)
-        parts = [voice.INTRO, voice.relation_rule(relationship, romantic_ok), voice.voice_rules(group), voice.NO_FABRICATION]
+        parts = [voice.INTRO, voice.relation_rule(relationship, group), voice.STYLE, voice.NO_FABRICATION]
         if facts:
             parts.append(f"对方已知事实：{'；'.join(facts[:8])}")
         if isinstance(self_profile, dict):
@@ -1139,10 +1138,7 @@ class FastReplyEngine:
                 continue
             seen_norm.add(norm)
             cid = "cand_" + hashlib.sha1(f"{cname}|{txt}".encode("utf-8", errors="ignore")).hexdigest()[:8]
-            card: Dict[str, Any] = {"id": cid, "tag": tag, "text": txt, "twin_predicted_reply": ""}
-            if isinstance(item, dict) and isinstance(item.get("p"), (int, float)):
-                card["_pull"] = max(1, min(5, item["p"]))
-            cards.append(card)
+            cards.append({"id": cid, "tag": tag, "text": txt, "twin_predicted_reply": "", "_order": idx})
 
         if not cards:
             return None

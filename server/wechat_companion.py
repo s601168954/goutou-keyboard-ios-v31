@@ -233,6 +233,10 @@ def run_rapidocr_on_raw_window(raw_win: Dict[str, Any]) -> Optional[Dict[str, An
 _TIME_TOKEN_RE = re.compile(
     r"^(?:\d{1,2}\s*[:：]\s*\d{2}|(?:昨天|前天)(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|星期[一二三四五六日天]|周[一二三四五六日天]|\d{2,4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}|\d{1,2}月\d{1,2}日(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|刚刚)$"
 )
+# 聊天窗口中间的时间：21:30 / 昨天 21:30 / 星期三 21:30 / 12月28日 21:30 / 2026年12月28日 21:30
+_CHAT_TIME_RE = re.compile(
+    r"^(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d{2,4}/\d{1,2}/\d{1,2}|昨天|前天|(?:星期|周)[一二三四五六日天])?\s*(?:凌晨|早上|上午|中午|下午|晚上)?\s*\d{1,2}\s*[:：]\s*\d{2}$"
+)
 _UNREAD_RE = re.compile(r"(\d+)\s*条未读|未读\s*(\d+)")
 _ME_PREFIXES = ("你:", "你：", "我:", "我：", "[我]", "You:")
 _CJK_SPACE_RE = re.compile(
@@ -444,9 +448,7 @@ def is_chat_timestamp_or_noise(text: str) -> bool:
     s = clean_win_ocr_cjk_spaces(text)
     if not s:
         return True
-    if _TIME_TOKEN_RE.match(s):
-        return True
-    if re.match(r"^(?:昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}月\d{1,2}日)\s*\d{1,2}:\d{2}$", s):
+    if _TIME_TOKEN_RE.match(s) or _CHAT_TIME_RE.match(s):
         return True
     if re.match(r"^(?:查看更多消息|以下为新消息|你撤回了一条消息|对方撤回了一条消息|已添加.+现在可以开始聊天了|发送\(S\)|发送)$", s):
         return True
@@ -568,14 +570,22 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
     chat_lines.sort(key=lambda r: (r["y"], r["x"]))
 
     merged_bubbles: List[Dict[str, Any]] = []
+    time_label = ""  # 聊天中间那行小字（昨天 21:30），后面的气泡都是那之后发的
+    added_label: Optional[str] = None  # 看到「已添加…可以开始聊天了」：哪天加的好友
     for ln in chat_lines:
         txt = ln["text"]
         if is_chat_timestamp_or_noise(txt):
+            if _CHAT_TIME_RE.match(txt):
+                time_label = txt
+            elif txt.startswith("已添加"):
+                added_label = time_label
             continue
         # Centered timestamp / system banner detection (narrow text centered around pane middle, not green)
         center_ratio = ((ln["x"] + ln["w"] / 2.0) - pane_x) / pane_w
         if not ln["is_green"] and 0.42 <= center_ratio <= 0.58 and ln["w"] < pane_w * 0.45 and len(txt) <= 18:
             if re.search(r"\d{1,2}\s*[:：]\s*\d{2}|撤回|拍了拍|语音通话|视频通话|以下为新消息", txt):
+                if _CHAT_TIME_RE.match(txt):
+                    time_label = txt
                 continue
 
         role = classify_bubble_role(
@@ -598,11 +608,12 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
             {
                 "role": role,
                 "text": txt[:400],
+                "time_label": time_label,
                 "_bottom_y": ln["y"] + ln["h"],
             }
         )
 
-    messages = [{"role": b["role"], "text": b["text"]} for b in merged_bubbles]
+    messages = [{"role": b["role"], "text": b["text"], "time_label": b["time_label"]} for b in merged_bubbles]
     open_chat = (
         {
             "contact_name": chat_title,
@@ -610,6 +621,7 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
             "kind": chat_kind,
             "is_foreground": is_fg,
             "messages": messages,
+            **({"added_label": added_label} if added_label is not None else {}),
         }
         if chat_title and messages
         else None
@@ -1702,11 +1714,13 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
         pane_x = float(raw_oc.get("pane_x", 0.0) or 0.0)
         pane_w = float(raw_oc.get("pane_w", 0.0) or 0.0)
         messages: List[Dict[str, str]] = []
+        time_label = ""
         for b in raw_oc.get("bubbles") or []:
             if not isinstance(b, dict):
                 continue
             txt = clean_win_ocr_cjk_spaces(b.get("text", ""))
             if is_chat_timestamp_or_noise(txt):
+                time_label = txt if _CHAT_TIME_RE.match(txt) else time_label
                 continue
             role = classify_bubble_role(
                 bubble_x=float(b.get("x", 0.0) or 0.0),
@@ -1715,7 +1729,7 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
                 pane_width=pane_w,
                 is_green=bool(b.get("is_green", False)),
             )
-            messages.append({"role": role, "text": txt[:400]})
+            messages.append({"role": role, "text": txt[:400], "time_label": time_label})
         if messages:
             parsed_open_chats.append(
                 {

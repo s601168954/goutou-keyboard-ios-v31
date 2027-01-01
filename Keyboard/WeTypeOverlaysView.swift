@@ -827,6 +827,7 @@ final class WeTypeQuickMenuView: UIView {
     private var currentSubPage: SubPage = .main
     /// 在「更多」里切键盘类型时留在原页，方便连着切
     private var staysOnPage = false
+    private var opensStatusFromHome = false
     private var lastActiveModeTag: Int = 0
     private var lastSkinName: String = ""
     private var lastShortcutScanEnabled: Bool = false
@@ -868,6 +869,8 @@ final class WeTypeQuickMenuView: UIView {
         titleLabel.textColor = GoutouTheme.text
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.isUserInteractionEnabled = true
+        titleLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTapTitle)))
 
         closeButton.setImage(
             UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .bold)),
@@ -988,9 +991,12 @@ final class WeTypeQuickMenuView: UIView {
         case .main:
             contentStack.distribution = .fillEqually
             let target = (lastContactName?.isEmpty == false) ? String(lastContactName!.prefix(6)) : "未选对象"
-            let scorePart = lastIntimacyScore.map { " · \($0)°" } ?? ""
-            let pcTag = lastBrainOnline ? "PC在线" : "纯手机"
-            titleLabel.text = "🐶 \(target)\(scorePart) · \(pcTag)"
+            if let plan = lastPlan, !plan.badge.isEmpty, lastContactName?.isEmpty == false {
+                titleLabel.text = "\(target) · \(plan.title) ›"  // 点一下看凭什么、下一步怎么做
+            } else {
+                let scorePart = lastIntimacyScore.map { " · \($0)°" } ?? ""
+                titleLabel.text = "🐶 \(target)\(scorePart) · \(lastBrainOnline ? "PC在线" : "纯手机")"
+            }
 
             contentStack.addArrangedSubview(makeClosureRow([
                 ("antenna.radiowaves.left.and.right", "切对象", { [weak self] in self?.onAction?(.openContactSwitcher) }, false),
@@ -1018,14 +1024,15 @@ final class WeTypeQuickMenuView: UIView {
         case .relation:
             contentStack.distribution = .fillEqually
             let name = (lastContactName?.isEmpty == false) ? lastContactName! : "TA"
-            titleLabel.text = "\(name.prefix(6)) 是你的？回法会跟着变"
+            titleLabel.text = "\(name.prefix(6)) 看错了？点一个改过来"
             let choices: [(String, String)] = [
                 ("sparkles", "暧昧"), ("heart.fill", "恋爱"), ("person.2.fill", "朋友"), ("briefcase.fill", "同事"),
-                ("crown.fill", "老板"), ("doc.text.fill", "客户"), ("house.fill", "家人"), ("person.fill", "普通熟人"),
+                ("crown.fill", "老板"), ("doc.text.fill", "客户"), ("house.fill", "家人"), ("wand.and.stars", KeyboardViewController.autoRelation),
             ]
+            let current = lastPlan?.isFixed == false ? KeyboardViewController.autoRelation : lastRelationship
             for half in [choices.prefix(4), choices.suffix(4)] {
                 contentStack.addArrangedSubview(makeClosureRow(half.map { symbol, title in
-                    (symbol, title, { [weak self] in self?.onAction?(.setRelation(title)) }, title == lastRelationship)
+                    (symbol, title, { [weak self] in self?.onAction?(.setRelation(title)) }, title == current)
                 }))
             }
 
@@ -1092,7 +1099,7 @@ final class WeTypeQuickMenuView: UIView {
             titleLabel.text = "更多"
             let modeTitle = ["九宫格", "26键", "英文"][min(max(lastActiveModeTag, 0), 2)]
             let row1: [(String, String, () -> Void, Bool)] = [
-                ("chart.bar.xaxis", "你俩现在怎样", { [weak self] in self?.currentSubPage = .statusCard; self?.rebuildCurrentPage() }, lastStopLossLevel >= 2),
+                ("chart.bar.xaxis", "你俩现在怎样", { [weak self] in self?.opensStatusFromHome = false; self?.currentSubPage = .statusCard; self?.rebuildCurrentPage() }, lastStopLossLevel >= 2),
                 ("text.viewfinder", "截图识别", { [weak self] in self?.onAction?(.triggerShortcutScanFallback) }, false),
                 ("keyboard", "键盘：\(modeTitle)", { [weak self] in self?.staysOnPage = true; self?.onAction?(.cycleInputMode) }, false),
                 ("paintpalette.fill", "换皮肤", { [weak self] in self?.onAction?(.cycleSkin) }, false),
@@ -1107,19 +1114,23 @@ final class WeTypeQuickMenuView: UIView {
         }
     }
 
-    /// 走到哪一步：现在 / 下一步 / 先别，外加一句可以直接发的
+    /// 走到哪一步：凭什么 / 还差什么 / 下一步 / 先别，外加一句可以直接发的
     private func showPlan(_ plan: GoutouRapportPlan) {
         let name = (lastContactName?.isEmpty == false) ? lastContactName! : "当前对象"
         titleLabel.text = "\(name.prefix(6)) · \(plan.title)"
         let card = UIStackView()
         card.axis = .vertical
-        card.spacing = 7
+        card.spacing = 5
         card.isLayoutMarginsRelativeArrangement = true
-        card.layoutMargins = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        card.layoutMargins = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         card.backgroundColor = GoutouTheme.card
         card.layer.cornerRadius = 12
         card.layer.cornerCurve = .continuous
-        for (title, text, color) in [("现在", plan.now, GoutouTheme.text), ("下一步", plan.next, GoutouTheme.brand), ("先别", plan.avoid, GoutouTheme.warning)] where !text.isEmpty {
+        let rows: [(String, String, UIColor)] = [
+            ("现在", plan.now, GoutouTheme.text), ("还差", plan.need, GoutouTheme.secondary),
+            ("下一步", plan.next, GoutouTheme.brand), ("先别", plan.avoid, GoutouTheme.warning),
+        ]
+        for (title, text, color) in rows where !text.isEmpty {
             let head = UILabel()
             head.text = title
             head.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -1130,7 +1141,9 @@ final class WeTypeQuickMenuView: UIView {
             body.text = text
             body.font = .systemFont(ofSize: 13, weight: .medium)
             body.textColor = color
-            body.numberOfLines = 2
+            body.numberOfLines = title == "现在" ? 2 : 1
+            body.adjustsFontSizeToFitWidth = true
+            body.minimumScaleFactor = 0.8
             let row = UIStackView(arrangedSubviews: [head, body])
             row.spacing = 6
             row.alignment = .firstBaseline
@@ -1173,12 +1186,20 @@ final class WeTypeQuickMenuView: UIView {
         rebuildCurrentPage()
     }
 
+    @objc func didTapTitle() {
+        guard currentSubPage == .main, lastPlan?.badge.isEmpty == false else { return }
+        GoutouHaptics.light()
+        currentSubPage = .statusCard
+        opensStatusFromHome = true
+        rebuildCurrentPage()
+    }
+
     @objc private func didTapBack() {
         GoutouHaptics.light()
-        // 「你俩现在怎样」是从「更多」进去的，退回「更多」
+        // 从哪儿进的「你俩现在怎样」，就退回哪儿
         switch currentSubPage {
         case .relation: currentSubPage = .statusCard
-        case .statusCard: currentSubPage = .moreTools
+        case .statusCard: currentSubPage = opensStatusFromHome ? .main : .moreTools
         default: currentSubPage = .main
         }
         rebuildCurrentPage()

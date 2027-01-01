@@ -280,7 +280,7 @@ struct PeopleVaultView: View {
                     }
                 }
                 ForEach(RelationshipTag.allCases) { tag in
-                    filterPill(title: tag.rawValue, isSelected: selectedTag == tag) {
+                    filterPill(title: tag.title, isSelected: selectedTag == tag) {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                             selectedTag = (selectedTag == tag) ? nil : tag
                         }
@@ -333,7 +333,7 @@ struct PeopleVaultView: View {
                     Text(person.name)
                         .font(.headline)
                         .foregroundStyle(.primary)
-                    Text(person.relationship.rawValue)
+                    Text(person.relationship.title)
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -534,7 +534,7 @@ struct PersonDetailView: View {
                 HStack(spacing: 8) {
                     Text(person.name)
                         .font(.title3.weight(.bold))
-                    Text(person.relationship.rawValue)
+                    Text(person.relationship.title)
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -899,7 +899,7 @@ struct PersonDetailView: View {
                 .foregroundStyle(.secondary)
 
             HStack {
-                Label("关系标签", systemImage: "tag.fill")
+                Label("TA 是谁", systemImage: "tag.fill")
                     .font(.subheadline)
                 Spacer()
                 Picker("关系", selection: Binding(
@@ -911,7 +911,7 @@ struct PersonDetailView: View {
                     }
                 )) {
                     ForEach(RelationshipTag.allCases) { tag in
-                        Text(tag.rawValue).tag(tag)
+                        Text(tag.title).tag(tag)
                     }
                 }
                 .pickerStyle(.menu)
@@ -1202,9 +1202,9 @@ private struct AddPersonSheet: View {
             Form {
                 Section {
                     TextField("联系人称呼（建议与微信备注一致）", text: $name)
-                    Picker("关系标签", selection: $relationship) {
+                    Picker("TA 是谁", selection: $relationship) {
                         ForEach(RelationshipTag.allCases) { tag in
-                            Text(tag.rawValue).tag(tag)
+                            Text(tag.title).tag(tag)
                         }
                     }
                     Picker("默认回复语气", selection: $toneStyle) {

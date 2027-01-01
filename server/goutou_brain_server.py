@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 try:
     from server.code_sandbox import run_python_sandbox
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
-    from server.live_inbox import DEFAULT_RELATIONS, LiveInboxManager
+    from server.live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     from server import rapport
     from server.memory_notes import parse_notes
     from server.mcp_bridge import MCPToolRegistry
@@ -46,7 +46,6 @@ try:
         FastReplyEngine,
         FeedbackReconciler,
         find_fabrication,
-        is_romantic_relationship,
         normalize_relationship_and_scene,
     )
     from server.swarm_engine import (
@@ -60,7 +59,7 @@ try:
 except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
-    from live_inbox import DEFAULT_RELATIONS, LiveInboxManager
+    from live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     import rapport
     from memory_notes import parse_notes
     from mcp_bridge import MCPToolRegistry
@@ -69,7 +68,6 @@ except ImportError:
         FastReplyEngine,
         FeedbackReconciler,
         find_fabrication,
-        is_romantic_relationship,
         normalize_relationship_and_scene,
     )
     from swarm_engine import (
@@ -92,7 +90,7 @@ def _project_version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "5.0.24"
+    return "5.0.25"
 
 
 VERSION = _project_version()
@@ -780,6 +778,7 @@ class BrainStore:
                 pass
         now = _dt.datetime.now(_dt.timezone.utc).isoformat()
         inserted = 0
+        latest = ""
         with self._lock, self._connect() as conn:
             recent_rows = conn.execute(
                 "SELECT text_hash FROM chat_messages WHERE contact_name = ? ORDER BY id DESC LIMIT 12",
@@ -794,9 +793,11 @@ class BrainStore:
                 h = f"{role}:{txt}"
                 if h in recent_hashes:
                     continue
+                # 微信窗口里写着真正的时间就用它；只往后走，不乱序，也不会跑到未来
+                latest = max(latest, min(str(m.get("created_at") or now), now))
                 conn.execute(
                     "INSERT INTO chat_messages (contact_name, role, text, text_hash, source, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (cname, role, txt, h, source[:32], now),
+                    (cname, role, txt, h, source[:32], latest),
                 )
                 recent_hashes.add(h)
                 inserted += 1
@@ -983,6 +984,9 @@ class BrainStore:
         else:
             marks.pop(cname, None)
         self.set_meta(self._RELATIONS_KEY, marks)
+
+    def dossier_relation(self, contact_name: str) -> str:
+        return next((str(d.get("relationship") or "") for d in self.list_dossiers() if d.get("name") == contact_name), "")
 
     def get_phone_relation(self, contact_name: str) -> str:
         return str((self.get_meta(self._RELATIONS_KEY) or {}).get(str(contact_name or "").strip()) or "")
@@ -1500,7 +1504,7 @@ class GoutouBrainServer:
             reply_generator=(self.reply_engine.generate_for_inbox if self.reply_engine.is_llm_ready() else None),
             feedback_reconciler=self.feedback_reconciler,
         )
-        self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._romance_of)
+        self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._known_about)
         self.live_inbox.rapport = self.rapport
         self.wechat_companion = WeChatCompanionLoop(
             ingest_fn=self.live_inbox.ingest_snapshot,
@@ -1574,15 +1578,15 @@ class GoutouBrainServer:
         o = self.orchestrator
         return _call_openai_json_detailed(
             o.llm_base_url, o.llm_api_key, self.reply_engine.deep_model or self.reply_engine.fast_model, system, user,
-            temperature=0.2, max_tokens=1200, timeout=75.0,
+            temperature=0.2, max_tokens=2400, timeout=120.0,  # 在后台慢慢看，不催它
         )[0]
 
-    def _romance_of(self, contact_name: str) -> Tuple[bool, bool, List[str]]:
-        """（是不是在追求或恋爱，是不是已经在一起，已知的事）。关系以手机上档案里标的为准。"""
+    def _known_about(self, contact_name: str) -> Tuple[str, List[str]]:
+        """（你手动改过的关系，没改过为空；已知的事）"""
         d = self.live_inbox.dossier_of(contact_name) or {}
-        rel, scene = normalize_relationship_and_scene(str(d.get("relationship") or ""), str(d.get("scene") or ""))
+        rel, _scene = normalize_relationship_and_scene(str(d.get("relationship") or ""), str(d.get("scene") or ""))
         facts = [*self.store.list_phone_notes(contact_name), *(str(f) for f in d.get("facts") or [])]
-        return is_romantic_relationship(rel, scene), rel != "暧昧" and is_romantic_relationship(rel, scene), facts
+        return "" if rel in DEFAULT_RELATIONS else rel, facts
 
     def update_llm_config(
         self,
@@ -2137,11 +2141,14 @@ class GoutouBrainServer:
                     synced_dossiers = 0
                     for d in body.get("dossiers") or []:
                         if isinstance(d, dict):
+                            told = str(d.get("relationship") or d.get("relationship_label") or "").strip()
+                            who = app.live_inbox.resolve_contact_name(str(d["name"])) if str(d.get("name") or "").strip() else ""
+                            # 你在键盘里刚点了「自动判断」，App 还没收到：它推来的旧标签不算数
+                            stale = bool(who) and app.store.get_phone_relation(who) == AUTO_RELATION and told == app.store.dossier_relation(who)
                             app.store.upsert_dossier(d)
-                            if str(d.get("name") or "").strip():
-                                who = app.live_inbox.resolve_contact_name(str(d["name"]))
+                            if who:
                                 app.store.drop_phone_notes(who)
-                                if str(d.get("relationship") or d.get("relationship_label") or "").strip() not in DEFAULT_RELATIONS:
+                                if told not in DEFAULT_RELATIONS and not stale:
                                     app.store.set_phone_relation(who, "")
                             synced_dossiers += 1
                     if isinstance(body.get("open_loops"), list):
@@ -2325,6 +2332,7 @@ class GoutouBrainServer:
             self.dream_daemon.start()
         if self._enable_wechat_companion:
             self.wechat_companion.start()
+            self.rapport.start()
         print(f"🐶 Goutou OS Ultra Brain Server v{VERSION} listening on http://{self.host}:{self.port}")
         print(f"   Web War-Room Console : http://{self.host}:{self.port}/")
         print(f"   Health Check         : http://{self.host}:{self.port}/v1/health")
@@ -2348,6 +2356,7 @@ class GoutouBrainServer:
 
     def stop(self) -> None:
         self.wechat_companion.stop()
+        self.rapport.stop()
         self.dream_daemon.stop()
         if self._httpd:
             self._httpd.shutdown()

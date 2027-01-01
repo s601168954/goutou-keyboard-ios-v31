@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// v5.0.24：说人话 + 你俩走到哪一步
+/// v5.0.25：说人话 + 军师自己看出你俩是什么关系、走到哪一步
 @MainActor
 final class VoiceTests: XCTestCase {
 
@@ -17,17 +17,28 @@ final class VoiceTests: XCTestCase {
             let score = GoutouVoice.smell(polished, last: row["last"] as? String ?? "", group: row["group"] as? String ?? "")
             XCTAssertEqual(score, row["smell"] as? Int, text)
         }
+        // 「真人会不会这么说」：手机和电脑读同一份语言模型，每句的分也得一样
+        let model = try XCTUnwrap(Bundle(for: VoiceTests.self).url(forResource: "goutou_lm_pro", withExtension: "bin"))
+        let spoken = GoutouLexiconPro.loadFromDirectory(model.deletingLastPathComponent())
+        let scored = try XCTUnwrap(rules.vectors["spoken"] as? [[String: Any]])
+        XCTAssertGreaterThan(scored.count, 5)
+        for row in scored {
+            let text = try XCTUnwrap(row["text"] as? String)
+            XCTAssertEqual(try XCTUnwrap(spoken.spokenScore(text)), try XCTUnwrap(row["score"] as? Double), accuracy: 0.0001, text)
+        }
         let cards = GoutouVoice.cards(from: rules.vectors["cards"]).map {
-            GoutouVoice.Card(tag: $0.tag, text: GoutouVoice.polish($0.text), pull: $0.pull)
+            GoutouVoice.Card(tag: $0.tag, text: GoutouVoice.polish($0.text))
         }
         XCTAssertGreaterThan(cards.count, 3)
         for row in try XCTUnwrap(rules.vectors["picks"] as? [[String: Any]]) {
             let picked = GoutouVoice.choose(
                 cards, last: row["last"] as? String ?? "", group: row["group"] as? String ?? "",
-                herPast: row["past"] as? String ?? "", step: row["step"] as? Int ?? 0, askStreak: row["ask_streak"] as? Int ?? 0
+                step: row["step"] as? Int ?? 0, askStreak: row["ask_streak"] as? Int ?? 0, spoken: { spoken.spokenScore($0) }
             )
             XCTAssertEqual(picked.map(\.text), row["expect"] as? [String], "对方说：\(row["last"] ?? "")")
         }
+        // 没有语言模型也照样能挑
+        XCTAssertEqual(GoutouVoice.choose(cards, last: "到家啦", group: "dating", spoken: { _ in nil }).count, 3)
     }
 
     func testRequestUsesExamplesOfTheRightRelationship() throws {
@@ -48,9 +59,14 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(love.group, "dating")
         XCTAssertEqual(love.askStreak, 2)
         XCTAssertEqual(love.lastOther, "还没")
-        XCTAssertTrue(love.herPast.contains("腊肠"))
         XCTAssertTrue(love.user.contains("再补一句"), "最后一句是我说的，不能当成对方刚说了话")
         XCTAssertNil(GoutouVoice.request(messages: [(isMe: true, text: "在吗")], relationship: "朋友", romantic: false), "对方一句都没说过，没法回")
+        // 刚认识、聊得来：不是朋友腔也不是情侣腔
+        let fresh = try XCTUnwrap(GoutouVoice.request(messages: [(isMe: false, text: "刚下班")], relationship: "聊得来", romantic: false))
+        XCTAssertEqual(fresh.group, "fresh")
+        XCTAssertTrue(fresh.system.contains("别撩"))
+        let unknown = try XCTUnwrap(GoutouVoice.request(messages: [(isMe: false, text: "在吗")], relationship: "普通熟人", romantic: false))
+        XCTAssertTrue(unknown.system.contains("看聊天内容判断"))
 
         // 范例以一问一答的形式真的发出去了，顺序不乱
         var config = GoutouConfig.empty
@@ -84,118 +100,98 @@ final class VoiceTests: XCTestCase {
         return walk(view).compactMap { ($0 as? UILabel)?.text }
     }
 
-    func testStatusPageShowsStepNextMoveAndOneTapOpener() throws {
-        let plan = try XCTUnwrap(GoutouRapportPlan.parse([
-            "step": 2, "name": "有趣", "now": "这周 TA 主动找过你 2 次", "next": "聊高兴时顺口约看展", "avoid": "别连着追问", "opener": "展看了没",
+    private func buttons(in view: UIView) -> [UIButton] {
+        ((view as? UIButton).map { [$0] } ?? []) + view.subviews.flatMap(buttons)
+    }
+
+    private func makeKeyboard() -> (KeyboardViewController, UIWindow) {
+        let vc = KeyboardViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
+        vc.simulateDocumentSwitchForTesting(UUID())
+        vc.hostDraftOverrideForTesting = ""
+        return (vc, window)
+    }
+
+    private func snapshot(_ name: String, plan: [String: Any]) throws -> GoutouLiveInboxSnapshot {
+        try XCTUnwrap(GoutouLiveInboxSnapshot.parse(from: [
+            "ok": true, "revision": 3, "active_contact": name,
+            "active_contacts": [["contact_name": name, "unread_count": 1, "latest_role": "other", "stage": plan["name"] ?? ""]],
+            "active_thread": [
+                "contact_name": name, "messages": [["role": "other", "text": "在吗"]], "replies": ["在啊"], "reply_state": "ready", "plan": plan,
+            ],
         ] as [String: Any]))
+    }
+
+    /// 走到哪、凭什么、还差什么、下一步、先别：一屏放得下，不用滑
+    func testStatusPageSaysWhereYouAreAndWhy() throws {
+        let plan = try XCTUnwrap(GoutouRapportPlan.parse([
+            "step": 2, "name": "聊得来", "relation": "聊得来", "since": "认识第 3 天", "trend": "近了",
+            "now": "跟你开得起玩笑，这周 TA 主动找过你 2 次，会反过来问你的事", "need": "TA 愿意跟你说点心里话",
+            "next": "聊高兴时顺口约看展", "avoid": "别连着追问", "opener": "展看了没",
+        ] as [String: Any]))
+        XCTAssertEqual(plan.title, "聊得来 ↑ · 认识第 3 天")
         let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
         var inserted: [String] = []
         menu.onAction = { if case .insertProbeQuestion(let text) = $0 { inserted.append(text) } }
         menu.render(activeModeTag: 0, skinName: "", contactName: "林知夏", plan: plan)
-        menu.switchSubPageForTesting(.statusCard)
+        XCTAssertTrue(labels(in: menu).contains("林知夏 · 聊得来 ↑ · 认识第 3 天 ›"), "首页一眼看到走到哪：\(labels(in: menu))")
+        menu.didTapTitle()
         menu.layoutIfNeeded()
         let texts = labels(in: menu)
-        XCTAssertTrue(texts.contains("林知夏 · 第 2 步 · 有趣"), "\(texts)")
-        for line in ["现在", "下一步", "先别", "这周 TA 主动找过你 2 次", "聊高兴时顺口约看展", "别连着追问"] {
+        for line in ["现在", "还差", "下一步", "先别", "TA 愿意跟你说点心里话", "聊高兴时顺口约看展", "别连着追问"] {
             XCTAssertTrue(texts.contains(line), "缺：\(line)")
         }
-        func buttons(_ v: UIView) -> [UIButton] { ((v as? UIButton).map { [$0] } ?? []) + v.subviews.flatMap(buttons) }
-        let send = try XCTUnwrap(buttons(menu).first { ($0.title(for: .normal) ?? "").contains("展看了没") })
+        XCTAssertTrue(texts.contains { $0.contains("主动找过你 2 次") })
+        let send = try XCTUnwrap(buttons(in: menu).first { ($0.title(for: .normal) ?? "").contains("展看了没") })
         XCTAssertGreaterThan(send.bounds.height, 20)
         XCTAssertLessThanOrEqual(send.convert(send.bounds, to: menu).maxY, 198)
         send.sendActions(for: .touchUpInside)
         XCTAssertEqual(inserted, ["展看了没"])
+        // 从首页点进来的，退回首页
+        try XCTUnwrap(buttons(in: menu).first { $0.accessibilityLabel == "返回军师菜单" }).sendActions(for: .touchUpInside)
+        XCTAssertTrue(labels(in: menu).contains("林知夏 · 聊得来 ↑ · 认识第 3 天 ›"))
 
         // 对方明确拒绝：不给开场白
-        let stop = try XCTUnwrap(GoutouRapportPlan.parse(["step": 0, "name": "到此为止", "now": "对方说得很清楚了", "next": "不再主动联系", "avoid": "别解释", "opener": ""] as [String: Any]))
+        let stop = try XCTUnwrap(GoutouRapportPlan.parse(["step": 0, "name": "到此为止", "relation": "朋友", "now": "TA 说得很清楚了", "next": "不再主动联系", "avoid": "别解释", "opener": ""] as [String: Any]))
         menu.render(activeModeTag: 0, skinName: "", contactName: "林知夏", plan: stop)
         menu.switchSubPageForTesting(.statusCard)
         XCTAssertTrue(labels(in: menu).contains("林知夏 · 到此为止"))
-        XCTAssertFalse(buttons(menu).contains { ($0.title(for: .normal) ?? "").contains("没话说就发") })
-        XCTAssertNil(GoutouRapportPlan.parse(["name": "有趣"] as [String: Any]))
+        XCTAssertFalse(buttons(in: menu).contains { ($0.title(for: .normal) ?? "").contains("没话说就发") })
+        XCTAssertNil(GoutouRapportPlan.parse(["name": "聊得来"] as [String: Any]))
         XCTAssertNil(GoutouRapportPlan.parse(nil))
+        // 还没看出来：不在名字后面挂字
+        XCTAssertEqual(GoutouRapportPlan.parse(["step": 0, "name": "还在看", "now": "再聊几句就看得出来"] as [String: Any])?.badge, "")
     }
 
-    func testPlanFollowsThePersonAndNeverLeaksToTheNextOne() throws {
-        let snapshot = try XCTUnwrap(GoutouLiveInboxSnapshot.parse(from: [
-            "ok": true, "revision": 3, "active_contact": "小雨",
-            "active_contacts": [["contact_name": "小雨", "unread_count": 1, "latest_role": "other"]],
-            "active_thread": [
-                "contact_name": "小雨", "messages": [["role": "other", "text": "在吗"]], "replies": ["在啊"], "reply_state": "ready",
-                "plan": ["step": 4, "name": "见面", "now": "a", "next": "b", "avoid": "c", "opener": ""],
-            ],
-        ] as [String: Any]))
-        XCTAssertEqual(snapshot.activeThread?.plan?.title, "第 4 步 · 见面")
-        let vc = KeyboardViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = vc
-        window.makeKeyAndVisible()
+    /// 键盘从不问「TA 是你的谁」：状态直接挂在名字后面，电脑看出来的关系手机也照着用
+    func testStatusSitsNextToTheNameAndNothingIsAsked() throws {
+        let (vc, window) = makeKeyboard()
         defer { window.isHidden = true }
-        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
-        vc.simulateDocumentSwitchForTesting(UUID())
-        vc.hostDraftOverrideForTesting = ""
-        vc.applyLiveInboxSnapshotForTesting(snapshot)
-        XCTAssertEqual(vc.activeLivePlan?.step, 4)
-        vc.switchSmartContact(name: "老王", id: nil)
-        XCTAssertNil(vc.activeLivePlan, "换了人，上一个人的进度绝不能留着")
-    }
-
-    // MARK: - TA 是你的谁
-
-    /// 第一次切到这个人时问一句；标过或跳过都不再问，关系立刻生效，也会带给主 App
-    func testAsksWhoTheyAreOnceAndRemembers() throws {
-        let vc = KeyboardViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = vc
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
-        vc.simulateDocumentSwitchForTesting(UUID())
-        vc.hostDraftOverrideForTesting = ""
-        let crush = "阿\(UUID().uuidString.prefix(4))", other = "老\(UUID().uuidString.prefix(4))"
-        vc.activeLiveContacts = [crush, other].map {
-            GoutouLiveContactSummary(contactName: $0, personID: "", unreadCount: 1, latestPreview: "在吗", latestRole: "other", hasReplies: false, revision: 1, needsRelation: true)
-        }
+        let crush = "阿\(UUID().uuidString.prefix(4))"
+        vc.applyLiveInboxSnapshotForTesting(try snapshot(crush, plan: [
+            "step": 2, "name": "聊得来", "relation": "聊得来", "trend": "近了", "now": "a", "next": "b", "avoid": "c", "opener": "",
+        ]))
         let bar = try XCTUnwrap(vc.topBarForTesting)
-
-        // 候选已经摆着时不挡路，只在末尾多个小按钮，点了才问
-        vc.switchSmartContact(name: crush, id: nil)
         vc.refreshTopBarForTesting()
-        bar.render(.smartReplies(personName: crush, items: ["在啊"], isRewrite: false))
-        func buttons(_ v: UIView) -> [UIButton] { ((v as? UIButton).map { [$0] } ?? []) + v.subviews.flatMap(buttons) }
-        let who = { buttons(bar).first { $0.title(for: .normal) == "TA 是你的？" } }
-        try XCTUnwrap(who()).sendActions(for: .touchUpInside)
-        XCTAssertEqual(vc.relationPickerName, crush)
-        XCTAssertEqual(bar.currentStateForTesting, .relationPicker(name: crush))
-        vc.weTypeTopBar(bar, didPickRelation: "暧昧", forContact: crush)
-        XCTAssertNil(vc.relationPickerName)
-        XCTAssertFalse(vc.askRelationIfNeeded(for: crush), "标过就不再问")
-        bar.render(.smartReplies(personName: crush, items: ["在啊"], isRewrite: false))
-        XCTAssertNil(who(), "标过了，小按钮也收起来")
-        vc.switchSmartContact(name: crush, id: nil)
-        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "暧昧")
+        guard case .smartReplies(_, _, _, _, _, let stage) = bar.currentStateForTesting else { return XCTFail("\(bar.currentStateForTesting)") }
+        XCTAssertEqual(stage, "聊得来 ↑")
+        let titles = buttons(in: bar).compactMap { $0.title(for: .normal) }
+        XCTAssertTrue(titles.contains("\(crush.prefix(4)) · 聊得来 ↑ ▾"), "\(titles)")
+        XCTAssertFalse(titles.contains { $0.contains("是你的") }, "不许再问")
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "聊得来")
+        XCTAssertEqual(vc.activeLiveContacts.first?.stage, "聊得来")
 
-        XCTAssertTrue(vc.askRelationIfNeeded(for: other))
-        vc.weTypeTopBar(bar, didPickRelation: KeyboardViewController.skippedRelation, forContact: other)
-        XCTAssertFalse(vc.askRelationIfNeeded(for: other), "跳过也算答过")
-        vc.switchSmartContact(name: other, id: nil)
-        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人", "上一个人的关系绝不能带过来")
-
-        // 开始打字就不再挡着
-        vc.activeLiveContacts = [GoutouLiveContactSummary(contactName: "新人\(UUID().uuidString.prefix(4))", personID: "", unreadCount: 1, latestPreview: "", latestRole: "other", hasReplies: false, revision: 1, needsRelation: true)]
-        XCTAssertTrue(vc.askRelationIfNeeded(for: vc.activeLiveContacts[0].contactName))
-        vc.hostDraftOverrideForTesting = "在"
-        vc.refreshTopBarForTesting()
-        XCTAssertNil(vc.relationPickerName)
-
-        let delta = GoutouKeyboardSyncDelta(personName: crush, relationship: "暧昧").sanitized()
-        XCTAssertFalse(delta.isEmpty)
-        XCTAssertEqual(try JSONDecoder().decode(GoutouKeyboardSyncDelta.self, from: JSONEncoder().encode(delta)).relationship, "暧昧")
-        XCTAssertTrue(GoutouKeyboardSyncDelta(personName: crush).isEmpty)
+        // 换了人，上一个人的进度和关系绝不能留着
+        vc.switchSmartContact(name: "老王\(UUID().uuidString.prefix(4))", id: nil)
+        XCTAssertNil(vc.activeLivePlan)
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人")
     }
 
-    /// 以后想改：你俩现在怎样 → 改关系
-    func testRelationCanBeChangedFromTheStatusPage() throws {
+    /// 看错了能改：改过的以你为准；点「自动判断」就交还给军师
+    func testYourCorrectionWinsUntilYouHandItBack() throws {
         let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
         var picked: [String] = []
         menu.onAction = { if case .setRelation(let relation) = $0 { picked.append(relation) } }
@@ -210,8 +206,27 @@ final class VoiceTests: XCTestCase {
         menu.layoutIfNeeded()
         let tiles = walk(menu).compactMap { $0 as? UIControl }.filter { !($0 is UIButton) }
         XCTAssertEqual(tiles.count, 8)
-        let crush = try XCTUnwrap(tiles.first { tile in walk(tile).contains { ($0 as? UILabel)?.text == "暧昧" } })
-        crush.sendActions(for: .touchUpInside)
-        XCTAssertEqual(picked, ["暧昧"])
+        for title in ["暧昧", "自动判断"] {
+            try XCTUnwrap(tiles.first { tile in walk(tile).contains { ($0 as? UILabel)?.text == title } }, title).sendActions(for: .touchUpInside)
+        }
+        XCTAssertEqual(picked, ["暧昧", "自动判断"])
+
+        let (vc, window) = makeKeyboard()
+        defer { window.isHidden = true }
+        let name = "阿\(UUID().uuidString.prefix(4))"
+        vc.applyLiveInboxSnapshotForTesting(try snapshot(name, plan: ["step": 0, "name": "同事", "relation": "同事", "now": "", "next": "", "avoid": "", "opener": ""]))
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "同事")
+        vc.setRelation("暧昧", for: name)
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "暧昧")
+        vc.switchSmartContact(name: name, id: nil)
+        XCTAssertEqual(vc.savedRelation(for: name), "暧昧", "切走再回来还记得")
+        vc.setRelation(KeyboardViewController.autoRelation, for: name)
+        XCTAssertNil(vc.savedRelation(for: name))
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人")
+
+        let delta = GoutouKeyboardSyncDelta(personName: name, relationship: "暧昧").sanitized()
+        XCTAssertFalse(delta.isEmpty)
+        XCTAssertEqual(try JSONDecoder().decode(GoutouKeyboardSyncDelta.self, from: JSONEncoder().encode(delta)).relationship, "暧昧")
+        XCTAssertTrue(GoutouKeyboardSyncDelta(personName: name).isEmpty)
     }
 }

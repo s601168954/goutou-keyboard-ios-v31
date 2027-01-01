@@ -200,7 +200,7 @@ final class LiveInboxZeroTapTests: XCTestCase {
 
         brain.snapshot = snapshot(3, "老王", incoming: "报表呢", replies: ["马上发你"])
         XCTAssertTrue(spin {
-            if case .smartReplies(_, _, _, _, let unread)? = vc.topBarForTesting?.currentStateForTesting { return unread }
+            if case .smartReplies(_, _, _, _, let unread, _)? = vc.topBarForTesting?.currentStateForTesting { return unread }
             return false
         }, "别人来消息要在名字旁亮点")
         XCTAssertEqual(vc.currentPersonNameForTesting, "小雨")
@@ -262,7 +262,7 @@ final class LiveInboxZeroTapTests: XCTestCase {
     /// 一个胶囊说清状态：离线 / 密码不对 / 没配模型 / 生成中。
     func testCapsuleTellsTheRealBrainState() {
         func capsule(_ vc: KeyboardViewController) -> WeTypeTopBarView.LiveCapsule? {
-            if case .toolbar(_, _, _, _, _, _, let capsule, _)? = vc.topBarForTesting?.currentStateForTesting { return capsule }
+            if case .toolbar(_, _, _, _, _, _, let capsule, _, _)? = vc.topBarForTesting?.currentStateForTesting { return capsule }
             return nil
         }
         for (status, expected) in [(0, WeTypeTopBarView.LiveCapsule.offline), (401, .badPassword)] {

@@ -7,8 +7,6 @@ enum GoutouVoice {
     struct Card: Equatable {
         var tag: String
         var text: String
-        /// 模型自己估的「TA 有多想接」，1~5
-        var pull: Double?
     }
 
     struct Rules {
@@ -17,7 +15,7 @@ enum GoutouVoice {
         let patterns: [String: NSRegularExpression]
         let quips: [NSRegularExpression]
         let jokingTags: [String]
-        let functionChars: Set<Character>
+        let weights: [String: Double]
         let stepLean: [Int: [String: Double]]
         let workGroups: Set<String>
         let socialGroups: Set<String>
@@ -41,6 +39,7 @@ enum GoutouVoice {
               let rawShots = root["shots"] as? [String: [[String]]],
               let rawPatterns = root["patterns"] as? [String: String],
               let rawQuips = root["quips"] as? [String],
+              let weights = root["weights"] as? [String: Double],
               let tooAI = root["too_ai"] as? Int else { return nil }
         let regex: (String) -> NSRegularExpression? = { try? NSRegularExpression(pattern: $0) }
         let patterns = rawPatterns.compactMapValues(regex)
@@ -56,7 +55,7 @@ enum GoutouVoice {
             patterns: patterns,
             quips: quips,
             jokingTags: (root["joking_tags"] as? [String]) ?? [],
-            functionChars: Set((root["function_chars"] as? String) ?? ""),
+            weights: weights,
             stepLean: lean,
             workGroups: Set((root["work_groups"] as? [String]) ?? []),
             socialGroups: Set((root["social_groups"] as? [String]) ?? []),
@@ -73,12 +72,12 @@ enum GoutouVoice {
         let user: String
         let group: String
         let lastOther: String
-        let herPast: String
         let askStreak: Int
     }
 
     static func groupFor(relationship: String, romantic: Bool) -> String {
         if romantic { return "dating" }
+        if ["刚认识", "聊得来", "走近了"].contains(relationship) { return "fresh" }
         let has: ([String]) -> Bool = { $0.contains { relationship.contains($0) } }
         if has(["同事", "老板", "领导", "上级", "主管"]) { return "workplace" }
         if has(["客户", "甲方", "商务", "合作方"]) { return "negotiation" }
@@ -99,10 +98,11 @@ enum GoutouVoice {
         let line: (String) -> String = { rules.prompt[$0] ?? "" }
         let group = groupFor(relationship: relationship, romantic: romantic)
         guard let shots = rules.shots[group], !shots.isEmpty else { return nil }
+        let relation = ["dating": "rel_romantic", "fresh": "rel_fresh", "general": "rel_unknown"][group] ?? "rel_other"
         var system = [
             line("intro"),
-            line(romantic ? "rel_romantic" : "rel_other").replacingOccurrences(of: "{rel}", with: relationship),
-            line("style") + (rules.socialGroups.contains(group) ? line("style_social") : ""),
+            line(relation).replacingOccurrences(of: "{rel}", with: relationship),
+            line("style"),
             line("no_fabrication"),
         ]
         system += extras.filter { !$0.isEmpty }
@@ -127,7 +127,6 @@ enum GoutouVoice {
             user: user,
             group: group,
             lastOther: last,
-            herPast: (messages.filter { !$0.isMe && $0.text != last }.map(\.text) + facts).joined(separator: "\n"),
             askStreak: streak
         )
     }
@@ -135,7 +134,7 @@ enum GoutouVoice {
     static func cards(from raw: Any?) -> [Card] {
         ((raw as? [[String: Any]]) ?? []).prefix(10).compactMap { item in
             guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-            return Card(tag: (item["tag"] as? String) ?? "", text: text, pull: (item["p"] as? NSNumber)?.doubleValue)
+            return Card(tag: (item["tag"] as? String) ?? "", text: text)
         }
     }
 
@@ -224,53 +223,55 @@ enum GoutouVoice {
         return score
     }
 
-    private static func recalls(_ text: String, last: String, herPast: String) -> Bool {
-        guard let rules else { return false }
-        let past = Set(herPast), now = Set(plain(last))
-        return Set(plain(text).filter { past.contains($0) && !now.contains($0) && !rules.functionChars.contains($0) }).count >= 2
+    /// 越小越像真人会直接点发送的。`spoken`：真人会不会这么说，没有语言模型就不算这一项
+    private static func humanCost(_ text: String, tag: String, order: Int, smelled: Int, spoken: Double?, rules: Rules) -> Double {
+        let weight: (String) -> Double = { rules.weights[$0] ?? 0 }
+        let parts = pieces(text, " \u{3000}\n\t，,。；;！!？?").filter { !plain($0).isEmpty }
+        var cost = weight("char") * Double(plain(text).count) + weight("order") * Double(min(order, 9)) + weight("smell") * Double(min(smelled, 8))
+        if parts.count == 2 { cost += weight("two") }
+        if rules.jokingTags.contains(where: { tag.contains($0) }) { cost += weight("joke") }
+        if matches("question", text) { cost -= weight("ask") }
+        return cost - weight("spoken") * (spoken ?? 0)
     }
 
-    /// TA 有多不想接这句：越大越靠后
-    static func pullCost(_ card: Card, last: String, group: String, herPast: String = "") -> Double {
-        guard let rules else { return 0 }
-        var cost = matches("hurt", last) && rules.jokingTags.contains(where: { card.tag.contains($0) }) ? 2.0 : 0.0
-        guard rules.socialGroups.contains(group) else { return cost }
-        let flat = card.text.replacingOccurrences(of: "||", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        cost += (5.0 - min(5, max(1, card.pull ?? 3.5))) * 0.9
-        if recalls(flat, last: last, herPast: herPast) {
-            cost += plain(flat).count <= 8 || matches("question", flat) ? -1.2 : 0.8
-        }
-        if matches("brush_off", last.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            if matches("question", flat) && card.tag != "收" && card.tag != "逗" { cost += 2.0 }
-        } else if matches("dead_end", flat) {
-            cost += 2.5
-        } else if card.tag == "问" && matches("survey", flat) && !matches("care", last) {
-            cost += 1.0
-        }
+    /// 时机不对：TA 难受时开玩笑，TA 在敷衍时还追问
+    private static func moodCost(_ text: String, tag: String, last: String, group: String, isBrushedOff: Bool, rules: Rules) -> Double {
+        var cost = matches("hurt", last) && rules.jokingTags.contains(where: { tag.contains($0) }) ? 2.0 : 0.0
+        if rules.socialGroups.contains(group), isBrushedOff, matches("question", text), tag != "收", tag != "逗" { cost += 2.0 }
         return cost
     }
 
-    /// 从多写的候选里挑：先像人，再看 TA 想不想接，最后长短和动作错开。不够 3 条就少给，不拿 AI 腔凑数。
+    /// 从多写的候选里挑：先像真人，再看时机，最后错开。不够 3 条就少给，不拿 AI 腔凑数。
     static func choose(
-        _ cards: [Card], last: String, group: String, limit: Int = 3, herPast: String = "", step: Int = 0, askStreak: Int = 0
+        _ cards: [Card], last: String, group: String, limit: Int = 3, step: Int = 0, askStreak: Int = 0,
+        spoken: (String) -> Double? = { GoutouLexiconPro.shared.spokenScore($0) }
     ) -> [Card] {
         guard let rules else { return Array(cards.prefix(limit)) }
-        struct Entry { let card: Card; let smell: Int; let cost: Double; let size: Int }
+        struct Entry { let card: Card; let smell: Int; let cost: Double; let size: Int; let isAsk: Bool; let isDeadEnd: Bool }
+        let isBrushedOff = matches("brush_off", last.trimmingCharacters(in: .whitespacesAndNewlines))
         let pool = cards.enumerated().map { index, card -> Entry in
             let bad = smell(card.text, last: last, group: group)
-            var cost = Double(bad) + pullCost(card, last: last, group: group, herPast: herPast) + 0.05 * Double(index)
-            if group == "dating" {
+            let flat = card.text.replacingOccurrences(of: "||", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            let isAsk = matches("question", flat)
+            var cost = humanCost(flat, tag: card.tag, order: index, smelled: bad, spoken: spoken(card.text), rules: rules)
+                + moodCost(card.text, tag: card.tag, last: last, group: group, isBrushedOff: isBrushedOff, rules: rules)
+            if group == "dating" || group == "fresh" {
                 cost += rules.stepLean[step]?[card.tag] ?? 0
-                if askStreak >= 2 && card.tag == "问" { cost += 1.5 }
+                if askStreak >= 2 && isAsk { cost += 1.5 }
             }
-            return Entry(card: card, smell: bad, cost: cost, size: plain(card.text).count)
+            return Entry(card: card, smell: bad, cost: cost, size: plain(card.text).count, isAsk: isAsk, isDeadEnd: matches("dead_end", flat))
         }
         var rest = pool.filter { $0.smell < rules.tooAI }
         if rest.isEmpty, let lightest = pool.min(by: { $0.smell < $1.smell }) { rest = [lightest] }
         var picked: [Entry] = []
         while !rest.isEmpty && picked.count < limit {
+            // 三条别都是一个路数：同一种动作、全是问句、全是接不下去的「好」
             let weight: (Entry) -> Double = { e in
-                e.cost + (picked.contains { $0.card.tag == e.card.tag } ? 0.8 : 0) + (picked.contains { $0.size == e.size } ? 0.3 : 0)
+                var more = !isBrushedOff && picked.contains { $0.card.tag == e.card.tag } ? 0.5 : 0
+                if picked.contains(where: { $0.size == e.size }) { more += 0.2 }
+                if e.isAsk && picked.filter(\.isAsk).count >= 2 { more += 0.8 }
+                if e.isDeadEnd && !isBrushedOff && rules.socialGroups.contains(group) && picked.contains(where: \.isDeadEnd) { more += 1.5 }
+                return e.cost + more
             }
             guard let best = rest.indices.min(by: { weight(rest[$0]) < weight(rest[$1]) }) else { break }
             picked.append(rest.remove(at: best))
@@ -300,23 +301,40 @@ enum GoutouVoice {
     }
 }
 
-/// 你俩现在怎样：走到哪一步、下一步、先别做什么（电脑端 `server/rapport.py` 算好发过来）
+/// 你俩现在怎样：是什么关系、走到哪一步、凭什么、还差什么、下一步（电脑端 `server/rapport.py` 从聊天里看出来的，不用你选）
 struct GoutouRapportPlan: Equatable {
     let step: Int
     let name: String
+    /// 出候选用的关系名：刚认识 / 聊得来 / 暧昧 / 同事 / 客户…
+    var relation = ""
+    /// 认识第 3 天
+    var since = ""
+    /// 近了 / 淡了，没变化为空
+    var trend = ""
     let now: String
+    var need = ""
     let next: String
     let avoid: String
     let opener: String
+    /// 你手动改过关系
+    var isFixed = false
 
-    /// 1~5 步；6 = 已经在一起；0 = 对方明确拒绝，到此为止
+    /// 聊得来 ↑ · 认识第 3 天
     var title: String {
-        (1...5).contains(step) ? "第 \(step) 步 · \(name)" : name
+        [name + arrow, since].filter { !$0.isEmpty }.joined(separator: " · ")
     }
+
+    /// 跟在名字后面的几个字；还没看出来就空着
+    var badge: String { step == 0 && relation.isEmpty ? "" : name + arrow }
+
+    private var arrow: String { ["近了": " ↑", "淡了": " ↓"][trend] ?? "" }
 
     static func parse(_ raw: Any?) -> GoutouRapportPlan? {
         guard let dict = raw as? [String: Any], let step = dict["step"] as? Int, let name = dict["name"] as? String, !name.isEmpty else { return nil }
         let text: (String) -> String = { ((dict[$0] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-        return GoutouRapportPlan(step: step, name: name, now: text("now"), next: text("next"), avoid: text("avoid"), opener: text("opener"))
+        return GoutouRapportPlan(
+            step: step, name: name, relation: text("relation"), since: text("since"), trend: text("trend"), now: text("now"),
+            need: text("need"), next: text("next"), avoid: text("avoid"), opener: text("opener"), isFixed: (dict["fixed"] as? Bool) ?? false
+        )
     }
 }

@@ -14,7 +14,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "5.0.24"
+    MARKETING_VERSION: "5.0.25"
     CURRENT_PROJECT_VERSION: 1
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
@@ -229,6 +229,9 @@ targets:
       - path: Shared/GoutouMemoryNotes.swift
       - path: Shared/GoutouVoice.swift
       - path: Shared/Voice/voice.json
+        buildPhase: resources
+      # 「真人会不会这么说」要用打字那份语言模型，单测核对手机和电脑算得一样
+      - path: Keyboard/Resources/LexiconPro/goutou_lm_pro.bin
         buildPhase: resources
       - path: Shared/GoutouLiveInboxLongPoller.swift
       - path: Shared/SharedChatFingerprint.swift

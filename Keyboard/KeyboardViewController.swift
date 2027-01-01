@@ -94,8 +94,6 @@ final class KeyboardViewController: UIInputViewController {
     var sentMatchEnabledForTesting = false
     /// 这个输入框已经问过「在跟谁聊」，不再问第二遍
     var didAskWho = false
-    /// 正在问「TA 是你的谁」的那个人
-    var relationPickerName: String?
     /// 每次切人或改关系加一：迟到的旧结果不能盖掉新的
     var liveSwitchGeneration = 0
     var activeLiveCandidateIDs: [String] = []
@@ -488,7 +486,6 @@ final class KeyboardViewController: UIInputViewController {
         didAskWho = false
         suggestedWho = []
         suggestedThreads = []
-        relationPickerName = nil
         pendingSentMessage = nil
         activeAdoptedDraft = nil
         lastObservedHostDraftBefore = ""
@@ -532,15 +529,18 @@ final class KeyboardViewController: UIInputViewController {
 
     /// v5.0.21 (3.3)：当前对象关系（主 App 8 种关系直传；未知/旧数据一律默认「普通熟人」，严禁默认恋爱）
     private var currentPersonRelationship: String {
-        if let rel = activeSmartPersonRelationship?.trimmingCharacters(in: .whitespacesAndNewlines), !rel.isEmpty {
-            return rel == "其他" ? "普通熟人" : rel
+        if let rel = activeSmartPersonRelationship?.trimmingCharacters(in: .whitespacesAndNewlines), !["", "其他", "普通熟人"].contains(rel) {
+            return rel
         }
         if let pid = currentEffectivePersonID {
             let d = workspaceForAgent.loadDossier(personID: pid, fallbackName: currentPersonName)
             let label = d.relationshipLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             if !["", "熟悉中", "其他", "普通熟人"].contains(label) { return label }
         }
-        return savedRelation(for: currentPersonName) ?? "普通熟人"
+        if let marked = savedRelation(for: currentPersonName) { return marked }
+        // 电脑从聊天里看出来的；电脑不在线时手机自己出候选也照着它
+        let seen = activeLivePlan?.relation ?? ""
+        return seen.isEmpty ? "普通熟人" : seen
     }
 
     private var isCurrentPersonRomantic: Bool {
@@ -3333,17 +3333,6 @@ extension KeyboardViewController {
             isShowingLiveContactSwitcher = false
             didAskWho = true
         }
-        weTypeTopBar?.offersRelation = activeSmartPersonName.map(needsRelation) ?? false
-        if let name = relationPickerName {
-            if isTypingOrEditingDraft {
-                relationPickerName = nil
-            } else {
-                draftAdvisor.interrupted()
-                updateKeyboardHeight(for: weTypeIdleHeight)
-                weTypeTopBar?.render(.relationPicker(name: name))
-                return
-            }
-        }
         if isShowingLiveContactSwitcher {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeIdleHeight)
@@ -3423,7 +3412,8 @@ extension KeyboardViewController {
                 items: activeSmartReplies,
                 isRewrite: draftLengthBeforeRewrite > 0,
                 intimacyScore: currentScore,
-                hasOtherUnread: hasUnreadSmartReply
+                hasOtherUnread: hasUnreadSmartReply,
+                stage: activeLivePlan?.badge ?? ""
             ))
         } else if !activeAssociations.isEmpty && keyboardPrefs.bigramPredictionEnabled {
             draftAdvisor.interrupted()
@@ -3592,7 +3582,8 @@ extension KeyboardViewController {
                 directShortcutURL: directURL,
                 isBrainOnline: isBrainOnline,
                 capsule: capsule,
-                collapsedReplyCount: (areSmartRepliesCollapsed && !isCurrentContactSuppressed) ? activeSmartReplies.count : 0
+                collapsedReplyCount: (areSmartRepliesCollapsed && !isCurrentContactSuppressed) ? activeSmartReplies.count : 0,
+                stage: isLiveContactLocked ? (activeLivePlan?.badge ?? "") : ""
             ))
         }
     }
@@ -4503,7 +4494,7 @@ extension KeyboardViewController {
             if let name = activeSmartPersonName ?? activeLiveContacts.first?.contactName {
                 setRelation(relation, for: name)
             } else {
-                weTypeTopBar?.render(.notice("先点「切对象」选人，再标关系"))
+                weTypeTopBar?.render(.notice("先点「切对象」选人，再改关系"))
             }
         case .openContactSwitcher:
             setOverlay(.none)
@@ -5753,10 +5744,10 @@ extension KeyboardViewController {
                     // 多写了几条，先过雷区，再挑最像人、对方最想接的 3 条
                     let safe = GoutouVoice.cards(from: d["replies"]).compactMap { card -> GoutouVoice.Card? in
                         guard let text = self.vetKeyboardCandidates([card.text]).first else { return nil }
-                        return GoutouVoice.Card(tag: card.tag, text: text, pull: card.pull)
+                        return GoutouVoice.Card(tag: card.tag, text: text)
                     }
                     let picked = GoutouVoice.choose(
-                        safe, last: voice.lastOther, group: voice.group, herPast: voice.herPast, askStreak: voice.askStreak
+                        safe, last: voice.lastOther, group: voice.group, step: self.activeLivePlan?.step ?? 0, askStreak: voice.askStreak
                     )
                     replies = picked.map(\.text)
                     structuredOptions = picked.map { GoutouAgentReplyOption(tag: $0.tag, text: $0.text, expectedReaction: "") }
@@ -7507,15 +7498,6 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         if isShowingLiveContactSwitcher {
             syncLiveInboxFromBrainServer(force: true, userRequested: false)
         }
-    }
-
-    func weTypeTopBarDidTapAskRelation(_ bar: WeTypeTopBarView) {
-        guard let name = activeSmartPersonName, askRelationIfNeeded(for: name) else { return }
-        refreshTopBarAndComposing()
-    }
-
-    func weTypeTopBar(_ bar: WeTypeTopBarView, didPickRelation relation: String, forContact contactName: String) {
-        setRelation(relation, for: contactName)
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didPickReply reply: String, forContact contactName: String) {

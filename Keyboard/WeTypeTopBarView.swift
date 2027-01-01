@@ -44,8 +44,6 @@ protocol WeTypeTopBarDelegate: AnyObject {
     /// v5.0.17：极简 5 槽与常驻游戏模式回调
     func weTypeTopBarDidTapLiveContactPill(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectLiveContact contactName: String)
-    func weTypeTopBar(_ bar: WeTypeTopBarView, didPickRelation relation: String, forContact contactName: String)
-    func weTypeTopBarDidTapAskRelation(_ bar: WeTypeTopBarView)
     /// 拿不准在跟谁聊时，直接点了某人的那句候选
     func weTypeTopBar(_ bar: WeTypeTopBarView, didPickReply reply: String, forContact contactName: String)
     func weTypeTopBarDidTapRefreshLiveContacts(_ bar: WeTypeTopBarView)
@@ -58,8 +56,6 @@ protocol WeTypeTopBarDelegate: AnyObject {
 }
 
 extension WeTypeTopBarDelegate {
-    func weTypeTopBarDidTapAskRelation(_ bar: WeTypeTopBarView) {}
-    func weTypeTopBar(_ bar: WeTypeTopBarView, didPickRelation relation: String, forContact contactName: String) {}
     func weTypeTopBar(_ bar: WeTypeTopBarView, didPickReply reply: String, forContact contactName: String) {}
     func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {}
@@ -101,8 +97,6 @@ final class WeTypeTopBarView: UIView {
     /// 加载条最多挂这么久
     static var loadingTimeoutSeconds: TimeInterval = 10
 
-    static let relationChoices = ["暧昧", "恋爱", "朋友", "同事", "老板", "客户", "家人"]
-
     struct WhoItem: Equatable {
         let name: String
         let reply: String?
@@ -117,16 +111,16 @@ final class WeTypeTopBarView: UIView {
             directShortcutURL: URL? = nil,
             isBrainOnline: Bool = false,
             capsule: LiveCapsule = .contact,
-            collapsedReplyCount: Int = 0
+            collapsedReplyCount: Int = 0,
+            stage: String = ""
         )
         case composing(pinyin: String, candidates: [String], expanded: Bool)
         case loading(String)
-        case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil, hasOtherUnread: Bool = false)
+        /// `stage`：你俩走到哪（聊得来 ↑），电脑从聊天里看出来的
+        case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil, hasOtherUnread: Bool = false, stage: String = "")
         /// v5.0.17：顶栏内联 1 点快切 PC 微信联系人条（严格同高 38pt 零跳高）
         /// 拿不准在跟谁聊：每个人的名字后面跟着给 TA 的候选
         case whoPicker(items: [WhoItem])
-        /// TA 是你的谁：第一次切到这个人时，趁等候选的几秒问一句
-        case relationPicker(name: String)
         case contactSwitcher(contacts: [GoutouLiveContactSummary], activeContact: String?, question: String? = nil)
         case notice(String)
         /// v5.0.21 (3.2)：诚实失败 + 可点击重试（附具体原因：没配模型/密钥错/超时/额度不足/截断/网关没开）
@@ -598,10 +592,11 @@ final class WeTypeTopBarView: UIView {
         render(currentState)
     }
 
-    /// 还不知道 TA 是谁时，候选末尾多一个不挡事的小按钮
-    var offersRelation = false
-
     func isShowingNotice(_ text: String) -> Bool { currentState == .notice(text) }
+
+    private static func nameWithStage(_ name: String, _ stage: String) -> String {
+        stage.isEmpty ? "\(name) ▾" : "\(name.prefix(4)) · \(stage) ▾"
+    }
 
     func render(_ state: DisplayState) {
         let prevWasStreaming: Bool = {
@@ -616,7 +611,7 @@ final class WeTypeTopBarView: UIView {
         if smartScroll.isHidden { smartScroll.isHidden = false }
 
         switch state {
-        case .toolbar(let personName, let hasUnread, let intimacyBadge, let stopLossLevel, let directShortcutURL, let isBrainOnline, let capsule, let collapsedReplyCount):
+        case .toolbar(let personName, let hasUnread, let intimacyBadge, let stopLossLevel, let directShortcutURL, let isBrainOnline, let capsule, let collapsedReplyCount, let stage):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = false
             composingContainer.isHidden = true
@@ -657,7 +652,7 @@ final class WeTypeTopBarView: UIView {
                         let badge = intimacyBadge ?? ""
                         pillTitle = "⚠️ " + (shortName.isEmpty ? badge : shortName) + " ▾"
                     } else {
-                        pillTitle = shortName.isEmpty ? "选聊天 ▾" : "\(shortName) ▾"
+                        pillTitle = shortName.isEmpty ? "选聊天 ▾" : Self.nameWithStage(shortName, stage)
                     }
                 }
                 UIView.performWithoutAnimation {
@@ -751,29 +746,6 @@ final class WeTypeTopBarView: UIView {
             }
             CATransaction.commit()
 
-        case .relationPicker(let name):
-            if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
-            toolbarContainer.isHidden = true
-            composingContainer.isHidden = true
-            smartContainer.isHidden = false
-            setSmartMentorVisible(false)
-            clearSmartStack()
-            let ask = UILabel()
-            ask.text = "\(name.prefix(5)) 是你的？"
-            ask.font = .systemFont(ofSize: 12.5, weight: .semibold)
-            ask.textColor = GoutouTheme.text
-            smartStack.addArrangedSubview(ask)
-            for choice in Self.relationChoices {
-                let chip = makePill(title: choice, accent: false, action: #selector(didTapRelation(_:)))
-                chip.payload = choice
-                chip.accessibilityLabel = "\(name) 是\(choice)"
-                smartStack.addArrangedSubview(chip)
-            }
-            let skip = makePill(title: "跳过", accent: false, action: #selector(didTapRelation(_:)))
-            skip.payload = KeyboardViewController.skippedRelation
-            smartStack.addArrangedSubview(skip)
-            smartScroll.setContentOffset(.zero, animated: false)
-
         case .whoPicker(let items):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
@@ -839,7 +811,8 @@ final class WeTypeTopBarView: UIView {
                     let dot = item.unreadCount > 0 ? "● " : (item.hasReplies ? "✨ " : "")
                     let shortName = String(item.contactName.prefix(6))
                     let chip = NineKeyButton(type: .custom)
-                    chip.setTitle("\(dot)\(shortName)", for: .normal)
+                    let stage = item.stage ?? ""
+                    chip.setTitle("\(dot)\(shortName)\(stage.isEmpty ? "" : " \(stage)")", for: .normal)
                     chip.titleLabel?.font = .systemFont(ofSize: 12, weight: isSelected ? .bold : .medium)
                     chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
                     chip.payload = item.contactName
@@ -888,7 +861,7 @@ final class WeTypeTopBarView: UIView {
             loadingTimeoutWorkItem = expire
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.loadingTimeoutSeconds, execute: expire)
 
-        case .smartReplies(let personName, let items, let isRewrite, let intimacyScore, let hasOtherUnread):
+        case .smartReplies(let personName, let items, let isRewrite, let intimacyScore, let hasOtherUnread, let stage):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
@@ -902,7 +875,9 @@ final class WeTypeTopBarView: UIView {
             if !isRewrite {
                 let shortName = String((personName ?? "").prefix(5))
                 let title: String
-                if let score = intimacyScore, !shortName.isEmpty {
+                if !stage.isEmpty && !shortName.isEmpty {
+                    title = Self.nameWithStage(shortName, stage)
+                } else if let score = intimacyScore, !shortName.isEmpty {
                     title = "\(shortName) \(score)° ▾"
                 } else if !shortName.isEmpty {
                     title = "\(shortName) ▾"
@@ -941,12 +916,6 @@ final class WeTypeTopBarView: UIView {
                 btn.tag = idx
                 btn.addTarget(self, action: #selector(didTapSmartReply(_:)), for: .touchUpInside)
                 smartStack.addArrangedSubview(btn)
-            }
-
-            if offersRelation && !isRewrite {
-                let who = makePill(title: "TA 是你的？", accent: false, action: #selector(didTapAskRelation))
-                who.accessibilityLabel = "告诉军师 TA 是你的谁，回法会跟着变"
-                smartStack.addArrangedSubview(who)
             }
 
             let regen = makePill(title: "↻", accent: false, action: #selector(didTapRegenerate))
@@ -1517,17 +1486,6 @@ final class WeTypeTopBarView: UIView {
         GoutouHaptics.selection()
         guard let name = sender.payload, !name.isEmpty else { return }
         delegate?.weTypeTopBar(self, didSelectLiveContact: name)
-    }
-
-    @objc private func didTapAskRelation() {
-        GoutouHaptics.light()
-        delegate?.weTypeTopBarDidTapAskRelation(self)
-    }
-
-    @objc private func didTapRelation(_ sender: NineKeyButton) {
-        guard let relation = sender.payload, case .relationPicker(let name) = currentState else { return }
-        GoutouHaptics.selection()
-        delegate?.weTypeTopBar(self, didPickRelation: relation, forContact: name)
     }
 
     @objc private func didTapWhoReply(_ sender: NineKeyButton) {
