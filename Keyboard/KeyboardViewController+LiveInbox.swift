@@ -152,13 +152,15 @@ extension KeyboardViewController {
         }
 
         let hasSomethingToShow = !thread.replies.isEmpty || thread.replyState == "generating"
-        let canAutoBind = !isLiveContactLocked && !isExplicitStop && hasSomethingToShow && isChatLikeInputField
+        // 电脑拿不准你打开的是谁的聊天：不猜，让你点
+        let isUnsureWho = !userInitiatedSwitch && !isLiveContactLocked && !snap.contactCertain
+        let canAutoBind = !isUnsureWho && !isLiveContactLocked && !isExplicitStop && hasSomethingToShow && isChatLikeInputField
         let decision = typingSessionGuard.evaluateLiveInbox(
             snap,
             capturedDocumentID: sourceDocumentID,
             userInitiatedSwitch: userInitiatedSwitch,
             isBusy: isTypingOrEditingDraft || (!userInitiatedSwitch && weTypeTopBar?.isUserTouchingReplies == true),
-            isSameExplicitContact: isSameExplicitContact,
+            isSameExplicitContact: isSameExplicitContact && (!isUnsureWho || isExplicitStop),
             isExplicitStop: isExplicitStop,
             canAutoBind: canAutoBind,
             isFullResync: isFullResync,
@@ -175,6 +177,7 @@ extension KeyboardViewController {
 
         case .retainOtherContactPassive:
             // 严禁把 PC 侧其他联系人的最新来信擅自切换为 iOS 当前输入对象！仅留存在活体联系人列表并按空闲轻提示。
+            if isUnsureWho && askWhoIfNeeded(snap) { return }
             if activeOverlay == .deluxeHub {
                 refreshDeluxeHub()
             } else if !isTypingOrEditingDraft && !isPanelVisible {
@@ -193,7 +196,7 @@ extension KeyboardViewController {
             return
 
         case .applyNow:
-            break
+            if contactPickerMode == .unsure { isShowingLiveContactSwitcher = false }
         }
 
         let isDifferentContact = activeSmartPersonName?.lowercased() != resolvedName.lowercased()

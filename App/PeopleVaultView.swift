@@ -1258,17 +1258,81 @@ private struct MemoryEditorSheet: View {
     @State private var category: VaultMemoryCategory = .preference
     @State private var importance: Int = 4
     @State private var isPinned: Bool = false
+    /// 拆好的几条；空 = 还没拆，按原话存一条
+    @State private var notes: [GoutouMemoryNote] = []
+    @State private var isSplitting = false
+    @State private var hint = ""
+
+    private var trimmed: String { content.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func split() async {
+        isSplitting = true
+        hint = ""
+        defer { isSplitting = false }
+        let source = trimmed
+        let name = vault.people.first { $0.id == personID }?.name ?? ""
+        let found = await vault.splitIntoNotes(source, personName: name)
+        guard source == trimmed else { return }
+        notes = found
+        if found.isEmpty {
+            hint = "没拆出来，直接点「保存」会按原话存一条。"
+        } else {
+            AppHaptics.success()
+        }
+    }
+
+    private func detail(_ note: GoutouMemoryNote) -> String {
+        var parts = [note.category.isEmpty ? "事实" : note.category]
+        if note.isAboutMe { parts.append("说的是你") }
+        if let day = note.expiresAt { parts.append("\(day.formatted(.dateTime.month().day())) 后自动忘掉") }
+        return parts.joined(separator: " · ")
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("写下一条值得记住的信息（如：不吃香菜 / 生日 10 月 12 日 / 聊天偏慢热）", text: $content, axis: .vertical)
-                        .lineLimit(3...6)
+                    TextField(
+                        existing == nil ? "想到啥说啥，一段话也行。比如：不吃香菜，最近在考研别老约，下周三生日" : "记忆内容",
+                        text: $content,
+                        axis: .vertical
+                    )
+                    .lineLimit(3...8)
+                    .onChange(of: content) { _ in notes = [] }
+                    if existing == nil && notes.isEmpty {
+                        Button {
+                            Task { await split() }
+                        } label: {
+                            HStack {
+                                Label(isSplitting ? "正在分条，大概十几秒…" : "帮我分成几条", systemImage: "wand.and.stars")
+                                if isSplitting { Spacer(); ProgressView() }
+                            }
+                        }
+                        .disabled(isSplitting || trimmed.count < 2)
+                    }
                 } header: {
                     Text("记忆内容")
+                } footer: {
+                    if !hint.isEmpty { Text(hint) }
                 }
 
+                if !notes.isEmpty {
+                    Section {
+                        ForEach(notes.indices, id: \.self) { i in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(notes[i].content)
+                                Text(detail(notes[i])).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .onDelete { notes.remove(atOffsets: $0) }
+                    } header: {
+                        Text("分成 \(notes.count) 条")
+                    } footer: {
+                        Text("不对的左滑删掉，再点保存。")
+                    }
+                }
+
+                if notes.isEmpty {
                 Section {
                     Picker("分类", selection: $category) {
                         ForEach(VaultMemoryCategory.allCases) { cat in
@@ -1277,6 +1341,7 @@ private struct MemoryEditorSheet: View {
                     }
                     Stepper("重要度：\(String(repeating: "★", count: importance))", value: $importance, in: 1...5)
                     Toggle("置顶（每次优先喂给 AI）", isOn: $isPinned)
+                }
                 }
             }
             .navigationTitle(existing == nil ? "新增记忆" : "编辑记忆")
@@ -1302,6 +1367,8 @@ private struct MemoryEditorSheet: View {
                             existing.importance = importance
                             existing.isPinned = isPinned
                             vault.updateMemory(existing, for: personID)
+                        } else if !notes.isEmpty {
+                            vault.saveNotes(notes, for: personID)
                         } else {
                             vault.addMemory(
                                 to: personID,

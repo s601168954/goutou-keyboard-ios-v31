@@ -80,7 +80,15 @@ final class KeyboardViewController: UIInputViewController {
         let documentID: UUID
         let insertedAt: Date
     }
-    private var isShowingLiveContactSwitcher = false
+    var isShowingLiveContactSwitcher = false {
+        didSet { if !isShowingLiveContactSwitcher { contactPickerMode = .manual } }
+    }
+    /// 选人条为什么出现：你自己点开 / 电脑拿不准在跟谁聊 / 「记一条」前先选人
+    enum ContactPickerMode { case manual, unsure, forNote }
+    var contactPickerMode: ContactPickerMode = .manual
+    var suggestedLiveContacts: [GoutouLiveContactSummary] = []
+    /// 这个输入框已经问过「在跟谁聊」，不再问第二遍
+    var didAskWho = false
     var activeLiveCandidateIDs: [String] = []
     var activeLiveIntimacyScore: Int?
     var activeLiveStage: String = ""
@@ -169,20 +177,24 @@ final class KeyboardViewController: UIInputViewController {
     private var activePendingCapsule: GoutouPendingDraftCapsule? = GoutouPendingDraftCapsule.load()
     private var activeStoryline: GoutouRollingStoryline?
     private var activeTurnDiff: GoutouTurnDiffReport?
-    private var selfProfile: GoutouSelfProfile = GoutouSelfProfile.load()
+    var selfProfile: GoutouSelfProfile = GoutouSelfProfile.load()
     private var tasteMemory: GoutouTasteMemory = GoutouTasteMemory.load()
     private var activeAgentChatMessages: [GoutouKeyboardAgentMessage] = []
     private var activeWhisperCue: GoutouWhisperCue = .silent
     private var dismissedWhisperDraft: String?
-    private var isPrivateAgentInputActive: Bool = false
-    private var isPrivateGoalInputMode: Bool = false
-    private var privateAgentQuery: String = ""
+    var isPrivateAgentInputActive: Bool = false
+    var isPrivateGoalInputMode: Bool = false {
+        didSet { isPrivateNoteInputMode = false }
+    }
+    /// 「记一条」：私密输入框里写的是要记的事，不是提问
+    var isPrivateNoteInputMode = false
+    var privateAgentQuery: String = ""
     // MARK: - v5.0.3 键盘私密跟进目标会话（仅留键盘本地，绝不跨进程/不发模型/不写宿主）
-    private var goalDefaults: UserDefaults = .standard
+    var goalDefaults: UserDefaults = .standard
     private lazy var goalSession: GTGoalSession = GTGoalSession(defaults: goalDefaults)
     private lazy var draftAdvisor: GoutouDraftAdvisor = GoutouDraftAdvisor(defaults: goalDefaults)
     /// v5.0.5：按人持久硬约束账本 + 按人持久 ReAct 对话账本 + System 0 上下文提权 + 3 回合品味晋升确认
-    private lazy var keyboardConstraintLedger: GTKeyboardConstraintLedger = GTKeyboardConstraintLedger(defaults: goalDefaults)
+    lazy var keyboardConstraintLedger: GTKeyboardConstraintLedger = GTKeyboardConstraintLedger(defaults: goalDefaults)
     private lazy var agentChatStore: GTKeyboardAgentChatStore = GTKeyboardAgentChatStore(defaults: goalDefaults)
     private let contextLexiconBooster = GoutouContextLexiconBooster()
     var pendingTastePromotion: GTPendingTastePromotion?
@@ -462,6 +474,7 @@ final class KeyboardViewController: UIInputViewController {
         dismissedGhostTabDraft = nil
         hasUnreadSmartReply = false
         isShowingLiveContactSwitcher = false
+        didAskWho = false
         activeAdoptedDraft = nil
         lastObservedHostDraftBefore = ""
         lastObservedHostDraftDocID = docID
@@ -589,18 +602,32 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func currentStoragePersonKey() -> String {
-        (currentEffectivePersonID ?? activeProfileID).uuidString
+    /// 有档案用档案 ID；只知道名字的人按名字存，绝不混进默认档案
+    func currentStoragePersonKey() -> String {
+        currentEffectivePersonID?.uuidString ?? Self.nameOnlyKey(currentPersonName)
+    }
+
+    private static func nameOnlyKey(_ name: String) -> String {
+        "name:" + GoutouContactNameSanitizer.clean(name).lowercased()
+    }
+
+    /// 之前只知道名字时记的，建档后并到档案名下
+    private func adoptNameOnlyMemories(name: String, into key: String) {
+        var map = (goalDefaults.dictionary(forKey: Self.localPersonMemoriesStorageKey) as? [String: [String]]) ?? [:]
+        guard let earlier = map.removeValue(forKey: Self.nameOnlyKey(name)) else { return }
+        let existing = map[key] ?? []
+        map[key] = Array((existing + earlier.filter { !existing.contains($0) }).prefix(24))
+        goalDefaults.set(map, forKey: Self.localPersonMemoriesStorageKey)
     }
 
     private func loadLocalPersonMemories(for key: String) -> [String] {
         guard let map = goalDefaults.dictionary(forKey: Self.localPersonMemoriesStorageKey) as? [String: [String]] else {
             return []
         }
-        return map[key] ?? []
+        return GoutouMemoryNote.activeLines(map[key] ?? [])
     }
 
-    private func appendLocalPersonMemory(_ content: String, for key: String) {
+    func appendLocalPersonMemory(_ content: String, for key: String) {
         let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard clean.count >= 2 else { return }
         var map = (goalDefaults.dictionary(forKey: Self.localPersonMemoriesStorageKey) as? [String: [String]]) ?? [:]
@@ -610,7 +637,7 @@ final class KeyboardViewController: UIInputViewController {
         if list.count > 24 { list = Array(list.prefix(24)) }
         map[key] = list
         goalDefaults.set(map, forKey: Self.localPersonMemoriesStorageKey)
-        currentContactLocalMemories = list
+        if key == currentStoragePersonKey() { currentContactLocalMemories = list }
     }
 
     private func invalidateContactCaches() {
@@ -677,7 +704,7 @@ final class KeyboardViewController: UIInputViewController {
         return computed
     }
 
-    private func refreshContextLexiconBooster() {
+    func refreshContextLexiconBooster() {
         invalidateContactCaches()
         guard !isCurrentContactSuppressed else {
             contextLexiconBooster.reset()
@@ -708,7 +735,7 @@ final class KeyboardViewController: UIInputViewController {
         return vet.accepted
     }
 
-    private var currentEffectivePersonID: UUID? {
+    var currentEffectivePersonID: UUID? {
         bridgePersonID ?? (activeSmartPersonName == nil ? activeProfileID : nil)
     }
 
@@ -821,7 +848,7 @@ final class KeyboardViewController: UIInputViewController {
         invalidateContactCaches()
         activeLiveSpecialists = []
         activePrefetchMatch = nil
-        currentContactLocalMemories = []
+        currentContactLocalMemories = (id == nil && name != nil) ? loadLocalPersonMemories(for: currentStoragePersonKey()) : []
         lastRecordedWhisperKey = nil
         contextLexiconBooster.reset()
         lastObservedSignalToken = nil
@@ -857,6 +884,7 @@ final class KeyboardViewController: UIInputViewController {
             boundGoalPersonID = targetGoalID
             goalSession.bind(targetGoalID)
             if let key = targetGoalID?.uuidString {
+                if let name, id != nil { adoptNameOnlyMemories(name: name, into: key) }
                 currentContactLocalMemories = loadLocalPersonMemories(for: key)
                 activeAgentChatMessages = agentChatStore.load(for: key)
             }
@@ -919,7 +947,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private weak var mentorPanel: GoutouPanelView?
     private var segments: [GoutouSegment] = []
-    private var memory: [PersonMemory] = []
+    var memory: [PersonMemory] = []
     /// 自动归纳完之后给一句提示
     private var memoryNote: String?
     /// 上一次分析的记忆筛选结果（调试用，不进主界面）
@@ -934,7 +962,7 @@ final class KeyboardViewController: UIInputViewController {
     private var memoryPendingDeleteID: UUID?
     /// 全部人物档案 + 当前是谁（第六阶段：一人一份上下文/记忆/总结）
     private var profiles: [GoutouPersonProfile] = []
-    private var activeProfileID: UUID = GoutouProfileStore.activeProfile().id
+    var activeProfileID: UUID = GoutouProfileStore.activeProfile().id
     private var panelState: GoutouPanelState = .empty(banner: nil)
     /// 识别聊天：预览 → 使用 → 取消使用 的状态机（纯内存，不持久化，阶段 8 不接 AI）
     var recognizedChat = RecognizedChatSession()
@@ -1652,6 +1680,7 @@ final class KeyboardViewController: UIInputViewController {
             SharedConstants.sharedDefaults?.set(Date().timeIntervalSince1970, forKey: GoutouKeyboardPrefs.fullAccessSeenKey)
         }
         syncDocumentContextIfNeeded()
+        flushAbandonedNotes()
         updateReturnKeyTitle()
         if hasFullAccess && !isTypingOrEditingDraft {
             let curChangeCount = UIPasteboard.general.changeCount
@@ -3244,16 +3273,27 @@ extension KeyboardViewController {
         if isPrivateAgentInputActive {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeIdleHeight)
-            weTypeTopBar?.render(.privateAgentInput(query: privateAgentQuery, isGoalMode: isPrivateGoalInputMode))
+            weTypeTopBar?.render(.privateAgentInput(
+                query: privateAgentQuery,
+                isGoalMode: isPrivateGoalInputMode,
+                notePerson: isPrivateNoteInputMode ? (activeSmartPersonName ?? "") : nil
+            ))
             return
         }
 
+        // 你已经开始写了，就不再追着问
+        if isShowingLiveContactSwitcher && contactPickerMode == .unsure && isTypingOrEditingDraft {
+            isShowingLiveContactSwitcher = false
+            didAskWho = true
+        }
         if isShowingLiveContactSwitcher {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeIdleHeight)
+            let isUnsure = contactPickerMode == .unsure
             weTypeTopBar?.render(.contactSwitcher(
-                contacts: activeLiveContacts,
-                activeContact: activeSmartPersonName ?? activeLiveContacts.first?.contactName
+                contacts: isUnsure ? suggestedLiveContacts : activeLiveContacts,
+                activeContact: contactPickerMode == .manual ? (activeSmartPersonName ?? activeLiveContacts.first?.contactName) : nil,
+                question: isUnsure ? "在跟谁聊？" : (contactPickerMode == .forNote ? "记谁的？" : nil)
             ))
             return
         }
@@ -4391,9 +4431,13 @@ extension KeyboardViewController {
             setOverlay(.none)
             showMentorPanel()
             mentorPanel?.openLocalConfigScreen()
+        case .openNote:
+            setOverlay(.none)
+            openNoteInput()
         case .openContactSwitcher:
             setOverlay(.none)
             isShowingLiveContactSwitcher = true
+            contactPickerMode = .manual
             refreshTopBarAndComposing()
             if hasFullAccess, config?.hasBrainServer == true {
                 syncLiveInboxFromBrainServer(force: true, userRequested: false)
@@ -5891,11 +5935,16 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         flushFullPinyin()
         let q = privateAgentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let goalMode = isPrivateGoalInputMode
+        let noteMode = isPrivateNoteInputMode
         isPrivateAgentInputActive = false
         isPrivateGoalInputMode = false
         privateAgentQuery = ""
         guard !q.isEmpty else {
             refreshTopBarAndComposing()
+            return
+        }
+        if noteMode || (!goalMode && GoutouMemoryNote.isRememberCommand(q)) {
+            rememberNote(q)
             return
         }
         if let superCmd = GoutouSuperTerminalParser.parse(q) {
@@ -6513,7 +6562,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                 .trimmingCharacters(in: CharacterSet(charactersIn: " ：:，,。"))
             if content.count >= 2 {
                 var extractedConstraint: GTPlanConstraintSummary? = nil
-                if content.hasPrefix("我") {
+                if GoutouMemoryNote.verbatim(query)?.isAboutMe == true {
                     selfProfile.recentLifeStatus = selfProfile.recentLifeStatus.isEmpty ? content : "\(selfProfile.recentLifeStatus)；\(content)"
                     selfProfile.save()
                 } else {
@@ -6541,7 +6590,8 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                         personID: currentEffectivePersonID,
                         personName: currentPersonName,
                         addedMemories: [content],
-                        addedConstraints: extractedConstraint.map { [$0] } ?? []
+                        addedConstraints: extractedConstraint.map { [$0] } ?? [],
+                        memoryNotes: activeSmartPersonName != nil ? [GoutouMemoryNote(content: content)] : nil
                     ))
                 }
                 let constraintNote = extractedConstraint.map { "（已同步启用硬约束防撞车：🔒 \($0.label)）" } ?? ""
@@ -7359,16 +7409,30 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectLiveContact contactName: String) {
+        let isForNote = contactPickerMode == .forNote
         isShowingLiveContactSwitcher = false
+        didAskWho = true
+        if isForNote {
+            let personID = activeLiveContacts.first { $0.contactName == contactName }.flatMap { UUID(uuidString: $0.personID) }
+            switchSmartContact(name: GoutouContactNameSanitizer.clean(contactName), id: personID)
+            openNoteInput()
+            return
+        }
         switchLiveContactFromBrainServer(contactName, waitForReplies: true)
     }
 
     func weTypeTopBarDidTapRefreshLiveContacts(_ bar: WeTypeTopBarView) {
+        // 名单里没有：换成全部联系人
+        if contactPickerMode == .unsure {
+            contactPickerMode = .manual
+            didAskWho = true
+        }
         syncLiveInboxFromBrainServer(force: true, userRequested: true)
         refreshTopBarAndComposing()
     }
 
     func weTypeTopBarDidDismissContactSwitcher(_ bar: WeTypeTopBarView) {
+        didAskWho = true
         isShowingLiveContactSwitcher = false
         refreshTopBarAndComposing()
     }
@@ -7967,6 +8031,11 @@ extension KeyboardViewController {
     var activeNineKeyViewForTesting: NineKeyKeyboardView? { nineKeyView }
     var activeFullKeyboardViewForTesting: FullPinyinKeyboardView? { fullKeyboardView }
     var hasMarkedComposingTextForTesting: Bool { hasMarkedComposingText }
+    func chooseQuickMenuForTesting(_ action: WeTypeQuickMenuAction) { handleQuickMenuAction(action) }
+    func submitPrivateInputForTesting(_ text: String) {
+        privateAgentQuery = text
+        submitPrivateAgentInput()
+    }
     func enterPrivateAgentInputForTesting(query: String, isGoalMode: Bool = false) {
         isPrivateAgentInputActive = true
         isPrivateGoalInputMode = isGoalMode

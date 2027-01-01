@@ -799,6 +799,7 @@ enum WeTypeQuickMenuAction {
     case openContactSwitcher
     case regenerateWithTone(String)
     case openPrivateAsk
+    case openNote
     case triggerShortcutScanFallback
     case insertProbeQuestion(String)
     case cycleInputMode
@@ -817,9 +818,12 @@ final class WeTypeQuickMenuView: UIView {
     private let titleLabel = UILabel()
     private let backButton = NineKeyButton(type: .custom)
     private let closeButton = NineKeyButton(type: .custom)
+    private let moreButton = NineKeyButton(type: .custom)
     private let contentStack = UIStackView()
 
     private var currentSubPage: SubPage = .main
+    /// 在「更多」里切键盘类型时留在原页，方便连着切
+    private var staysOnPage = false
     private var lastActiveModeTag: Int = 0
     private var lastSkinName: String = ""
     private var lastShortcutScanEnabled: Bool = false
@@ -870,7 +874,15 @@ final class WeTypeQuickMenuView: UIView {
         closeButton.translatesAutoresizingMaskIntoConstraints = false
 
         header.addSubview(backButton)
+        moreButton.setTitle("更多 ›", for: .normal)
+        moreButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        moreButton.applyStyle(background: GoutouTheme.panelControl.withAlphaComponent(0.85), cornerRadius: 12, foreground: GoutouTheme.text)
+        moreButton.accessibilityLabel = "更多功能"
+        moreButton.addTarget(self, action: #selector(didTapMore), for: .touchUpInside)
+        moreButton.translatesAutoresizingMaskIntoConstraints = false
+
         header.addSubview(titleLabel)
+        header.addSubview(moreButton)
         header.addSubview(closeButton)
 
         contentStack.axis = .vertical
@@ -893,8 +905,13 @@ final class WeTypeQuickMenuView: UIView {
             backButton.heightAnchor.constraint(equalToConstant: 24),
 
             titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: moreButton.leadingAnchor, constant: -8),
             titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+
+            moreButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
+            moreButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            moreButton.widthAnchor.constraint(equalToConstant: 58),
+            moreButton.heightAnchor.constraint(equalToConstant: 24),
 
             closeButton.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             closeButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
@@ -933,9 +950,10 @@ final class WeTypeQuickMenuView: UIView {
         lastAnalysis = analysis
         lastProbeQuestion = probeQuestion
         lastHardConstraints = hardConstraints
-        if resetToMain {
+        if resetToMain && !staysOnPage {
             currentSubPage = .main
         }
+        staysOnPage = false
         rebuildCurrentPage()
     }
 
@@ -953,6 +971,7 @@ final class WeTypeQuickMenuView: UIView {
 
         let isSub = (currentSubPage != .main)
         backButton.isHidden = !isSub
+        moreButton.isHidden = isSub
         titleLabel.transform = isSub ? CGAffineTransform(translationX: 32, y: 0) : .identity
 
         switch currentSubPage {
@@ -963,28 +982,14 @@ final class WeTypeQuickMenuView: UIView {
             let pcTag = lastBrainOnline ? "PC在线" : "纯手机"
             titleLabel.text = "🐶 \(target)\(scorePart) · \(pcTag)"
 
-            let modeTitle: String = {
-                switch lastActiveModeTag {
-                case 0: return "九宫格"
-                case 1: return "26键"
-                default: return "英文"
-                }
-            }()
-
-            let row1: [(String, String, () -> Void, Bool)] = [
-                ("antenna.radiowaves.left.and.right", "切对象", { [weak self] in self?.onAction?(.openContactSwitcher) }, lastBrainOnline),
+            contentStack.addArrangedSubview(makeClosureRow([
+                ("antenna.radiowaves.left.and.right", "切对象", { [weak self] in self?.onAction?(.openContactSwitcher) }, false),
                 ("theatermasks.fill", "换语气", { [weak self] in self?.currentSubPage = .tonePicker; self?.rebuildCurrentPage() }, false),
+            ]))
+            contentStack.addArrangedSubview(makeClosureRow([
                 ("bubble.left.and.text.bubble.right.fill", "问军师", { [weak self] in self?.onAction?(.openPrivateAsk) }, false),
-                ("chart.bar.xaxis", "局势", { [weak self] in self?.currentSubPage = .statusCard; self?.rebuildCurrentPage() }, lastStopLossLevel >= 2),
-            ]
-            let row2: [(String, String, () -> Void, Bool)] = [
-                ("keyboard", modeTitle, { [weak self] in self?.onAction?(.cycleInputMode) }, false),
-                ("bolt.circle.fill", "识屏兜底", { [weak self] in self?.onAction?(.triggerShortcutScanFallback) }, !lastBrainOnline),
-                ("paintpalette.fill", lastSkinName.isEmpty ? "换皮肤" : String(lastSkinName.prefix(4)), { [weak self] in self?.onAction?(.cycleSkin) }, false),
-                ("ellipsis.circle.fill", "更多", { [weak self] in self?.currentSubPage = .moreTools; self?.rebuildCurrentPage() }, false),
-            ]
-            contentStack.addArrangedSubview(makeClosureRow(row1))
-            contentStack.addArrangedSubview(makeClosureRow(row2))
+                ("square.and.pencil", "记一条", { [weak self] in self?.onAction?(.openNote) }, false),
+            ]))
 
         case .tonePicker:
             contentStack.distribution = .fillEqually
@@ -1056,11 +1061,13 @@ final class WeTypeQuickMenuView: UIView {
 
         case .moreTools:
             contentStack.distribution = .fillEqually
-            titleLabel.text = "⚙️ 输入切换与高级入口"
+            titleLabel.text = "更多"
+            let modeTitle = ["九宫格", "26键", "英文"][min(max(lastActiveModeTag, 0), 2)]
             let row1: [(String, String, () -> Void, Bool)] = [
-                ("square.grid.3x3.fill", "九宫格", { [weak self] in self?.onAction?(.modeNineKey) }, lastActiveModeTag == 0),
-                ("keyboard", "26键全拼", { [weak self] in self?.onAction?(.modeFullPinyin) }, lastActiveModeTag == 1),
-                ("textformat.abc", "英文键盘", { [weak self] in self?.onAction?(.modeEnglish) }, lastActiveModeTag == 2),
+                ("chart.bar.xaxis", "你俩现在怎样", { [weak self] in self?.currentSubPage = .statusCard; self?.rebuildCurrentPage() }, lastStopLossLevel >= 2),
+                ("text.viewfinder", "截图识别", { [weak self] in self?.onAction?(.triggerShortcutScanFallback) }, false),
+                ("keyboard", "键盘：\(modeTitle)", { [weak self] in self?.staysOnPage = true; self?.onAction?(.cycleInputMode) }, false),
+                ("paintpalette.fill", "换皮肤", { [weak self] in self?.onAction?(.cycleSkin) }, false),
             ]
             let row2: [(String, String, () -> Void, Bool)] = [
                 ("doc.on.clipboard.fill", "剪贴板", { [weak self] in self?.onAction?(.openClipboard) }, false),
@@ -1089,9 +1096,16 @@ final class WeTypeQuickMenuView: UIView {
         return row
     }
 
+    @objc private func didTapMore() {
+        GoutouHaptics.light()
+        currentSubPage = .moreTools
+        rebuildCurrentPage()
+    }
+
     @objc private func didTapBack() {
         GoutouHaptics.light()
-        currentSubPage = .main
+        // 「你俩现在怎样」是从「更多」进去的，退回「更多」
+        currentSubPage = currentSubPage == .statusCard ? .moreTools : .main
         rebuildCurrentPage()
     }
 

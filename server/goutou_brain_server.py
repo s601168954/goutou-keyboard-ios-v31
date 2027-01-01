@@ -38,6 +38,7 @@ try:
     from server.code_sandbox import run_python_sandbox
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.live_inbox import LiveInboxManager
+    from server.memory_notes import parse_notes
     from server.mcp_bridge import MCPToolRegistry
     from server.pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
     from server.reply_engine import FastReplyEngine, FeedbackReconciler, find_fabrication
@@ -53,6 +54,7 @@ except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from live_inbox import LiveInboxManager
+    from memory_notes import parse_notes
     from mcp_bridge import MCPToolRegistry
     from pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
     from reply_engine import FastReplyEngine, FeedbackReconciler, find_fabrication
@@ -76,7 +78,7 @@ def _project_version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "5.0.21"
+    return "5.0.22"
 
 
 VERSION = _project_version()
@@ -718,6 +720,7 @@ class BrainStore:
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", p)[:64]
             if safe.strip("._"):
                 shutil.rmtree(self.workspace_dir / "CONTACTS" / safe, ignore_errors=True)
+        self.drop_phone_notes(cname)
         return deleted
 
     def forget_all_chats(self) -> int:
@@ -896,6 +899,32 @@ class BrainStore:
                 (cname, cname, max(1, int(limit))),
             ).fetchall()
         return [str(r["text"]) for r in rows]
+
+    _NOTES_KEY = "phone_notes_v1"
+
+    def add_phone_notes(self, contact_name: str, items: List[Dict[str, str]]) -> None:
+        """键盘里「记一条」的内容先存这里，马上就能用；等 App 把这个人的档案推过来，以档案为准。"""
+        cname = str(contact_name or "").strip()
+        if not cname or not items:
+            return
+        notes = self.get_meta(self._NOTES_KEY) or {}
+        kept = {n["content"]: n for n in notes.get(cname, [])}
+        for it in items:
+            text = ("用户自己：" if it.get("about") == "me" else "") + it["content"]
+            kept.pop(text, None)
+            kept[text] = {"content": text, "expires": it.get("expires") or ""}
+        notes[cname] = list(kept.values())[-24:]
+        self.set_meta(self._NOTES_KEY, notes)
+
+    def list_phone_notes(self, contact_name: str) -> List[str]:
+        today = _dt.date.today().isoformat()
+        rows = (self.get_meta(self._NOTES_KEY) or {}).get(str(contact_name or "").strip(), [])
+        return [n["content"] for n in reversed(rows) if not n.get("expires") or n["expires"] > today]
+
+    def drop_phone_notes(self, contact_name: str) -> None:
+        notes = self.get_meta(self._NOTES_KEY) or {}
+        if notes.pop(str(contact_name or "").strip(), None) is not None:
+            self.set_meta(self._NOTES_KEY, notes)
 
     def remember_refused(self, contact_name: str, replies: List[str]) -> None:
         """「换一批」= 这几句都不要。太短的（好呀、哈哈）不记，下次可能正合适。"""
@@ -1920,6 +1949,28 @@ class GoutouBrainServer:
                     self._send_json(st_code, res)
                     return
 
+                if path == "/v1/memory/parse":
+                    llm = app.orchestrator
+
+                    def _ask(system: str, user: str):
+                        # 比手机端的 30 秒早一点收手，好让它来得及存原话
+                        return _call_openai_json_detailed(
+                            llm.llm_base_url, llm.llm_api_key, app.reply_engine.fast_model, system, user,
+                            temperature=0.2, max_tokens=900, timeout=26.0,
+                        )
+
+                    text = str(body.get("text") or "").strip()
+                    who = str(body.get("person_name") or "").strip()
+                    res = parse_notes(text, who, _ask if app.reply_engine.is_llm_ready() else None)
+                    if body.get("save") is True and who and len(text) >= 2:
+                        # 拆不出来也要记住，先存原话
+                        app.store.add_phone_notes(
+                            app.live_inbox.resolve_contact_name(who),
+                            res.get("items") or [{"content": text[:120], "about": "them", "expires": ""}],
+                        )
+                    self._send_json(200, res)
+                    return
+
                 if path == "/v1/live/sent-feedback":
                     cname = str(body.get("contact_name") or body.get("contact") or "").strip()
                     final_text = str(body.get("final_sent_text") or body.get("sent_text") or "").strip()
@@ -1960,6 +2011,8 @@ class GoutouBrainServer:
                     for d in body.get("dossiers") or []:
                         if isinstance(d, dict):
                             app.store.upsert_dossier(d)
+                            if str(d.get("name") or "").strip():
+                                app.store.drop_phone_notes(app.live_inbox.resolve_contact_name(str(d["name"])))
                             synced_dossiers += 1
                     if isinstance(body.get("open_loops"), list):
                         app.store.upsert_open_loops(body["open_loops"])

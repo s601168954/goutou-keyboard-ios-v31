@@ -1134,6 +1134,7 @@ class LiveInboxManager:
                 else None
             )
 
+            certain = bool(pref and selected_name == pref) or self._is_contact_certain_locked(selected_name)
             active_contacts = []
             for t in ordered[:8]:
                 t_name = t["contact_name"]
@@ -1161,6 +1162,8 @@ class LiveInboxManager:
                 "unchanged": False,
                 "revision": self._revision,
                 "active_contact": selected_name,
+                "contact_certain": certain,
+                "suggested_contacts": [] if certain else self._suggested_contacts_locked(),
                 "llm_configured": self.reply_generator is not None,
                 "reply_state": active_thread["reply_state"] if active_thread else "not_needed",
                 "reply_error": active_thread["reply_error"] if active_thread else "",
@@ -1168,6 +1171,38 @@ class LiveInboxManager:
                 "active_thread": active_thread,
                 "companion_status": dict(self._companion_status),
             }
+
+    @staticmethod
+    def _is_waiting_for_me(thread: Dict[str, Any], now: float, quiet_seconds: float) -> bool:
+        """TA 说了话我还没回：有未读的算 12 小时，没未读的只算 `quiet_seconds`。"""
+        if thread.get("kind", "unknown") in ("group", "service") or thread.get("latest_role") != "other":
+            return False
+        age = now - float(thread.get("last_activity_ts", 0.0) or 0.0)
+        return age <= (12 * 3600 if int(thread.get("unread_count", 0) or 0) > 0 else quiet_seconds)
+
+    def _is_contact_certain_locked(self, name: Optional[str]) -> bool:
+        """手机上打开的是谁，没人告诉我们。只有「就这一个人在等回复」才敢直接认定。"""
+        thread = self._threads.get(name or "")
+        if not thread:
+            return True
+        now = time.time()
+        if any(t is not thread and self._is_waiting_for_me(t, now, 600) for t in self._threads.values()):
+            return False
+        pinned = self._pinned_contact == name and now < self._pinned_until
+        return pinned or self._is_waiting_for_me(thread, now, 1800)
+
+    def _suggested_contacts_locked(self) -> List[str]:
+        """拿不准时给手机选的 3 个人；没人在等回复就不打扰。"""
+        now = time.time()
+        people = [t for t in self._threads.values() if t.get("kind", "unknown") not in ("group", "service")]
+        waiting = {id(t) for t in people if self._is_waiting_for_me(t, now, 12 * 3600)}
+        if not waiting:
+            return []
+        people.sort(
+            key=lambda t: (id(t) in waiting, int(t.get("unread_count", 0) or 0) > 0, float(t.get("last_activity_ts", 0.0) or 0.0)),
+            reverse=True,
+        )
+        return [t["contact_name"] for t in people[:3]]
 
     @staticmethod
     def _new_thread(contact_name: str, ts: float, iso: str, kind: str = "person") -> Dict[str, Any]:

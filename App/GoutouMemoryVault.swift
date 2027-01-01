@@ -1431,7 +1431,8 @@ final class GoutouMemoryVault: ObservableObject {
             tasteMemory.save()
         }
 
-        let targetIdx: Int? = {
+        let notes = (delta.memoryNotes ?? []).filter { !$0.isAboutMe }
+        var targetIdx: Int? = {
             if let pid = delta.personID, let idx = people.firstIndex(where: { $0.id == pid }) {
                 return idx
             }
@@ -1444,9 +1445,19 @@ final class GoutouMemoryVault: ObservableObject {
             return nil
         }()
 
-        if let idx = targetIdx, !delta.addedMemories.isEmpty {
+        // 键盘里主动「记一条」的人还没建档：顺手建上，不然这条记忆没地方放
+        if targetIdx == nil, !notes.isEmpty, let name = delta.personName, !name.isEmpty {
+            let previousActive = activePersonID
+            let created = addPerson(name: name)
+            activePersonID = previousActive ?? created.id
+            targetIdx = people.firstIndex { $0.id == created.id }
+        }
+
+        if let idx = targetIdx, !notes.isEmpty || !delta.addedMemories.isEmpty {
             let pid = people[idx].id
-            let candidates = delta.addedMemories.map { (content: $0, category: VaultMemoryCategory.preference, importance: 4, ttlDays: Optional<Int>.none) }
+            let candidates = notes.isEmpty
+                ? delta.addedMemories.map { (content: $0, category: VaultMemoryCategory.preference, importance: 4, ttlDays: Optional<Int>.none) }
+                : notes.map(Self.memoryCandidate)
             let added = mergeAutoMemories(candidates, for: pid)
             applied += added.count
         }
@@ -1471,6 +1482,47 @@ final class GoutouMemoryVault: ObservableObject {
             GoutouTimeSensitiveNotifier.schedule(loop: loop)
         }
         return applied
+    }
+
+    private static func memoryCandidate(_ note: GoutouMemoryNote) -> (content: String, category: VaultMemoryCategory, importance: Int, ttlDays: Int?) {
+        (
+            content: note.content,
+            category: VaultMemoryCategory(rawValue: note.category) ?? .fact,
+            importance: 4,
+            ttlDays: note.expiresAt.map { max(1, Int(($0.timeIntervalSinceNow / 86400).rounded(.up))) }
+        )
+    }
+
+    /// 你看过、点了保存的几条：原样存，不再做近似去重
+    func saveNotes(_ notes: [GoutouMemoryNote], for personID: UUID) {
+        guard let idx = people.firstIndex(where: { $0.id == personID }) else { return }
+        for note in notes.reversed() {
+            let entry = Self.memoryCandidate(note)
+            people[idx].memories.insert(VaultMemoryItem(
+                content: note.isAboutMe ? "（我自己）\(note.content)" : note.content,
+                category: entry.category,
+                importance: entry.importance,
+                source: .manual,
+                expiresAt: note.expiresAt
+            ), at: 0)
+        }
+        people[idx].updatedAt = Date()
+        save()
+    }
+
+    /// 把一段大白话拆成几条。先问电脑，电脑不在再用手机自己配的模型；都不行返回空。
+    func splitIntoNotes(_ text: String, personName: String) async -> [GoutouMemoryNote] {
+        guard let cfg = GoutouConfig.load() else { return [] }
+        if cfg.hasBrainServer {
+            let notes = await GoutouSovereignBrainClient.parseMemoryNotes(config: cfg, text: text, person: personName, save: false)
+            if !notes.isEmpty { return notes }
+        }
+        guard cfg.isReady else { return [] }
+        let ask = GoutouMemoryNote.prompt(text: text, person: personName)
+        guard let raw = try? await rawQuickChat(config: cfg, system: ask.system, user: ask.user, temperature: 0.2),
+              let a = raw.firstIndex(of: "{"), let b = raw.lastIndex(of: "}"), a < b,
+              let dict = (try? JSONSerialization.jsonObject(with: Data(raw[a...b].utf8))) as? [String: Any] else { return [] }
+        return GoutouMemoryNote.parse(dict["items"], source: text, person: personName)
     }
 
     // MARK: - JSON 备份导出 / 恢复

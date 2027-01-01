@@ -109,14 +109,14 @@ final class WeTypeTopBarView: UIView {
         case loading(String)
         case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil, hasOtherUnread: Bool = false)
         /// v5.0.17：顶栏内联 1 点快切 PC 微信联系人条（严格同高 38pt 零跳高）
-        case contactSwitcher(contacts: [GoutouLiveContactSummary], activeContact: String?)
+        case contactSwitcher(contacts: [GoutouLiveContactSummary], activeContact: String?, question: String? = nil)
         case notice(String)
         /// v5.0.21 (3.2)：诚实失败 + 可点击重试（附具体原因：没配模型/密钥错/超时/额度不足/截断/网关没开）
         case failed(reason: String)
         /// v5.0.0：活体副驾驶「军师耳语条」
         case whisper(badge: String, isRisk: Bool, accentHex: UInt32)
         /// v5.0.0 / v5.0.3：键盘内「私密问军师 / 交代跟进目标」输入条
-        case privateAgentInput(query: String, isGoalMode: Bool = false)
+        case privateAgentInput(query: String, isGoalMode: Bool = false, notePerson: String? = nil)
         /// v5.0.2 (P2)：本地 <5ms 后文同音回溯改字极轻胶囊
         case backCorrection(from: String, to: String, canUndo: Bool)
         /// v5.0.2 (P1)：键盘直连真 SSE 流式候选
@@ -580,6 +580,8 @@ final class WeTypeTopBarView: UIView {
         render(currentState)
     }
 
+    func isShowingNotice(_ text: String) -> Bool { currentState == .notice(text) }
+
     func render(_ state: DisplayState) {
         let prevWasStreaming: Bool = {
             if case .streamingReplies = currentState { return true }
@@ -728,7 +730,7 @@ final class WeTypeTopBarView: UIView {
             }
             CATransaction.commit()
 
-        case .contactSwitcher(let contacts, let activeContact):
+        case .contactSwitcher(let contacts, let activeContact, let question):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
@@ -739,6 +741,14 @@ final class WeTypeTopBarView: UIView {
             let backBtn = makePill(title: "←", accent: false, action: #selector(didTapDismissContactSwitcher))
             backBtn.accessibilityLabel = "返回工具栏"
             smartStack.addArrangedSubview(backBtn)
+
+            if let question {
+                let ask = UILabel()
+                ask.text = question
+                ask.font = .systemFont(ofSize: 12, weight: .semibold)
+                ask.textColor = GoutouTheme.secondary
+                smartStack.addArrangedSubview(ask)
+            }
 
             if contacts.isEmpty {
                 let emptyLbl = UILabel()
@@ -769,8 +779,9 @@ final class WeTypeTopBarView: UIView {
                 }
             }
 
-            let refreshBtn = makePill(title: "↻", accent: false, action: #selector(didTapRefreshLiveContacts))
-            refreshBtn.accessibilityLabel = "刷新PC微信会话"
+            let isAsking = question != nil && contacts.count <= 3
+            let refreshBtn = makePill(title: isAsking ? "其他人" : "↻", accent: false, action: #selector(didTapRefreshLiveContacts))
+            refreshBtn.accessibilityLabel = isAsking ? "显示全部聊天对象" : "刷新PC微信会话"
             smartStack.addArrangedSubview(refreshBtn)
             smartScroll.setContentOffset(.zero, animated: false)
 
@@ -950,7 +961,7 @@ final class WeTypeTopBarView: UIView {
             smartStack.addArrangedSubview(close)
             smartScroll.setContentOffset(.zero, animated: false)
 
-        case .privateAgentInput(let query, let isGoalMode):
+        case .privateAgentInput(let query, let isGoalMode, let notePerson):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
@@ -961,14 +972,17 @@ final class WeTypeTopBarView: UIView {
             clearPrivateInputBar()
 
             let cancelBtn = makePill(title: "←", accent: false, action: #selector(didTapCancelPrivateAgent))
-            cancelBtn.accessibilityLabel = isGoalMode ? "退出私密目标输入" : "退出私密问军师"
+            cancelBtn.accessibilityLabel = notePerson != nil ? "不记了" : isGoalMode ? "退出私密目标输入" : "退出私密问军师"
             cancelBtn.setContentHuggingPriority(.required, for: .horizontal)
             cancelBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
             privateInputBar.addArrangedSubview(cancelBtn)
 
             let promptLabel = UILabel()
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if isGoalMode {
+            if let notePerson {
+                let who = notePerson.isEmpty ? "" : "关于\(notePerson.prefix(5))，"
+                promptLabel.text = trimmed.isEmpty ? "📝 \(who)想到啥说啥，一段话也行" : "📝 \(query)▏"
+            } else if isGoalMode {
                 promptLabel.text = trimmed.isEmpty
                     ? "📌 交代要跟进的事（不进微信）…"
                     : "📌 \(query)▏"
@@ -984,9 +998,9 @@ final class WeTypeTopBarView: UIView {
             promptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             privateInputBar.addArrangedSubview(promptLabel)
 
-            if isGoalMode {
+            if isGoalMode || notePerson != nil {
                 let goalBtn = NineKeyButton(type: .custom)
-                goalBtn.setTitle("定目标", for: .normal)
+                goalBtn.setTitle(notePerson != nil ? "记下" : "定目标", for: .normal)
                 goalBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
                 goalBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
                 goalBtn.applyStyle(
@@ -994,11 +1008,11 @@ final class WeTypeTopBarView: UIView {
                     cornerRadius: 12,
                     foreground: trimmed.isEmpty ? GoutouTheme.secondary : .white
                 )
-                goalBtn.accessibilityLabel = "确认记下跟进目标"
+                goalBtn.accessibilityLabel = notePerson != nil ? "记下" : "确认记下跟进目标"
                 goalBtn.isEnabled = !trimmed.isEmpty
                 goalBtn.setContentHuggingPriority(.required, for: .horizontal)
                 goalBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-                goalBtn.addTarget(self, action: #selector(didTapSubmitPrivateGoal), for: .touchUpInside)
+                goalBtn.addTarget(self, action: notePerson != nil ? #selector(didTapSubmitPrivateAgent) : #selector(didTapSubmitPrivateGoal), for: .touchUpInside)
                 privateInputBar.addArrangedSubview(goalBtn)
             } else {
                 let goalBtn = NineKeyButton(type: .custom)

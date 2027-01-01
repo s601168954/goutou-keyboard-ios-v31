@@ -307,4 +307,129 @@ final class LiveInboxZeroTapTests: XCTestCase {
         XCTAssertGreaterThan(GoutouLiveInboxLongPoller.restSeconds(request: waiting, snapshot: same, elapsed: 0.05), 1)
         XCTAssertEqual(GoutouLiveInboxLongPoller.restSeconds(request: waiting, snapshot: same, elapsed: 15), 0)
     }
+
+    // MARK: - v5.0.22 拿不准就问 / 记一条
+
+    private func unsureSnapshot(_ revision: Int, _ names: [String]) -> GoutouLiveInboxSnapshot {
+        let base = snapshot(revision, names[0], replies: ["第一个人的候选"], others: names.dropFirst().map {
+            GoutouLiveContactSummary(contactName: $0, personID: "", unreadCount: 1, latestPreview: "在吗", latestRole: "other", hasReplies: false, revision: revision)
+        })
+        return GoutouLiveInboxSnapshot(
+            unchanged: false, revision: revision, activeContact: base.activeContact, activeContacts: base.activeContacts,
+            activeThread: base.activeThread, companionState: "ok", companionDetail: "", llmConfigured: true,
+            contactCertain: false, suggestedContacts: names
+        )
+    }
+
+    private func picker(_ vc: KeyboardViewController) -> (names: [String], question: String?)? {
+        if case .contactSwitcher(let contacts, _, let question)? = vc.topBarForTesting?.currentStateForTesting {
+            return (contacts.map(\.contactName), question)
+        }
+        return nil
+    }
+
+    /// 电脑拿不准是谁：绝不把猜的候选摆上来，列名单让你点；关掉后同一个输入框不再追问，换框再问。
+    func testUnsureContactAsksInsteadOfGuessing() throws {
+        let (vc, window) = makeController()
+        defer { window.isHidden = true }
+        vc.applyLiveInboxSnapshotForTesting(unsureSnapshot(3, ["小雨", "老王"]))
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty, "没确定是谁之前不能显示任何人的候选")
+        XCTAssertFalse(vc.isLiveContactLockedForTesting)
+        XCTAssertEqual(picker(vc)?.names, ["小雨", "老王"])
+        XCTAssertEqual(picker(vc)?.question, "在跟谁聊？")
+
+        let bar = try XCTUnwrap(vc.topBarForTesting)
+        vc.weTypeTopBarDidDismissContactSwitcher(bar)
+        XCTAssertNil(picker(vc))
+        vc.applyLiveInboxSnapshotForTesting(unsureSnapshot(4, ["小雨", "老王"]))
+        XCTAssertNil(picker(vc), "关掉就别再追着问")
+
+        vc.simulateDocumentSwitchForTesting(UUID())
+        vc.applyLiveInboxSnapshotForTesting(unsureSnapshot(5, ["老王", "小雨"]))
+        XCTAssertEqual(picker(vc)?.names, ["老王", "小雨"])
+        // 还没点，电脑已经确定了：直接出候选
+        vc.applyLiveInboxSnapshotForTesting(snapshot(6, "老王", replies: ["马上发你"]))
+        XCTAssertNil(picker(vc))
+        XCTAssertEqual(vc.currentSmartRepliesForTesting, ["马上发你"])
+    }
+
+    /// 旧版电脑端没有这两个字段：照旧直接认定。
+    func testSnapshotCertaintyFieldsParse() throws {
+        let old = try XCTUnwrap(GoutouLiveInboxSnapshot.parse(from: ["ok": true, "revision": 1]))
+        XCTAssertTrue(old.contactCertain)
+        let new = try XCTUnwrap(GoutouLiveInboxSnapshot.parse(from: ["ok": true, "revision": 1, "contact_certain": false, "suggested_contacts": ["小雨"]]))
+        XCTAssertFalse(new.contactCertain)
+        XCTAssertEqual(new.suggestedContacts, ["小雨"])
+    }
+
+    /// 「记一条」和「记住…」都只进记忆、不进微信；只知道名字的两个人互不串。
+    func testNotesAreSavedPerPersonAndNeverReachTheHost() {
+        let (vc, window) = makeController()
+        defer { window.isHidden = true }
+        let a = "甲\(UUID().uuidString.prefix(4))", b = "乙\(UUID().uuidString.prefix(4))"
+        vc.switchSmartContact(name: a, id: nil)
+        vc.chooseQuickMenuForTesting(.openNote)
+        guard case .privateAgentInput(_, _, let who)? = vc.topBarForTesting?.currentStateForTesting else { return XCTFail("应进入记一条") }
+        XCTAssertEqual(who, a)
+        vc.submitPrivateInputForTesting("他不吃香菜")
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains("他不吃香菜"))
+        XCTAssertFalse(vc.isPrivateInputActiveForTesting)
+        XCTAssertEqual(vc.hostDraftOverrideForTesting, "")
+
+        vc.switchSmartContact(name: b, id: nil)
+        XCTAssertFalse(vc.currentMemoriesForTesting.contains("他不吃香菜"), "绝不串到别人")
+        vc.enterPrivateAgentInputForTesting(query: "")
+        vc.submitPrivateInputForTesting("记住她怕狗")
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains("她怕狗"), "问军师里说「记住」也要真的存下来")
+
+        vc.switchSmartContact(name: a, id: nil)
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains("他不吃香菜"))
+        XCTAssertFalse(vc.currentMemoriesForTesting.contains("她怕狗"))
+        // 后来建了档案：之前记的跟着过去
+        vc.switchSmartContact(name: a, id: UUID())
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains("他不吃香菜"))
+    }
+
+    /// 没选人时先问记谁的，点完直接开始写。
+    func testNoteAsksWhoFirstWhenNobodyIsSelected() throws {
+        let (vc, window) = makeController()
+        defer { window.isHidden = true }
+        vc.applyLiveInboxSnapshotForTesting(unsureSnapshot(3, ["小雨", "老王"]))
+        vc.chooseQuickMenuForTesting(.openNote)
+        XCTAssertEqual(picker(vc)?.question, "记谁的？")
+        vc.weTypeTopBar(try XCTUnwrap(vc.topBarForTesting), didSelectLiveContact: "老王")
+        XCTAssertTrue(vc.isPrivateInputActiveForTesting)
+        XCTAssertEqual(vc.currentPersonNameForTesting, "老王")
+    }
+
+    /// 拆条规则：编出来的、过期的、重复的不要；到期的自动不再用。
+    func testMemoryNoteParsingAndExpiry() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-02T04:00:00Z"))
+        let source = "小林不吃香菜，最近在考研别老约他，下周三他生日"
+        let rows: [[String: Any]] = [
+            ["content": "不吃香菜", "about": "them", "category": "偏好", "expires": ""],
+            ["content": "最近在考研，别老约他", "about": "them", "category": "乱写", "expires": "2027-02-01"],
+            ["content": "1月6日生日", "about": "them", "category": "事件", "expires": ""],
+            ["content": "喜欢喝冰美式咖啡", "about": "them", "category": "偏好", "expires": ""],
+            ["content": "不吃香菜", "about": "them", "category": "偏好", "expires": ""],
+            ["content": "最近考研", "about": "them", "category": "近况", "expires": "2026-12-01"],
+        ]
+        let notes = GoutouMemoryNote.parse(rows, source: source, person: "小林", now: now)
+        XCTAssertEqual(notes.map(\.content), ["不吃香菜", "最近在考研，别老约他", "1月6日生日"])
+        XCTAssertEqual(notes.map(\.category), ["偏好", "事实", "事件"])
+
+        let line = notes[1].storedLine
+        XCTAssertEqual(line, "最近在考研，别老约他〔至2027-02-01〕")
+        XCTAssertEqual(GoutouMemoryNote.activeLines([line, "不吃香菜"], now: now).count, 2)
+        XCTAssertEqual(GoutouMemoryNote.activeLines([line, "不吃香菜"], now: now.addingTimeInterval(40 * 86400)), ["不吃香菜"])
+
+        XCTAssertEqual(GoutouMemoryNote.verbatim("记住：我最近很忙")?.isAboutMe, true)
+        XCTAssertEqual(GoutouMemoryNote.verbatim("我和他是室友")?.isAboutMe, false)
+        XCTAssertTrue(GoutouMemoryNote.prompt(text: source, person: "小林", now: now).user.contains("下周三=2027-01-06"))
+
+        let delta = GoutouKeyboardSyncDelta(personName: "小林", memoryNotes: notes).sanitized(now: now)
+        XCTAssertFalse(delta.isEmpty)
+        let back = try JSONDecoder().decode(GoutouKeyboardSyncDelta.self, from: JSONEncoder().encode(delta))
+        XCTAssertEqual(back.memoryNotes, notes)
+    }
 }

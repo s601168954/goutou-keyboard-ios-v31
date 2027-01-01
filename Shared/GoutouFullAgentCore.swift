@@ -191,6 +191,8 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
     let addedMemories: [String]
     let addedConstraints: [GTPlanConstraintSummary]
     let confirmedTasteRules: [String]
+    /// 「记一条」拆好的记忆（带分类和到期日）；有它时 App 以它为准，不再看 `addedMemories`
+    let memoryNotes: [GoutouMemoryNote]?
 
     init(
         id: UUID = UUID(),
@@ -199,7 +201,8 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
         personName: String? = nil,
         addedMemories: [String] = [],
         addedConstraints: [GTPlanConstraintSummary] = [],
-        confirmedTasteRules: [String] = []
+        confirmedTasteRules: [String] = [],
+        memoryNotes: [GoutouMemoryNote]? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -208,10 +211,11 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
         self.addedMemories = addedMemories
         self.addedConstraints = addedConstraints
         self.confirmedTasteRules = confirmedTasteRules
+        self.memoryNotes = memoryNotes
     }
 
     var isEmpty: Bool {
-        addedMemories.isEmpty && addedConstraints.isEmpty && confirmedTasteRules.isEmpty
+        (memoryNotes ?? []).isEmpty && addedMemories.isEmpty && addedConstraints.isEmpty && confirmedTasteRules.isEmpty
     }
 
     func sanitized(now: Date = Date()) -> GoutouKeyboardSyncDelta {
@@ -264,7 +268,14 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
             personName: safeName,
             addedMemories: safeMemories,
             addedConstraints: safeConstraints,
-            confirmedTasteRules: safeTaste
+            confirmedTasteRules: safeTaste,
+            memoryNotes: memoryNotes.map { notes in
+                notes.prefix(GoutouMemoryNote.maxItems).compactMap { note in
+                    clean(note.content, limit: 120).map {
+                        GoutouMemoryNote(content: $0, isAboutMe: note.isAboutMe, category: note.category, expiresAt: note.expiresAt)
+                    }
+                }
+            }
         )
     }
 }

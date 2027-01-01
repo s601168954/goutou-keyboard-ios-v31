@@ -72,7 +72,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.21")
+        self.assertEqual(data["version"], "5.0.22")
         self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
@@ -2377,6 +2377,104 @@ Write-Output ("OK:" + ($results -join ","))
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_51_asks_who_when_not_sure(self) -> None:
+        import time as _time
+
+        def push(*people, **extra):
+            self._req("POST", "/v1/live/ingest", {"auto_generate_replies": False, "sessions": [
+                {"contact_name": n, "latest_preview": t, "latest_role": r, "unread_count": u} for n, t, r, u in people
+            ], **extra})
+
+        inbox = lambda q="": json.loads(self._req("GET", f"/v1/live/inbox?since_rev=0&passive=1{q}")[2])
+        live = self.server.live_inbox
+        for name in ("测试甲", "测试乙"):
+            self.server.store.upsert_dossier({"person_id": name, "name": name})
+        # 只有一个人在等回复：直接认定
+        push(("测试甲", "在吗", "other", 1))
+        d = inbox()
+        self.assertEqual((d["active_contact"], d["contact_certain"], d["suggested_contacts"]), ("测试甲", True, []))
+        # 群聊再热闹也不影响判断
+        push(("测试甲", "在吗", "other", 1), ("测试群(12)", "哈哈", "other", 9))
+        self.assertTrue(inbox()["contact_certain"])
+        # 两个人都在等：不猜，给名单，群不进名单
+        push(("测试乙", "报表呢", "other", 1), ("测试甲", "在吗", "other", 1))
+        d = inbox()
+        self.assertFalse(d["contact_certain"])
+        self.assertEqual(set(d["suggested_contacts"]), {"测试甲", "测试乙"})
+        # 手机已经说了是谁：不再问
+        self.assertTrue(inbox("&contact=" + urllib.parse.quote("测试甲"))["contact_certain"])
+        # 锁过甲，但乙还在等：换个输入框仍然要问
+        live.set_focus("测试甲")
+        self.assertFalse(inbox()["contact_certain"])
+        # 乙回过了，甲的消息是很久以前看过没回的：拿不准，名单里有甲
+        with live._lock:
+            live._pinned_contact = None
+            live._threads["测试乙"]["latest_role"] = "me"
+            live._threads["测试甲"].update(unread_count=0, last_activity_ts=_time.time() - 7200)
+            live._active_contact = "测试甲"
+        d = inbox()
+        self.assertFalse(d["contact_certain"])
+        self.assertEqual(d["suggested_contacts"][0], "测试甲")
+        # 没人在等：不打扰
+        with live._lock:
+            live._threads["测试甲"]["latest_role"] = "me"
+        self.assertEqual(inbox()["suggested_contacts"], [])
+
+    def test_52_plain_talk_becomes_memories(self) -> None:
+        import datetime as _dt
+        from server.memory_notes import build_prompt, parse_notes
+
+        today = _dt.date(2027, 1, 2)
+        self.assertIn("下周三=2027-01-06", build_prompt("下周三他生日", "测试甲", today)[1])
+        said = "测试甲是我大学室友，不吃香菜，最近在考研别老约他，下周三他生日。我这周加班"
+        answer = {"items": [
+            {"content": "大学室友", "about": "them", "category": "关系", "expires": ""},
+            {"content": "不吃香菜", "about": "them", "category": "偏好", "expires": "随便写的"},
+            {"content": "最近在考研，别老约他", "about": "them", "category": "不存在的分类", "expires": "2027-02-01"},
+            {"content": "1月6日生日", "about": "them", "category": "事件", "expires": ""},
+            {"content": "这周加班", "about": "me", "category": "近况", "expires": "2027-01-04"},
+            {"content": "喜欢喝冰美式咖啡", "about": "them", "category": "偏好", "expires": ""},
+            {"content": "大学室友", "about": "them", "category": "关系", "expires": ""},
+            {"content": "最近考研", "about": "them", "category": "近况", "expires": "2026-12-01"},
+            "坏数据",
+        ]}
+        got = parse_notes(said, "测试甲", lambda *_: (answer, "", ""), today)["items"]
+        self.assertEqual([i["content"] for i in got], ["大学室友", "不吃香菜", "最近在考研，别老约他", "1月6日生日", "这周加班"])
+        self.assertEqual([i["category"] for i in got], ["关系", "偏好", "事实", "事件", "近况"])
+        self.assertEqual([i["expires"] for i in got], ["", "", "2027-02-01", "", "2027-01-04"])
+        self.assertEqual([i["about"] for i in got].count("me"), 1)
+        self.assertEqual(parse_notes(said, "", lambda *_: (None, "timeout", "超时"), today), {"ok": False, "error": "超时"})
+        self.assertFalse(parse_notes(" ", "", lambda *_: (answer, "", ""), today)["ok"])
+        # 接口：没配模型时说实话，不假装整理好了
+        d = json.loads(self._req("POST", "/v1/memory/parse", {"text": said, "person_name": "测试甲"})[2])
+        self.assertFalse(d["ok"])
+        store = self.server.store
+        self.assertEqual(store.list_dossiers(), [])
+        self.assertEqual(store.list_phone_notes("测试甲"), [])  # 只是预览，不落库
+        # 键盘「记一条」：拆不出来也先存原话，下一次出候选就用得上；过期的不再用
+        self._req("POST", "/v1/memory/parse", {"text": "测试甲对芒果过敏", "person_name": "测试甲", "save": True})
+        store.add_phone_notes("测试甲", [
+            {"content": "手头紧", "about": "me", "expires": "2999-01-01"},
+            {"content": "早就过去的事", "about": "them", "expires": "2020-01-01"},
+        ])
+        self.assertEqual(store.list_phone_notes("测试甲"), ["用户自己：手头紧", "测试甲对芒果过敏"])
+        self.assertEqual(store.list_phone_notes("测试乙"), [])
+        seen = []
+
+        def fake(system, user, *_a, **_k):
+            seen.append(system + user)
+            return {"replies": [{"text": "那家店我看看"}, {"text": "你定地方"}, {"text": "周六可以"}]}
+
+        engine = self.server.reply_engine.__class__(store, lambda *_: None, llm_json_fn=fake, fast_model="m")
+        engine.generate("测试甲", [{"role": "other", "text": "去吃甜品不"}])
+        self.assertIn("芒果过敏", seen[0])
+        # App 推来档案后以档案为准；删人时也一起清掉
+        self._req("POST", "/v1/sync/push", {"dossiers": [{"person_id": "p1", "name": "测试甲", "facts": ["对芒果过敏"]}]})
+        self.assertEqual(store.list_phone_notes("测试甲"), [])
+        store.add_phone_notes("测试甲", [{"content": "x1", "about": "them"}])
+        store.forget_contact("测试甲")
+        self.assertEqual(store.list_phone_notes("测试甲"), [])
 
 
 if __name__ == "__main__":

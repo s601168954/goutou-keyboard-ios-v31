@@ -796,7 +796,7 @@ final class TypingStabilityTests: XCTestCase {
         XCTAssertEqual(reported.first?.trigger, "host_send_detected")
     }
 
-    /// 回归 9（v5.0.18 Phase 3）：236pt 同高 2×4 极简军师菜单（切对象/换语气/问军师/局势/切排/识屏/皮肤/更多）零跳高与子页切换。
+    /// 回归 9（v5.0.18 Phase 3）：同高军师菜单首页 4 个（切对象/换语气/问军师/记一条），其余在「更多」，零跳高与子页切换。
     @MainActor
     func testV5018ZeroJumpStrategistQuickMenuAndSubPages() throws {
         let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
@@ -827,7 +827,9 @@ final class TypingStabilityTests: XCTestCase {
         menu.layoutIfNeeded()
         func walk(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(walk) }
         let mainLabels = walk(menu).compactMap { ($0 as? UILabel)?.text }
-        XCTAssertTrue(mainLabels.contains { $0.contains("切对象") } && mainLabels.contains { $0.contains("换语气") } && mainLabels.contains { $0.contains("问军师") } && mainLabels.contains { $0.contains("局势") })
+        XCTAssertTrue(mainLabels.contains { $0.contains("切对象") } && mainLabels.contains { $0.contains("换语气") } && mainLabels.contains { $0.contains("问军师") } && mainLabels.contains("记一条"))
+        let tiles = walk(menu).compactMap { $0 as? UIControl }.filter { !($0 is UIButton) }
+        XCTAssertEqual(tiles.count, 4, "首页只放 4 个")
 
         // 切到换语气子页：显示 4 个直白语气按钮
         menu.switchSubPageForTesting(.tonePicker)

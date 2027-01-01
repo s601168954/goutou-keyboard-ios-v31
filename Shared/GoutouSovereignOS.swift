@@ -1389,6 +1389,14 @@ enum GoutouSovereignBrainClient {
     }
 
     @available(iOS 15.0, macOS 12.0, *)
+    @available(iOS 15.0, macOS 12.0, *)
+    static func postJSON(config: GoutouConfig, path: String, body: [String: Any], timeout: TimeInterval) async -> [String: Any]? {
+        guard let base = config.resolvedBrainServerBaseURL,
+              let req = makeRequest(url: base.appendingPathComponent(path), method: "POST", token: config.brainServerToken, body: body, timeout: timeout)
+        else { return nil }
+        return await performJSON(req, timeout: timeout)
+    }
+
     private static func performJSON(_ req: URLRequest, timeout: TimeInterval) async -> [String: Any]? {
         await performJSONWithStatus(req, timeout: timeout).json
     }
@@ -2149,6 +2157,10 @@ struct GoutouLiveInboxSnapshot: Equatable {
     let companionState: String
     let companionDetail: String
     let llmConfigured: Bool
+    /// 电脑敢不敢认定你正在跟 `activeContact` 聊；旧版电脑端没有这个字段，按敢算
+    let contactCertain: Bool
+    /// 不敢认定时给你选的几个人
+    let suggestedContacts: [String]
 
     init(
         unchanged: Bool,
@@ -2158,7 +2170,9 @@ struct GoutouLiveInboxSnapshot: Equatable {
         activeThread: GoutouLiveThreadPayload?,
         companionState: String,
         companionDetail: String,
-        llmConfigured: Bool = false
+        llmConfigured: Bool = false,
+        contactCertain: Bool = true,
+        suggestedContacts: [String] = []
     ) {
         self.unchanged = unchanged
         self.revision = revision
@@ -2168,6 +2182,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
         self.companionState = companionState
         self.companionDetail = companionDetail
         self.llmConfigured = llmConfigured
+        self.contactCertain = contactCertain
+        self.suggestedContacts = suggestedContacts
     }
 
     static func parse(from dict: [String: Any]) -> GoutouLiveInboxSnapshot? {
@@ -2261,7 +2277,9 @@ struct GoutouLiveInboxSnapshot: Equatable {
             activeThread: thread,
             companionState: compState,
             companionDetail: compDetail,
-            llmConfigured: llmConfigured
+            llmConfigured: llmConfigured,
+            contactCertain: (dict["contact_certain"] as? Bool) ?? true,
+            suggestedContacts: (dict["suggested_contacts"] as? [String]) ?? []
         )
     }
 }

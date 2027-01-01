@@ -217,7 +217,7 @@ final class PanelTests: XCTestCase {
         XCTAssertLessThanOrEqual(close.bounds.width, 34)
         XCTAssertGreaterThanOrEqual(close.bounds.width, 26)
 
-        // v5.0.18 极简 2×4 同高军师菜单主屏 + 更多子页（输入法切换与剪贴板），剔除冗余旧入口
+        // v5.0.22 军师菜单首页只留 4 个，其余在「更多」
         let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
         menu.render(activeModeTag: 0, skinName: "微信白", shortcutScanEnabled: true)
         menu.layoutIfNeeded()
@@ -225,17 +225,17 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(labels.contains("切对象"))
         XCTAssertTrue(labels.contains("换语气"))
         XCTAssertTrue(labels.contains("问军师"))
-        XCTAssertTrue(labels.contains("局势"))
-        XCTAssertTrue(labels.contains("九宫格"))
+        XCTAssertTrue(labels.contains("记一条"))
+        XCTAssertFalse(labels.contains("截图识别"))
         XCTAssertFalse(labels.contains("全屏记忆"))
         XCTAssertFalse(labels.contains("自动识屏:开"))
 
         menu.switchSubPageForTesting(.moreTools)
         menu.layoutIfNeeded()
         let moreLabels = descendants(menu).compactMap { ($0 as? UILabel)?.text }
-        XCTAssertTrue(moreLabels.contains("九宫格"))
-        XCTAssertTrue(moreLabels.contains("26键全拼"))
-        XCTAssertTrue(moreLabels.contains("英文键盘"))
+        XCTAssertTrue(moreLabels.contains("键盘：九宫格"))
+        XCTAssertTrue(moreLabels.contains("你俩现在怎样"))
+        XCTAssertTrue(moreLabels.contains("截图识别"))
         XCTAssertTrue(moreLabels.contains("剪贴板"))
     }
 

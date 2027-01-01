@@ -692,7 +692,8 @@ class FastReplyEngine:
         relationship, scene = normalize_relationship_and_scene(raw_rel, raw_scene)
         romantic_ok = is_romantic_relationship(relationship, scene)
         hard_constraints = [str(c).strip() for c in ((dossier or {}).get("hard_constraints") or []) if str(c).strip()]
-        facts = [str(f).strip() for f in ((dossier or {}).get("facts") or []) if str(f).strip()][:10]
+        notes = self.store.list_phone_notes(contact_name) if hasattr(self.store, "list_phone_notes") else []
+        facts = list(dict.fromkeys([*notes, *(str(f).strip() for f in ((dossier or {}).get("facts") or []) if str(f).strip())]))[:10]
         excluded = [str(x).strip() for x in (exclude_replies or []) if str(x).strip()]
 
         # 对这个人点过「换一批」的句子，只在本地拦掉原句，不塞进提示词
