@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from server.code_sandbox import run_python_sandbox
@@ -111,6 +111,37 @@ def _strip_reasoning_blocks(text: str) -> str:
 LLM_MAX_OUTPUT_TOKENS = 4096
 
 
+def _read_sse_as_completion(resp: Any, on_text: Callable[[str], None], deadline: float) -> Dict[str, Any]:
+    """Collect an SSE chat stream into a normal completion body, reporting the growing text after every chunk.
+
+    `reasoning_content` is ignored: it is the model thinking, never something to show.
+    """
+    text = ""
+    finish = ""
+    for raw_line in resp:
+        if time.monotonic() > deadline:
+            raise TimeoutError("stream deadline")
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            choice = (json.loads(data).get("choices") or [{}])[0]
+        except (ValueError, AttributeError, IndexError):
+            continue
+        finish = str(choice.get("finish_reason") or finish)
+        piece = (choice.get("delta") or {}).get("content")
+        if piece:
+            text += str(piece)
+            try:
+                on_text(text)
+            except Exception:
+                pass  # 提前显示只是锦上添花，出错不能影响完整结果
+    return {"choices": [{"finish_reason": finish, "message": {"content": text}}]}
+
+
 def _call_openai_json_detailed(
     base_url: str,
     api_key: str,
@@ -120,8 +151,12 @@ def _call_openai_json_detailed(
     temperature: float = 0.45,
     max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
     timeout: float = 20.0,
+    on_text: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str, str]:
-    """Call OpenAI-compatible chat/completions and return `(parsed_dict, error_code, human_reason)`."""
+    """Call OpenAI-compatible chat/completions and return `(parsed_dict, error_code, human_reason)`.
+
+    With `on_text` the answer is streamed and the text so far is reported as it grows.
+    """
     if not base_url or not model:
         return None, "no_llm", "没配模型"
     endpoint = base_url.rstrip("/")
@@ -139,21 +174,39 @@ def _call_openai_json_detailed(
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
+    if on_text is not None:
+        payload["stream"] = True
+    deadline = time.monotonic() + timeout
+
+    def _post(fields: Dict[str, Any]) -> Dict[str, Any]:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(fields, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=max(1.0, deadline - time.monotonic())) as resp:
+            if on_text is not None and "event-stream" in str(resp.headers.get("Content-Type") or "").lower():
+                return _read_sse_as_completion(resp, on_text, deadline)
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+        try:
+            body = _post(payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            exc.close()
+            # 有的接口不认 temperature / max_tokens / stream：只带必填项再试一次
+            body = _post({"model": model, "messages": payload["messages"]})
     except urllib.error.HTTPError as exc:
         err_body = ""
         try:
             err_body = exc.read().decode("utf-8", errors="replace").lower()[:300]
         except Exception:
             pass
+        if "signed out" in err_body or "refresh token" in err_body or "sign in to it again" in err_body:
+            return None, "account_signed_out", "模型账号掉登录"
         if exc.code in (401, 403) or "invalid_api_key" in err_body or "unauthorized" in err_body:
             return None, "invalid_api_key", "密钥错"
         if exc.code in (402, 429) or any(k in err_body for k in ("quota", "insufficient", "rate_limit", "balance")):
@@ -700,6 +753,25 @@ class BrainStore:
             for r in rows
         ]
 
+    def list_own_phrases(self, contact_name: str, limit: int = 60) -> List[str]:
+        """The user's own lines to this person, newest first, minus anything that started as an advisor candidate."""
+        cname = str(contact_name or "").strip()
+        if not cname:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT text FROM chat_messages
+                WHERE contact_name = ? AND role = 'me'
+                  AND text NOT IN (
+                      SELECT final_sent_text FROM sent_feedback WHERE contact_name = ? AND edit_type IN ('verbatim', 'edited')
+                  )
+                ORDER BY id DESC LIMIT ?
+                """,
+                (cname, cname, max(1, int(limit))),
+            ).fetchall()
+        return [str(r["text"]) for r in rows]
+
     def count_verified_feedback(self) -> int:
         """Count ONLY adopted-candidate feedback rows that were verified as sent."""
         with self._lock, self._connect() as conn:
@@ -1136,6 +1208,12 @@ class GoutouBrainServer:
             if llm_base_url
             else None
         )
+        llm_stream_fn = (
+            (lambda s, u, m, t, mt, on_text: _call_openai_json_detailed(
+                llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt, on_text=on_text))
+            if llm_base_url
+            else None
+        )
         self.swarm = DynamicSwarmOrchestrator(
             mcp_registry=self.mcp,
             tool_forge=self.tool_forge,
@@ -1151,6 +1229,7 @@ class GoutouBrainServer:
             violates_fn=violates_hard_constraints,
             llm_json_fn=llm_fn,
             llm_detailed_fn=llm_det_fn,
+            llm_stream_fn=llm_stream_fn,
             fast_model=fast_model or deep_model,
             deep_model=deep_model or fast_model,
         )
@@ -1214,7 +1293,15 @@ class GoutouBrainServer:
         self.swarm.llm_json_fn = llm_fn
         self.swarm.fast_model = f_model
         self.swarm.deep_model = d_model
-        self.reply_engine.configure_llm(llm_fn, fast_model=f_model, deep_model=d_model, llm_detailed_fn=llm_det_fn)
+        self.reply_engine.configure_llm(
+            llm_fn,
+            fast_model=f_model,
+            deep_model=d_model,
+            llm_detailed_fn=llm_det_fn,
+            llm_stream_fn=lambda s, u, m, t, mt, on_text: _call_openai_json_detailed(
+                base, key, m, s, u, temperature=t, max_tokens=mt, on_text=on_text
+            ),
+        )
         self.live_inbox.reply_generator = self.reply_engine.generate_for_inbox
 
         if persist:

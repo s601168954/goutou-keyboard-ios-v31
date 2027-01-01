@@ -374,6 +374,107 @@ def extract_style_signals_from_edit(original_candidate: str, final_sent_text: st
     return signals
 
 
+MAX_CONTEXT_MESSAGES = 20
+MIN_EDITS_FOR_STYLE_RULES = 8
+_GAP_HOURS = 3.0
+
+_CLOCK_RE = re.compile(
+    r"\d{1,2}[:：]\d{2}|[零一二两三四五六七八九十\d]{1,3}点(?:半|[一二三四五\d]{1,2}分)?(?!点|儿|[意心])"
+    r"|(?:半个?|[一两二三四五六七八九十\d]{1,3}个?)(?:小时|分钟)"
+)
+_MONEY_RE = re.compile(r"[\d一二两三四五六七八九十百千万]+(?:块钱|元|万块|折|%)|\d+块")
+_DONE_RE = re.compile(r"(?:已经|刚刚?|都)(?:订|定|约|买|发|转|付|交|改|弄|搞|做|写)(?:好|完|定|过去)?(?:了|你)")
+_ASKING_RE = re.compile(r"[?？吗]|行不|好不|可以不|怎么样|如何|呢$|要不")
+
+
+def find_fabrication(reply: str, known_text: str) -> Optional[str]:
+    """Return the concrete claim in `reply` that nobody mentioned (time / money / something already done), else None.
+
+    Proposing a time as a question is fine; asserting one is not.
+    """
+    txt = str(reply or "")
+    known = str(known_text or "")
+    if not _ASKING_RE.search(txt):
+        for m in _CLOCK_RE.finditer(txt):
+            tok = m.group(0)
+            if tok not in known and tok not in ("一点", "两点", "几点"):
+                return tok
+    for m in _MONEY_RE.finditer(txt):
+        if m.group(0) not in known:
+            return m.group(0)
+    m = _DONE_RE.search(txt)
+    if m and m.group(0) not in known:
+        return m.group(0)
+    return None
+
+
+def _parse_iso(value: Any) -> Optional[_dt.datetime]:
+    try:
+        d = _dt.datetime.fromisoformat(str(value))
+        return d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc)
+    except Exception:
+        return None
+
+
+def render_context(messages: List[Dict[str, Any]]) -> str:
+    """One line per message; a marker shows where the conversation went quiet, so the model won't pick up a cold topic as live."""
+    lines: List[str] = []
+    prev: Optional[_dt.datetime] = None
+    for m in messages:
+        text = str(m.get("text") or "").strip()
+        if not text:
+            continue
+        cur = _parse_iso(m.get("created_at")) if m.get("created_at") else None
+        if cur and prev:
+            hours = (cur - prev).total_seconds() / 3600.0
+            if hours >= 24:
+                lines.append(f"（隔了 {int(hours // 24)} 天）")
+            elif hours >= _GAP_HOURS:
+                lines.append(f"（隔了 {int(hours)} 小时）")
+        prev = cur or prev
+        lines.append(f"{'我' if m.get('role') == 'me' else '对方'}: {text}")
+    return "\n".join(lines)
+
+
+def scoped_style_rules(pairs: List[Dict[str, Any]], min_samples: int = MIN_EDITS_FOR_STYLE_RULES) -> List[str]:
+    """Habits the user shows with THIS person / relationship. Needs enough edits and a clear pattern (>=3 and >=40%)."""
+    if len(pairs) < min_samples:
+        return []
+    counts: Dict[str, int] = {}
+    texts: Dict[str, str] = {}
+    for p in pairs:
+        for key, text in extract_style_signals_from_edit(p.get("original_candidate", ""), p.get("final_sent_text", "")):
+            counts[key] = counts.get(key, 0) + 1
+            texts[key] = text
+    ranked = sorted((k for k, c in counts.items() if c >= 3 and c / len(pairs) >= 0.4), key=lambda k: -counts[k])
+    return [texts[k] for k in ranked[:5]]
+
+
+def is_full_rewrite(original: str, final: str) -> bool:
+    a, b = _normalize_text_for_match(original), _normalize_text_for_match(final)
+    return bool(a and b) and difflib.SequenceMatcher(None, a, b).ratio() < 0.35
+
+
+_REPLY_OBJECT_RE = re.compile(r'\{[^{}]*"text"\s*:\s*"(?:[^"\\]|\\.)*"[^{}]*\}')
+
+
+def complete_reply_objects(partial: str) -> List[Dict[str, Any]]:
+    """Reply objects already finished inside a half-streamed JSON answer (anything inside <think> is skipped)."""
+    text = re.sub(r"(?is)<(think|thinking|reasoning)>.*?(?:</\1>|$)", "", str(partial or ""))
+    start = text.find('"replies"')
+    if start < 0:
+        return []
+    out: List[Dict[str, Any]] = []
+    for m in _REPLY_OBJECT_RE.finditer(text, start):
+        try:
+            obj = json.loads(m.group(0))
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
 class FeedbackReconciler:
     """Closed-loop tracker binding iPhone keyboard draft edits to PC WeChat ground-truth `.me` bubbles."""
 
@@ -454,7 +555,8 @@ class FeedbackReconciler:
             orig = best_row.get("original_candidate", "")
             edit_type = classify_feedback_edit(orig, txt)
             self.store.mark_feedback_verified(best_row["id"], final_sent_text=txt, edit_type=edit_type)
-            if edit_type == "edited":
+            # 手机上报时已经为这次改写记过一次偏好；这里只在电脑看到的才是改写时补记，一次改写只算一次
+            if edit_type == "edited" and best_row.get("edit_type") != "edited":
                 for rkey, rtext in extract_style_signals_from_edit(orig, txt):
                     self.store.bump_style_rule(rkey, rtext)
             return {"matched": True, "feedback_id": best_row["id"], "edit_type": edit_type}
@@ -492,11 +594,13 @@ class FastReplyEngine:
         deep_model: str = "",
         skill_router: Optional[SkillKBRouter] = None,
         llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
+        llm_stream_fn: Optional[Callable[..., Tuple[Optional[Dict[str, Any]], str, str]]] = None,
     ) -> None:
         self.store = store
         self.violates_fn = violates_fn
         self.llm_json_fn = llm_json_fn
         self.llm_detailed_fn = llm_detailed_fn
+        self.llm_stream_fn = llm_stream_fn
         self.fast_model = fast_model
         self.deep_model = deep_model
         self.skill_router = skill_router or SkillKBRouter()
@@ -510,15 +614,25 @@ class FastReplyEngine:
         fast_model: str = "",
         deep_model: str = "",
         llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
+        llm_stream_fn: Optional[Callable[..., Tuple[Optional[Dict[str, Any]], str, str]]] = None,
     ) -> None:
         self.llm_json_fn = llm_json_fn
         self.llm_detailed_fn = llm_detailed_fn
+        self.llm_stream_fn = llm_stream_fn
         self.fast_model = str(fast_model or "").strip()
         self.deep_model = str(deep_model or "").strip()
 
     def _invoke_llm(
-        self, sys_prompt: str, usr_prompt: str, model: str, temp: float, max_tokens: int
+        self,
+        sys_prompt: str,
+        usr_prompt: str,
+        model: str,
+        temp: float,
+        max_tokens: int,
+        on_text: Optional[Callable[[str], None]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], str, str]:
+        if on_text is not None and self.llm_stream_fn is not None:
+            return self.llm_stream_fn(sys_prompt, usr_prompt, model, temp, max_tokens, on_text)
         if self.llm_detailed_fn is not None:
             return self.llm_detailed_fn(sys_prompt, usr_prompt, model, temp, max_tokens)
         if self.llm_json_fn is not None:
@@ -527,6 +641,21 @@ class FastReplyEngine:
                 return None, "llm_call_failed", "超时或返回异常"
             return raw, "", ""
         return None, "no_llm", "没配模型"
+
+    @staticmethod
+    def _pick_distinct_cards(cards: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
+        """Keep order, drop near-duplicates: better two different replies than three that say the same thing."""
+        out: List[Dict[str, Any]] = []
+        for c in cards:
+            norm = _normalize_text_for_match(c.get("text", ""))
+            if any(
+                difflib.SequenceMatcher(None, norm, _normalize_text_for_match(o["text"])).ratio() >= 0.68 for o in out
+            ):
+                continue
+            out.append(c)
+            if len(out) >= limit:
+                break
+        return out
 
     @staticmethod
     def _cards_too_similar_or_short(cards: List[Dict[str, Any]]) -> bool:
@@ -551,6 +680,7 @@ class FastReplyEngine:
         user_query: str = "",
         allow_offline_fallback: bool = False,
         exclude_replies: Optional[List[str]] = None,
+        on_first_card: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         """Generate 3 ready-to-send WeChat replies + compact telemetry in ONE fast LLM call (no fake fallback)."""
         _ = allow_offline_fallback  # v5.0.21 (3.2): never fake AI replies with hardcoded sentences!
@@ -563,17 +693,16 @@ class FastReplyEngine:
         facts = [str(f).strip() for f in ((dossier or {}).get("facts") or []) if str(f).strip()][:10]
         excluded = [str(x).strip() for x in (exclude_replies or []) if str(x).strip()]
 
-        recent_msgs = list(messages or [])[-12:]
+        recent_msgs = [m for m in (messages or []) if str(m.get("text") or "").strip()][-MAX_CONTEXT_MESSAGES:]
         last_other = next((m.get("text", "") for m in reversed(recent_msgs) if m.get("role") == "other"), "")
-        context_lines = [
-            f"{'我' if m.get('role') == 'me' else '对方'}: {m.get('text', '')}"
-            for m in recent_msgs
-            if m.get("text")
-        ]
-        context_text = "\n".join(context_lines)
+        my_turn_done = bool(recent_msgs) and recent_msgs[-1].get("role") == "me"
+        context_text = render_context(recent_msgs)
+        known_text = "\n".join([context_text, draft, user_query, *facts])
 
-        style_rules = [r["rule_text"] for r in self.store.list_active_style_rules(min_count=2, limit=6)]
-        edit_pairs = self.store.list_recent_edit_pairs(limit=4)
+        scoped_pairs = self._scoped_edit_pairs(cname, relationship)
+        style_rules = scoped_style_rules(scoped_pairs)
+        edit_pairs = scoped_pairs[:3]
+        own_phrases = self._own_phrases(cname, recent_msgs)
         self_profile = self.store.get_meta("self_profile")
 
         stage_code = "S2"
@@ -619,6 +748,8 @@ class FastReplyEngine:
             edit_pairs=edit_pairs,
             self_profile=self_profile,
             tone_hint=tone_hint,
+            own_phrases=own_phrases,
+            wants_answer=bool(user_query.strip()),
         )
         usr_prompt = self._build_user_prompt(
             cname=cname,
@@ -627,10 +758,32 @@ class FastReplyEngine:
             draft=draft,
             user_query=user_query,
             exclude_replies=excluded,
+            my_turn_done=my_turn_done,
         )
+
+        def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            return self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded, known_text=known_text)
+
+        # 第一条一写完就先送出去，不等三条齐；送出去的那条在最终结果里永远排第一，屏上不会换来换去
         started = time.monotonic()
-        raw, err_code, err_human = self._invoke_llm(sys_prompt, usr_prompt, model, 0.55, 4096)
-        parsed = self._parse_and_vet_llm_output(raw, cname, hard_constraints, exclude_replies=excluded)
+        first_cards: List[Dict[str, Any]] = []
+        first_ms: List[int] = []
+
+        def on_text(partial: str) -> None:
+            if first_cards:
+                return
+            for obj in complete_reply_objects(partial):
+                early = vet({"replies": [obj]})
+                if early:
+                    first_cards.append(early["reply_cards"][0])
+                    first_ms.append(int((time.monotonic() - started) * 1000))
+                    on_first_card(early)
+                    return
+
+        raw, err_code, err_human = self._invoke_llm(
+            sys_prompt, usr_prompt, model, 0.55, 4096, on_text=on_text if on_first_card else None
+        )
+        parsed = vet(raw)
         # 手机端最多等 28s、单次模型调用上限 20s：首轮太慢就不再重出，否则手机先超时、结果白跑
         can_retry = time.monotonic() - started <= RETRY_BUDGET_SECONDS
 
@@ -638,9 +791,10 @@ class FastReplyEngine:
         if parsed is None and can_retry and err_code in ("", "bad_json", "empty", "truncated"):
             can_retry = False
             raw, err_code, err_human = self._invoke_llm(
-                sys_prompt, usr_prompt + "\n\n【重出要求】只输出那一个 JSON 对象，恰好 3 条，严守全部硬规则。", model, 0.5, 4096
+                sys_prompt, usr_prompt + "\n\n【重出要求】只输出那一个 JSON 对象，恰好 3 条，严守全部硬规则。", model, 0.5,
+                8192 if err_code == "truncated" else 4096,
             )
-            parsed = self._parse_and_vet_llm_output(raw, cname, hard_constraints, exclude_replies=excluded)
+            parsed = vet(raw)
 
         # v5.0.21 (3.5): Retry ONCE if fewer than 3 valid cards or replies are too similar
         if parsed and can_retry and self._cards_too_similar_or_short(parsed["reply_cards"]):
@@ -652,11 +806,20 @@ class FastReplyEngine:
                 + "。请重新生成恰好 3 条策略角度完全不同、均严守全部硬雷区、且绝不编造未提及时间/地点/金额的真人微信短句！"
             )
             raw2, _, _ = self._invoke_llm(sys_prompt, retry_usr, model, 0.65, 4096)
-            parsed2 = self._parse_and_vet_llm_output(raw2, cname, hard_constraints, exclude_replies=excluded)
-            if parsed2 and len(parsed2["reply_cards"]) >= len(parsed["reply_cards"]):
-                parsed = parsed2
+            parsed2 = vet(raw2)
+            if parsed2:
+                parsed["reply_cards"] = parsed["reply_cards"] + parsed2["reply_cards"]
 
+        if first_cards:
+            if parsed is None:  # 后半截坏了，已经给出去的第一条照样算数
+                parsed = vet({"replies": [first_cards[0]]})
+            else:
+                parsed["reply_cards"] = first_cards + parsed["reply_cards"]
         if parsed:
+            parsed["reply_cards"] = self._pick_distinct_cards(parsed["reply_cards"])
+            parsed["replies"] = [c["text"] for c in parsed["reply_cards"]]
+            total_ms = int((time.monotonic() - started) * 1000)
+            parsed["timing_ms"] = {"first": first_ms[0] if first_ms else total_ms, "total": total_ms}
             parsed["used_llm"] = True
             parsed["model"] = model
             parsed["skills_used"] = [s["title"] for s in routed_skills]
@@ -699,7 +862,40 @@ class FastReplyEngine:
             user_query=str(req.get("user_query") or ""),
             allow_offline_fallback=False,
             exclude_replies=req.get("exclude_replies") if isinstance(req.get("exclude_replies"), list) else None,
+            on_first_card=req.get("on_first_card") if callable(req.get("on_first_card")) else None,
         )
+
+    def _scoped_edit_pairs(self, cname: str, relationship: str) -> List[Dict[str, Any]]:
+        """Edits made for this person first, then for people in the same kind of relationship; never borrow across kinds."""
+        pairs = self.store.list_recent_edit_pairs(limit=60)
+        rel_by_name: Dict[str, str] = {}
+        if hasattr(self.store, "list_dossiers"):
+            for d in self.store.list_dossiers():
+                rel_by_name[str(d.get("name") or "").strip()] = normalize_relationship_and_scene(
+                    str(d.get("relationship") or ""), str(d.get("scene") or "")
+                )[0]
+        own = [p for p in pairs if p.get("contact_name") == cname]
+        same_kind = [
+            p for p in pairs if p.get("contact_name") != cname and rel_by_name.get(p.get("contact_name", "")) == relationship
+        ]
+        return own + same_kind
+
+    def _own_phrases(self, cname: str, recent_msgs: List[Dict[str, Any]], limit: int = 8) -> List[str]:
+        """What the user really typed to this person before. Advisor-written lines do not count as their voice."""
+        if not hasattr(self.store, "list_own_phrases"):
+            return []
+        in_context = {_normalize_text_for_match(m.get("text", "")) for m in recent_msgs}
+        out: List[str] = []
+        seen: set = set()
+        for text in self.store.list_own_phrases(cname, limit=60):
+            norm = _normalize_text_for_match(text)
+            if not (2 <= len(norm) <= 40) or norm in seen or norm in in_context or "http" in text or text.startswith("["):
+                continue
+            seen.add(norm)
+            out.append(text)
+            if len(out) >= limit:
+                break
+        return out
 
     def _build_system_prompt(
         self,
@@ -713,6 +909,8 @@ class FastReplyEngine:
         edit_pairs: List[Dict[str, str]],
         self_profile: Any,
         tone_hint: str,
+        own_phrases: Optional[List[str]] = None,
+        wants_answer: bool = False,
     ) -> str:
         rel_rule = (
             f"当前对象关系为「{relationship}」（恋爱/暧昧场景），语气可以自然有温度或轻松俏皮，但同样绝不油腻、不越界。"
@@ -741,9 +939,13 @@ class FastReplyEngine:
                 parts.append(f"用户本人背景：{bio[:120]}")
         if style_rules:
             parts.append("用户真实口癖规则（务必遵守）：" + "；".join(style_rules))
+        if own_phrases:
+            parts.append("用户本人对这个人说过的原话（学口气、长短和用词，别照抄内容）：" + " / ".join(own_phrases))
         if edit_pairs:
             ep_str = " | ".join(
-                f"原「{e['original_candidate'][:24]}」→用户改为「{e['final_sent_text'][:24]}」"
+                f"原「{e['original_candidate'][:24]}」→用户"
+                + ("整句重写成" if is_full_rewrite(e["original_candidate"], e["final_sent_text"]) else "改为")
+                + f"「{e['final_sent_text'][:24]}」"
                 for e in edit_pairs[:3]
             )
             parts.append(f"用户最近真实改写样本（优先模仿改后口吻）：{ep_str}")
@@ -760,7 +962,8 @@ class FastReplyEngine:
             f"当前场景：{scene}（关系：{relationship}）。每条回复的 tag 请由你按当前场景给出 2~4 字意图（如 答应/改时间/婉拒/先核对/接情绪/留余地），禁止套用固定套路标签。\n"
             "严格只输出单个 JSON 对象，不要任何解释文字：\n"
             '{"replies":[{"tag":"2~4字场景意图","text":"..."},{"tag":"2~4字场景意图","text":"..."},{"tag":"2~4字场景意图","text":"..."}],'
-            '"intimacy_score":null,"stage":"","stop_loss_level":0,"analysis":"≤28字局势一句话","probe_question":""}'
+            + ('"answer":"先正面回答用户的私密诉求，2~4 句大白话，讲清为什么和怎么做",' if wants_answer else "")
+            + '"intimacy_score":null,"stage":"","stop_loss_level":0,"analysis":"≤28字局势一句话","probe_question":""}'
         )
         return "\n".join(parts)
 
@@ -772,11 +975,14 @@ class FastReplyEngine:
         draft: str,
         user_query: str,
         exclude_replies: Optional[List[str]] = None,
+        my_turn_done: bool = False,
     ) -> str:
         lines = [f"聊天对象：{cname}"]
         if context_text:
             lines.append(f"最近微信记录：\n{context_text}")
-        if last_other:
+        if my_turn_done:
+            lines.append("现在轮到对方：最后一句是我自己说的，对方还没回。要写的是「再补一句」：承接我刚说的，不重复、不催、不假装对方刚说了话。")
+        elif last_other:
             lines.append(f"对方最新一句：{last_other}")
         if draft.strip():
             lines.append(f"用户输入框当前草稿：{draft.strip()}")
@@ -784,7 +990,7 @@ class FastReplyEngine:
             lines.append(f"用户私密诉求：{user_query.strip()}")
         if exclude_replies:
             lines.append("禁止重复以下旧候选（请换全新角度与表达）：" + " / ".join(exclude_replies[:6]))
-        if not draft.strip() and not user_query.strip():
+        if not draft.strip() and not user_query.strip() and not my_turn_done:
             lines.append("请直接针对对方最新一句给出 3 条角度不同、绝不编造事实的微信原话候选。")
         return "\n".join(lines)
 
@@ -794,6 +1000,7 @@ class FastReplyEngine:
         cname: str,
         hard_constraints: List[str],
         exclude_replies: Optional[List[str]] = None,
+        known_text: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(raw, dict):
             return None
@@ -819,6 +1026,8 @@ class FastReplyEngine:
             if any(bad in txt for bad in _AI_CLICHE_BANLIST):
                 continue
             if self.violates_fn(txt, hard_constraints):
+                continue
+            if known_text is not None and find_fabrication(txt, known_text):
                 continue
             norm = _normalize_text_for_match(txt)
             if not norm or norm in seen_norm or norm in excluded_norms:
@@ -854,7 +1063,7 @@ class FastReplyEngine:
             "stop_loss_level": stop_loss,
             "analysis": str(raw.get("analysis") or "").strip()[:80],
             "probe_question": str(raw.get("probe_question") or "").strip()[:60],
-            "answer": str(raw.get("analysis") or "").strip()[:80],
+            "answer": str(raw.get("answer") or raw.get("analysis") or "").strip()[:600],
         }
 
     @staticmethod

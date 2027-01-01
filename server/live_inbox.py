@@ -125,7 +125,10 @@ def merge_incremental_messages(
         text = str(m.get("text", "")).strip()
         if not text:
             continue
-        clean_in.append({"role": role, "text": text[:400]})
+        item = {"role": role, "text": text[:400]}
+        if m.get("created_at"):
+            item["created_at"] = m["created_at"]
+        clean_in.append(item)
 
     if not clean_in:
         return [dict(m) for m in existing][-max_messages:], 0
@@ -133,7 +136,12 @@ def merge_incremental_messages(
         trimmed = clean_in[-max_messages:]
         return trimmed, len(trimmed)
 
-    out = [{"role": m.get("role", "other"), "text": str(m.get("text", "")).strip()[:400]} for m in existing]
+    out = []
+    for m in existing:
+        item = {"role": m.get("role", "other"), "text": str(m.get("text", "")).strip()[:400]}
+        if m.get("created_at"):  # 保留时间，军师才看得出隔了多久
+            item["created_at"] = m["created_at"]
+        out.append(item)
     m_len = len(out)
     n_len = len(clean_in)
 
@@ -237,6 +245,7 @@ class LiveInboxManager:
         self._pinned_until: float = 0.0
         self._user_focused_contacts: set = set()
         self._in_flight_reply_fps: set = set()
+        self._partial_reply_fps: set = set()  # 第一条已到、其余还在写；只在内存里，重启后不会卡在“生成中”
         self._companion_status: Dict[str, Any] = {
             "running": False,
             "state": "idle",
@@ -373,6 +382,8 @@ class LiveInboxManager:
         cur_fp = compute_thread_fingerprint(cname, msgs)
         has_valid_replies = bool(thread.get("replies_fingerprint") == cur_fp and thread.get("replies"))
         last_role = str(msgs[-1].get("role", "other")).lower()
+        if has_valid_replies and cur_fp in self._partial_reply_fps:
+            return "generating", ""
         if last_role == "me":
             # Only return ready if user explicitly generated replies for this exact fingerprint
             if has_valid_replies and thread.get("replies_explicit_for_fp") == cur_fp:
@@ -753,6 +764,7 @@ class LiveInboxManager:
         res: Dict[str, Any],
         dossier: Optional[Dict[str, Any]],
         explicit_request: bool = False,
+        answered_query: bool = False,
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(res, dict):
             return None
@@ -793,6 +805,8 @@ class LiveInboxManager:
                 if isinstance(c, dict) and str(c.get("text", "")).strip()
             ]
             th["analysis"] = str(res.get("analysis") or res.get("answer") or "")[:120]
+            # 「问军师」的正面回答；自动出句时清空，避免上一次的回答挂在新候选上
+            th["answer"] = str(res.get("answer") or "")[:600] if answered_query else ""
             if res.get("intimacy_score") is not None:
                 th["intimacy_score"] = int(res["intimacy_score"])
             if res.get("stage"):
@@ -831,11 +845,11 @@ class LiveInboxManager:
         try:
             dossier = self._find_matching_dossier(cname)
             messages = list(th_copy.get("messages") or [])
-            if len(messages) < 6 and hasattr(self.store, "list_recent_messages"):
+            if len(messages) < 20 and hasattr(self.store, "list_recent_messages"):
                 try:
-                    db_msgs = self.store.list_recent_messages(cname, limit=12)
+                    db_msgs = self.store.list_recent_messages(cname, limit=20)
                     if db_msgs:
-                        messages, _ = merge_incremental_messages(db_msgs, messages, max_messages=16)
+                        messages, _ = merge_incremental_messages(db_msgs, messages, max_messages=20)
                 except Exception:
                     pass
             last_other = next((m["text"] for m in reversed(messages) if m.get("role") == "other"), "")
@@ -859,9 +873,21 @@ class LiveInboxManager:
                 "allow_offline_fallback": False,
             }
             gen = generator_override or self.reply_generator
+            # 换一批 / 问军师是手机在原地等整包结果，不走提前显示，免得点了第一条之后又被整包盖回来
+            if generator_override is None and not draft and not user_query:
+                def _show_first(early: Dict[str, Any]) -> None:
+                    with self._lock:
+                        self._partial_reply_fps.add(fp)
+                    self._apply_generation_result(cname, fp, early, dossier, explicit_request=explicit_request)
+
+                req["on_first_card"] = _show_first
             res = gen(req) if gen else None
+            with self._lock:
+                self._partial_reply_fps.discard(fp)
             if isinstance(res, dict):
-                applied = self._apply_generation_result(cname, fp, res, dossier, explicit_request=explicit_request)
+                applied = self._apply_generation_result(
+                    cname, fp, res, dossier, explicit_request=explicit_request, answered_query=bool(user_query.strip())
+                )
                 if isinstance(applied, dict) and applied.get("stale"):
                     applied = None
                     if retry_count < 1:
@@ -898,6 +924,9 @@ class LiveInboxManager:
         finally:
             with self._lock:
                 self._in_flight_reply_fps.discard(fp)
+                if fp in self._partial_reply_fps:
+                    self._partial_reply_fps.discard(fp)
+                    self._revision += 1
 
         if reschedule_job is not None:
             r_cname, r_fp, r_th = reschedule_job
@@ -1010,9 +1039,11 @@ class LiveInboxManager:
         msgs = out.get("messages") or []
         cur_fp = compute_thread_fingerprint(cname, msgs) if msgs else ""
         r_state, r_err = self._compute_reply_state_locked(cname, thread)
-        if not cur_fp or out.get("replies_fingerprint") != cur_fp or r_state != "ready":
+        is_partial = r_state == "generating" and cur_fp in self._partial_reply_fps
+        if not cur_fp or out.get("replies_fingerprint") != cur_fp or (r_state != "ready" and not is_partial):
             out["replies"] = []
             out["reply_options"] = []
+            out["answer"] = ""
         out["kind"] = out.get("kind") or "person"
         out["reply_state"] = r_state
         out["reply_error"] = r_err

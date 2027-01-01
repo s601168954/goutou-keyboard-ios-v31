@@ -2037,5 +2037,178 @@ Write-Output ("OK:" + ($results -join ","))
         sk.close()
         self.assertTrue(gone.wait(2.0), "client disconnect must end the long poll promptly")
 
+    def _capture_llm(self, replies, **extra):
+        """Fake model: records every prompt, returns queued reply sets in order (last one repeats)."""
+        seen = []
+
+        def fake(sys_p, usr_p, *_a):
+            texts = replies[min(len(seen), len(replies) - 1)]
+            seen.append((sys_p, usr_p))
+            return {"replies": [{"tag": "接话", "text": t} for t in texts], "analysis": "局势", **extra}
+
+        self.server.reply_engine.configure_llm(fake, fast_model="fast-test")
+        return seen
+
+    def test_38_advisor_knows_whose_turn_time_gap_and_own_voice(self) -> None:
+        store = self.server.store
+        store.append_chat_messages("林知夏", [{"role": "me", "text": "得嘞马上到"}, {"role": "me", "text": "这句是军师写的"}])
+        store.insert_sent_feedback("林知夏", "c1", "这句是军师写的", "这句是军师写的", "verbatim", "keyboard", True)
+        store.append_chat_messages("陈姐", [{"role": "me", "text": "陈姐您先忙"}])
+        seen = self._capture_llm([["周六我来安排", "你想吃啥跟我说", "那我先看看店"]])
+        gen = self.server.reply_engine.generate
+
+        # 最后一句是我说的：再补一句，不当成对方刚说话；中间隔了 5 小时要看得见
+        gen("林知夏", [
+            {"role": "other", "text": "周六去吃饭吧", "created_at": "2026-12-01T02:00:00+00:00"},
+            {"role": "me", "text": "好啊", "created_at": "2026-12-01T07:10:00+00:00"},
+        ])
+        sys_p, usr_p = seen[-1]
+        self.assertIn("隔了 5 小时", usr_p)
+        self.assertIn("再补一句", usr_p)
+        self.assertNotIn("对方最新一句", usr_p)
+        self.assertIn("得嘞马上到", sys_p)
+        self.assertNotIn("这句是军师写的", sys_p)
+        self.assertNotIn("陈姐您先忙", sys_p)
+
+        # 看得到最近 20 条，不是 12 条
+        gen("林知夏", [{"role": "other", "text": f"第{i}件事"} for i in range(30)])
+        self.assertIn("第10件事", seen[-1][1])
+        self.assertNotIn("第9件事", seen[-1][1])
+        self.assertIn("对方最新一句：第29件事", seen[-1][1])
+
+    def test_39_learning_stays_within_person_or_relationship(self) -> None:
+        store = self.server.store
+        for pid, name, rel in (("p1", "林知夏", "恋人"), ("p2", "陈姐", "同事"), ("p3", "老周", "同事")):
+            store.upsert_dossier({"person_id": pid, "name": name, "relationship": rel, "scene": "general"})
+        for i in range(8):
+            store.insert_sent_feedback("陈姐", f"c{i}", f"哈哈好的呀我这边晚点再跟你确认一下哦{i}", f"收到{i}", "edited", "keyboard", True)
+        seen = self._capture_llm([["我看下再回你", "你先定我配合", "要不换一天"]])
+        gen = self.server.reply_engine.generate
+        msgs = [{"role": "other", "text": "明天碰一下？"}]
+
+        gen("老周", msgs, dossier=store.get_dossier("p3"))
+        self.assertIn("收到7", seen[-1][0])
+        self.assertIn("整句重写成", seen[-1][0])
+        self.assertIn("用户真实口癖规则", seen[-1][0])
+        gen("林知夏", msgs, dossier=store.get_dossier("p1"))
+        self.assertNotIn("收到7", seen[-1][0])
+        self.assertNotIn("用户真实口癖规则", seen[-1][0])
+
+    def test_40_fabricated_claims_are_dropped_and_retried(self) -> None:
+        from server.reply_engine import find_fabrication
+
+        known = "对方: 明天下午3点开会，预算500块"
+        for bad in ("我4点半到", "已经订好了", "给你打8折", "那就两小时后见"):
+            self.assertIsNotNone(find_fabrication(bad, known), bad)
+        for ok in ("下午3点我准时到", "4点半行吗？", "500块没问题", "有点忙晚点说", "早点休息", "我看下再回你", "一点都不麻烦"):
+            self.assertIsNone(find_fabrication(ok, known), ok)
+
+        seen = self._capture_llm([["已经订好了", "我4点半到", "你想吃啥"], ["你想吃啥", "我来挑家店", "要不你定地方"]])
+        res = self.server.reply_engine.generate("林知夏", [{"role": "other", "text": "周六吃饭？"}])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual([c["text"] for c in res["reply_cards"]], ["你想吃啥", "我来挑家店", "要不你定地方"])
+
+    def test_41_ask_returns_a_real_answer_and_auto_replies_clear_it(self) -> None:
+        long_answer = "这话是在试探你有没有空。" * 8
+        seen = self._capture_llm([["周六有空呀", "你想去哪", "我都可以"]], answer=long_answer)
+        self._req("POST", "/v1/live/ingest", {
+            "auto_generate_replies": False,
+            "sessions": [{"contact_name": "林知夏", "latest_preview": "周六忙吗", "latest_role": "other", "unread_count": 1}],
+        })
+        d = json.loads(self._req("POST", "/v1/live/ask", {"contact_name": "林知夏", "query": "她这话什么意思"})[2])
+        self.assertEqual(d["active_thread"]["answer"], long_answer)
+        self.assertIn('"answer"', seen[-1][0])
+        d = json.loads(self._req("POST", "/v1/live/regenerate", {"contact_name": "林知夏"})[2])
+        self.assertEqual(d["active_thread"]["answer"], "")
+        self.assertNotIn('"answer"', seen[-1][0])
+
+    def test_42_one_rewrite_counts_once(self) -> None:
+        rec = self.server.feedback_reconciler
+        rec.record_keyboard_feedback("林知夏", "我先去占座", "c1", "哈哈好呀，那我先去占个靠窗的位置等你哦。")
+        rec.reconcile_pc_me_message("林知夏", "我先去占座")
+        self.assertEqual(self.server.store.list_active_style_rules(min_count=2), [])
+        self.assertTrue(self.server.store.list_active_style_rules(min_count=1))
+
+    def test_43_first_card_is_streamed_and_bad_params_degrade(self) -> None:
+        import http.server
+        import threading
+        import time as _time
+
+        from server.goutou_brain_server import _call_openai_json_detailed
+
+        release = threading.Event()
+        bodies = []
+        chunks = [
+            '<think>{"replies":[{"tag":"x","text":"思考里的别显示"}]}</think>',
+            '{"replies":[{"tag":"答应","text":"周六有',
+            '空呀"},',
+            '{"tag":"问","text":"你想去哪"},{"tag":"留","text":"我来挑家店"}],"analysis":"约饭"}',
+        ]
+
+        class SSE(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                bodies.append(body)
+                if body["model"] == "picky" and "temperature" in body:
+                    self.send_response(400)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if not body.get("stream"):
+                    out = json.dumps({"choices": [{"message": {"content": '{"ok": 1}'}}]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for i, c in enumerate(chunks):
+                    if i == 3:
+                        release.wait(5)
+                    self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": c}}]}) + "\n\n").encode())
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SSE)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.addCleanup(release.set)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/v1"
+
+        # 接口不认 temperature：只带必填项再试一次
+        parsed, code, _ = _call_openai_json_detailed(url, "", "picky", "s", "u", timeout=3.0)
+        self.assertEqual((parsed, code), ({"ok": 1}, ""))
+        self.assertEqual(set(bodies[-1]), {"model", "messages"})
+
+        # 第一条写完就能在手机收件箱里看到，状态仍是生成中；其余到齐后第一条不换位置
+        self.server.update_llm_config(url, "", fast_model="m", persist=False)
+        self._req("POST", "/v1/live/ingest", {
+            "sessions": [{"contact_name": "林知夏", "latest_preview": "周六吃饭？", "latest_role": "other", "unread_count": 1}],
+        })
+        self._req("POST", "/v1/live/focus", {"contact_name": "林知夏"})
+
+        def wait_thread(pred):
+            end = _time.monotonic() + 4
+            while _time.monotonic() < end:
+                th = json.loads(self._req("GET", "/v1/live/inbox?since_rev=0")[2]).get("active_thread") or {}
+                if pred(th):
+                    return th
+                _time.sleep(0.02)
+            self.fail(f"inbox never reached the expected state: {th}")
+
+        th = wait_thread(lambda t: t.get("replies"))
+        self.assertEqual(th["replies"], ["周六有空呀"])
+        self.assertEqual(th["reply_state"], "generating")
+        release.set()
+        th = wait_thread(lambda t: t.get("reply_state") == "ready")
+        self.assertEqual(th["replies"], ["周六有空呀", "你想去哪", "我来挑家店"])
+
 if __name__ == "__main__":
     unittest.main()

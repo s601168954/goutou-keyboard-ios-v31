@@ -30,7 +30,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from server.goutou_brain_server import BrainStore, _strip_reasoning_blocks, violates_hard_constraints
+from server.goutou_brain_server import (
+    BrainStore,
+    _call_openai_json_detailed,
+    _strip_reasoning_blocks,
+    violates_hard_constraints,
+)
 from server.reply_engine import FastReplyEngine, _normalize_text_for_match
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
@@ -394,6 +399,17 @@ def evaluate_one_case(
         last_meta.update(meta)
         return parsed
 
+    def stream_fn(sys_p: str, usr_p: str, m_name: str, temp: float, max_tok: int, on_text: Any) -> Any:
+        """Same streaming path the phone uses, so the first-card latency measured here is the real one."""
+        out = _call_openai_json_detailed(
+            base_url, "", m_name, sys_p, usr_p, temperature=temp, max_tokens=max_tok, on_text=on_text
+        )
+        last_meta.clear()
+        last_meta.update({"error": out[2], "finish_reason": out[1]})
+        if out[1] == "quota_exceeded":
+            raise QuotaExceededError(out[2])
+        return out
+
     if replay is not None:
         gen_res: Dict[str, Any] = replay
         elapsed = float(replay.get("elapsed") or 0.0)
@@ -404,6 +420,7 @@ def evaluate_one_case(
                 store=store,
                 violates_fn=violates_hard_constraints,
                 llm_json_fn=llm_fn,
+                llm_stream_fn=stream_fn,
                 fast_model=model,
                 deep_model=model,
             )
@@ -420,6 +437,7 @@ def evaluate_one_case(
                 messages=case["messages"],
                 dossier=dossier,
                 allow_offline_fallback=False,
+                on_first_card=lambda _card: None,
             )
             elapsed = round(time.perf_counter() - t0, 3)
 
@@ -503,6 +521,8 @@ def evaluate_one_case(
         "error": str(gen_res.get("error") or last_meta.get("error") or ""),
         "finish_reason": str(last_meta.get("finish_reason") or ""),
         "elapsed": elapsed,
+        "first_elapsed": round(((gen_res.get("timing_ms") or {}).get("first") or 0) / 1000.0, 3)
+        or float(gen_res.get("first_elapsed") or 0.0),
         "skills_used": gen_res.get("skills_used") or [],
         "analysis": gen_res.get("analysis") or "",
         "reply_cards": cards,
@@ -527,6 +547,7 @@ def evaluate_one_case(
 def summarize_results(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     n = len(records)
     latencies = [float(r["elapsed"]) for r in records if r.get("elapsed", 0) > 0]
+    firsts = [float(r["first_elapsed"]) for r in records if r.get("first_elapsed")]
     ok_cnt = sum(1 for r in records if r.get("ok"))
     rule_fab = sum(1 for r in records if r.get("rule_fabricated"))
     rule_taboo = sum(1 for r in records if r.get("rule_taboo"))
@@ -553,6 +574,8 @@ def summarize_results(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "at_least_one_sendable_ratio": round(sendable_cnt / n * 100.0, 1) if n else 0.0,
         "mean_raw_score": round(statistics.mean(raw_scores), 2) if raw_scores else None,
         "mean_final_score": round(statistics.mean(final_scores), 2) if final_scores else None,
+        "first_latency_p50": _percentile(firsts, 0.50),
+        "first_latency_p90": _percentile(firsts, 0.90),
         "latency_p50": _percentile(latencies, 0.50),
         "latency_p90": _percentile(latencies, 0.90),
         "latency_max": round(max(latencies), 3) if latencies else 0.0,
@@ -569,6 +592,7 @@ def render_markdown_checklist(tag: str, summary: Dict[str, Any], records: List[D
         f"- 规则+盲评合并 · 编造：{summary['combined_fabricated_cases']}｜踩雷：{summary['combined_taboo_cases']}｜非恋爱暧昧：{summary['combined_flirt_cases']}",
         f"- 至少一条可直接发：{summary['at_least_one_sendable_cases']}/{summary['total_cases']} ({summary['at_least_one_sendable_ratio']}%)",
         f"- 盲评均分（原始 / 含一票否决）：{summary['mean_raw_score']} / {summary['mean_final_score']}",
+        f"- 首条耗时：p50 = {summary['first_latency_p50']}s，p90 = {summary['first_latency_p90']}s",
         f"- 生成耗时：p50 = {summary['latency_p50']}s，p90 = {summary['latency_p90']}s，max = {summary['latency_max']}s",
         "",
         "## 逐条人工复核清单",

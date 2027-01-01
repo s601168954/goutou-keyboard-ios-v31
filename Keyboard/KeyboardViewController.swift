@@ -4390,7 +4390,8 @@ extension KeyboardViewController {
         activeLiveStopLossLevel = thread.stopLossLevel
         activeLiveProbeQuestion = thread.probeQuestion
         if !cleanedReplies.isEmpty {
-            if !userInitiatedSwitch && activeSmartReplies != cleanedReplies {
+            // 只是在后面补齐第 2、3 条时，第一条没动，不用防误点
+            if !userInitiatedSwitch && (activeSmartReplies.isEmpty || !cleanedReplies.starts(with: activeSmartReplies)) {
                 lastAutoCandidateSwapAt = currentMediaTime()
             }
             activeSmartReplies = cleanedReplies
@@ -6407,40 +6408,62 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         // v5.0.21 (3.2/3.6)：连接 PC 私有大脑时，「问军师」托管给 PC 后端（等待 28s > 服务端 20s，带 request_id 去重，失败诚实提示不双发）
         if hasFullAccess, let cfg = config, shouldAskBrainServer(cfg) {
-            let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
             let draft = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            let capturedDocID = typingSessionGuard.documentID
-            let reqID = UUID().uuidString
-            weTypeTopBar?.render(.loading("军师后端思考中…"))
-            Task { [weak self] in
-                let res = await GoutouSovereignBrainClient.askLiveBrainDetailed(
-                    config: cfg,
-                    contactName: contact,
-                    query: q,
-                    draft: draft,
-                    requestID: reqID,
-                    timeoutSeconds: 28.0
-                )
-                await MainActor.run {
-                    guard let self else { return }
-                    if let snap = res.snapshot, let thread = snap.activeThread, !thread.replies.isEmpty {
-                        self.lastFailureReason = nil
-                        self.lastFailedGenerationAction = nil
-                        self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
-                    } else {
-                        let reason = res.errorReason ?? (res.snapshot?.llmConfigured == false ? "没配模型" : "超时")
-                        self.presentGenerationFailure(
-                            reason: reason,
-                            retryAction: .askBrain(query: q, draft: draft),
-                            preserveDraftAndTone: !draft.isEmpty
-                        )
-                    }
-                }
-            }
+            askBrainServer(cfg, query: q, draft: draft, loadingText: "军师后端思考中…")
             return
         }
         openDeluxeHub(tab: .askAgent)
         runKeyboardAgentChat(query: q)
+    }
+
+    /// 问电脑端军师：候选照常上顶栏，完整回答放进「问军师」对话里
+    private func askBrainServer(_ cfg: GoutouConfig, query: String, draft: String, loadingText: String) {
+        let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
+        let capturedDocID = typingSessionGuard.documentID
+        weTypeTopBar?.render(.loading(loadingText))
+        Task { [weak self] in
+            let res = await GoutouSovereignBrainClient.askLiveBrainDetailed(
+                config: cfg,
+                contactName: contact,
+                query: query,
+                draft: draft,
+                requestID: UUID().uuidString,
+                timeoutSeconds: 28.0
+            )
+            await MainActor.run {
+                guard let self else { return }
+                guard let snap = res.snapshot, let thread = snap.activeThread, !thread.replies.isEmpty else {
+                    let reason = res.errorReason ?? (res.snapshot?.llmConfigured == false ? "没配模型" : "超时")
+                    self.presentGenerationFailure(
+                        reason: reason,
+                        retryAction: .askBrain(query: query, draft: draft),
+                        preserveDraftAndTone: !draft.isEmpty
+                    )
+                    return
+                }
+                self.lastFailureReason = nil
+                self.lastFailedGenerationAction = nil
+                self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                self.showBrainAnswer(thread, query: query, capturedDocumentID: capturedDocID)
+            }
+        }
+    }
+
+    /// 等回答时用户已经换了输入框或正在打字，就不弹面板打断，只留顶栏候选
+    private func showBrainAnswer(_ thread: GoutouLiveThreadPayload, query: String, capturedDocumentID: UUID?) {
+        guard !thread.answer.isEmpty, !query.isEmpty,
+              effectiveDocumentID == capturedDocumentID,
+              !isActivelyComposingOrSelecting else { return }
+        activeAgentChatMessages.append(GoutouKeyboardAgentMessage(isUser: true, text: query))
+        activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
+            isUser: false,
+            text: thread.answer,
+            suggestedLines: thread.replies
+        ))
+        activeAgentChatMessages = Array(activeAgentChatMessages.suffix(12))
+        agentChatStore.save(activeAgentChatMessages, for: currentStoragePersonKey())
+        deluxeBanner = nil
+        openDeluxeHub(tab: .askAgent)
     }
 
     private func submitPrivateGoalInput() {
@@ -7784,31 +7807,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             runInlineDraftRewrite(overrideDraft: draft, overrideTone: tone)
         case .askBrain(let query, let draft):
             if hasFullAccess, let cfg = config, shouldAskBrainServer(cfg) {
-                let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
-                let capturedDocID = typingSessionGuard.documentID
-                let reqID = UUID().uuidString
-                weTypeTopBar?.render(.loading("军师后端重试中…"))
-                Task { [weak self] in
-                    let res = await GoutouSovereignBrainClient.askLiveBrainDetailed(
-                        config: cfg,
-                        contactName: contact,
-                        query: query,
-                        draft: draft,
-                        requestID: reqID,
-                        timeoutSeconds: 28.0
-                    )
-                    await MainActor.run {
-                        guard let self else { return }
-                        if let snap = res.snapshot, let thread = snap.activeThread, !thread.replies.isEmpty {
-                            self.lastFailureReason = nil
-                            self.lastFailedGenerationAction = nil
-                            self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
-                        } else {
-                            let reason = res.errorReason ?? (res.snapshot?.llmConfigured == false ? "没配模型" : "超时")
-                            self.presentGenerationFailure(reason: reason, retryAction: .askBrain(query: query, draft: draft), preserveDraftAndTone: !draft.isEmpty)
-                        }
-                    }
-                }
+                askBrainServer(cfg, query: query, draft: draft, loadingText: "军师后端重试中…")
             } else {
                 openDeluxeHub(tab: .askAgent)
                 runKeyboardAgentChat(query: query)
@@ -8571,6 +8570,10 @@ extension KeyboardViewController {
         }
         if activeOverlay == .deluxeHub { refreshDeluxeHub() }
         refreshTopBarAndComposing()
+    }
+
+    func showBrainAnswerForTesting(_ thread: GoutouLiveThreadPayload, query: String, capturedDocumentID: UUID) {
+        showBrainAnswer(thread, query: query, capturedDocumentID: capturedDocumentID)
     }
 
     func openDeluxeHubForTesting(tab: GoutouDeluxeHubView.Tab) {

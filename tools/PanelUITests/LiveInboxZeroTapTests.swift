@@ -124,6 +124,47 @@ final class LiveInboxZeroTapTests: XCTestCase {
         XCTAssertEqual(reported.count, 1, "没采用候选的话，一个字都不能上报")
     }
 
+    /// 第一条先到就能点；后面两条补齐时第一条不动，也不触发防误点。
+    func testFirstStreamedCandidateIsTappableWhileOthersArrive() {
+        let (vc, window) = makeController()
+        defer { vc.stopLiveInboxPollingForTesting(); window.isHidden = true }
+        var clock = CACurrentMediaTime()
+        vc.nowProviderForTesting = { clock }
+        let brain = FakeBrain()
+        vc.startLiveInboxPollingForTesting { await brain.fetch($0) }
+
+        brain.snapshot = snapshot(5, "小雨", replies: ["有空呀"], state: "generating")
+        XCTAssertTrue(spin { vc.currentSmartRepliesForTesting == ["有空呀"] }, "第一条写完就要上屏")
+        clock += 0.7
+        brain.snapshot = snapshot(6, "小雨", replies: ["有空呀", "想去哪", "我来挑地方"])
+        XCTAssertTrue(spin { vc.currentSmartRepliesForTesting.count == 3 })
+        XCTAssertEqual(vc.currentSmartRepliesForTesting.first, "有空呀")
+        vc.triggerSmartReplySelectForTesting("有空呀")
+        XCTAssertEqual(vc.currentAdoptedDraftForTesting?.candidateID, "cand_6_0", "补齐后面两条不该让第一条点不动")
+    }
+
+    /// 「问军师」的完整回答进对话；等回答时换了输入框就不弹出来。
+    func testAskAnswerIsShownInFullOnlyInTheSameField() throws {
+        let (vc, window) = makeController()
+        defer { window.isHidden = true }
+        let doc = UUID()
+        vc.simulateDocumentSwitchForTesting(doc)
+        let long = String(repeating: "这话是在试探你有没有空。", count: 8)
+        let parsed = try XCTUnwrap(GoutouLiveInboxSnapshot.parse(from: [
+            "ok": true, "revision": 3, "active_contact": "小雨",
+            "active_thread": ["contact_name": "小雨", "replies": ["有空呀"], "answer": long],
+        ] as [String: Any]))
+        let thread = try XCTUnwrap(parsed.activeThread)
+        XCTAssertEqual(thread.answer, long)
+
+        vc.showBrainAnswerForTesting(thread, query: "什么意思", capturedDocumentID: UUID())
+        XCTAssertFalse(vc.currentAgentChatMessagesForTesting.contains { $0.text == long })
+        vc.showBrainAnswerForTesting(thread, query: "什么意思", capturedDocumentID: doc)
+        let shown = vc.currentAgentChatMessagesForTesting.suffix(2)
+        XCTAssertEqual(shown.map(\.text), ["什么意思", long])
+        XCTAssertEqual(shown.last?.suggestedLines, ["有空呀"])
+    }
+
     /// 已锁定 A：A 的新候选直接更新；B 来消息不切人，只亮未读点。换输入框后解除锁定。
     func testLockedContactUpdatesInPlaceOthersOnlyLightUnreadDotAndNewFieldUnlocks() {
         let (vc, window) = makeController()
