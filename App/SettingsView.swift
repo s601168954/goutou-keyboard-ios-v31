@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Tab 3：极简清晰设置中心（v5.0.19）：
 /// - 区块 1「直接控制键盘」：明确标注保存即实时同步键盘（皮肤/236pt或252pt高度/核心手感/词库音效）
@@ -11,7 +12,10 @@ struct SettingsView: View {
 
     @State private var config: GoutouConfig = GoutouConfig.load() ?? .empty
     @State private var showingBackTapGuide = false
-    @State private var showingImportSheet = false
+    @State private var backupDocument: VaultBackupDocument?
+    @State private var showingExporter = false
+    @State private var showingImporter = false
+    @State private var showingConfirmClearPC = false
     @State private var showingConfirmImportAlert = false
     @State private var showsLegacyArchive = false
     @State private var showsLegacyScanPrefs = false
@@ -229,25 +233,33 @@ struct SettingsView: View {
                     }
 
                     Button {
-                        if let json = vault.exportBackupJSON() {
-                            UIPasteboard.general.string = json
-                            AppHaptics.success()
-                            showToast("已复制 \(vault.people.count) 位对象与 \(vault.totalMemoryCount) 条记忆备份")
+                        guard let json = vault.exportBackupJSON() else {
+                            showToast("备份失败，请重试")
+                            return
                         }
+                        backupDocument = VaultBackupDocument(text: json)
+                        showingExporter = true
                     } label: {
-                        Label("复制本地记忆库备份（JSON）", systemImage: "square.and.arrow.up")
+                        Label("备份全部数据到文件", systemImage: "square.and.arrow.up")
                     }
 
                     Button {
-                        importJSONText = ""
-                        showingImportSheet = true
+                        showingImporter = true
                     } label: {
-                        Label("从备份 JSON 恢复记忆库", systemImage: "square.and.arrow.down")
+                        Label("从备份文件恢复", systemImage: "square.and.arrow.down")
+                    }
+
+                    if config.hasBrainServer {
+                        Button(role: .destructive) {
+                            showingConfirmClearPC = true
+                        } label: {
+                            Label("清空电脑上的聊天记录", systemImage: "trash")
+                        }
                     }
                 } header: {
                     Text("📱 无 PC 备选、权限与数据")
                 } footer: {
-                    Text("人物档案、记忆与 API Key 均仅保存在你的手机与私有电脑本地，不经过任何第三方服务器。")
+                    Text("档案和记忆存在手机里。让军师出句时，最近的聊天和这个人的记忆会发给你填的模型；连了电脑，档案也会同步到你的电脑。备份文件含聊天和记忆、不含密钥，请放在安全的地方。")
                 }
 
                 // 4. 旧版工具与实验室归档（默认折叠，保留旧代码不删除）
@@ -356,59 +368,60 @@ struct SettingsView: View {
             .sheet(isPresented: $showingBackTapGuide) {
                 BackTapGuideSheet()
             }
-            .sheet(isPresented: $showingImportSheet) {
-                NavigationStack {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Text("粘贴之前导出的狗头军师备份 JSON：")
-                                .font(.subheadline)
-                            Spacer()
-                            Button("📋 粘贴剪贴板") {
-                                if let str = UIPasteboard.general.string, !str.isEmpty {
-                                    importJSONText = str
-                                }
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.bordered)
-                        }
-                        TextEditor(text: $importJSONText)
-                            .font(.system(.caption, design: .monospaced))
-                            .padding(8)
-                            .background(Color.goutouCard)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .fileExporter(
+                isPresented: $showingExporter, document: backupDocument, contentType: .json,
+                defaultFilename: "狗头军师备份-\(Self.backupStamp())"
+            ) { result in
+                if case .success = result {
+                    AppHaptics.success()
+                    showToast("已备份 \(vault.people.count) 个人、\(vault.totalMemoryCount) 条记忆")
+                }
+                backupDocument = nil
+            }
+            .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json]) { result in
+                guard case .success(let url) = result else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                    showToast("读不出这个文件")
+                    return
+                }
+                importJSONText = text
+                showingConfirmImportAlert = true
+            }
+            .alert("用备份替换现在的全部数据？", isPresented: $showingConfirmImportAlert) {
+                Button("取消", role: .cancel) { importJSONText = "" }
+                Button("替换", role: .destructive) {
+                    if let count = vault.importBackupJSON(importJSONText) {
+                        AppHaptics.success()
+                        showToast("已恢复 \(count) 个人")
+                    } else {
+                        showToast("这不是狗头军师的备份文件，数据没动")
                     }
-                    .padding(16)
-                    .background(Color.goutouGroupedBg.ignoresSafeArea())
-                    .navigationTitle("恢复记忆库")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") { showingImportSheet = false }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("导入恢复") {
-                                showingConfirmImportAlert = true
-                            }
-                            .disabled(importJSONText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                    .alert("确认覆盖恢复本地档案？", isPresented: $showingConfirmImportAlert) {
-                        Button("取消", role: .cancel) {}
-                        Button("确认覆盖导入", role: .destructive) {
-                            if let count = vault.importBackupJSON(importJSONText) {
-                                AppHaptics.success()
-                                showingImportSheet = false
-                                showToast("已成功恢复 \(count) 位对象档案与个人配置")
-                            } else {
-                                showToast("JSON 格式无效，请检查内容")
-                            }
-                        }
-                    } message: {
-                        Text("导入将使用备份文件替换当前全部联系人、记忆、个人档案与品味规则，建议先复制一份当前备份。")
+                    importJSONText = ""
+                }
+            } message: {
+                Text("现在的人物和记忆会被替换；手机里会自动另存一份替换前的。")
+            }
+            .alert("清空电脑上的聊天记录？", isPresented: $showingConfirmClearPC) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) {
+                    Task {
+                        let deleted = await GoutouSovereignBrainClient.forgetOnPC(config: config)
+                        showToast(deleted.map { "已清空，共 \($0) 条" } ?? "没连上电脑，什么都没删")
                     }
                 }
+            } message: {
+                Text("删掉电脑存的聊天，以及从中学到的改写习惯。微信里的聊天不受影响。")
             }
         }
+    }
+
+    private static func backupStamp() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmm"
+        return f.string(from: Date())
     }
 
     private var aiBrainSubtitle: String {
@@ -533,5 +546,20 @@ private struct LabsDiagnosticView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("实验室与诊断")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct VaultBackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var text: String
+
+    init(text: String) { self.text = text }
+
+    init(configuration: ReadConfiguration) throws {
+        text = configuration.file.regularFileContents.map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }

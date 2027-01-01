@@ -11,6 +11,8 @@ struct PeopleVaultView: View {
     @State private var liveContacts: [GoutouLiveContactSummary] = []
     @State private var pcOnline = false
     @State private var vaultToast: String?
+    @State private var showingStartOver = false
+    @State private var showingMerge = false
 
     private var liveContactNameSet: Set<String> {
         Set(liveContacts.map { GoutouContactNameSanitizer.clean($0.contactName).lowercased() })
@@ -40,6 +42,8 @@ struct PeopleVaultView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    storageNoticeCard
+                    duplicateNamesCard
                     vaultOverviewCard
                     if !unarchivedLiveContacts.isEmpty {
                         pcLiveQuickImportBar
@@ -108,7 +112,66 @@ struct PeopleVaultView: View {
             .sheet(isPresented: $showingAddPerson) {
                 AddPersonSheet()
             }
+            .alert("从空白开始？", isPresented: $showingStartOver) {
+                Button("取消", role: .cancel) {}
+                Button("从空白开始", role: .destructive) { vault.startOverAfterDamage() }
+            } message: {
+                Text("损坏的原文件仍然留着，但 App 里会是空的。")
+            }
+            .alert("合并同名的人？", isPresented: $showingMerge) {
+                Button("取消", role: .cancel) {}
+                Button("合并") { vault.mergeDuplicateNames() }
+            } message: {
+                Text("同名档案的记忆和聊天会并到一起，合并前自动备份。")
+            }
         }
+    }
+
+    /// 人物库出过问题时说清楚：发生了什么、数据在不在、你能做什么。
+    @ViewBuilder
+    private var storageNoticeCard: some View {
+        switch vault.storageState {
+        case .ok:
+            EmptyView()
+        case .notice(let text):
+            noticeCard(text, color: .orange) {
+                Button("知道了") { vault.dismissStorageNotice() }
+            }
+        case .unreadable:
+            noticeCard("人物库暂时读不到，现在的改动不会保存。", color: .orange) {
+                Button("再读一次") { vault.refreshFromDisk() }
+            }
+        case .damaged:
+            noticeCard("人物库文件损坏，原文件已另存，现在是只读。可以到「设置」用备份文件恢复。", color: .red) {
+                Button("不恢复，从空白开始", role: .destructive) { showingStartOver = true }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var duplicateNamesCard: some View {
+        let groups = vault.duplicateNameGroups
+        if !groups.isEmpty {
+            noticeCard("有重名：\(groups.map { $0[0].name }.prefix(3).joined(separator: "、"))。是同一个人就合并；不是的话，给其中一个改个名，军师才分得清。", color: .orange) {
+                Button("合并同名的人") { showingMerge = true }
+            }
+        }
+    }
+
+    private func noticeCard<Actions: View>(_ text: String, color: Color, @ViewBuilder actions: () -> Actions) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(text, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+            actions()
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color.goutouCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var vaultOverviewCard: some View {
@@ -123,7 +186,7 @@ struct PeopleVaultView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("本地私密记忆库")
                     .font(.headline)
-                Text("每次识屏或分析自动提炼并按人隔离保存，数据 100% 留在你的 iPhone 本地。")
+                Text("按人分开存在手机里。出句时，这个人的记忆会发给你填的模型；连了电脑也会同步过去。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -454,7 +517,7 @@ struct PersonDetailView: View {
                         dismiss()
                     }
                 } message: {
-                    Text("将一并删除本地保存的 \(person.memories.count) 条记忆与 \(person.sessions.count) 次复盘记录。")
+                    Text("会删掉手机里的 \(person.memories.count) 条记忆和 \(person.sessions.count) 次复盘；键盘和电脑上 TA 的聊天、学到的习惯也一起删。电脑没开时，下次连上再删。")
                 }
             } else {
                 Text("联系人已删除")

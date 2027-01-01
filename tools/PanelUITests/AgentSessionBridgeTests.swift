@@ -1033,7 +1033,7 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人", "未知关系绝不默认恋爱")
 
         let now = Date()
-        func payload(_ name: String, _ id: UUID, revision: Int, relationship: String?) -> GoutouBridgePayload {
+        func payload(_ name: String, _ id: UUID, revision: UInt64, relationship: String?) -> GoutouBridgePayload {
             var p = GoutouBridgePayload(
                 updatedAt: now,
                 smartReply: GoutouSmartReplyPacket(

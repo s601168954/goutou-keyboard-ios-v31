@@ -273,14 +273,14 @@ struct VaultPerson: Codable, Equatable, Identifiable {
         toneStyle = (try? c.decode(ReplyToneStyle.self, forKey: .toneStyle)) ?? .naturalEQ
         avatarHex = (try? c.decode(UInt32.self, forKey: .avatarHex)) ?? 0xF58220
         note = (try? c.decode(String.self, forKey: .note)) ?? ""
-        memories = (try? c.decode([VaultMemoryItem].self, forKey: .memories)) ?? []
-        sessions = (try? c.decode([SavedChatSession].self, forKey: .sessions)) ?? []
-        lovePlaybook = try? c.decodeIfPresent(GoutouLovePlaybook.self, forKey: .lovePlaybook)
-        storyline = try? c.decodeIfPresent(GoutouRollingStoryline.self, forKey: .storyline)
-        lastTurnDiff = try? c.decodeIfPresent(GoutouTurnDiffReport.self, forKey: .lastTurnDiff)
-        factLedger = try? c.decodeIfPresent(GoutouFactLedger.self, forKey: .factLedger)
-        adviceHistory = (try? c.decode([GoutouAdviceRecord].self, forKey: .adviceHistory)) ?? []
-        sharedExperiences = (try? c.decode([GoutouSharedExperienceCandidate].self, forKey: .sharedExperiences)) ?? []
+        memories = c.goutouLossyList(VaultMemoryItem.self, forKey: .memories)
+        sessions = c.goutouLossyList(SavedChatSession.self, forKey: .sessions)
+        lovePlaybook = c.goutouOptional(GoutouLovePlaybook.self, forKey: .lovePlaybook)
+        storyline = c.goutouOptional(GoutouRollingStoryline.self, forKey: .storyline)
+        lastTurnDiff = c.goutouOptional(GoutouTurnDiffReport.self, forKey: .lastTurnDiff)
+        factLedger = c.goutouOptional(GoutouFactLedger.self, forKey: .factLedger)
+        adviceHistory = c.goutouLossyList(GoutouAdviceRecord.self, forKey: .adviceHistory)
+        sharedExperiences = c.goutouLossyList(GoutouSharedExperienceCandidate.self, forKey: .sharedExperiences)
         lastShotID = try? c.decodeIfPresent(UUID.self, forKey: .lastShotID)
         updatedAt = (try? c.decode(Date.self, forKey: .updatedAt)) ?? Date()
     }
@@ -318,6 +318,25 @@ struct VaultBackupSnapshot: Codable {
     var toneDNA: GoutouToneDNA? = nil
     var customSkills: [GoutouCustomSkill]? = nil
     var privacyTerms: [String]? = nil
+    var delegations: GoutouDelegationStore? = nil
+    var scopedFeedback: GoutouScopedFeedbackEngine? = nil
+    var agentMissions: [GoutouAgentMission]? = nil
+    var keyboardPrefs: GoutouKeyboardPrefs? = nil
+    /// 键盘学到的打字习惯（JSON 原文）
+    var typingHabits: Data? = nil
+}
+
+/// 人物库文件现在能不能放心写。
+enum VaultStorageState: Equatable {
+    case ok
+    /// 能用，但出过问题，告诉你一声
+    case notice(String)
+    /// 文件坏了、也没有可用副本：只读，绝不覆盖
+    case damaged
+    /// 文件在但暂时读不到：只读，回到前台再试
+    case unreadable
+
+    var blocksSaving: Bool { self == .damaged || self == .unreadable }
 }
 
 // MARK: - AI 分析返回结果
@@ -342,6 +361,7 @@ final class GoutouMemoryVault: ObservableObject {
     @Published private(set) var people: [VaultPerson] = []
     @Published var activePersonID: UUID?
     @Published private(set) var totalAssistCount: Int = 0
+    @Published private(set) var storageState: VaultStorageState = .ok
     @Published var keyboardPrefs: GoutouKeyboardPrefs = .load() {
         didSet {
             guard keyboardPrefs != oldValue else { return }
@@ -423,22 +443,75 @@ final class GoutouMemoryVault: ObservableObject {
     func load() {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let data = try? Data(contentsOf: fileURL),
-           let snapshot = try? decoder.decode(VaultBackupSnapshot.self, from: data) {
-            self.people = snapshot.people
-            self.activePersonID = snapshot.activePersonID ?? snapshot.people.first?.id
-            self.totalAssistCount = snapshot.totalAssistCount
-        }
-        // v5.0.9：冷启动不再硬造无法删除的「默认联系人」，允许空列表并展示清爽引导；历史空置占位若无任何记忆和会话则自动隐藏。
-        if !people.isEmpty && cleanAndMergeGhostProfiles() {
+        GoutouDecodeIssues.count = 0
+        let outcome = GoutouSafeFile.load(fileURL) { try? decoder.decode(VaultBackupSnapshot.self, from: $0) }
+        switch outcome {
+        case .missing:
+            storageState = .ok
+        case .loaded(let snapshot):
+            adopt(snapshot)
+            if GoutouDecodeIssues.count > 0 {
+                GoutouSafeFile.backup(fileURL, tag: "partial")
+                storageState = .notice("人物库里有 \(GoutouDecodeIssues.count) 处读不出来，其余都在；原文件已另存一份。")
+            } else {
+                GoutouSafeFile.markGood(fileURL)
+                storageState = .ok
+            }
+        case .recovered(let snapshot, _):
+            adopt(snapshot)
+            storageState = .notice("人物库文件损坏，已恢复到上次正常打开时的内容；坏文件也留了一份。")
             save()
+        case .damaged:
+            storageState = .damaged
+        case .unreadable:
+            storageState = .unreadable
         }
     }
 
-    /// 自动修复历史遗留的「某人 A」免打扰铃铛 OCR 幽灵档案：
-    /// 若同名干净档案已存在，则无损合并其记忆、会话与较新的关系评估；否则直接原地改回干净姓名。
-    @discardableResult
-    private func cleanAndMergeGhostProfiles() -> Bool {
+    private func adopt(_ snapshot: VaultBackupSnapshot) {
+        people = snapshot.people
+        activePersonID = snapshot.activePersonID ?? snapshot.people.first?.id
+        totalAssistCount = snapshot.totalAssistCount
+    }
+
+    /// 回到前台时：上次没读到的再读一次；键盘里改过的设置拿过来。
+    func refreshFromDisk() {
+        if storageState == .unreadable { load() }
+        let latest = GoutouKeyboardPrefs.load()
+        if latest != keyboardPrefs { keyboardPrefs = latest }
+        _ = absorbKeyboardDeltas()
+        flushPendingPCForget()
+    }
+
+    func dismissStorageNotice() {
+        if case .notice = storageState { storageState = .ok }
+    }
+
+    /// 坏文件已经另存，你确认后从空白开始。
+    func startOverAfterDamage() {
+        guard storageState == .damaged else { return }
+        storageState = .ok
+        save()
+    }
+
+    /// 名字相同的档案有几组。只提示，不自动合并：同名可能真是两个人。
+    var duplicateNameGroups: [[VaultPerson]] {
+        Dictionary(grouping: people) { GoutouContactNameSanitizer.clean($0.name).lowercased() }
+            .filter { !$0.key.isEmpty && $0.value.count > 1 }
+            .values.sorted { $0[0].name < $1[0].name }
+    }
+
+    /// 你确认后才合并同名档案：记忆、聊天、关系评估都并到一起；合并前先备份。
+    func mergeDuplicateNames() {
+        guard !storageState.blocksSaving else { return }
+        GoutouSafeFile.backup(fileURL, tag: "before-merge")
+        if mergeSameNameProfiles() {
+            save()
+            syncPrefsAndPersonToKeyboard()
+        }
+    }
+
+    private func mergeSameNameProfiles() -> Bool {
         var changed = false
         var merged: [VaultPerson] = []
         var remappedIDs: [UUID: UUID] = [:]
@@ -475,6 +548,12 @@ final class GoutouMemoryVault: ObservableObject {
                 }
                 target.sessions.sort { $0.createdAt > $1.createdAt }
                 target.sessions = Array(target.sessions.prefix(20))
+                target.adviceHistory.append(contentsOf: person.adviceHistory)
+                for item in person.sharedExperiences where !target.sharedExperiences.contains(where: { $0.id == item.id }) {
+                    target.sharedExperiences.append(item)
+                }
+                if target.storyline == nil { target.storyline = person.storyline }
+                if target.factLedger == nil { target.factLedger = person.factLedger }
                 if target.note.isEmpty && !person.note.isEmpty {
                     target.note = person.note
                 }
@@ -512,6 +591,8 @@ final class GoutouMemoryVault: ObservableObject {
     }
 
     func save() {
+        // 读坏 / 没读到的时候绝不写：空数据会盖掉原来的人物和记忆
+        guard !storageState.blocksSaving else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -561,6 +642,7 @@ final class GoutouMemoryVault: ObservableObject {
     }
 
     func deletePerson(id: UUID) {
+        let name = people.first { $0.id == id }?.name ?? ""
         people.removeAll { $0.id == id }
         if activePersonID == id {
             activePersonID = people.first?.id
@@ -569,7 +651,35 @@ final class GoutouMemoryVault: ObservableObject {
         let dir = GoutouOSWorkspace.shared.personDirectory(for: id)
         try? FileManager.default.removeItem(at: dir)
         save()
+        GoutouProfileMirror.publish(selfProfile: selfProfile, tasteMemory: tasteMemory, toneDNA: toneDNA, deletedPersonID: id)
+        syncPrefsAndPersonToKeyboard()
         GoutouDarwinIPC.post(.dossierChanged)
+        if !name.isEmpty {
+            var queue = pendingPCForget
+            queue.append(["person_id": id.uuidString, "contact_name": name])
+            pendingPCForget = queue
+            flushPendingPCForget()
+        }
+    }
+
+    // MARK: - 删人同步到电脑（电脑没开就先记着，下次连上再删）
+
+    private var pendingPCForget: [[String: String]] {
+        get { (UserDefaults.standard.array(forKey: "goutou.vault.pendingPCForget") as? [[String: String]]) ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.suffix(50)), forKey: "goutou.vault.pendingPCForget") }
+    }
+
+    func flushPendingPCForget() {
+        guard !pendingPCForget.isEmpty, let cfg = GoutouConfig.load(), cfg.hasBrainServer else { return }
+        let batch = pendingPCForget
+        Task { @MainActor in
+            for item in batch {
+                guard await GoutouSovereignBrainClient.forgetOnPC(
+                    config: cfg, contactName: item["contact_name"] ?? "", personID: item["person_id"] ?? ""
+                ) != nil else { return }
+                pendingPCForget = pendingPCForget.filter { $0 != item }
+            }
+        }
     }
 
     func findOrCreatePerson(named rawName: String?) -> VaultPerson {
@@ -630,9 +740,17 @@ final class GoutouMemoryVault: ObservableObject {
 
     func deleteMemory(id: UUID, for personID: UUID) {
         guard let pIdx = people.firstIndex(where: { $0.id == personID }) else { return }
+        let removed = people[pIdx].memories.filter { $0.id == id }.map(\.content)
         people[pIdx].memories.removeAll { $0.id == id }
         people[pIdx].updatedAt = Date()
         save()
+        // 键盘和电脑里那份也去掉
+        let workspace = GoutouOSWorkspace.shared
+        var dossier = workspace.loadDossier(personID: personID, fallbackName: people[pIdx].name)
+        let before = dossier.facts.count
+        dossier.facts.removeAll { fact in removed.contains { $0 == fact || $0.hasPrefix(fact) } }
+        if dossier.facts.count != before { workspace.saveDossier(dossier) }
+        if activePersonID == personID { syncPrefsAndPersonToKeyboard(person: people[pIdx]) }
     }
 
     func togglePinMemory(id: UUID, for personID: UUID) {
@@ -739,7 +857,7 @@ final class GoutouMemoryVault: ObservableObject {
         agentInsight: GTAgentInsightCapsule? = nil,
         allowActivePersonFallback: Bool = true
     ) -> String? {
-        keyboardPrefs.save()
+        GoutouProfileMirror.publish(selfProfile: selfProfile, tasteMemory: tasteMemory, toneDNA: toneDNA)
         // ID 不明或本次为识屏/信号下发时，绝不拿上一位 activePerson 补全！
         let target: VaultPerson? = person ?? ((smartReply == nil && agentSignal == nil && allowActivePersonFallback) ? activePerson : nil)
         selfProfile.save()
@@ -1288,6 +1406,8 @@ final class GoutouMemoryVault: ObservableObject {
     /// v5.0.5：吸收键盘回流增量（用户在微信内「记住…」的新记忆、确认的长期品味规则、动态约束），实现 App ↔ 键盘真正双向闭环。
     @discardableResult
     func absorbKeyboardDeltas() -> Int {
+        // 人物库没读出来时先不取，取了又存不下就丢了
+        guard !storageState.blocksSaving else { return 0 }
         let deltas = GoutouAppGroupDeltaBridge.consumeAll()
         guard !deltas.isEmpty else { return 0 }
         var totalApplied = 0
@@ -1369,7 +1489,12 @@ final class GoutouMemoryVault: ObservableObject {
             tasteMemory: tasteMemory,
             toneDNA: toneDNA,
             customSkills: customSkills,
-            privacyTerms: GoutouPrivacyTermsStore.load()
+            privacyTerms: GoutouPrivacyTermsStore.load(),
+            delegations: delegationStore,
+            scopedFeedback: scopedFeedback,
+            agentMissions: agentMissions,
+            keyboardPrefs: keyboardPrefs,
+            typingHabits: SharedConstants.sharedDefaults?.data(forKey: GoutouUserFrequencyStore.backupKey)
         )
         guard let data = try? encoder.encode(snapshot) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -1382,6 +1507,8 @@ final class GoutouMemoryVault: ObservableObject {
         guard let snapshot = try? decoder.decode(VaultBackupSnapshot.self, from: data),
               !snapshot.people.isEmpty
         else { return nil }
+        GoutouSafeFile.backup(fileURL, tag: "before-restore")
+        storageState = .ok
         self.people = snapshot.people
         self.activePersonID = snapshot.activePersonID ?? snapshot.people.first?.id
         self.totalAssistCount = max(self.totalAssistCount, snapshot.totalAssistCount)
@@ -1404,7 +1531,25 @@ final class GoutouMemoryVault: ObservableObject {
         if let terms = snapshot.privacyTerms {
             GoutouPrivacyTermsStore.save(terms)
         }
+        if let store = snapshot.delegations {
+            delegationStore = store
+            store.save()
+        }
+        if let feedback = snapshot.scopedFeedback {
+            scopedFeedback = feedback
+            feedback.save()
+        }
+        if let missions = snapshot.agentMissions {
+            agentMissions = missions
+            GoutouAgentMissionStore.save(missions)
+        }
+        if let prefs = snapshot.keyboardPrefs { keyboardPrefs = prefs }
+        if let habits = snapshot.typingHabits {
+            SharedConstants.sharedDefaults?.set(habits, forKey: GoutouUserFrequencyStore.restoreKey)
+        }
         save()
+        GoutouProfileMirror.publish(selfProfile: selfProfile, tasteMemory: tasteMemory, toneDNA: toneDNA, resetTaste: true, resetTone: true)
+        syncPrefsAndPersonToKeyboard()
         return snapshot.people.count
     }
 

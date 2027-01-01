@@ -47,6 +47,7 @@ struct SelfProfileView: View {
                                 AppHaptics.light()
                                 vault.tasteMemory.removeRule(rule)
                                 vault.tasteMemory.save()
+                                GoutouProfileMirror.publish(selfProfile: vault.selfProfile, tasteMemory: vault.tasteMemory, toneDNA: vault.toneDNA, resetTaste: true)
                                 vault.syncPrefsAndPersonToKeyboard()
                             } label: {
                                 Image(systemName: "xmark.circle.fill")

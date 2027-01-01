@@ -1647,6 +1647,7 @@ final class KeyboardViewController: UIInputViewController {
         if let latestCfg = GoutouConfig.load() {
             config = latestCfg
         }
+        adoptSharedSettingsIfChanged()
         syncDocumentContextIfNeeded()
         updateReturnKeyTitle()
         if hasFullAccess && !isTypingOrEditingDraft {
@@ -1729,6 +1730,7 @@ final class KeyboardViewController: UIInputViewController {
         resetComposingAfterExternalEvent(clearHostMarkedText: true)
         bridgeWatcher.stop()
         GoutouUserFrequencyStore.shared.flush()
+        if hasFullAccess { GoutouUserFrequencyStore.shared.syncBackup(with: SharedConstants.sharedDefaults) }
         isKeyboardOnScreen = false
         liveInboxPoller.stop()
     }
@@ -3056,6 +3058,29 @@ extension KeyboardViewController {
         nineKeyView?.setReturnTitle(title, emphasized: emphasized)
         fullKeyboardView?.setReturnTitle(title, emphasized: emphasized)
         numberPadView?.setReturnTitle(title)
+    }
+
+    private static let appliedProfileMirrorKey = "goutou.shared.profile.appliedAt"
+
+    /// 主 App 改过的设置、画像、口癖、禁忌，键盘每次弹出都对一遍；不受桥接包 5 分钟有效期限制。
+    private func adoptSharedSettingsIfChanged() {
+        let latest = GoutouKeyboardPrefs.load()
+        if latest != keyboardPrefs {
+            applyKeyboardPrefs(latest, rebuildIfSkinChanged: true)
+        }
+        let defaults = UserDefaults.standard
+        let applied = defaults.double(forKey: Self.appliedProfileMirrorKey)
+        guard let mirror = GoutouProfileMirror.loadIfNewer(than: applied) else { return }
+        selfProfile = mirror.selfProfile
+        selfProfile.save()
+        tasteMemory = mirror.mergedTaste(local: tasteMemory, lastApplied: applied)
+        tasteMemory.save()
+        toneDNA = mirror.mergedTone(local: toneDNA, lastApplied: applied)
+        toneDNA.save()
+        if let current = bridgePersonID, mirror.deletedPersonIDs.contains(current) {
+            switchSmartContact(name: nil, id: nil, bindGoal: false)
+        }
+        defaults.set(mirror.updatedAt, forKey: Self.appliedProfileMirrorKey)
     }
 
     private func applyKeyboardPrefs(_ prefs: GoutouKeyboardPrefs, rebuildIfSkinChanged: Bool) {
@@ -5133,7 +5158,7 @@ extension KeyboardViewController {
 
         let trustedContainer = (payload.fromUntrustedPasteboard != true)
 
-        if trustedContainer, let prefs = payload.prefs {
+        if trustedContainer, !GoutouKeyboardPrefs.hasSharedCopy, let prefs = payload.prefs {
             applyKeyboardPrefs(prefs, rebuildIfSkinChanged: true)
         }
         // 安全红线（G07-02）：绝不从通用剪贴板覆写 API Key 或 Base URL！

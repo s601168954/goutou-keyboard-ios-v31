@@ -96,6 +96,7 @@ struct ToneDNATrainerView: View {
             Button("取消", role: .cancel) {}
             Button("确认清空", role: .destructive) {
                 dna = GoutouToneDNA()
+                GoutouProfileMirror.publish(selfProfile: vault.selfProfile, tasteMemory: vault.tasteMemory, toneDNA: dna, resetTone: true)
                 saveAndSync()
                 showToast("已清空口癖语料库")
             }

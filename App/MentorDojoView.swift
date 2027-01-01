@@ -614,6 +614,7 @@ struct MentorDojoView: View {
             do {
                 let outcome = try await vault.analyzeChatAndAutoRemember(
                     messages: lines,
+                    temporaryIfUnnamed: true,
                     overridePersonID: selectedPersonID
                 )
                 aiDeepResult = outcome

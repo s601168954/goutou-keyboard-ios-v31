@@ -773,6 +773,8 @@ class LiveInboxManager:
         with self._lock:
             th = self._threads.get(cname)
             if th is None:
+                if not explicit_request:
+                    return None  # 刚被删掉的人，迟到的候选不能把 TA 带回来
                 now_ts = time.time()
                 now_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
                 th = self._new_thread(cname, now_ts, now_iso)
@@ -1048,6 +1050,26 @@ class LiveInboxManager:
         out["reply_state"] = r_state
         out["reply_error"] = r_err
         return out
+
+    def forget(self, contact_name: str, everyone: bool = False) -> str:
+        """Drop one thread (or all) from memory and disk; returns the resolved contact name."""
+        with self._lock:
+            cname = "" if everyone else self._resolve_contact_name_locked(contact_name)
+            names = list(self._threads) if everyone else [cname]
+            for n in names:
+                self._threads.pop(n, None)
+                self._user_focused_contacts.discard(n)
+            if everyone or self._active_contact == cname:
+                self._active_contact = None
+            if everyone or self._pinned_contact == cname:
+                self._pinned_contact = None
+                self._pinned_until = 0.0
+            self._companion_status["tracked_contacts"] = len(self._threads)
+            self._revision += 1
+            self._persist_locked()
+            if everyone:
+                self._unread_cleared_log = []
+        return cname
 
     def wait_for_change(
         self,

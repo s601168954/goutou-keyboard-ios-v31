@@ -850,8 +850,6 @@ jobs:
           security delete-keychain $RUNNER_TEMP/app-signing.keychain-db 2>/dev/null || true
           rm -rf ~/private_keys
 
-  # 真 Vision 的合成回归单独跑在 macos-15 上：xcode-27 镜像的 macOS 27 上
-  # Vision 文本识别整个不可用（CRImageReaderError 9 / e5rt 编译失败），换镜像会失去这层保护。
   # 键盘模拟器测试单独一个任务：和主任务并行，不用排在几十步检查后面；失败的用例直接写进注解
   panel-tests:
     runs-on: macos-15
@@ -896,6 +894,8 @@ jobs:
           fi
           exit $rc
 
+  # 真 Vision 的合成回归单独跑在 macos-15 上：xcode-27 镜像的 macOS 27 上
+  # Vision 文本识别整个不可用（CRImageReaderError 9 / e5rt 编译失败），换镜像会失去这层保护。
   vision-regression:
     runs-on: macos-15-intel
 

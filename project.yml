@@ -181,10 +181,12 @@ targets:
       - path: tools/PanelUITests/AgentSessionBridgeTests.swift
       - path: tools/PanelUITests/TypingStabilityTests.swift
       - path: tools/PanelUITests/LiveInboxZeroTapTests.swift
+      - path: tools/PanelUITests/DataSafetyTests.swift
       - path: Keyboard
         excludes: ["Info.plist", "GoutouKeyboard.entitlements", "GoutouSkill.md", "pinyin-chars.tsv", "pinyin-words.tsv", "Resources"]
       - path: Shared/GoutouChatClipboard.swift
       - path: Shared/SharedConstants.swift
+      - path: Shared/GoutouSafeFile.swift
       - path: Shared/AppGroupDiagnostics.swift
       - path: Shared/SharedChatStore.swift
       - path: Shared/GoutouLexiconPro.swift

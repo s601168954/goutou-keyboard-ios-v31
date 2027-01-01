@@ -12,6 +12,7 @@ Zero external pip dependencies — pure Python 3.9+ stdlib:
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import contextlib
 import datetime as _dt
@@ -22,6 +23,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import sqlite3
 import threading
@@ -275,6 +277,26 @@ def _call_openai_json(
         timeout=timeout,
     )
     return parsed
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """Seal / open bytes with Windows DPAPI for the current user."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, dst = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), Blob()
+    crypt = ctypes.windll.crypt32
+    fn = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 1, ctypes.byref(dst)):  # 1 = never show a prompt
+        raise OSError("DPAPI failed")
+    try:
+        return ctypes.string_at(dst.pbData, dst.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(dst.pbData, ctypes.c_void_p))
 
 
 class BrainStore:
@@ -604,6 +626,39 @@ class BrainStore:
             cur = conn.execute("DELETE FROM chat_messages WHERE created_at < ?", (cutoff,))
             deleted = int(cur.rowcount or 0)
         self._last_chat_purge_ts = time.time()
+        return deleted
+
+    def forget_contact(self, contact_name: str = "", person_id: str = "") -> int:
+        """Erase one person: dossier, chats, learned edits, aliases, goals and the dossier folder. Returns deleted chat rows."""
+        cname = str(contact_name or "").strip()
+        pid = str(person_id or "").strip()
+        with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA secure_delete = ON")
+            pids = {pid} if pid else set()
+            if cname and not pid:
+                pids |= {r["person_id"] for r in conn.execute("SELECT person_id FROM dossiers WHERE name = ?", (cname,))}
+            for p in pids:
+                for table in ("dossiers", "causal_stats", "open_loops"):
+                    conn.execute(f"DELETE FROM {table} WHERE person_id = ?", (p,))
+            deleted = 0
+            if cname:
+                deleted = int(conn.execute("DELETE FROM chat_messages WHERE contact_name = ?", (cname,)).rowcount or 0)
+                conn.execute("DELETE FROM sent_feedback WHERE contact_name = ?", (cname,))
+                conn.execute("DELETE FROM contact_aliases WHERE canonical_name = ?", (cname,))
+        for p in pids:
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", p)[:64]
+            if safe.strip("._"):
+                shutil.rmtree(self.workspace_dir / "CONTACTS" / safe, ignore_errors=True)
+        return deleted
+
+    def forget_all_chats(self) -> int:
+        """Erase every stored chat line and everything learned from them; dossiers pushed by the phone stay."""
+        with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA secure_delete = ON")
+            deleted = int(conn.execute("DELETE FROM chat_messages").rowcount or 0)
+            conn.execute("DELETE FROM sent_feedback")
+            conn.execute("DELETE FROM style_rules")
+            conn.execute("DELETE FROM kv_meta WHERE k = 'unread_cleared_log_v1'")
         return deleted
 
     def append_chat_messages(self, contact_name: str, messages: List[Dict[str, str]], source: str = "pc_window") -> int:
@@ -1257,10 +1312,34 @@ class GoutouBrainServer:
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
                     if isinstance(data, dict) and str(data.get("llm_base_url", "")).strip():
+                        sealed = str(data.get("llm_api_key_dpapi") or "")
+                        if sealed:
+                            data["llm_api_key"] = _dpapi(base64.b64decode(sealed), protect=False).decode("utf-8")
+                        elif p == self.llm_config_path and str(data.get("llm_api_key") or ""):
+                            self._write_llm_config(data)  # 旧版明文密钥：读到就换成加密的
                         return data
                 except Exception:
                     continue
         return None
+
+    def _write_llm_config(self, payload: Dict[str, Any]) -> None:
+        """Persist model settings; on Windows the key is sealed with DPAPI (only this Windows user can open it)."""
+        out = {k: v for k, v in payload.items() if k not in ("llm_api_key", "llm_api_key_dpapi")}
+        key = str(payload.get("llm_api_key") or "")
+        try:
+            if key and os.name == "nt":
+                out["llm_api_key_dpapi"] = base64.b64encode(_dpapi(key.encode("utf-8"), protect=True)).decode("ascii")
+            else:
+                out["llm_api_key"] = key
+            target = self.llm_config_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+        except Exception as exc:
+            print(f"[config] could not save model settings: {type(exc).__name__}")
 
     def update_llm_config(
         self,
@@ -1313,14 +1392,7 @@ class GoutouBrainServer:
                 "vision_model": v_model,
                 "updated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             }
-            for target in (self.llm_config_path,):
-                try:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-                    if os.name != "nt":
-                        os.chmod(target, 0o600)
-                except Exception:
-                    pass
+            self._write_llm_config(payload)
 
         warming = self.live_inbox.warm_active_contact(sync=False)
         return {
@@ -1733,6 +1805,21 @@ class GoutouBrainServer:
                         trigger_source=trigger,
                     )
                     self._send_json(200 if res.get("ok") else 400, res)
+                    return
+
+                if path == "/v1/data/forget":
+                    cname = str(body.get("contact_name") or "").strip()
+                    pid = str(body.get("person_id") or "").strip()
+                    if cname or pid:
+                        cname = app.live_inbox.forget(cname) or cname
+                        deleted = app.store.forget_contact(cname, pid)
+                    elif body.get("all_chats") is True:
+                        app.live_inbox.forget("", everyone=True)
+                        deleted = app.store.forget_all_chats()
+                    else:
+                        self._send_json(400, {"ok": False, "error": "Missing contact_name / person_id / all_chats"})
+                        return
+                    self._send_json(200, {"ok": True, "deleted_messages": deleted})
                     return
 
                 if path == "/v1/sync/push":

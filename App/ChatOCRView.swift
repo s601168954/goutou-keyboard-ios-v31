@@ -18,6 +18,9 @@ struct ChatOCRView: View {
     @State private var showsCandidates = false
     @State private var isAnalyzingToVault = false
     @State private var vaultOutcome: SmartAnalysisOutcome?
+    @State private var isChoosingPerson = false
+    @State private var showingNewPerson = false
+    @State private var newPersonName = ""
 
     private enum ExportDestination { case clipboard, sharedChat }
     @State private var exportDestination: ExportDestination = .clipboard
@@ -146,6 +149,27 @@ struct ChatOCRView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("指定后将完成复制或保存，也可以取消后点气泡标签逐条切换。")
+        }
+        .confirmationDialog("这是和谁的聊天？", isPresented: $isChoosingPerson, titleVisibility: .visible) {
+            ForEach(GoutouMemoryVault.shared.people.prefix(8)) { person in
+                Button(person.name) { analyzeIntoVaultAndKeyboard(personID: person.id) }
+            }
+            Button("新的人…") {
+                newPersonName = ""
+                showingNewPerson = true
+            }
+            Button("只出句，不存档") { analyzeIntoVaultAndKeyboard(personID: nil) }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("TA 叫什么？", isPresented: $showingNewPerson) {
+            TextField("微信里的名字或备注", text: $newPersonName)
+            Button("取消", role: .cancel) {}
+            Button("建档并出句") {
+                let name = newPersonName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                let person = GoutouMemoryVault.shared.findOrCreatePerson(named: name)
+                analyzeIntoVaultAndKeyboard(personID: person.id)
+            }
         }
     }
 
@@ -420,7 +444,7 @@ struct ChatOCRView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(.green)
-                    Text("已归档至「\(outcome.person.name)」· 记住 \(outcome.addedMemories.count) 条新信息 · 3 条下一句已推上键盘")
+                    Text("\(outcome.person.name) · 记住 \(outcome.addedMemories.count) 条 · 候选已送到键盘")
                         .font(.caption.weight(.medium))
                         .lineLimit(2)
                     Spacer()
@@ -433,7 +457,7 @@ struct ChatOCRView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    analyzeIntoVaultAndKeyboard()
+                    isChoosingPerson = true
                 } label: {
                     HStack(spacing: 5) {
                         if isAnalyzingToVault {
@@ -469,7 +493,8 @@ struct ChatOCRView: View {
         .background(.ultraThinMaterial)
     }
 
-    private func analyzeIntoVaultAndKeyboard() {
+    /// 截图里认不出是谁，所以每次都问，不再默认记到上一个人名下。
+    private func analyzeIntoVaultAndKeyboard(personID: UUID?) {
         let readyMessages: [GoutouChatClipboardMessage] = messages
             .filter { $0.isKept }
             .map { msg in
@@ -481,7 +506,9 @@ struct ChatOCRView: View {
         notice = nil
         Task {
             do {
-                let result = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(messages: readyMessages)
+                let result = try await GoutouMemoryVault.shared.analyzeChatAndAutoRemember(
+                    messages: readyMessages, temporaryIfUnnamed: true, overridePersonID: personID
+                )
                 await MainActor.run {
                     vaultOutcome = result
                     isAnalyzingToVault = false

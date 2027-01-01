@@ -1988,6 +1988,26 @@ enum GoutouSovereignBrainClient {
         return (dict?["ok"] as? Bool) == true
     }
 
+    /// 让电脑忘掉一个人（档案 + 聊天记录 + 学到的习惯）；`contactName` 和 `personID` 都空时清空全部聊天记录。
+    /// 返回删了几条聊天；nil = 没连上或没成功。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func forgetOnPC(
+        config: GoutouConfig, contactName: String = "", personID: String = "", timeoutSeconds: TimeInterval = 6.0
+    ) async -> Int? {
+        let everything = contactName.isEmpty && personID.isEmpty
+        let body: [String: Any] = everything
+            ? ["all_chats": true]
+            : ["contact_name": contactName, "person_id": personID]
+        guard let base = config.resolvedBrainServerBaseURL,
+              let req = makeRequest(
+                url: base.appendingPathComponent("v1/data/forget"), method: "POST",
+                token: config.brainServerToken, body: body, timeout: timeoutSeconds
+              ),
+              let dict = await performJSON(req, timeout: timeoutSeconds),
+              (dict["ok"] as? Bool) == true else { return nil }
+        return (dict["deleted_messages"] as? Int) ?? 0
+    }
+
     @available(iOS 15.0, macOS 12.0, *)
     static func fetchLiveStatus(
         config: GoutouConfig,

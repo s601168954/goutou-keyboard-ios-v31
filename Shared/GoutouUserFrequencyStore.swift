@@ -199,6 +199,28 @@ final class GoutouUserFrequencyStore {
         writeSnapshot()
     }
 
+    // MARK: - 随人物库一起备份 / 恢复
+
+    static let backupKey = "goutou.user.freq.backup"
+    static let restoreKey = "goutou.user.freq.restore"
+
+    /// 键盘收起时往共享区留一份，主 App 导出备份时带上；主 App 恢复的那份在这里接回来。
+    func syncBackup(with shared: UserDefaults?) {
+        guard let shared else { return }
+        if let data = shared.data(forKey: Self.restoreKey) {
+            shared.removeObject(forKey: Self.restoreKey)
+            if let snap = try? JSONDecoder().decode(Snapshot.self, from: data) {
+                apply(snap)
+                resetContext()
+                lexiconChanged()
+                flush()
+            }
+        }
+        if let data = try? JSONEncoder().encode(snapshot) {
+            shared.set(data, forKey: Self.backupKey)
+        }
+    }
+
     private static func isAllHan(_ s: String) -> Bool {
         s.unicodeScalars.allSatisfy { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
     }
@@ -406,6 +428,10 @@ final class GoutouUserFrequencyStore {
         guard let data = defaults.data(forKey: storageKey),
               let snap = try? JSONDecoder().decode(Snapshot.self, from: data)
         else { return }
+        apply(snap)
+    }
+
+    private func apply(_ snap: Snapshot) {
         byPinyin = snap.byPinyin
         globalWord = snap.globalWord
         bigram = snap.bigram

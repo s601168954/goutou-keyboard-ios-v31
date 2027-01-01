@@ -16,7 +16,7 @@ struct GoutouInputApp: App {
                 }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
-                        _ = vault.absorbKeyboardDeltas()
+                        vault.refreshFromDisk()
                     }
                 }
         }

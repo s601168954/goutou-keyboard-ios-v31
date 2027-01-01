@@ -155,7 +155,26 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
 
     private static let v409AutoScanMigratedKey = "goutou.keyboard.prefs.v409.autoscan.migrated"
 
-    static func load(from defaults: UserDefaults = .standard) -> GoutouKeyboardPrefs {
+    private static let updatedAtKey = "goutou.keyboard.prefs.v3.updatedAt"
+
+    /// 主 App 和键盘共用一份：共享区与本进程各存一份，谁新用谁的（没开完全访问时键盘写不进共享区）。
+    static func load() -> GoutouKeyboardPrefs {
+        load(own: .standard, shared: SharedConstants.sharedDefaults)
+    }
+
+    static func load(own: UserDefaults, shared: UserDefaults?) -> GoutouKeyboardPrefs {
+        guard let shared, shared.data(forKey: storageKey) != nil,
+              shared.double(forKey: updatedAtKey) >= own.double(forKey: updatedAtKey)
+        else { return load(from: own) }
+        return load(from: shared)
+    }
+
+    /// 共享区里已经有设置时，就不再听 5 分钟过期的桥接包里那份。
+    static var hasSharedCopy: Bool {
+        SharedConstants.sharedDefaults?.data(forKey: storageKey) != nil
+    }
+
+    static func load(from defaults: UserDefaults) -> GoutouKeyboardPrefs {
         guard let data = defaults.data(forKey: storageKey),
               var decoded = try? JSONDecoder().decode(GoutouKeyboardPrefs.self, from: data)
         else { return GoutouKeyboardPrefs() }
@@ -170,10 +189,94 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
         return decoded
     }
 
-    func save(to defaults: UserDefaults = .standard) {
+    func save() {
+        save(own: .standard, shared: SharedConstants.sharedDefaults)
+    }
+
+    /// 内容没变就不更新时间，免得旧的一端把新的一端盖回去。
+    func save(own: UserDefaults, shared: UserDefaults?, now: Date = Date()) {
+        let hasStored = own.data(forKey: Self.storageKey) != nil || shared?.data(forKey: Self.storageKey) != nil
+        if hasStored, Self.load(own: own, shared: shared) == self {
+            if let shared, shared.data(forKey: Self.storageKey) == nil {
+                save(to: shared)
+                shared.set(own.double(forKey: Self.updatedAtKey), forKey: Self.updatedAtKey)
+            }
+            return
+        }
+        for target in [own, shared].compactMap({ $0 }) {
+            save(to: target)
+            target.set(now.timeIntervalSince1970, forKey: Self.updatedAtKey)
+        }
+    }
+
+    func save(to defaults: UserDefaults) {
         if let data = try? JSONEncoder().encode(self) {
             defaults.set(data, forKey: Self.storageKey)
+            defaults.set(true, forKey: Self.v409AutoScanMigratedKey)
         }
+    }
+}
+
+// MARK: - 我的画像 / 口癖 / 禁忌的共享副本（不过期，键盘下次弹出就生效）
+
+struct GoutouProfileMirror: Codable, Equatable {
+    var updatedAt: TimeInterval = 0
+    var selfProfile: GoutouSelfProfile
+    var tasteMemory: GoutouTasteMemory
+    var toneDNA: GoutouToneDNA
+    /// 主 App 里删过规矩 / 清空过口癖的时间：键盘要整份替换，不能再把旧的并回来
+    var tasteResetAt: TimeInterval = 0
+    var toneResetAt: TimeInterval = 0
+    /// 已删除的联系人：键盘里还留着这个人就清掉
+    var deletedPersonIDs: [UUID] = []
+
+    static let storageKey = "goutou.shared.profile.v1"
+
+    static func load(from defaults: UserDefaults? = SharedConstants.sharedDefaults) -> GoutouProfileMirror? {
+        defaults?.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(GoutouProfileMirror.self, from: $0) }
+    }
+
+    /// 主 App 调用：内容有变化才写。
+    static func publish(
+        selfProfile: GoutouSelfProfile, tasteMemory: GoutouTasteMemory, toneDNA: GoutouToneDNA,
+        resetTaste: Bool = false, resetTone: Bool = false, deletedPersonID: UUID? = nil,
+        to defaults: UserDefaults? = SharedConstants.sharedDefaults, now: Date = Date()
+    ) {
+        guard let defaults else { return }
+        let old = load(from: defaults)
+        var next = old ?? GoutouProfileMirror(selfProfile: selfProfile, tasteMemory: tasteMemory, toneDNA: toneDNA)
+        next.selfProfile = selfProfile
+        next.tasteMemory = tasteMemory
+        next.toneDNA = toneDNA
+        let t = now.timeIntervalSince1970
+        if resetTaste { next.tasteResetAt = t }
+        if resetTone { next.toneResetAt = t }
+        if let deletedPersonID {
+            next.deletedPersonIDs = Array(([deletedPersonID] + next.deletedPersonIDs).prefix(50))
+        }
+        guard next != old else { return }
+        next.updatedAt = max(t, (old?.updatedAt ?? 0) + 0.001)
+        if let data = try? JSONEncoder().encode(next) { defaults.set(data, forKey: storageKey) }
+    }
+
+    /// 键盘调用：比上次处理过的新才返回。
+    static func loadIfNewer(than applied: TimeInterval, from defaults: UserDefaults? = SharedConstants.sharedDefaults) -> GoutouProfileMirror? {
+        guard let mirror = load(from: defaults), mirror.updatedAt > applied else { return nil }
+        return mirror
+    }
+
+    func mergedTaste(local: GoutouTasteMemory, lastApplied: TimeInterval) -> GoutouTasteMemory {
+        guard tasteResetAt <= lastApplied else { return tasteMemory }
+        var merged = local
+        merged.merge(with: tasteMemory)
+        return merged
+    }
+
+    func mergedTone(local: GoutouToneDNA, lastApplied: TimeInterval) -> GoutouToneDNA {
+        guard toneResetAt <= lastApplied else { return toneDNA }
+        var merged = toneDNA
+        _ = merged.ingest(local.corpus)
+        return merged
     }
 }
 

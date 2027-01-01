@@ -225,7 +225,7 @@ struct APIConfigView: View {
         } header: {
             Text("接口凭据")
         } footer: {
-            Text("兼容 OpenAI 格式接口、中转站与本地无密钥服务（如 Ollama）；API Key 仅保存在主 App 本机 Keychain，绝不写入系统剪贴板。")
+            Text("兼容 OpenAI 格式接口、中转站与本地无密钥服务（如 Ollama）；密钥存在手机钥匙串里；同步到电脑时会发给你的电脑，在那边加密保存。")
         }
     }
 

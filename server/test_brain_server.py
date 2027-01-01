@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 import urllib.error
@@ -2225,6 +2226,46 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(ask("接你，你在家等我")["append_text"], "，你在家等我")  # 抄了一遍结尾，只留新的
         self.assertEqual(ask("，已经订好了")["mode"], "keep")
         self.assertEqual(ask("，4点半到")["mode"], "keep")
+
+    def test_45_forget_person_and_clear_chats(self) -> None:
+        store, inbox = self.server.store, self.server.live_inbox
+        for name, pid in (("林知夏", "p1"), ("沈见微", "p2")):
+            store.upsert_dossier({"person_id": pid, "name": name, "facts": ["爱吃辣"]})
+            inbox.ingest_snapshot({"open_chat": {"contact_name": name, "messages": [{"role": "other", "text": f"{name}说周末见"}]}})
+            store.insert_sent_feedback(name, "", "好呀", "好", "light_edit")
+        def post(path, body):
+            st, _, raw = self._req("POST", path, body)
+            return st, json.loads(raw)
+
+        with self.assertRaises(urllib.error.HTTPError) as bad:
+            post("/v1/data/forget", {})
+        self.assertEqual(bad.exception.code, 400)
+        status, res = post("/v1/data/forget", {"contact_name": "林知夏", "person_id": "p1"})
+        self.assertEqual((status, res["deleted_messages"]), (200, 1))
+        self.assertIsNone(store.get_dossier("p1"))
+        self.assertEqual(store.list_recent_messages("林知夏"), [])
+        self.assertEqual(store.list_recent_feedback("林知夏"), [])
+        self.assertNotIn("林知夏", json.dumps(store.get_meta("live_inbox_v1"), ensure_ascii=False))
+        self.assertIsNotNone(store.get_dossier("p2"))
+        self.assertEqual(len(store.list_recent_messages("沈见微")), 1)
+        status, res = post("/v1/data/forget", {"all_chats": True})
+        self.assertEqual((status, res["deleted_messages"]), (200, 1))
+        self.assertEqual(inbox.get_status()["tracked_contacts"], 0)
+        self.assertIsNotNone(store.get_dossier("p2"))  # 手机推来的档案不算聊天记录
+
+    def test_46_model_key_is_sealed_on_disk(self) -> None:
+        secret = "unit-test-model-key"
+        self.server.update_llm_config("http://127.0.0.1:9/v1", secret, "m")
+        raw = self.server.llm_config_path.read_text(encoding="utf-8")
+        if os.name == "nt":
+            self.assertNotIn(secret, raw)
+        self.assertEqual(self.server._load_persisted_llm_config()["llm_api_key"], secret)
+        # 旧版明文文件：读到就换成加密的
+        self.server.llm_config_path.write_text(json.dumps({"llm_base_url": "http://x/v1", "llm_api_key": secret}), encoding="utf-8")
+        self.assertEqual(self.server._load_persisted_llm_config()["llm_api_key"], secret)
+        if os.name == "nt":
+            self.assertNotIn(secret, self.server.llm_config_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

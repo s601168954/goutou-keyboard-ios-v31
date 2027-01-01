@@ -3206,8 +3206,6 @@ final class GoutouPinyinTable {
         return GoutouLexiconPro.oovWordId
     }
 
-    /// 统一 2/3-gram 量化对数概率转移（支持 BOS、前文语境混合、3-gram -> 2-gram -> 1-gram ARPA 回退与可选语法规则）。
-    @inline(__always)
     /// 把个人词库并进这一段的候选词：已有的词加分，词库里没有的（人名、店名）补进来，被你拉黑的去掉。
     private static func applyUserLexicon(
         _ user: GoutouUserLexicon,
@@ -3225,14 +3223,21 @@ final class GoutouPinyinTable {
             return V2SpanWord(word: item.word, wordId: item.wordId, uniLogP: item.uniLogP, syllables: item.syllables, penalty: item.penalty + bonus)
         }
         for entry in entries where accepts(entry.syllables) && !merged.contains(where: { $0.word == entry.word }) {
-            let wid = lm.wordId(for: entry.word)
-            let lp = (wid != GoutouLexiconPro.oovWordId)
-                ? lm.unigramLogProbQ16(wordId: wid)
-                : GoutouUserLexicon.unknownWordLogProbQ16
-            merged.append(V2SpanWord(word: entry.word, wordId: wid, uniLogP: lp, syllables: entry.syllables, penalty: user.bonus(for: entry.word)))
+            var wid = lm.wordId(for: entry.word)
+            var penalty = user.bonus(for: entry.word)
+            if wid == GoutouLexiconPro.oovWordId {
+                // 词库外的词多半是人名：前后搭配借用「他」的（跟他、给他 远多于 很他），自身频率仍按生僻词算
+                wid = lm.wordId(for: "他")
+                penalty += GoutouUserLexicon.unknownWordLogProbQ16
+                if wid != GoutouLexiconPro.oovWordId { penalty -= lm.unigramLogProbQ16(wordId: wid) }
+            }
+            let lp = (wid != GoutouLexiconPro.oovWordId) ? lm.unigramLogProbQ16(wordId: wid) : 0
+            merged.append(V2SpanWord(word: entry.word, wordId: wid, uniLogP: lp, syllables: entry.syllables, penalty: penalty))
         }
     }
 
+    /// 统一 2/3-gram 量化对数概率转移（支持 BOS、前文语境混合、3-gram -> 2-gram -> 1-gram ARPA 回退与可选语法规则）。
+    @inline(__always)
     private static func v2ScoreTransition(
         lm: GoutouLexiconPro,
         params: LMDecodingParams,
