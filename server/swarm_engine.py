@@ -826,6 +826,8 @@ def propose_semantic_inline_tab(
     violates_fn: Callable[[str, List[str]], Optional[str]],
     llm_json_fn: Optional[Callable[[str, str, str, float, int], Optional[Dict[str, Any]]]] = None,
     fast_model: str = "",
+    own_phrases: Optional[List[str]] = None,
+    fabrication_fn: Optional[Callable[[str, str], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Return `diff` (surgical span swap), `ghost` (suffix continuation), or `keep` (silent)."""
     clean = str(draft or "").strip()
@@ -851,15 +853,19 @@ def propose_semantic_inline_tab(
                     }
 
     # 2. Online Fast LLM semantic surgical diff or ghost continuation (with strict "keep" bias to stay non-intrusive!)
-    if llm_json_fn and fast_model and 5 <= len(clean) <= 90:
+    if llm_json_fn and fast_model and 4 <= len(clean) <= 90:
         sys_p = (
-            "你是键盘 44pt 顶栏的静默 Cursor-Tab 语义顾问。绝大多数自然清楚的原话必须返回 {\"mode\":\"keep\"} 绝不打扰！\n"
-            "仅在以下两种情况才出手：\n"
+            "用户打字打到一半停住了。你替他把这句话接着写完，口气要像他自己。\n"
+            "三选一：\n"
             "A) 原话有明显隐性施压/委屈/卑微/踩硬约束/职场甩锅风险 → 返回 {\"mode\":\"diff\",\"badge\":\"≤8字标签\",\"bad_span\":\"原句中连续子串\",\"replacement_span\":\"更自然的局部替换词\"}\n"
-            "B) 原话明显只打了一半卡壳 → 返回 {\"mode\":\"ghost\",\"badge\":\"≤8字标签\",\"append_text\":\"无缝接在末尾的≤18字补全\"}\n"
+            "B) 话没说完，或者自然还能接半句 → 返回 {\"mode\":\"ghost\",\"badge\":\"续写\",\"append_text\":\"直接接在末尾的≤18字\"}；只写后半截，不重复、不改动他已经打的字\n"
+            "C) 这句话已经完整、再接就是废话 → 返回 {\"mode\":\"keep\"}\n"
+            "不编造没提过的时间、地点、金额和已经做过的事。\n"
             f"不可违反硬约束：{hard_constraints}"
         )
-        usr_p = f"对象：{person_name}\n最近上下文：{public_context[:300]}\n用户当前草稿：{clean}"
+        if own_phrases:
+            sys_p += "\n他平时对这个人这样说话（学口气，别照抄）：" + " / ".join(own_phrases[:6])
+        usr_p = f"对象：{person_name}\n最近上下文：{public_context[-400:]}\n用户当前草稿：{clean}"
         parsed = llm_json_fn(sys_p, usr_p, fast_model, 0.25, 180)
         if isinstance(parsed, dict):
             m = str(parsed.get("mode", "keep"))
@@ -875,10 +881,17 @@ def propose_semantic_inline_tab(
                     }
             elif m == "ghost":
                 app = str(parsed.get("append_text", "")).strip()
+                # 模型常把草稿结尾又抄一遍，接上去就成了叠字
+                for k in range(min(len(clean), len(app)), 1, -1):
+                    if clean.endswith(app[:k]):
+                        app = app[k:]
+                        break
+                if fabrication_fn and fabrication_fn(app, public_context + clean):
+                    app = ""
                 if app and len(app) <= 26 and not violates_fn(clean + app, hard_constraints):
                     return {
                         "mode": "ghost",
-                        "badge": str(parsed.get("badge", "⇥ 语义补全"))[:12],
+                        "badge": str(parsed.get("badge", "续写"))[:12],
                         "append_text": app,
                     }
 

@@ -2210,5 +2210,21 @@ Write-Output ("OK:" + ($results -join ","))
         th = wait_thread(lambda t: t.get("reply_state") == "ready")
         self.assertEqual(th["replies"], ["周六有空呀", "你想去哪", "我来挑家店"])
 
+    def test_44_half_sentence_continuation_keeps_typed_text(self) -> None:
+        from server.reply_engine import find_fabrication
+        from server.swarm_engine import propose_semantic_inline_tab
+
+        def ask(append: str, draft: str = "周六我去接你", ctx: str = "对方: 周六见"):
+            return propose_semantic_inline_tab(
+                draft, "林知夏", [], [], ctx, violates_hard_constraints,
+                lambda *_a: {"mode": "ghost", "append_text": append}, "m",
+                own_phrases=["得嘞"], fabrication_fn=find_fabrication,
+            )
+
+        self.assertEqual(ask("，你在家等我")["append_text"], "，你在家等我")
+        self.assertEqual(ask("接你，你在家等我")["append_text"], "，你在家等我")  # 抄了一遍结尾，只留新的
+        self.assertEqual(ask("，已经订好了")["mode"], "keep")
+        self.assertEqual(ask("，4点半到")["mode"], "keep")
+
 if __name__ == "__main__":
     unittest.main()

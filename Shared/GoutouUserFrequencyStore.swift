@@ -167,6 +167,20 @@ final class GoutouUserFrequencyStore {
         lastCommit = nil
     }
 
+    /// 联想词最多 5 个：你自己常接的排前面，其次是聊天里刚提到的，再是词库给的。
+    func associations(after word: String, base: [String]) -> [String] {
+        let mine = (bigram[word] ?? [:])
+            .filter { $0.value >= 2 && !blocked.contains($0.key) }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .prefix(3).map(\.key)
+        let lex = lexicon
+        let usable = base.filter { !blocked.contains($0) }
+        let heard = usable.filter { lex.bonus(for: $0) > 0 }
+        var out: [String] = []
+        for w in mine + heard + usable where !out.contains(w) { out.append(w) }
+        return Array(out.prefix(5))
+    }
+
     /// 切换输入框：前一个聊天的最后一个词和聊天内容不能影响下一个。
     func resetContext() {
         lastCommittedWord = ""

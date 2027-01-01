@@ -3413,6 +3413,12 @@ extension KeyboardViewController {
                         ))
                         return
                     case .keep:
+                        if let ghost = GoutouSemanticTabEngine.continueFromCandidates(draft: rawFullBefore, candidates: activeSmartReplies) {
+                            activeGhostTabProposal = ghost
+                            showingGhostTabUndo = false
+                            weTypeTopBar?.render(.ghostTab(badge: ghost.badge, previewSuffix: ghost.appendText, canUndo: false))
+                            return
+                        }
                         scheduleOnlineSemanticTabIfEligible(
                             rawFullBefore: rawFullBefore,
                             callbacks: sharedCallbacks
@@ -4814,7 +4820,10 @@ extension KeyboardViewController {
             if nineKeyEngine.digits.isEmpty {
                 setOverlay(.none)
                 activeAssociations = (!isPrivateAgentInputActive && keyboardPrefs.bigramPredictionEnabled)
-                    ? GoutouLexiconPro.shared.nextWordPredictions(after: item.text, limit: 10)
+                    ? GoutouUserFrequencyStore.shared.associations(
+                        after: item.text,
+                        base: GoutouLexiconPro.shared.nextWordPredictions(after: item.text, limit: 10)
+                    )
                     : []
             } else {
                 activeAssociations = []
@@ -4840,7 +4849,10 @@ extension KeyboardViewController {
             if fullPinyinEngine.isEmpty {
                 setOverlay(.none)
                 activeAssociations = (!isPrivateAgentInputActive && keyboardPrefs.bigramPredictionEnabled)
-                    ? GoutouLexiconPro.shared.nextWordPredictions(after: item.text, limit: 10)
+                    ? GoutouUserFrequencyStore.shared.associations(
+                        after: item.text,
+                        base: GoutouLexiconPro.shared.nextWordPredictions(after: item.text, limit: 10)
+                    )
                     : []
             } else {
                 activeAssociations = []
@@ -7766,6 +7778,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             return
         }
         draftAdvisor.accepted()
+        GoutouContinuationFatigue.noteAccepted()
         GoutouAgentMetricsStore.shared.recordProactiveAccepted()
         suppressSelectionInvalidationUntil = CACurrentMediaTime() + 0.35
         insertHostText(ghost.appendText)
@@ -7965,8 +7978,9 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
         semanticTabDebounceWorkItem?.cancel()
         guard textDocumentProxy.isSecureTextEntry != true,
-              trimmed.count >= 5, trimmed.count <= 85,
+              trimmed.count >= 4, trimmed.count <= 85,
               !trimmed.hasPrefix("/"), !trimmed.hasPrefix("／"),
+              !GoutouContinuationFatigue.isResting(),
               !isCurrentContactSuppressed,
               hasFullAccess,
               let cfg = config, cfg.isReady || cfg.hasBrainServer else {
@@ -8044,6 +8058,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
                             canUndo: false
                         ))
                     case .ghost(let ghost):
+                        GoutouContinuationFatigue.noteShown()
                         self.activeGhostTabProposal = ghost
                         self.showingGhostTabUndo = false
                         self.weTypeTopBar?.render(.ghostTab(
@@ -8058,7 +8073,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             }
         }
         semanticTabDebounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
     private func runSuperTerminalCommand(_ cmd: GoutouSuperCommand) {

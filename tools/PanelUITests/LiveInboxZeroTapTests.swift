@@ -143,6 +143,26 @@ final class LiveInboxZeroTapTests: XCTestCase {
         XCTAssertEqual(vc.currentAdoptedDraftForTesting?.candidateID, "cand_6_0", "补齐后面两条不该让第一条点不动")
     }
 
+    /// 半句续写：接着已打的字往后补，一个字不改；连着 5 次没点当天就歇着。
+    func testHalfSentenceContinuationFromReadyCandidatesAndFatigue() throws {
+        let replies = ["有空呀，想去哪", "周六可以，我来接你"]
+        XCTAssertEqual(GoutouSemanticTabEngine.continueFromCandidates(draft: "有空呀", candidates: replies)?.appendText, "，想去哪")
+        XCTAssertEqual(GoutouSemanticTabEngine.continueFromCandidates(draft: "有空呀，", candidates: replies)?.appendText, "想去哪")
+        XCTAssertEqual(GoutouSemanticTabEngine.continueFromCandidates(draft: "周六可以我", candidates: replies)?.appendText, "来接你")
+        XCTAssertNil(GoutouSemanticTabEngine.continueFromCandidates(draft: "有空呀，想去哪", candidates: replies))
+        XCTAssertNil(GoutouSemanticTabEngine.continueFromCandidates(draft: "没空", candidates: replies))
+
+        let suite = "test.fatigue.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        for _ in 0..<5 { GoutouContinuationFatigue.noteShown(defaults: defaults, now: now) }
+        XCTAssertTrue(GoutouContinuationFatigue.isResting(defaults: defaults, now: now))
+        XCTAssertFalse(GoutouContinuationFatigue.isResting(defaults: defaults, now: now.addingTimeInterval(86400)))
+        GoutouContinuationFatigue.noteAccepted(defaults: defaults, now: now)
+        XCTAssertFalse(GoutouContinuationFatigue.isResting(defaults: defaults, now: now))
+    }
+
     /// 「问军师」的完整回答进对话；等回答时换了输入框就不弹出来。
     func testAskAnswerIsShownInFullOnlyInTheSameField() throws {
         let (vc, window) = makeController()

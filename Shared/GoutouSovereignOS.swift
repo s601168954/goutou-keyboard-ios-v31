@@ -632,6 +632,25 @@ enum GoutouSemanticTabDecision: Equatable {
     case ghost(GoutouGhostTabProposal)
 }
 
+/// 续写连着 5 次没点，当天就不再主动去问模型（现成候选能接上的照样补）。
+enum GoutouContinuationFatigue {
+    private static let key = "goutou.continuation.ignored"
+    private static func day(_ now: Date) -> Int { Int((now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: now))) / 86400) }
+
+    private static func count(_ defaults: UserDefaults, _ now: Date) -> Int {
+        guard let saved = defaults.array(forKey: key) as? [Int], saved.count == 2, saved[0] == day(now) else { return 0 }
+        return saved[1]
+    }
+
+    static func isResting(defaults: UserDefaults = .standard, now: Date = Date()) -> Bool { count(defaults, now) >= 5 }
+    static func noteShown(defaults: UserDefaults = .standard, now: Date = Date()) {
+        defaults.set([day(now), count(defaults, now) + 1], forKey: key)
+    }
+    static func noteAccepted(defaults: UserDefaults = .standard, now: Date = Date()) {
+        defaults.set([day(now), 0], forKey: key)
+    }
+}
+
 enum GoutouSemanticTabEngine {
 
     private static let subtlePressureSwaps: [(bad: String, rep: String, badge: String)] = [
@@ -710,6 +729,36 @@ enum GoutouSemanticTabEngine {
         return .keep
     }
 
+    /// 你打的开头正好和某条现成候选一样：后半句立刻补上，不用等模型。
+    static func continueFromCandidates(draft rawDraft: String, candidates: [String]) -> GoutouGhostTabProposal? {
+        let draft = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard draft.count >= 2 else { return nil }
+        func core(_ s: String) -> [Character] { s.filter { $0.isLetter || $0.isNumber } }
+        let typed = core(draft)
+        guard typed.count >= 2 else { return nil }
+        for candidate in candidates {
+            guard core(candidate).starts(with: typed) else { continue }
+            var matched = 0
+            var cut = candidate.startIndex
+            while matched < typed.count, cut < candidate.endIndex {
+                if candidate[cut].isLetter || candidate[cut].isNumber { matched += 1 }
+                cut = candidate.index(after: cut)
+            }
+            var rest = String(candidate[cut...])
+            if let last = draft.last, !last.isLetter, !last.isNumber {
+                rest = String(rest.drop { !$0.isLetter && !$0.isNumber })
+            }
+            guard rest.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+            return GoutouGhostTabProposal(
+                badge: "续写",
+                appendText: rest,
+                reason: "接现成候选",
+                expectedTailSnapshot: String(rawDraft.suffix(32))
+            )
+        }
+        return nil
+    }
+
     /// 在线语义 Cursor-Tab（自动过本地 PII 脱敏网关 → 优先私有大脑 `/v1/agent/inline-tab` 或 Fast 模型 → 还原 PII + 校验硬约束）。
     @available(iOS 15.0, macOS 12.0, *)
     static func proposeOnline(
@@ -728,7 +777,7 @@ enum GoutouSemanticTabEngine {
         if local != .keep { return local }
 
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 5, trimmed.count <= 85, !trimmed.hasPrefix("/") else { return .keep }
+        guard trimmed.count >= 4, trimmed.count <= 85, !trimmed.hasPrefix("/") else { return .keep }
 
         // 本地 PII 双射脱敏后再外发
         let maskedDraftRes = GoutouPrivacyVault.mask(trimmed, customTerms: customPrivacyTerms)
@@ -818,7 +867,7 @@ enum GoutouSemanticTabEngine {
                   GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: originalDraft + app, constraints: constraints, now: now) == nil else {
                 return .keep
             }
-            let badge = String(((dict["badge"] as? String) ?? "⇥ 语义补全").prefix(12))
+            let badge = String(((dict["badge"] as? String) ?? "续写").prefix(12))
             let reason = (dict["reason"] as? String) ?? "Cursor-Tab 语义续写"
             return .ghost(GoutouGhostTabProposal(
                 badge: badge,
@@ -1499,7 +1548,7 @@ enum GoutouSovereignBrainClient {
         publicContext: String,
         hardConstraints: [String],
         callbacks: [GoutouSharedCallbackItem],
-        timeoutSeconds: TimeInterval = 2.0
+        timeoutSeconds: TimeInterval = 6.0
     ) async -> [String: Any]? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
         let terms = GoutouPrivacyTermsStore.load()

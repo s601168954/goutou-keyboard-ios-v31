@@ -37,7 +37,7 @@ try:
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.live_inbox import LiveInboxManager
     from server.mcp_bridge import MCPToolRegistry
-    from server.reply_engine import FastReplyEngine, FeedbackReconciler
+    from server.reply_engine import FastReplyEngine, FeedbackReconciler, find_fabrication
     from server.swarm_engine import (
         DynamicSwarmOrchestrator,
         build_dynamic_goal_dag,
@@ -51,7 +51,7 @@ except ImportError:
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from live_inbox import LiveInboxManager
     from mcp_bridge import MCPToolRegistry
-    from reply_engine import FastReplyEngine, FeedbackReconciler
+    from reply_engine import FastReplyEngine, FeedbackReconciler, find_fabrication
     from swarm_engine import (
         DynamicSwarmOrchestrator,
         build_dynamic_goal_dag,
@@ -1796,6 +1796,8 @@ class GoutouBrainServer:
                         violates_fn=violates_hard_constraints,
                         llm_json_fn=app._llm_json_fn,
                         fast_model=str(body.get("fast_model") or app.orchestrator.fast_model),
+                        own_phrases=app.store.list_own_phrases(str(body.get("person_name") or ""), limit=6),
+                        fabrication_fn=find_fabrication,
                     )
                     self._send_json(200, {"ok": True, **res})
                     return
