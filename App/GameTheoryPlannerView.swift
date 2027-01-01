@@ -10,7 +10,6 @@ struct GameTheoryPlannerView: View {
     struct StrategyBranch: Identifiable {
         let id = UUID()
         let name: String
-        let winRate: Int
         let move1: String
         let opponentLikely: String
         let move3Counter: String
@@ -117,13 +116,6 @@ struct GameTheoryPlannerView: View {
                 Text(b.name)
                     .font(.subheadline.weight(.bold))
                 Spacer()
-                Text("预期胜率 \(b.winRate)%")
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Color(hex: 0x07C160).opacity(0.15))
-                    .foregroundStyle(Color(hex: 0x07C160))
-                    .clipShape(Capsule())
             }
 
             stepRow(badge: "第1步 · 你发", text: b.move1, copyable: true)
@@ -173,32 +165,9 @@ struct GameTheoryPlannerView: View {
     @MainActor
     private func runGameTheoryTree() async {
         guard let cfg = GoutouConfig.load(), cfg.isReady else {
-            branches = [
-                StrategyBranch(
-                    name: "路径 A · 稳健守势（保框架）",
-                    winRate: 82,
-                    move1: "刚忙完一阵，你这两天怎么样呀",
-                    opponentLikely: "「我也挺忙的哈哈」（概率 65%）",
-                    move3Counter: "理解，那你先好好喘口气，周末有空再一起吃顿好的",
-                    riskNote: "绝不追问为什么失联，保持松弛最高分"
-                ),
-                StrategyBranch(
-                    name: "路径 B · 轻幽默拉扯（试探诚意）",
-                    winRate: 76,
-                    move1: "呦，失踪人口终于回归啦哈哈",
-                    opponentLikely: "「哪有失踪，忙飞了嘛」（概率 70%）",
-                    move3Counter: "行吧原谅你了，罚你这周请喝一杯咖啡补回来",
-                    riskNote: "对方若情绪低落慎用调侃"
-                ),
-                StrategyBranch(
-                    name: "路径 C · 清晰筛选（高效不内耗）",
-                    winRate: 70,
-                    move1: "这周刚好有空，周五晚或周日下午想约你见一面，你看方便不",
-                    opponentLikely: "直接定时间（高诚意）或继续模糊（明确止损信号）",
-                    move3Counter: "若继续模糊：没关系那咱们先不凑了，等你真有空再约",
-                    riskNote: "直接看清对方诚意，绝不被长期吊着"
-                )
-            ]
+            branches = []
+            withAnimation { toast = "没生成出来 · 点重试（没配模型）" }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { withAnimation { toast = nil } }
             return
         }
         isThinking = true
@@ -206,17 +175,16 @@ struct GameTheoryPlannerView: View {
 
         let dnaBlock = vault.toneDNA.promptInjectionBlock(forContext: situation, multiBubbleEnabled: false)
         let system = """
-        你是博弈论与亲密关系战略大师。针对用户局面推演 3 条截然不同的博弈路径（稳健守势 / 精准拉扯试探 / 高价值反客为主），每条推演 3 步。
+        你是中文沟通策略顾问。针对用户当前局面推演 3 条截然不同的沟通路径，每条推演 3 步。严禁编造未确认的时间、地点、金额或已做过的事。
         \(dnaBlock)
         只返回严格 JSON：
         {
           "branches": [
             {
-              "name": "路径名称",
-              "win_rate": 84,
+              "name": "2~6字场景路径名",
               "move1": "第1步可直接发微信的话术",
-              "opponent_likely": "对方最可能的反应与概率%",
-              "move3_counter": "第3步顺势反手杀招话术",
+              "opponent_likely": "对方可能的反应",
+              "move3_counter": "第3步对应跟进话术",
               "risk_note": "20字内风控提醒"
             }
           ]
@@ -228,11 +196,10 @@ struct GameTheoryPlannerView: View {
             if let a = raw.firstIndex(of: "{"), let b = raw.lastIndex(of: "}"),
                let data = String(raw[a...b]).data(using: .utf8),
                let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let arr = dict["branches"] as? [[String: Any]] {
+               let arr = dict["branches"] as? [[String: Any]], !arr.isEmpty {
                 branches = arr.map { item in
                     StrategyBranch(
-                        name: (item["name"] as? String) ?? "战略路径",
-                        winRate: min(99, max(30, (item["win_rate"] as? Int) ?? 75)),
+                        name: (item["name"] as? String) ?? "沟通路径",
                         move1: (item["move1"] as? String) ?? "",
                         opponentLikely: (item["opponent_likely"] as? String) ?? "",
                         move3Counter: (item["move3_counter"] as? String) ?? "",
@@ -240,10 +207,15 @@ struct GameTheoryPlannerView: View {
                     )
                 }
                 AppHaptics.success()
+            } else {
+                branches = []
+                withAnimation { toast = "没生成出来 · 点重试（返回格式异常）" }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { withAnimation { toast = nil } }
             }
         } catch {
-            withAnimation { toast = "推演失败：\(error.localizedDescription)" }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { withAnimation { toast = nil } }
+            branches = []
+            withAnimation { toast = "没生成出来 · 点重试（\(error.localizedDescription)）" }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { withAnimation { toast = nil } }
         }
     }
 }

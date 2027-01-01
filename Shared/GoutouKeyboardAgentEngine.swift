@@ -1278,100 +1278,40 @@ enum GoutouKeyboardReActEngine {
 
         let exec = executeLocalTools(input: input, liveWorldSnippet: nil)
         var trace = exec.trace
-        var rawLines: [String] = []
-        var answer: String
-        var branches: [String] = []
+        let answer: String
         var suggestedGoal: String? = nil
 
         let explicitThirdWayQuery = input.query.contains("第三条路") || input.query.contains("撞车") || input.query.contains("换店")
         if let tw = exec.thirdWay, explicitThirdWayQuery || exec.selfReflection == nil {
             if tw.stopAndHold {
-                answer = "🧩 \(tw.headline)。\(tw.keepHardSummary)，眼下强推容易适得其反，先轻松收口留余地。"
-                rawLines = [
-                    "这周两边时间都撞车了，咱们不硬凑，等你轻松点再约",
-                    "先紧着你手头正事来，回头空下来我再挑个顺心局"
-                ]
+                answer = "本地提示（非 AI 生成）：\(tw.headline)（\(tw.keepHardSummary)）。当前未配置模型，未生成 AI 候选。"
             } else {
-                answer = "🧩 \(tw.headline)（\(tw.keepHardSummary)）。建议只问她这一句，替她省心又不施压。"
-                if !tw.singleQuestion.isEmpty {
-                    rawLines.append(tw.singleQuestion)
-                }
-                if exec.constraints.contains(where: { $0.label.contains("不吃辣") }) {
-                    rawLines.append("时间照旧，我避开辣口挑两家清静不用排队的馆子发你选")
-                } else {
-                    rawLines.append("时间先不动，我另挑两家不用排队的备选发你挑一个")
-                }
-                branches = [
-                    "若她点头选一家：简短利落应下，自己默默看好位置",
-                    "若她说都行：直接二选一帮她敲定更顺路那家，不反问"
-                ]
-                suggestedGoal = "跟进这轮换方案，保住硬条件不让她操心"
+                answer = "本地提示（非 AI 生成）：\(tw.headline)（\(tw.keepHardSummary)）。配置模型后可生成对应微信回复。"
+                suggestedGoal = "跟进这轮换方案，保住硬条件"
             }
         } else if let refl = exec.selfReflection {
-            answer = "🪞 先做个自省：\(refl.reason)。\(refl.adjustmentHint)。"
-            rawLines = [
-                "刚才忙完才看手机，你今天顺不顺利呀",
-                "没冷着你哈哈，刚手头事堆一起了，这周想怎么放松"
-            ]
-            branches = [
-                "若她顺势倾诉：顺着情绪接住 1 句，别讲道理",
-                "若她仍偏简短：自然留白，隔半天再轻抛生活小细节"
-            ]
-        } else if input.query.contains("复盘") || input.query.contains("聊偏") {
-            let subtextNote = input.insight?.subtextOneLiner ?? "目前局势总体平稳，没有硬翻车信号"
-            answer = "🪞 复盘结论：\(subtextNote)。保持短句松弛、少连发追问，把注意力放在具体省心的小动作上。"
-            rawLines = [
-                "刚想到个挺有意思的小事，晚点忙完跟你聊",
-                "没事儿，你先按自己节奏来"
-            ]
-            branches = [
-                "若她主动追问细节：轻松展开 2 句，留一个小钩子",
-                "若她回得偏短：顺手收住话题，不强行续命"
-            ]
-        } else if input.query.contains("沙盘") || input.query.contains("推演") {
-            answer = "⚔️ 离线两步沙盘已生成：先给低压力选择题，下面提前备好了她积极/推脱两套后手。"
-            if let hook = exec.safeSharedHook {
-                rawLines.append("刚又想起上次「\(hook)」，这周要不要顺便补个更省心的局")
-            }
-            rawLines.append("这周有空的话我来挑个清静地儿，你只管带人来就行")
-            branches = [
-                "若她积极应下：顺手敲定大概时段，发 2 个备选给她点",
-                "若她犹豫说再看：笑着给台阶「没事不急，等你空了再说」"
-            ]
+            answer = "本地提示（非 AI 生成）：\(refl.reason)。\(refl.adjustmentHint)。当前未配置模型，未生成 AI 候选。"
         } else {
             let subtextHint = input.insight?.subtextOneLiner.map { "（\($0)）" } ?? ""
-            answer = "🧭 按当前局势与本地记忆拆解\(subtextHint)：这轮最稳打法是低压力接住、替对方省心，不查户口。"
-            if let hook = exec.safeSharedHook {
-                rawLines.append("刚好想到上次「\(hook)」，你最近还有刷到类似的好玩事吗")
-            }
-            rawLines.append("不着急，我先挑两个稳妥选项备着，回头你选个顺眼的就行")
-            rawLines.append("怎么舒服怎么来，不用操心细节")
-            branches = [
-                "若她顺势展开聊：接住关键词轻推拉 1 句",
-                "若她回复偏忙：体面收尾，等她忙完再续"
-            ]
+            answer = "本地提示（非 AI 生成）：没生成出来 · 点重试（没配模型）\(subtextHint)"
         }
 
-        let vet = vetCandidateReplies(rawLines, constraints: exec.constraints, memories: input.memories, isSuppressed: false, now: input.now)
-        let reasons = vet.vetted.compactMap(\.blockedReason)
         trace.append(GTReActTraceStep(
             tool: .auditAndVetReply,
-            summary: vet.filteredCount > 0
-                ? "发前自审：拦截 \(vet.filteredCount) 条踩雷，放行 \(vet.accepted.count) 条"
-                : "发前自审：\(vet.accepted.count) 条均避开硬雷区与套话"
+            summary: "本地规则提示完成（未配置模型，不生成写死 AI 候选）"
         ))
 
         return GTKeyboardReActOutput(
             answer: answer,
             trace: trace,
-            suggestedLines: Array(vet.accepted.prefix(3)),
+            suggestedLines: [],
             thirdWay: exec.thirdWay,
             selfReflection: exec.selfReflection,
             worldContextNote: exec.worldContextNote,
             suggestedGoal: suggestedGoal,
-            sandboxBranches: branches,
-            filteredUnsafeCount: vet.filteredCount,
-            blockedReasons: reasons
+            sandboxBranches: [],
+            filteredUnsafeCount: 0,
+            blockedReasons: []
         )
     }
 

@@ -287,6 +287,19 @@ enum GoutouParallelDebateEngine {
             goalDirective: goalDirective,
             transport: effectiveDeep
         )
+        // v5.0.21 (3.2)：没有可用模型时严禁输出写死句或假孪生分数，直接返回诚实失败提示
+        if effectiveFast == nil && effectiveDeep == nil {
+            return GoutouParallelDebateResult(
+                specialists: [],
+                synthesisAnswer: "没生成出来 · 点重试（没配模型）",
+                finalCards: [],
+                sandboxBranches: [],
+                usedParallelOnline: false,
+                usedBrainServer: false,
+                filteredUnsafeCount: 0
+            )
+        }
+
         async let empathyTask = runEmpathySpecialist(
             input: input,
             constraintBlock: constraintBlock,
@@ -330,8 +343,10 @@ enum GoutouParallelDebateEngine {
         let deltaStr = winnerTwin.scoreDelta >= 0 ? "+\(winnerTwin.scoreDelta)" : "\(winnerTwin.scoreDelta)"
         let criticVerdict = GoutouSpecialistVerdict(
             role: .twinCritic,
-            badge: "孪生\(String(input.personName.prefix(4))) \(deltaStr)",
-            thesis: "优胜句预计回「\(winnerTwin.predictedReply)」｜内心：\(winnerTwin.innerOS)",
+            badge: winnerTwin.predictedReply.isEmpty ? "规则检查" : "预演\(String(input.personName.prefix(4))) \(deltaStr)",
+            thesis: winnerTwin.predictedReply.isEmpty
+                ? (winnerTwin.riskNote ?? "只做了本地规则检查，没有预演对方反应")
+                : "预计回「\(winnerTwin.predictedReply)」",
             proposedLine: winnerTwin.betterRewrite ?? winnerTwin.draftTested,
             scoreDelta: winnerTwin.scoreDelta
         )
@@ -339,8 +354,8 @@ enum GoutouParallelDebateEngine {
 
         // 口癖合成官并发克隆两条候选 + 不可绕过硬约束防火墙
         let rawCandidates: [(tag: String, draft: String, twin: GoutouDigitalTwinReport)] = [
-            (twinA.scoreDelta >= twinB.scoreDelta ? "🏆 辩论胜出 · 操盘" : "🎯 理性操盘", draftA, twinA),
-            (twinB.scoreDelta > twinA.scoreDelta ? "🏆 辩论胜出 · 共鸣" : "🫀 温暖共鸣", draftB, twinB)
+            ("理性视角", draftA, twinA),
+            ("共情视角", draftB, twinB)
         ].sorted { $0.twin.scoreDelta > $1.twin.scoreDelta }
 
         var clonedPairs: [(tag: String, cloned: String, twin: GoutouDigitalTwinReport)] = []
@@ -369,8 +384,8 @@ enum GoutouParallelDebateEngine {
                 tag: pair.tag,
                 text: pair.cloned,
                 twinVerdict: pair.twin.verdict,
-                twinPredictedReply: pair.twin.predictedReply,
-                scoreDelta: pair.twin.scoreDelta
+                twinPredictedReply: pair.twin.predictedReply.isEmpty ? nil : pair.twin.predictedReply,
+                scoreDelta: pair.twin.predictedReply.isEmpty ? nil : pair.twin.scoreDelta
             ))
         }
 
@@ -383,16 +398,15 @@ enum GoutouParallelDebateEngine {
         onSpecialistUpdate?(voiceVerdict)
 
         let skillPrefix = activeSkill.map { "【\($0.name)】" } ?? ""
-        let answer = "⚡ 3 专家并发对抗完成\(skillPrefix)：操盘手主张「\(String(strategist.thesis.prefix(24)))」，共鸣师主张「\(String(empathy.thesis.prefix(24)))」，孪生\(input.personName)压测胜率 \(deltaStr)（\(winnerTwin.verdict)）。"
+        let answer = finalCards.isEmpty
+            ? "没生成出来 · 点重试（模型未返回合规候选）"
+            : "⚡ 多视角推演完成\(skillPrefix)：\(String(strategist.thesis.prefix(24)))｜\(String(empathy.thesis.prefix(24)))。"
 
         return GoutouParallelDebateResult(
             specialists: [strategist, empathy, criticVerdict, voiceVerdict],
             synthesisAnswer: answer,
             finalCards: finalCards,
-            sandboxBranches: [
-                "若对方积极接住：顺手落定具体细节，别继续长篇解释",
-                "若对方忙碌或缓一步：笑着给足台阶，等下次黄金窗口再切入"
-            ],
+            sandboxBranches: [],
             usedParallelOnline: effectiveDeep != nil,
             usedBrainServer: false,
             filteredUnsafeCount: vet.filteredCount
@@ -408,7 +422,7 @@ enum GoutouParallelDebateEngine {
     ) async -> GoutouSpecialistVerdict {
         if let transport {
             let sys = """
-            你是并发辩论中的「🎯 理性操盘手」。专注框架感、低需求感、推进核心目标与省心二选一。
+            你是并发辩论中的「🎯 理性操盘手」。专注框架感、低需求感、推进核心目标与省心二选一。严禁编造未确认的时间、地点、金额或已做过的事。
             \(constraintBlock)
             \(causalDirective)
             \(goalDirective)
@@ -417,11 +431,11 @@ enum GoutouParallelDebateEngine {
             let req = GoutouHarnessTurnRequest(
                 messages: [
                     ["role": "system", "content": sys],
-                    ["role": "user", "content": "对象：\(input.personName)（\(input.currentScore)°）\n上下文：\(input.publicContext)\n诉求：\(input.query)"]
+                    ["role": "user", "content": "对象：\(input.personName)（\(input.currentScore)°）\n上下文：\(String(input.publicContext.suffix(600)))\n诉求：\(input.query)"]
                 ],
                 tools: nil,
                 temperature: 0.45,
-                maxTokens: 320
+                maxTokens: 1024
             )
             if case .ok(let content, _, _) = await transport(req),
                let dict = GoutouHarnessLLMClient.decodeLooseJSONObject(content),
@@ -431,31 +445,7 @@ enum GoutouParallelDebateEngine {
                 return GoutouSpecialistVerdict(role: .strategist, badge: "操盘手", thesis: thesis, proposedLine: line)
             }
         }
-        // 离线确定性操盘手
-        let isWorkplace = input.query.contains("老板") || input.query.contains("领导") || input.query.contains("汇报") || input.query.contains("延期")
-        let isNegotiation = input.query.contains("报价") || input.query.contains("谈薪") || input.query.contains("砍价")
-        if isWorkplace {
-            return GoutouSpecialistVerdict(
-                role: .strategist,
-                badge: "操盘手",
-                thesis: "结论先行+递两个可执行方案让上级拍板",
-                proposedLine: "核心进度已就绪，新增项预计多2天；方案A先按原期上、方案B顺延两天齐发，您看先走哪版？"
-            )
-        }
-        if isNegotiation {
-            return GoutouSpecialistVerdict(
-                role: .strategist,
-                badge: "操盘手",
-                thesis: "锚定交付价值，让步必换对等条件",
-                proposedLine: "报价已按标准交付压到很实在，如果能锁定长期合作或聚焦核心模块，我可以帮您争取更优打包价"
-            )
-        }
-        return GoutouSpecialistVerdict(
-            role: .strategist,
-            badge: "操盘手",
-            thesis: "低压力省心二选一，守住全部硬条件",
-            proposedLine: "时间先不动，我挑两家清静不用排队的备选发你选一个就行"
-        )
+        return GoutouSpecialistVerdict(role: .strategist, badge: "操盘手", thesis: "模型未返回有效候选", proposedLine: "")
     }
 
     private static func runEmpathySpecialist(
@@ -466,18 +456,18 @@ enum GoutouParallelDebateEngine {
     ) async -> GoutouSpecialistVerdict {
         if let transport {
             let sys = """
-            你是并发辩论中的「🫀 情绪共鸣师」。专注读懂潜台词、减少对方心理压力、用温暖不讨好的口吻拉近信任。
+            你是并发辩论中的「🫀 情绪共鸣师」。专注读懂潜台词、减少对方心理压力、用温暖不讨好的口吻拉近信任。严禁编造未确认的时间、地点、金额或已做过的事。
             \(constraintBlock)
             只输出严格 JSON：{"thesis":"≤24字情绪切入点","line":"1条自然温暖零套话的微信原话"}
             """
             let req = GoutouHarnessTurnRequest(
                 messages: [
                     ["role": "system", "content": sys],
-                    ["role": "user", "content": "对象：\(input.personName)\n档案观察：\(dossier?.toneNotes ?? "")\n上下文：\(input.publicContext)\n诉求：\(input.query)"]
+                    ["role": "user", "content": "对象：\(input.personName)\n档案观察：\(dossier?.toneNotes ?? "")\n上下文：\(String(input.publicContext.suffix(600)))\n诉求：\(input.query)"]
                 ],
                 tools: nil,
                 temperature: 0.5,
-                maxTokens: 320
+                maxTokens: 1024
             )
             if case .ok(let content, _, _) = await transport(req),
                let dict = GoutouHarnessLLMClient.decodeLooseJSONObject(content),
@@ -487,21 +477,7 @@ enum GoutouParallelDebateEngine {
                 return GoutouSpecialistVerdict(role: .empathy, badge: "共鸣师", thesis: thesis, proposedLine: line)
             }
         }
-        let isWorkplace = input.query.contains("老板") || input.query.contains("领导") || input.query.contains("汇报")
-        if isWorkplace {
-            return GoutouSpecialistVerdict(
-                role: .empathy,
-                badge: "共鸣师",
-                thesis: "体谅目标紧迫感同时稳住交付质量",
-                proposedLine: "理解这版节奏紧，我今晚先把核心功能稳妥跑通，顺带把折中排期发您确认"
-            )
-        }
-        return GoutouSpecialistVerdict(
-            role: .empathy,
-            badge: "共鸣师",
-            thesis: "先给足松弛台阶，替对方省心不施压",
-            proposedLine: "别太赶，按你舒服的节奏来，细节我来挑好发你看就行"
-        )
+        return GoutouSpecialistVerdict(role: .empathy, badge: "共鸣师", thesis: "模型未返回有效候选", proposedLine: "")
     }
 }
 
@@ -566,7 +542,7 @@ enum GoutouSpeculativePrefetchStore {
             .appendingPathComponent("\(personID.uuidString).json")
     }
 
-    /// 每次识屏或出句后，在后台静默预埋对方最可能回的 3 种分支及经过硬约束体检的反手原话。
+    /// v5.0.21 (3.2)：不再预埋写死的假回复与假胜率分；仅保存空分支，等待真实模型或用户操作。
     @discardableResult
     static func precomputeAndSave(
         personID: UUID,
@@ -575,54 +551,12 @@ enum GoutouSpeculativePrefetchStore {
         workspace: GoutouOSWorkspace = .shared,
         now: Date = Date()
     ) -> GoutouPrefetchBundle {
-        let avoidSpicy = constraints.contains { $0.isHard && $0.label.contains("不吃辣") }
-        let avoidDairy = constraints.contains { $0.isHard && $0.label.contains("乳糖") }
-
-        let placeSafeReply: String = {
-            if avoidSpicy { return "时间照旧，我另挑了两家不辣又不用排队的清静小馆发你选" }
-            if avoidDairy { return "没问题，我换家口碑稳且有无乳糖饮品的清静地儿发你" }
-            return "时间照旧，我另挑两家不用排队的清静备选发你挑一个"
-        }()
-
-        let rawBranches: [GoutouPrefetchBranch] = [
-            GoutouPrefetchBranch(
-                triggerLabel: "积极答应/选好了",
-                triggerKeywords: ["好呀", "好啊", "可以", "行呀", "没问题", "那就这家", "期待", "听你的"],
-                counterReply: "妥了，位置我提前看好，到时候你直接人来就行",
-                strategyNote: "顺势简短敲定，切忌画蛇添足追问",
-                twinVerdict: "🟢 预演高胜率 (+2)"
-            ),
-            GoutouPrefetchBranch(
-                triggerLabel: "忙碌/改期/犹豫",
-                triggerKeywords: ["加班", "太忙", "再看", "改天", "不一定", "累了", "下次", "没空"],
-                counterReply: "没事不急，先紧着你手头正事忙，空下来咱们再约",
-                strategyNote: "体面给台阶收回需求感，稳住高价值框架",
-                twinVerdict: "🟢 预演保框架 (+1)"
-            ),
-            GoutouPrefetchBranch(
-                triggerLabel: "换地点/不想排队",
-                triggerKeywords: ["换一家", "人太多", "排队", "太远", "太吵", "换个地方", "不吃"],
-                counterReply: placeSafeReply,
-                strategyNote: "保住时间硬条件，只松开地点软偏好",
-                twinVerdict: "🟢 预演避雷 (+2)"
-            )
-        ]
-
-        // 全部预埋句均过一遍确定性硬约束体检，绝不预存踩雷句！
-        let safeBranches = rawBranches.filter { br in
-            GoutouKeyboardReActEngine.detectHardConstraintConflict(
-                draft: br.counterReply,
-                constraints: constraints,
-                now: now
-            ) == nil
-        }
-
         let bundle = GoutouPrefetchBundle(
             personID: personID,
             personName: personName,
             generatedAt: now,
             expiresAt: now.addingTimeInterval(24 * 3600),
-            branches: safeBranches
+            branches: []
         )
         let url = fileURL(for: personID, workspace: workspace)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -705,14 +639,14 @@ enum GoutouBrainServerClient {
         )
     }
 
-    /// 请求私有大脑后端并发多专家 + MCP 工具编排（若未配置或超时 12s 自动返回 nil，由客户端无感切本地并发引擎！）。
+    /// 请求私有大脑后端并发多专家 + MCP 工具编排（等待时间 28s 长于服务端 20s 超时；若未配置或实验室未开则返回 nil）。
     @available(iOS 15.0, macOS 12.0, *)
     static func requestCloudDebate(
         config: GoutouConfig,
         input: GoutouHarnessInput,
         causalDirective: String,
         goalDirective: String,
-        timeoutSeconds: TimeInterval = 12.0
+        timeoutSeconds: TimeInterval = 28.0
     ) async -> GoutouParallelDebateResult? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
         let url = base.appendingPathComponent("v1/agent/debate")
@@ -731,8 +665,9 @@ enum GoutouBrainServerClient {
             "person_id": input.personID?.uuidString ?? "",
             "person_name": input.personName,
             "warmth_score": input.currentScore,
-            "scene": input.sceneHint ?? dossier?.scene ?? "dating",
-            "public_context": String(input.publicContext.prefix(600)),
+            "scene": input.sceneHint ?? dossier?.scene ?? "general",
+            "relationship": dossier?.relationshipLabel ?? "普通熟人",
+            "public_context": String(input.publicContext.suffix(600)),
             "facts": Array((input.memories + (dossier?.facts ?? [])).prefix(16)),
             "hard_constraints": (dossier?.activeConstraints(at: input.now) ?? input.constraints).filter(\.isHard).map(\.label),
             "causal_directive": causalDirective,

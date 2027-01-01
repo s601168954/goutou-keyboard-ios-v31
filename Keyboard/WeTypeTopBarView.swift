@@ -46,6 +46,8 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapRefreshLiveContacts(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidDismissContactSwitcher(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapClipboardHistory(_ bar: WeTypeTopBarView)
+    /// v5.0.21 (3.2)：顶栏「没生成出来 · 点重试」按钮点击回调
+    func weTypeTopBarDidTapRetry(_ bar: WeTypeTopBarView)
 }
 
 extension WeTypeTopBarDelegate {
@@ -71,6 +73,7 @@ extension WeTypeTopBarDelegate {
     func weTypeTopBarDidTapRefreshLiveContacts(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidDismissContactSwitcher(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapClipboardHistory(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBarDidTapRetry(_ bar: WeTypeTopBarView) {}
 }
 
 final class WeTypeTopBarView: UIView {
@@ -90,6 +93,8 @@ final class WeTypeTopBarView: UIView {
         /// v5.0.17：顶栏内联 1 点快切 PC 微信联系人条（严格同高 38pt 零跳高）
         case contactSwitcher(contacts: [GoutouLiveContactSummary], activeContact: String?)
         case notice(String)
+        /// v5.0.21 (3.2)：诚实失败 + 可点击重试（附具体原因：没配模型/密钥错/超时/额度不足/截断/网关没开）
+        case failed(reason: String)
         /// v5.0.0：活体副驾驶「军师耳语条」
         case whisper(badge: String, isRisk: Bool, accentHex: UInt32)
         /// v5.0.0 / v5.0.3：键盘内「私密问军师 / 交代跟进目标」输入条
@@ -830,6 +835,36 @@ final class WeTypeTopBarView: UIView {
             label.textColor = GoutouTheme.warning
             smartStack.addArrangedSubview(label)
 
+        case .failed(let reason):
+            if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            setSmartMentorVisible(false)
+            clearSmartStack()
+
+            let close = makePill(title: "✕", accent: false, action: #selector(didTapDismissReplies))
+            close.accessibilityLabel = "关闭失败提示"
+            smartStack.addArrangedSubview(close)
+
+            let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            let retryTitle = cleanReason.isEmpty ? "没生成出来 · 点重试" : "没生成出来 · 点重试（\(cleanReason)）"
+            let retryBtn = NineKeyButton(type: .custom)
+            retryBtn.setTitle(retryTitle, for: .normal)
+            retryBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            retryBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+            retryBtn.applyStyle(
+                background: GoutouTheme.warning.withAlphaComponent(0.16),
+                cornerRadius: 12,
+                foreground: GoutouTheme.warning
+            )
+            retryBtn.layer.borderWidth = 0.6
+            retryBtn.layer.borderColor = GoutouTheme.warning.withAlphaComponent(0.4).cgColor
+            retryBtn.accessibilityLabel = "没生成出来 · 点重试"
+            retryBtn.addTarget(self, action: #selector(didTapRetry), for: .touchUpInside)
+            smartStack.addArrangedSubview(retryBtn)
+            smartScroll.setContentOffset(.zero, animated: false)
+
         case .whisper(let badge, let isRisk, let accentHex):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
@@ -1469,6 +1504,11 @@ final class WeTypeTopBarView: UIView {
     @objc private func didTapRegenerate() {
         GoutouHaptics.medium()
         delegate?.weTypeTopBarDidTapRegenerate(self)
+    }
+
+    @objc private func didTapRetry() {
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBarDidTapRetry(self)
     }
 
     @objc private func didTapSlashChip(_ sender: NineKeyButton) {

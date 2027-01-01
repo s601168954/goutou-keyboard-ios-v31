@@ -80,28 +80,21 @@ jobs:
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         shell: bash
         run: |
-          swiftc -Onone -swift-version 5 \
-            Shared/SharedConstants.swift \
+          # Linux 上没有 URLSession.bytes，只抽「引擎 + 语言模型」两段来跑；完整版在主工作流。
+          mkdir -p "$RUNNER_TEMP/nkc"
+          awk '/^let scratchDefaults/{skip=1} /^print\("== v5.0.12：九键候选跨度/{skip=0} !skip' tools/NineKeyCheck/main.swift > "$RUNNER_TEMP/nkc/main.swift"
+          swiftc -O -swift-version 5 \
             Shared/GoutouLexiconPro.swift \
             Shared/GoutouIMEProvider.swift \
             Keyboard/NineKeyMapper.swift \
             Keyboard/GoutouPinyinTable.swift \
             Keyboard/NineKeyInputEngine.swift \
-            Keyboard/GoutouConfig.swift \
-            Keyboard/GoutouPrompt.swift \
-            Keyboard/GoutouProfileStore.swift \
-            Keyboard/PersonMemory.swift \
-            Keyboard/GoutouMemoryRepository.swift \
-            Keyboard/MemoryRankingConfig.swift \
-            Keyboard/MemoryDecayConfig.swift \
-            Keyboard/MemoryMaintenance.swift \
-            Keyboard/MemoryManagement.swift \
-            Keyboard/MemorySelector.swift \
-            Keyboard/GoutouMemoryExtractor.swift \
-            Keyboard/GoutouSegmentStore.swift \
-            Keyboard/GoutouAIClient.swift \
-            tools/NineKeyCheck/main.swift \
-            -o "$RUNNER_TEMP/ninekeycheck"
+            "$RUNNER_TEMP/nkc/main.swift" \
+            -o "$RUNNER_TEMP/ninekeycheck" > "$RUNNER_TEMP/nkc.log" 2>&1 || {
+              cat "$RUNNER_TEMP/nkc.log"
+              echo "::error title=ninekeycheck compile::$(grep error: "$RUNNER_TEMP/nkc.log" | head -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"
+              exit 1
+            }
           set +e
           "$RUNNER_TEMP/ninekeycheck" > "$RUNNER_TEMP/ninekey.txt" 2>&1
           rc=$?
@@ -115,7 +108,7 @@ jobs:
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         shell: bash
         env:
-          EVAL_MODE: ${{ inputs.eval_mode || 'dev' }}
+          EVAL_MODE: ${{ inputs.eval_mode || (contains(github.event.head_commit.message, '[exam]') && 'both') || 'dev' }}
           EVAL_TSV_B64: ${{ inputs.eval_tsv_b64 }}
         run: |
           set -euo pipefail

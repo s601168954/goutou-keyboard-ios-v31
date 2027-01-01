@@ -61,7 +61,10 @@ jobs:
           xcodegen --version
 
       # 九键逻辑的冒烟测试：纯 Foundation，不需要模拟器，失败就整条流水线停在这儿。
+      # 失败先不拦后面的检查（一轮看全问题），打包前由「Gate nine-key result」统一拦下。
       - name: Smoke test nine-key logic
+        id: ninekey
+        continue-on-error: true
         run: |
           swiftc -swift-version 5 \
             Shared/SharedConstants.swift \
@@ -85,7 +88,14 @@ jobs:
             Keyboard/GoutouAIClient.swift \
             tools/NineKeyCheck/main.swift \
             -o "$RUNNER_TEMP/ninekeycheck"
-          "$RUNNER_TEMP/ninekeycheck"
+          set +e
+          "$RUNNER_TEMP/ninekeycheck" > "$RUNNER_TEMP/ninekey.txt" 2>&1
+          rc=$?
+          cat "$RUNNER_TEMP/ninekey.txt"
+          if [ $rc -ne 0 ]; then
+            echo "::error title=ninekeycheck rc=$rc::$(grep -E 'FAIL|Fatal' "$RUNNER_TEMP/ninekey.txt" | tail -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"
+          fi
+          exit $rc
 
       - name: Agent OS contracts and keyboard session replay
         shell: bash
@@ -175,6 +185,8 @@ jobs:
             Shared/GoutouIMEProvider.swift \
             Keyboard/NineKeyMapper.swift \
             Keyboard/GoutouPinyinTable.swift \
+            Keyboard/NineKeyInputEngine.swift \
+            Keyboard/FullPinyinInputEngine.swift \
             tools/TypingBench/main.swift \
             -o "$RUNNER_TEMP/typingbench"
 
@@ -497,6 +509,12 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Gate nine-key result
+        if: ${{ steps.ninekey.outcome == 'failure' }}
+        run: |
+          echo "九键逻辑检查未通过，见上方 ninekeycheck 注解"
+          exit 1
 
       - name: Resolve build number and version
         run: |

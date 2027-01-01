@@ -232,7 +232,7 @@ struct VaultPerson: Codable, Equatable, Identifiable {
     init(
         id: UUID = UUID(),
         name: String,
-        relationship: RelationshipTag = .friend,
+        relationship: RelationshipTag = .other,
         toneStyle: ReplyToneStyle = .naturalEQ,
         avatarHex: UInt32 = 0xF58220,
         note: String = "",
@@ -269,7 +269,7 @@ struct VaultPerson: Codable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
         name = (try? c.decode(String.self, forKey: .name)) ?? "联系人"
-        relationship = (try? c.decode(RelationshipTag.self, forKey: .relationship)) ?? .friend
+        relationship = (try? c.decode(RelationshipTag.self, forKey: .relationship)) ?? .other
         toneStyle = (try? c.decode(ReplyToneStyle.self, forKey: .toneStyle)) ?? .naturalEQ
         avatarHex = (try? c.decode(UInt32.self, forKey: .avatarHex)) ?? 0xF58220
         note = (try? c.decode(String.self, forKey: .note)) ?? ""
@@ -532,7 +532,7 @@ final class GoutouMemoryVault: ObservableObject {
     @discardableResult
     func addPerson(
         name: String,
-        relationship: RelationshipTag = .friend,
+        relationship: RelationshipTag = .other,
         toneStyle: ReplyToneStyle = .naturalEQ,
         note: String = ""
     ) -> VaultPerson {
@@ -840,7 +840,8 @@ final class GoutouMemoryVault: ObservableObject {
             fromUntrustedPasteboard: false,
             agentSignal: safeSignal,
             agentInsight: safeInsight,
-            customPrivacyTerms: GoutouPrivacyTermsStore.load()
+            customPrivacyTerms: GoutouPrivacyTermsStore.load(),
+            activePersonRelationship: target.map { $0.relationship == .other ? "普通熟人" : $0.relationship.rawValue }
         )
         let isForeground = UIApplication.shared.applicationState == .active
         let allowPasteboard = keyboardPrefs.clipboardBridgeTransferEnabled
@@ -852,12 +853,15 @@ final class GoutouMemoryVault: ObservableObject {
         if let target {
             let inferredScene: String = {
                 switch target.relationship {
+                case .crush, .partner: return "dating"
                 case .boss, .colleague: return "workplace"
                 case .client: return "negotiation"
-                case .friend, .family: return "friendship"
-                default: return "dating"
+                case .friend: return "friendship"
+                case .family: return "family"
+                case .other: return "general"
                 }
             }()
+            let effectiveRelLabel = (target.relationship == .other) ? "普通熟人" : target.relationship.rawValue
             let existingDossier = workspace.loadDossier(personID: target.id, fallbackName: target.name)
             // v5.0.9：仅向 workspace 增量同步新增事实，避免重新复活已在深度做梦/撤回里被清理的旧事实
             let newFactsOnly = target.activeMemories.map(\.content).filter { fact in
@@ -871,7 +875,7 @@ final class GoutouMemoryVault: ObservableObject {
                 addConstraints: safeInsight?.constraints ?? [],
                 addSharedMoments: target.sharedExperiences.map(\.summary),
                 scene: inferredScene,
-                relationshipLabel: target.relationship.rawValue,
+                relationshipLabel: effectiveRelLabel,
                 warmthScore: target.latestWarmthScore,
                 now: now,
                 notify: false
@@ -959,6 +963,8 @@ final class GoutouMemoryVault: ObservableObject {
             if let cfg = GoutouConfig.load(), cfg.resolvedBrainServerBaseURL != nil {
                 let syncID = target.id
                 let syncName = target.name
+                let syncScene = inferredScene
+                let syncRel = effectiveRelLabel
                 let syncFacts = target.activeMemories.map(\.content)
                 let syncHard = (safeInsight?.constraints ?? workspace.loadDossier(personID: target.id).activeConstraints(at: now))
                     .filter(\.isHard).map(\.label)
@@ -967,6 +973,8 @@ final class GoutouMemoryVault: ObservableObject {
                         config: cfg,
                         personID: syncID,
                         personName: syncName,
+                        scene: syncScene,
+                        relationship: syncRel,
                         facts: syncFacts,
                         hardConstraints: syncHard
                     )
@@ -1592,8 +1600,9 @@ final class GoutouMemoryVault: ObservableObject {
             .map { "- [\($0.category.rawValue)] \($0.content)" }
             .joined(separator: "\n")
         let routed = GoutouSkillRouter.shared.routedPromptSupplement(
-            for: latestTurnTranscript + "\n" + transcript,
+            for: transcript,
             warmthScore: person.latestWarmthScore,
+            relationship: person.relationship == .other ? "普通熟人" : person.relationship.rawValue,
             maxDocs: 2
         )
         // v5.0.2 (B4)：严格经过来源过滤器，原样照抄 AI 建议绝不喂回 Tone DNA 或实时口吻镜像！
@@ -1635,27 +1644,33 @@ final class GoutouMemoryVault: ObservableObject {
             sessions: person.sessions.map { ($0.createdAt, $0.warmthScore, $0.messages) }
         )
         let priorSelfLearning = person.lovePlaybook?.agentPlan?.selfLearning
-        let isRomanticRelationship = (person.relationship == .crush || person.relationship == .partner || person.relationship == .other)
+        let isRomanticRelationship = (person.relationship == .crush || person.relationship == .partner)
+        let displayRelationship = (person.relationship == .other) ? "普通熟人" : person.relationship.rawValue
         let grandmasterSchema: String = isRomanticRelationship
             ? GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
                 personName: person.name,
-                relationship: person.relationship.rawValue,
+                relationship: displayRelationship,
                 memories: chosenMemories.map(\.content),
                 ecgSummary: "\(ecg.stageBadge)（我方字数占比 \(Int((ecg.myCharRatio * 100).rounded()))%）",
                 previousScore: person.latestWarmthScore,
                 priorSelfLearning: priorSelfLearning
             )
-            : "【当前为非恋爱关系（\(person.relationship.rawValue)）】请保持克制专业、自然清晰的人际沟通分寸，严禁使用恋爱撩人/推拉腔，聚焦实际诉求与边界。"
+            : "【当前为非恋爱关系（\(displayRelationship)）】请保持克制专业、自然清晰的人际沟通分寸，严禁使用恋爱撩人、暧昧或推拉腔，聚焦实际诉求与边界。"
 
         let anchorRule = latestIsFromOther
             ? "【绝对锚定最新消息红线】聊天按时间从上到下排列，最底端的【此刻必须直接回应的最新消息】才是对方刚刚发的话！严禁再去回复【前情背景】里早已聊完翻篇的旧句子！每一条 reply_options 都必须直接承接最底端那句最新消息！"
-            : "【最新状态说明】最底端消息是「我」刚发出的，对方暂未回复：先在 timing 里判断此刻是否应该忍住别追发（避免暴露需求感），同时给出 5~6 条如果稍后要自然补句/换话题/轻松拉回时可以直接发的高质量备选。"
+            : "【最新状态说明】最底端消息是「我」刚发出的，对方暂未回复：先在 timing 里判断此刻是否应该忍住别追发，同时给出几条如果稍后要自然补句/换话题时可以直接发的备选。"
+
+        let roleIntro = isRomanticRelationship
+            ? "你是「狗头军师」中文高情商恋爱与沟通助手，结合实时本人原声镜像与档案记忆给出自然真人回复。"
+            : "你是「狗头军师」中文高情商沟通助手，当前对象关系为「\(displayRelationship)」，请保持得体自然分寸，严禁暧昧撩人。"
 
         let systemPrompt = """
-        你是「狗头军师智能体（Goutou Autonomous Dating Agent）」——融合完整版 goutoujunshi 43 篇心理学与高情商实战知识库、实时本人原声镜像、以及顶级恋爱高手自主持续运营大脑。
+        \(roleIntro)
+        【严禁编造事实红线】用户没给过的时间（如具体几点前）、地点、金额、折扣、已做过的事（如已订座/已发完），一律不得断言；可以反问，或说「我看下再回你」「核对完发你」。
         \(anchorRule)
         \(GoutouAgentCouncilProtocol.internalVettingInstruction)
-        【当前亲密度与人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
+        \(isRomanticRelationship ? "【当前亲密度与人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)" : "【当前关系】\(displayRelationship)")
         \(liveVoiceBlock)
         \(dnaBlock)
         \(routed.promptBlock)
@@ -1665,7 +1680,7 @@ final class GoutouMemoryVault: ObservableObject {
         1. `analysis`：一句直击要害的局势判断（≤24字）
         2. `tone`：对方当下表面情绪（≤14字）
         3. `subtext`：对方发最新这句话的真实潜台词（≤45字）
-        4. `reply_options`：恰好 6 条角度完全拉开、零 AI 味、高度贴合本人原声口吻的「可直接发微信回复」，每条含 `tag`（策略定位如 推拉接梗/反客为主/松弛共情/埋钩引探/轻撩升温/冷静留白）、`text`（微信原话，不带序号）、`expected_reaction`（发完这句预期对方怎么回，≤20字）！同时把这 6 条纯文本同步放进 `replies` 数组。
+        4. `reply_options`：恰好 6 条角度完全拉开、零 AI 味、高度贴合本人原声口吻的「可直接发微信回复」，每条含 `tag`（由你按当前场景起的 2~4 字意图标签，如 答应/改时间/婉拒/先核对/接情绪/留余地，禁止套用固定恋爱套路标签）、`text`（微信原话，不带序号）、`expected_reaction`（发完这句预期对方怎么回，≤20字）！同时把这 6 条纯文本同步放进 `replies` 数组。
         5. `follow_ups`：3 条发送后的分支应对预案（对方积极 / 对方含糊 / 对方冷淡）
         6. `new_memories`：本段聊天中值得长期记住的新事实/偏好/关系/事件/近况（最多 3 条；没有就返回 []）
         7. `playbook`：完整的狗头军师智能体全维度操盘对象（含 timing / subtext_xray / outcome_forecast / three_move_plan / moments_bait / date_blueprint / self_learning / missing_intel / stop_loss）
@@ -1689,12 +1704,12 @@ final class GoutouMemoryVault: ObservableObject {
           "constraints": [{"dimension":"diet","label":"不吃辣","hard":true,"trigger_terms":[],"avoid_terms":[],"ttl_days":0}],
           "shared_moments": [],
           "reply_options": [
-            {"tag": "推拉接梗", "text": "可直接发的零AI味短句", "expected_reaction": "预期对方怎么回"},
-            {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
-            {"tag": "松弛共情", "text": "...", "expected_reaction": "..."},
-            {"tag": "埋钩引探", "text": "...", "expected_reaction": "..."},
-            {"tag": "轻撩升温", "text": "...", "expected_reaction": "..."},
-            {"tag": "冷静留白", "text": "...", "expected_reaction": "..."}
+            {"tag": "2~4字场景意图", "text": "可直接发的零AI味短句", "expected_reaction": "预期对方怎么回"},
+            {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."},
+            {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."},
+            {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."},
+            {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."},
+            {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."}
           ],
           "replies": ["回复1", "回复2", "回复3", "回复4", "回复5", "回复6"],
           "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],

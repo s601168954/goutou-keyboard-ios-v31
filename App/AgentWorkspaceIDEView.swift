@@ -82,7 +82,7 @@ struct AgentWorkspaceIDEView: View {
     @State private var showingNewDAGSheet = false
     @State private var newDAGPersonID: UUID?
     @State private var newDAGMission = ""
-    @State private var newDAGDomain = "dating"
+    @State private var newDAGDomain = "general"
 
     @State private var showingNewSkillSheet = false
     @State private var newSkillName = ""
@@ -166,7 +166,7 @@ struct AgentWorkspaceIDEView: View {
                 Button {
                     newDAGPersonID = vault.activePerson?.id ?? dossiers.first?.personID
                     newDAGMission = ""
-                    newDAGDomain = "dating"
+                    newDAGDomain = "general"
                     showingNewDAGSheet = true
                 } label: {
                     Label("新建多阶段目标 DAG", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")

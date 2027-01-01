@@ -15,14 +15,18 @@ import argparse
 import concurrent.futures
 import contextlib
 import datetime as _dt
+import hmac
 import http.server
 import json
 import os
 import re
 import secrets
+import select
+import socket
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -107,7 +111,7 @@ def _strip_reasoning_blocks(text: str) -> str:
 LLM_MAX_OUTPUT_TOKENS = 4096
 
 
-def _call_openai_json(
+def _call_openai_json_detailed(
     base_url: str,
     api_key: str,
     model: str,
@@ -116,16 +120,17 @@ def _call_openai_json(
     temperature: float = 0.45,
     max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
     timeout: float = 20.0,
-) -> Optional[Dict[str, Any]]:
+) -> Tuple[Optional[Dict[str, Any]], str, str]:
+    """Call OpenAI-compatible chat/completions and return `(parsed_dict, error_code, human_reason)`."""
     if not base_url or not model:
-        return None
+        return None, "no_llm", "没配模型"
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint = endpoint + "/chat/completions"
     payload = {
         "model": model,
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        "max_tokens": max(LLM_MAX_OUTPUT_TOKENS, int(max_tokens)),
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -143,26 +148,80 @@ def _call_openai_json(
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
-        choices = body.get("choices") or []
-        if not choices:
-            return None
-        raw_content = choices[0].get("message", {}).get("content", "")
-        if isinstance(raw_content, list):
-            parts = [str(p.get("text", "")) for p in raw_content if isinstance(p, dict) and p.get("type") in (None, "text", "output_text")]
-            content = "\n".join(parts).strip()
-        else:
-            content = str(raw_content or "").strip()
-        content = _strip_reasoning_blocks(content)
-        if not content:
-            return None
-        s = content.find("{")
-        e = content.rfind("}")
-        if s != -1 and e > s:
-            parsed = json.loads(content[s : e + 1])
-            return parsed if isinstance(parsed, dict) else None
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace").lower()[:300]
+        except Exception:
+            pass
+        if exc.code in (401, 403) or "invalid_api_key" in err_body or "unauthorized" in err_body:
+            return None, "invalid_api_key", "密钥错"
+        if exc.code in (402, 429) or any(k in err_body for k in ("quota", "insufficient", "rate_limit", "balance")):
+            return None, "quota_exceeded", "额度不足"
+        if exc.code in (408, 504):
+            return None, "timeout", "超时"
+        return None, f"http_{exc.code}", f"接口异常(HTTP {exc.code})"
+    except (TimeoutError, socket.timeout):
+        return None, "timeout", "超时"
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            return None, "timeout", "超时"
+        return None, "gateway_unreachable", "网关没开"
     except Exception:
-        return None
-    return None
+        return None, "gateway_unreachable", "网关没开"
+
+    choices = body.get("choices") or []
+    if not choices:
+        return None, "empty", "返回为空"
+    finish_reason = str(choices[0].get("finish_reason") or "").strip().lower()
+    raw_content = choices[0].get("message", {}).get("content", "")
+    if isinstance(raw_content, list):
+        parts = [str(p.get("text", "")) for p in raw_content if isinstance(p, dict) and p.get("type") in (None, "text", "output_text")]
+        content = "\n".join(parts).strip()
+    else:
+        content = str(raw_content or "").strip()
+    content = _strip_reasoning_blocks(content)
+    if not content:
+        if finish_reason == "length":
+            return None, "truncated", "截断"
+        return None, "empty", "返回为空"
+    s = content.find("{")
+    e = content.rfind("}")
+    if s != -1 and e > s:
+        try:
+            parsed = json.loads(content[s : e + 1])
+            if isinstance(parsed, dict):
+                return parsed, "", ""
+        except Exception:
+            if finish_reason == "length":
+                return None, "truncated", "截断"
+            return None, "bad_json", "返回格式异常"
+    if finish_reason == "length":
+        return None, "truncated", "截断"
+    return None, "bad_json", "返回格式异常"
+
+
+def _call_openai_json(
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.45,
+    max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
+    timeout: float = 20.0,
+) -> Optional[Dict[str, Any]]:
+    parsed, _, _ = _call_openai_json_detailed(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+    return parsed
 
 
 class BrainStore:
@@ -199,7 +258,8 @@ class BrainStore:
                 CREATE TABLE IF NOT EXISTS dossiers (
                     person_id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
-                    scene TEXT DEFAULT 'dating',
+                    scene TEXT DEFAULT 'general',
+                    relationship TEXT DEFAULT '普通熟人',
                     facts_json TEXT NOT NULL,
                     hard_constraints_json TEXT NOT NULL,
                     goal_dag_json TEXT,
@@ -267,12 +327,17 @@ class BrainStore:
                 );
                 """
             )
+            # Safe additive migration for existing SQLite databases lacking `relationship`
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(dossiers)").fetchall()}
+            if "relationship" not in cols:
+                conn.execute("ALTER TABLE dossiers ADD COLUMN relationship TEXT DEFAULT '普通熟人'")
 
     def upsert_dossier(self, dossier: Dict[str, Any]) -> Dict[str, Any]:
         now = _dt.datetime.now(_dt.timezone.utc).isoformat()
         pid = str(dossier.get("person_id") or dossier.get("personID") or "default").strip()
         name = str(dossier.get("name") or "对方").strip()
-        scene = str(dossier.get("scene") or "dating").strip()
+        scene = str(dossier.get("scene") or "general").strip() or "general"
+        relationship = str(dossier.get("relationship") or dossier.get("relationship_label") or "普通熟人").strip() or "普通熟人"
         facts = [str(f).strip() for f in (dossier.get("facts") or []) if str(f).strip()]
         hard = [str(c).strip() for c in (dossier.get("hard_constraints") or []) if str(c).strip()]
         dag = dossier.get("goal_dag")
@@ -283,11 +348,12 @@ class BrainStore:
             snapshots_json = row["snapshots_json"] if row else "[]"
             conn.execute(
                 """
-                INSERT INTO dossiers (person_id, name, scene, facts_json, hard_constraints_json, goal_dag_json, snapshots_json, prefetch_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO dossiers (person_id, name, scene, relationship, facts_json, hard_constraints_json, goal_dag_json, snapshots_json, prefetch_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(person_id) DO UPDATE SET
                     name = excluded.name,
                     scene = excluded.scene,
+                    relationship = excluded.relationship,
                     facts_json = excluded.facts_json,
                     hard_constraints_json = excluded.hard_constraints_json,
                     goal_dag_json = COALESCE(excluded.goal_dag_json, dossiers.goal_dag_json),
@@ -298,6 +364,7 @@ class BrainStore:
                     pid,
                     name,
                     scene,
+                    relationship,
                     json.dumps(facts, ensure_ascii=False),
                     json.dumps(hard, ensure_ascii=False),
                     json.dumps(dag, ensure_ascii=False) if dag is not None else None,
@@ -350,10 +417,13 @@ class BrainStore:
 
     @staticmethod
     def _row_to_dossier(row: sqlite3.Row) -> Dict[str, Any]:
+        keys = row.keys()
+        rel = row["relationship"] if "relationship" in keys and row["relationship"] else "普通熟人"
         return {
             "person_id": row["person_id"],
             "name": row["name"],
-            "scene": row["scene"],
+            "scene": row["scene"] or "general",
+            "relationship": rel,
             "facts": json.loads(row["facts_json"] or "[]"),
             "hard_constraints": json.loads(row["hard_constraints_json"] or "[]"),
             "goal_dag": json.loads(row["goal_dag_json"]) if row["goal_dag_json"] else None,
@@ -764,7 +834,7 @@ class BrainOrchestrator:
     def run_parallel_debate(self, req: Dict[str, Any], event_cb=None) -> Dict[str, Any]:
         query = str(req.get("query", "")).strip()
         person_name = str(req.get("person_name", "对方")).strip() or "对方"
-        scene = str(req.get("scene", "dating")).strip() or "dating"
+        scene = str(req.get("scene", "general")).strip() or "general"
         city = str(req.get("city", "上海")).strip() or "上海"
         public_context = str(req.get("public_context", "")).strip()
         hard_constraints = [str(c).strip() for c in (req.get("hard_constraints") or []) if str(c).strip()]
@@ -776,6 +846,22 @@ class BrainOrchestrator:
         def emit(ev: Dict[str, Any]) -> None:
             if event_cb:
                 event_cb(ev)
+
+        # v5.0.21 (3.2): Never fabricate hardcoded debate replies or fake twin scores when LLM is unconfigured!
+        if not (self.llm_base_url and (fast_model or deep_model)):
+            fail_res = {
+                "ok": False,
+                "reason": "no_llm",
+                "error": "没生成出来 · 点重试（没配模型）",
+                "answer": "没生成出来 · 点重试（没配模型）",
+                "specialists": [],
+                "reply_cards": [],
+                "sandbox_branches": [],
+                "mcp_evidence": [],
+                "filtered_unsafe_count": 0,
+            }
+            emit({"type": "done", **fail_res})
+            return fail_res
 
         # 1. Decide & invoke relevant MCP tools concurrently with specialists
         mcp_evidence: List[Dict[str, str]] = []
@@ -835,19 +921,16 @@ class BrainOrchestrator:
         }
         emit({"type": "specialist", **twin_spec})
 
-        # Unbypassable deterministic hard-constraint firewall
-        candidates = sorted(
-            [
-                ("🏆 辩论胜出 · 操盘" if twin_a["score_delta"] >= twin_b["score_delta"] else "🎯 理性操盘", strat["proposed_line"], twin_a),
-                ("🏆 辩论胜出 · 共鸣" if twin_b["score_delta"] > twin_a["score_delta"] else "🫀 温暖共鸣", emp["proposed_line"], twin_b),
-            ],
-            key=lambda x: x[2]["score_delta"],
-            reverse=True,
-        )
+        candidates = [
+            ("方案 1", strat["proposed_line"], twin_a),
+            ("方案 2", emp["proposed_line"], twin_b),
+        ]
 
         reply_cards: List[Dict[str, Any]] = []
         filtered_count = 0
         for tag, text, twin in candidates:
+            if not str(text or "").strip():
+                continue
             if violates_hard_constraints(text, hard_constraints):
                 filtered_count += 1
                 continue
@@ -855,48 +938,44 @@ class BrainOrchestrator:
                 {
                     "tag": tag,
                     "text": text,
-                    "twin_verdict": twin["verdict"],
-                    "twin_predicted_reply": twin["predicted_reply"],
-                    "score_delta": twin["score_delta"],
-                }
-            )
-
-        # If every draft tripped a hard constraint, synthesize a guaranteed-safe fallback card
-        if not reply_cards:
-            safe_line = self._safe_fallback_line(scene, hard_constraints)
-            reply_cards.append(
-                {
-                    "tag": "🛡️ 防火墙安全兜底",
-                    "text": safe_line,
-                    "twin_verdict": "🟢 已绕开全部硬约束",
-                    "twin_predicted_reply": "好呀，听着挺舒服的",
-                    "score_delta": 1,
+                    "twin_verdict": twin.get("verdict", ""),
+                    "twin_predicted_reply": twin.get("predicted_reply", ""),
+                    "score_delta": twin.get("score_delta"),
                 }
             )
 
         voice_spec = {
             "role": "voiceSynthesizer",
-            "badge": f"拦截{filtered_count}雷" if filtered_count > 0 else "口癖已对齐",
-            "thesis": f"已通过云端硬约束防火墙与口癖校验（{len(reply_cards)} 条）",
-            "proposed_line": reply_cards[0]["text"],
-            "score_delta": reply_cards[0].get("score_delta", 1),
+            "badge": f"拦截{filtered_count}雷" if filtered_count > 0 else "已校验",
+            "thesis": f"已通过硬约束校验（{len(reply_cards)} 条）" if reply_cards else "无合规候选",
+            "proposed_line": reply_cards[0]["text"] if reply_cards else "",
+            "score_delta": None,
         }
         emit({"type": "specialist", **voice_spec})
 
-        mcp_note = f"（融合 {len(mcp_evidence)} 条实时 MCP 外部证据）" if mcp_evidence else ""
-        answer = (
-            f"☁️ 私有大脑并发 3 专家辩论完成{mcp_note}："
-            f"操盘手主张「{strat['thesis'][:24]}」，共鸣师主张「{emp['thesis'][:24]}」，"
-            f"孪生{person_name}预演 {delta_s}。"
-        )
+        if not reply_cards:
+            fail_res = {
+                "ok": False,
+                "reason": "no_valid_cards",
+                "error": "没生成出来 · 点重试（模型未返回合规候选）",
+                "answer": "没生成出来 · 点重试（模型未返回合规候选）",
+                "specialists": [strat, emp, twin_spec, voice_spec],
+                "reply_cards": [],
+                "sandbox_branches": [],
+                "mcp_evidence": mcp_evidence,
+                "filtered_unsafe_count": filtered_count,
+            }
+            emit({"type": "done", **fail_res})
+            return fail_res
+
+        mcp_note = f"（融合 {len(mcp_evidence)} 条外部参考）" if mcp_evidence else ""
+        answer = f"多视角推演完成{mcp_note}：{strat['thesis'][:24]}｜{emp['thesis'][:24]}"
         result = {
+            "ok": True,
             "answer": answer,
             "specialists": [strat, emp, twin_spec, voice_spec],
             "reply_cards": reply_cards,
-            "sandbox_branches": [
-                "若对方积极接住：直接定下具体时间地点，切忌多句解释",
-                "若对方忙碌或缓一步：体面给台阶收回需求感，留到下次窗口",
-            ],
+            "sandbox_branches": [],
             "mcp_evidence": mcp_evidence,
             "filtered_unsafe_count": filtered_count,
         }
@@ -917,45 +996,21 @@ class BrainOrchestrator:
     ) -> Dict[str, Any]:
         if self.llm_base_url and model:
             sys_p = (
-                "你是并发辩论中的「🎯 理性操盘手」。专注框架感、低需求感与可执行二选一，严禁触发硬约束。\n"
-                f"硬约束：{hard_constraints}\n{causal_dir}\n{goal_dir}\n外部MCP事实：\n{mcp_context}\n"
+                "你是沟通顾问。结合当前场景给出 1 条自然得体、绝不编造未确认事实的微信原话，严禁触发硬约束。\n"
+                f"硬约束：{hard_constraints}\n{causal_dir}\n{goal_dir}\n外部事实：\n{mcp_context}\n"
                 '只输出严格 JSON：{"thesis":"≤24字策略","line":"1条直接可发的自然微信原话"}'
             )
-            usr_p = f"对象：{person_name}（场景 {scene}）\n上下文：{public_context}\n诉求：{query}"
+            usr_p = f"对象：{person_name}（场景 {scene}）\n上下文：{public_context[-600:]}\n诉求：{query}"
             parsed = _call_openai_json(self.llm_base_url, self.llm_api_key, model, sys_p, usr_p, temperature=0.45)
             if parsed and str(parsed.get("line", "")).strip():
                 return {
                     "role": "strategist",
-                    "badge": "操盘手",
-                    "thesis": str(parsed.get("thesis", "低需求感推进核心目标")).strip()[:40],
+                    "badge": "理性视角",
+                    "thesis": str(parsed.get("thesis", "务实推进")).strip()[:40],
                     "proposed_line": str(parsed["line"]).strip(),
                     "score_delta": None,
                 }
-
-        if scene == "workplace" or any(k in query for k in ["老板", "领导", "汇报", "延期"]):
-            return {
-                "role": "strategist",
-                "badge": "操盘手",
-                "thesis": "结论先行+递两个可执行方案让上级拍板",
-                "proposed_line": "核心进度已稳妥就绪，新增项预计多2天；方案A先按原期上、方案B顺延两天齐发，您看先走哪版？",
-                "score_delta": None,
-            }
-        if scene == "negotiation" or any(k in query for k in ["谈薪", "报价", "合同", "涨薪"]):
-            return {
-                "role": "strategist",
-                "badge": "操盘手",
-                "thesis": "锚定交付价值，让步必换对等条件",
-                "proposed_line": "报价已按标准交付压到很实在，如果能锁定长期合作或聚焦核心模块，我可以帮您争取更优打包价",
-                "score_delta": None,
-            }
-        safe_line = self._safe_fallback_line(scene, hard_constraints)
-        return {
-            "role": "strategist",
-            "badge": "操盘手",
-            "thesis": "保住时间硬条件，给两家避雷清静备选",
-            "proposed_line": safe_line,
-            "score_delta": None,
-        }
+        return {"role": "strategist", "badge": "理性视角", "thesis": "模型未返回有效候选", "proposed_line": "", "score_delta": None}
 
     def _specialist_empathy(
         self,
@@ -969,36 +1024,21 @@ class BrainOrchestrator:
     ) -> Dict[str, Any]:
         if self.llm_base_url and model:
             sys_p = (
-                "你是并发辩论中的「🫀 情绪共鸣师」。读懂潜台词、降低对方压力、用温暖零套话的口吻拉近信任，严禁触发硬约束。\n"
-                f"硬约束：{hard_constraints}\n外部MCP事实：\n{mcp_context}\n"
+                "你是沟通共情顾问。读懂对方情绪、减少压力、用自然口吻回应，绝不编造未确认事实，严禁触发硬约束。\n"
+                f"硬约束：{hard_constraints}\n外部事实：\n{mcp_context}\n"
                 '只输出严格 JSON：{"thesis":"≤24字切入点","line":"1条自然温暖微信原话"}'
             )
-            usr_p = f"对象：{person_name}（场景 {scene}）\n上下文：{public_context}\n诉求：{query}"
+            usr_p = f"对象：{person_name}（场景 {scene}）\n上下文：{public_context[-600:]}\n诉求：{query}"
             parsed = _call_openai_json(self.llm_base_url, self.llm_api_key, model, sys_p, usr_p, temperature=0.5)
             if parsed and str(parsed.get("line", "")).strip():
                 return {
                     "role": "empathy",
-                    "badge": "共鸣师",
-                    "thesis": str(parsed.get("thesis", "零压力接住对方情绪")).strip()[:40],
+                    "badge": "共情视角",
+                    "thesis": str(parsed.get("thesis", "自然接住情绪")).strip()[:40],
                     "proposed_line": str(parsed["line"]).strip(),
                     "score_delta": None,
                 }
-
-        if scene == "workplace" or any(k in query for k in ["老板", "领导", "汇报"]):
-            return {
-                "role": "empathy",
-                "badge": "共鸣师",
-                "thesis": "先体谅节点紧迫感，再稳住交付信心",
-                "proposed_line": "理解这版节奏紧，我今晚先把核心功能稳妥跑通，顺带把折中排期发您确认",
-                "score_delta": None,
-            }
-        return {
-            "role": "empathy",
-            "badge": "共鸣师",
-            "thesis": "替对方省心不施压，留足舒服松弛感",
-            "proposed_line": "别太赶，按你舒服的节奏来，清静合胃口的去处我挑两家发你看就行",
-            "score_delta": None,
-        }
+        return {"role": "empathy", "badge": "共情视角", "thesis": "模型未返回有效候选", "proposed_line": "", "score_delta": None}
 
     def _digital_twin_eval(
         self,
@@ -1007,49 +1047,24 @@ class BrainOrchestrator:
         hard_constraints: List[str],
         model: str,
     ) -> Dict[str, Any]:
+        if not str(draft or "").strip():
+            return {"draft_tested": "", "verdict": "", "predicted_reply": "", "inner_os": "", "score_delta": 0}
         violated = violates_hard_constraints(draft, hard_constraints)
         if violated:
             return {
                 "draft_tested": draft,
                 "verdict": f"🔴 踩硬雷：{violated}",
-                "predicted_reply": "我之前说过不行呀，还是算了吧",
-                "inner_os": f"对方完全没记住我的「{violated}」硬条件",
+                "predicted_reply": "",
+                "inner_os": f"触碰硬约束「{violated}」",
                 "score_delta": -5,
             }
-        if self.llm_base_url and model:
-            sys_p = (
-                f"你现在是「{person_name}」的数字孪生分身，对用户准备发的句子做真实心理压测。\n"
-                '只输出严格 JSON：{"predicted_reply":"预计回复","inner_os":"内心真实想法","score_delta":-3到3整数,"verdict":"🟢/🟡/🔴一句话结论"}'
-            )
-            parsed = _call_openai_json(self.llm_base_url, self.llm_api_key, model, sys_p, f"准备发：{draft}", temperature=0.3)
-            if parsed and str(parsed.get("predicted_reply", "")).strip():
-                return {
-                    "draft_tested": draft,
-                    "verdict": str(parsed.get("verdict", "🟢 预演自然合规")),
-                    "predicted_reply": str(parsed["predicted_reply"]).strip(),
-                    "inner_os": str(parsed.get("inner_os", "分寸舒服，愿意接话")).strip(),
-                    "score_delta": max(-5, min(5, int(parsed.get("score_delta", 2)))),
-                }
         return {
             "draft_tested": draft,
-            "verdict": "🟢 孪生压测通过",
-            "predicted_reply": "好呀，你发我看看选哪家",
-            "inner_os": "既记着我的习惯又不用操心，挺加分",
-            "score_delta": 2,
+            "verdict": "🟢 硬约束校验通过",
+            "predicted_reply": "",
+            "inner_os": "",
+            "score_delta": 0,
         }
-
-    @staticmethod
-    def _safe_fallback_line(scene: str, hard_constraints: List[str]) -> str:
-        joined = " ".join(hard_constraints)
-        if scene == "workplace":
-            return "核心进展已梳理好，整理了A/B两套推进排期发您拍板"
-        if "不吃辣" in joined and "乳糖" in joined:
-            return "时间照旧，我挑两家不辣、不含乳制品又不用排队的清静小馆发你选"
-        if "不吃辣" in joined:
-            return "时间照旧，我另挑两家不辣又不用排队的清静小馆发你选一个就行"
-        if "乳糖" in joined:
-            return "没问题，我另找两家口碑稳且有无乳糖饮品的清静去处发你选"
-        return "时间先不动，我挑两家清静不用排队的备选发你选一个就行"
 
 
 class GoutouBrainServer:
@@ -1072,9 +1087,14 @@ class GoutouBrainServer:
         keep_wechat_bottom: bool = True,
         on_demand_wechat: bool = True,
         auto_hide_seconds: float = 30.0,
+        enable_lab: bool = False,
     ) -> None:
         self.host = host
         self.port = port
+        self.enable_lab = bool(enable_lab)
+        self._dedup_lock = threading.Lock()
+        self._dedup_inflight: Dict[str, threading.Event] = {}
+        self._dedup_results: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
         self.auth_token = auth_token.strip()
         self._token_autogenerated = False
         # Security hardening: never expose an unauthenticated server on non-loopback interfaces
@@ -1111,6 +1131,11 @@ class GoutouBrainServer:
             if llm_base_url
             else None
         )
+        llm_det_fn = (
+            (lambda s, u, m, t, mt: _call_openai_json_detailed(llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt))
+            if llm_base_url
+            else None
+        )
         self.swarm = DynamicSwarmOrchestrator(
             mcp_registry=self.mcp,
             tool_forge=self.tool_forge,
@@ -1125,6 +1150,7 @@ class GoutouBrainServer:
             store=self.store,
             violates_fn=violates_hard_constraints,
             llm_json_fn=llm_fn,
+            llm_detailed_fn=llm_det_fn,
             fast_model=fast_model or deep_model,
             deep_model=deep_model or fast_model,
         )
@@ -1183,11 +1209,12 @@ class GoutouBrainServer:
         self.orchestrator.vision_model = v_model
 
         llm_fn = lambda s, u, m, t, mt: _call_openai_json(base, key, m, s, u, temperature=t, max_tokens=mt)
+        llm_det_fn = lambda s, u, m, t, mt: _call_openai_json_detailed(base, key, m, s, u, temperature=t, max_tokens=mt)
         self._llm_json_fn = llm_fn
         self.swarm.llm_json_fn = llm_fn
         self.swarm.fast_model = f_model
         self.swarm.deep_model = d_model
-        self.reply_engine.configure_llm(llm_fn, fast_model=f_model, deep_model=d_model)
+        self.reply_engine.configure_llm(llm_fn, fast_model=f_model, deep_model=d_model, llm_detailed_fn=llm_det_fn)
         self.live_inbox.reply_generator = self.reply_engine.generate_for_inbox
 
         if persist:
@@ -1217,6 +1244,47 @@ class GoutouBrainServer:
             "active_contact": self.live_inbox.get_status().get("active_contact"),
         }
 
+    def _run_deduped(self, request_id: str, fn) -> Tuple[int, Dict[str, Any]]:
+        """Deduplicate identical `request_id` calls (3.6): join in-flight work or replay cached result within 60s."""
+        rid = str(request_id or "").strip()[:80]
+        if not rid:
+            return fn()
+        now = time.time()
+        wait_ev: Optional[threading.Event] = None
+        with self._dedup_lock:
+            # Prune expired entries
+            expired = [k for k, v in self._dedup_results.items() if now - v[0] > 60.0]
+            for k in expired:
+                self._dedup_results.pop(k, None)
+            if rid in self._dedup_results:
+                _, st, body = self._dedup_results[rid]
+                return st, dict(body)
+            if rid in self._dedup_inflight:
+                wait_ev = self._dedup_inflight[rid]
+            else:
+                self._dedup_inflight[rid] = threading.Event()
+
+        if wait_ev is not None:
+            wait_ev.wait(timeout=25.0)
+            with self._dedup_lock:
+                if rid in self._dedup_results:
+                    _, st, body = self._dedup_results[rid]
+                    return st, dict(body)
+
+        try:
+            st, body = fn()
+            with self._dedup_lock:
+                if len(self._dedup_results) >= 128:
+                    oldest = min(self._dedup_results.items(), key=lambda kv: kv[1][0])[0]
+                    self._dedup_results.pop(oldest, None)
+                self._dedup_results[rid] = (time.time(), st, dict(body))
+            return st, body
+        finally:
+            with self._dedup_lock:
+                ev = self._dedup_inflight.pop(rid, None)
+                if ev is not None:
+                    ev.set()
+
     def _make_handler(self):
         app = self
 
@@ -1233,25 +1301,37 @@ class GoutouBrainServer:
                 extra_origin = os.environ.get("GOUTOU_BRAIN_ALLOWED_ORIGIN", "").strip()
                 allowed_origin = f"http://127.0.0.1:{app.port}"
                 if origin:
-                    low = origin.lower()
-                    if (
-                        low.startswith("http://127.0.0.1")
-                        or low.startswith("https://127.0.0.1")
-                        or low.startswith("http://localhost")
-                        or low.startswith("https://localhost")
-                        or (extra_origin and origin == extra_origin)
-                    ):
+                    if extra_origin and origin == extra_origin:
                         allowed_origin = origin
+                    else:
+                        parsed = urllib.parse.urlsplit(origin)
+                        if (
+                            parsed.scheme in ("http", "https")
+                            and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+                            and parsed.path in ("", "/")
+                            and not parsed.query
+                            and not parsed.fragment
+                        ):
+                            allowed_origin = origin
                 self.send_header("Access-Control-Allow-Origin", allowed_origin)
                 self.send_header("Vary", "Origin")
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+            def _client_gone(self) -> bool:
+                """True once the phone dropped the long-poll socket (keyboard hidden / user typing)."""
+                try:
+                    readable, _, _ = select.select([self.connection], [], [], 0)
+                    return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+                except (OSError, ValueError):
+                    return True
 
             def _check_auth(self) -> bool:
                 if not app.auth_token:
                     return True
                 auth = (self.headers.get("Authorization") or "").strip()
-                if auth == f"Bearer {app.auth_token}":
+                expected = f"Bearer {app.auth_token}"
+                if hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8")):
                     return True
                 self._send_json(401, {"ok": False, "error": "Unauthorized: invalid or missing Bearer token"})
                 return False
@@ -1301,25 +1381,26 @@ class GoutouBrainServer:
                     return
 
                 if path == "/v1/health":
+                    caps = [
+                        "true_dream",
+                        "dynamic_dag",
+                        "inline_tab",
+                        "live_inbox",
+                        "llm_config_sync",
+                        "sent_feedback_loop",
+                        "fast_skill_reply",
+                    ]
+                    if app.enable_lab:
+                        caps = ["swarm_2round", "python_sandbox", "tool_forge"] + caps
                     self._send_json(
                         200,
                         {
                             "ok": True,
                             "version": VERSION,
-                            "mcp_tool_count": len(app.mcp.list_tools()),
-                            "forged_tool_count": len(app.tool_forge.list_tools()),
-                            "capabilities": [
-                                "swarm_2round",
-                                "python_sandbox",
-                                "tool_forge",
-                                "true_dream",
-                                "dynamic_dag",
-                                "inline_tab",
-                                "live_inbox",
-                                "llm_config_sync",
-                                "sent_feedback_loop",
-                                "fast_skill_reply",
-                            ],
+                            "lab_enabled": app.enable_lab,
+                            "mcp_tool_count": len(app.mcp.list_tools()) if app.enable_lab else 0,
+                            "forged_tool_count": len(app.tool_forge.list_tools()) if app.enable_lab else 0,
+                            "capabilities": caps,
                             "models": app.orchestrator.configured_models(),
                             "llm_configured": app.reply_engine.is_llm_ready(),
                             "ocr_engine": detect_ocr_engine_name(),
@@ -1333,6 +1414,9 @@ class GoutouBrainServer:
                     return
 
                 if path == "/v1/forge/list":
+                    if not app.enable_lab:
+                        self._send_json(404, {"ok": False, "error": "Lab endpoint disabled (use --enable-lab)"})
+                        return
                     self._send_json(200, {"ok": True, "tools": app.tool_forge.list_tools()})
                     return
 
@@ -1375,6 +1459,22 @@ class GoutouBrainServer:
                         comp_state = app.live_inbox.get_status().get("state")
                         if app.wechat_companion.on_demand or force_wake or comp_state == "wechat_minimized_to_tray":
                             app.wechat_companion.trigger_on_demand_probe(force=force_wake)
+                    try:
+                        wait_s = max(0.0, min(20.0, float((qs.get("wait") or ["0"])[0])))
+                    except ValueError:
+                        wait_s = 0.0
+                    if wait_s > 0 and since_rev > 0:
+                        probing = app._enable_wechat_companion and not passive and app.wechat_companion.on_demand
+
+                        def _tick() -> None:
+                            app.wechat_companion.trigger_on_demand_probe(min_interval=2.0)
+
+                        app.live_inbox.wait_for_change(
+                            since_rev, wait_s, tick=_tick if probing else None, is_gone=self._client_gone
+                        )
+                        if self._client_gone():
+                            self.close_connection = True
+                            return
                     self._send_json(200, app.live_inbox.get_inbox(since_rev=since_rev, preferred_contact=preferred))
                     return
 
@@ -1407,6 +1507,9 @@ class GoutouBrainServer:
                     return
 
                 if path == "/v1/mcp/rpc":
+                    if not app.enable_lab:
+                        self._send_json(404, {"ok": False, "error": "Lab endpoint disabled (use --enable-lab)"})
+                        return
                     resp = app.mcp.handle_jsonrpc(body)
                     self._send_json(200, resp)
                     return
@@ -1482,32 +1585,46 @@ class GoutouBrainServer:
                     cname = str(body.get("contact_name") or body.get("contact") or "").strip()
                     tone_hint = str(body.get("tone_hint") or "").strip()
                     draft = str(body.get("draft") or "").strip()
-                    res = app.live_inbox.regenerate_for_contact(
-                        contact_name=cname,
-                        tone_hint=tone_hint,
-                        draft=draft,
-                        allow_offline_fallback=bool(body.get("allow_offline_fallback", True)),
-                        generator_override=app.reply_engine.generate_for_inbox,
-                    )
-                    self._send_json(200 if res.get("ok") else 400, res)
+                    exclude_replies = body.get("exclude_replies") if isinstance(body.get("exclude_replies"), list) else []
+                    req_id = str(body.get("request_id") or self.headers.get("X-Request-ID") or "").strip()
+
+                    def _do_regen():
+                        res = app.live_inbox.regenerate_for_contact(
+                            contact_name=cname,
+                            tone_hint=tone_hint,
+                            draft=draft,
+                            exclude_replies=exclude_replies,
+                            allow_offline_fallback=False,
+                            generator_override=app.reply_engine.generate_for_inbox,
+                        )
+                        return (200 if res.get("ok") else 400), res
+
+                    st_code, res = app._run_deduped(f"regen:{req_id}" if req_id else "", _do_regen)
+                    self._send_json(st_code, res)
                     return
 
                 if path == "/v1/live/ask":
                     cname = str(body.get("contact_name") or body.get("contact") or "").strip()
                     query = str(body.get("query") or "").strip()
                     draft = str(body.get("draft") or "").strip()
+                    req_id = str(body.get("request_id") or self.headers.get("X-Request-ID") or "").strip()
                     if not query and not draft:
                         self._send_json(400, {"ok": False, "error": "Missing query or draft"})
                         return
-                    res = app.live_inbox.regenerate_for_contact(
-                        contact_name=cname,
-                        tone_hint="rewrite" if (draft and not query) else "",
-                        draft=draft,
-                        user_query=query,
-                        allow_offline_fallback=True,
-                        generator_override=app.reply_engine.generate_for_inbox,
-                    )
-                    self._send_json(200 if res.get("ok") else 400, res)
+
+                    def _do_ask():
+                        res = app.live_inbox.regenerate_for_contact(
+                            contact_name=cname,
+                            tone_hint="rewrite" if (draft and not query) else "",
+                            draft=draft,
+                            user_query=query,
+                            allow_offline_fallback=False,
+                            generator_override=app.reply_engine.generate_for_inbox,
+                        )
+                        return (200 if res.get("ok") else 400), res
+
+                    st_code, res = app._run_deduped(f"ask:{req_id}" if req_id else "", _do_ask)
+                    self._send_json(st_code, res)
                     return
 
                 if path == "/v1/live/sent-feedback":
@@ -1550,11 +1667,17 @@ class GoutouBrainServer:
                     return
 
                 if path == "/v1/agent/swarm":
+                    if not app.enable_lab:
+                        self._send_json(404, {"ok": False, "error": "Lab endpoint disabled (use --enable-lab)"})
+                        return
                     res = app.swarm.run_swarm(body)
                     self._send_json(200, res)
                     return
 
                 if path == "/v1/agent/swarm/stream":
+                    if not app.enable_lab:
+                        self._send_json(404, {"ok": False, "error": "Lab endpoint disabled (use --enable-lab)"})
+                        return
                     self.send_response(200)
                     self._send_cors()
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1586,6 +1709,9 @@ class GoutouBrainServer:
                     return
 
                 if path == "/v1/sandbox/run":
+                    if not app.enable_lab:
+                        self._send_json(404, {"ok": False, "error": "Lab endpoint disabled (use --enable-lab)"})
+                        return
                     res = run_python_sandbox(
                         code=str(body.get("code", "")),
                         args=body.get("args") if isinstance(body.get("args"), dict) else {},
@@ -1595,6 +1721,9 @@ class GoutouBrainServer:
                     return
 
                 if path == "/v1/forge/create":
+                    if not app.enable_lab:
+                        self._send_json(404, {"ok": False, "error": "Lab endpoint disabled (use --enable-lab)"})
+                        return
                     if body.get("code") and body.get("name"):
                         res = app.tool_forge.forge_tool(
                             name=str(body["name"]),
@@ -1620,6 +1749,9 @@ class GoutouBrainServer:
                     return
 
                 if path == "/v1/forge/delete":
+                    if not app.enable_lab:
+                        self._send_json(404, {"ok": False, "error": "Lab endpoint disabled (use --enable-lab)"})
+                        return
                     res = app.tool_forge.delete_tool(str(body.get("name", "")), app.mcp)
                     self._send_json(200 if res.get("ok") else 400, res)
                     return
@@ -1665,7 +1797,8 @@ class GoutouBrainServer:
                     dossier_to_save = dict(stored) if stored else {
                         "person_id": pid,
                         "name": person_name,
-                        "scene": domain_hint or dag.get("domain") or "dating",
+                        "scene": domain_hint or dag.get("domain") or "general",
+                        "relationship": str(body.get("relationship") or "普通熟人"),
                         "facts": facts,
                         "hard_constraints": hard_constraints,
                     }
@@ -1752,6 +1885,11 @@ def main() -> None:
         default=30.0,
         help="Auto-restore auto-woken WeChat back to tray/minimized after N idle seconds (0=instant restore, -1=keep open)",
     )
+    parser.add_argument(
+        "--enable-lab",
+        action="store_true",
+        help="Enable experimental sandbox, tool forge, dynamic swarm, and MCP endpoints (disabled by default)",
+    )
     args = parser.parse_args()
 
     resolved_token = args.token.strip()
@@ -1781,6 +1919,7 @@ def main() -> None:
         keep_wechat_bottom=args.keep_bottom or (not args.always_poll),
         on_demand_wechat=(not args.always_poll),
         auto_hide_seconds=args.auto_hide_seconds,
+        enable_lab=args.enable_lab,
     )
     srv.serve_forever()
 

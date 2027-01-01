@@ -1791,8 +1791,7 @@ final class PanelTests: XCTestCase {
         XCTAssertFalse(strategyLabelsBefore.contains { $0.contains("不想让她再操心") })
         try tap("换一批", in: hub)
         hub.layoutIfNeeded()
-        XCTAssertFalse(vc.currentSmartRepliesForTesting.isEmpty)
-        XCTAssertTrue(vc.currentSmartRepliesForTesting.contains { $0.contains("换") || $0.contains("挑两家") }, "应结合 changePlace 语义调整离线出句")
+        XCTAssertEqual(vc.currentDeluxeBannerForTesting?.contains("没生成出来"), true, "没配模型时必须直说没生成出来")
         XCTAssertFalse(vc.currentSmartRepliesForTesting.joined().contains("不想让她再操心"))
 
         // 不可靠信号（reliable == false）的 score 不得显示

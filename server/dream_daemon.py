@@ -77,38 +77,9 @@ def compact_facts(facts: List[str]) -> Dict[str, Any]:
 
 
 def build_speculative_prefetch(hard_constraints: List[str]) -> List[Dict[str, Any]]:
-    """Build 3 pre-vetted speculative counter-reply branches for instant <120ms hits."""
-    joined = " ".join(hard_constraints)
-    avoid_spicy = "不吃辣" in joined or "辣椒" in joined
-    avoid_dairy = "乳糖" in joined or "牛奶" in joined
-
-    if avoid_spicy:
-        place_reply = "时间照旧，我另挑了两家不辣又不用排队的清静小馆发你选"
-    elif avoid_dairy:
-        place_reply = "没问题，我换家口碑稳且有无乳糖饮品的清静地儿发你"
-    else:
-        place_reply = "时间照旧，我另挑两家不用排队的清静备选发你挑一个"
-
-    return [
-        {
-            "trigger_label": "积极答应/选好了",
-            "trigger_keywords": ["好呀", "好啊", "可以", "行呀", "没问题", "那就这家", "期待"],
-            "counter_reply": "妥了，位置我提前看好，到时候你直接人来就行",
-            "strategy_note": "顺势简短敲定，切忌画蛇添足追问",
-        },
-        {
-            "trigger_label": "忙碌/改期/犹豫",
-            "trigger_keywords": ["加班", "太忙", "再看", "改天", "不一定", "累了", "下次", "没空"],
-            "counter_reply": "没事不急，先紧着你手头正事忙，空下来咱们再约",
-            "strategy_note": "体面给台阶收回需求感，稳住高价值框架",
-        },
-        {
-            "trigger_label": "换地点/不想排队",
-            "trigger_keywords": ["换一家", "人太多", "排队", "太远", "太吵", "换个地方", "不吃"],
-            "counter_reply": place_reply,
-            "strategy_note": "保住时间硬条件，只松开地点软偏好",
-        },
-    ]
+    """v5.0.21 (3.2): Never pre-populate hardcoded fake AI replies."""
+    _ = hard_constraints
+    return []
 
 
 def build_war_room_radar(

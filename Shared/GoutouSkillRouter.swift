@@ -436,18 +436,62 @@ final class GoutouSkillRouter {
         return hits
     }
 
-    /// 按聊天内容 + 可选亲密度分值，四维智能匹配最相关的 1~N 篇实战 Skill。
-    func route(for chatText: String, warmthScore: Int? = nil, limit: Int = 2) -> [GoutouSkillDocument] {
+    /// v5.0.21 (3.8)：判断关系是否为恋爱/暧昧（未知/空/普通熟人一律按非恋爱处理，绝不塞恋爱秘籍）
+    static func isRomanticRelationship(_ relationship: String?) -> Bool {
+        guard let raw = relationship?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+            return false
+        }
+        return ["恋爱", "暧昧", "对象", "女友", "男友", "恋人", "伴侣", "dating", "crush", "partner"].contains { raw.contains($0) }
+    }
+
+    /// v5.0.21 (3.8)：识别恋爱专属秘籍（对同事/老板/客户/朋友/家人/普通熟人必须过滤）
+    static func isRomanticOnlyDocument(_ doc: GoutouSkillDocument) -> Bool {
+        if doc.category == "custom" { return false }
+        let generalSafeIDPrefixes = [
+            "combat/15-", // 冲突与情绪降噪修复
+            "combat/20-", // 去 AI 味活人口语闸门
+        ]
+        if generalSafeIDPrefixes.contains(where: { doc.id.hasPrefix($0) }) { return false }
+        let generalTitleKeywords = ["拒绝", "边界", "高情商", "接话", "倾听", "情绪", "冲突", "法律", "防操控", "活人"]
+        let romanticKeywords = ["恋爱", "暧昧", "撩", "约会", "表白", "脱单", "前任", "海王", "异性", "女生", "男生", "牵手", "调情", "心动", "冷战", "朋友区", "展示面", "亲密", "追", "彩礼", "见家长", "社交软件", "请客", "爆金币"]
+        let titleAndSummary = doc.title + " " + doc.summary
+        if romanticKeywords.contains(where: { titleAndSummary.contains($0) }) {
+            return true
+        }
+        if doc.id.hasPrefix("combat/") {
+            return !generalTitleKeywords.contains(where: { doc.title.contains($0) })
+        }
+        return false
+    }
+
+    /// 按最近多轮聊天内容 + 可选亲密度 + 关系先过滤，再精准匹配相关 Skill；没命中直接返回空数组，绝不硬塞不相关秘籍（v5.0.21 3.8）。
+    func route(for chatText: String, warmthScore: Int? = nil, relationship: String? = nil, limit: Int = 2) -> [GoutouSkillDocument] {
         let allDocs = documents
         guard !allDocs.isEmpty, limit > 0 else { return [] }
-        let normalized = chatText.lowercased()
-        let microSignals = Self.detectMicroSignals(in: chatText)
+        // 优先覆盖最近 6 行对话上下文，而不只看最后一句
+        let lines = chatText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let recentText = lines.isEmpty ? chatText : lines.suffix(6).joined(separator: "\n")
+        let normalized = recentText.lowercased()
+        let microSignals = Self.detectMicroSignals(in: recentText)
         let stageTag = Self.stageTag(forWarmthScore: warmthScore)
+
+        let filterOutRomantic: Bool = {
+            if let rel = relationship?.trimmingCharacters(in: .whitespacesAndNewlines), !rel.isEmpty {
+                return !Self.isRomanticRelationship(rel)
+            }
+            return false
+        }()
 
         var scored: [(doc: GoutouSkillDocument, score: Int)] = []
         scored.reserveCapacity(allDocs.count)
 
         for doc in allDocs {
+            if filterOutRomantic && Self.isRomanticOnlyDocument(doc) {
+                continue
+            }
             var score = 0
 
             // 1. 关键词命中打分
@@ -475,7 +519,6 @@ final class GoutouSkillRouter {
 
             // 4. 亲密度阶段匹配微加权（如 S1 破冰 / S4 暧昧 / S5 确认）
             if let stageTag, let docStages = doc.stages, docStages.contains(stageTag) {
-                // 仅对专属少数阶段的精准卡加权（全阶段通用卡不额外膨胀分值）
                 if docStages.count <= 4 {
                     score += 3
                 }
@@ -489,31 +532,8 @@ final class GoutouSkillRouter {
             scored.append((doc, score))
         }
 
-        if scored.isEmpty {
-            // 智能默认兜底：按阶段给最实用高手实战卡 + 去 AI 味铁律
-            var defaults: [GoutouSkillDocument] = []
-            let preferredIDs: [String]
-            switch stageTag {
-            case "S1":
-                preferredIDs = ["combat/03-", "combat/04-", "combat/20-"]
-            case "S5", "S6":
-                preferredIDs = ["combat/17-", "combat/09-", "combat/20-"]
-            default:
-                preferredIDs = ["combat/07-", "combat/20-", "combat/04-"]
-            }
-            for prefix in preferredIDs {
-                if let hit = allDocs.first(where: { $0.id.hasPrefix(prefix) }) {
-                    defaults.append(hit)
-                }
-                if defaults.count >= limit { break }
-            }
-            if defaults.isEmpty {
-                defaults = allDocs.filter {
-                    $0.title.contains("实战话术编排器") || $0.title.contains("场景感、松弛感")
-                }
-            }
-            return Array(defaults.prefix(limit))
-        }
+        // v5.0.21 (3.8)：没命中就不塞秘籍，绝不再默认塞恋爱/推拉兜底卡！
+        guard !scored.isEmpty else { return [] }
 
         return scored
             .sorted { lhs, rhs in
@@ -553,14 +573,15 @@ final class GoutouSkillRouter {
         return resultLines.joined(separator: "\n")
     }
 
-    /// 组装要注入到 System Prompt 的按需参考上下文（零拦腰截断，自动附带去 AI 味口语闸门）。
+    /// 组装要注入到 System Prompt 的按需参考上下文（零拦腰截断，先按关系过滤，没命中就不塞）。
     func routedPromptSupplement(
         for chatText: String,
         warmthScore: Int? = nil,
+        relationship: String? = nil,
         maxDocs: Int = 2,
         includeStyleGate: Bool = true
     ) -> (titles: [String], promptBlock: String) {
-        let matched = route(for: chatText, warmthScore: warmthScore, limit: maxDocs)
+        let matched = route(for: chatText, warmthScore: warmthScore, relationship: relationship, limit: maxDocs)
         guard !matched.isEmpty else { return ([], "") }
 
         let titles = matched.map(\.title)
@@ -572,7 +593,7 @@ final class GoutouSkillRouter {
 
         let alreadyHasStyleDoc = matched.contains(where: { $0.id.hasPrefix("combat/20-") })
         let styleGateLine = (includeStyleGate && !alreadyHasStyleDoc)
-            ? "\n\n【表达闸门（必守）】微信活人短句优先（8~24字，删除多余句末句号），单条只做1个主动作，严禁「我理解你的感受/对齐预期/尊重你的边界/期待回复」等AI客服腔；三条备选必须策略真正拉开，严禁替用户编造未确认空档或位置。"
+            ? "\n\n【表达闸门（必守）】微信活人短句优先（8~24字，删除多余句末句号），单条只做1个主动作，严禁「我理解你的感受/对齐预期/尊重你的边界/期待回复」等AI客服腔；三条备选必须策略真正拉开，严禁替用户编造未给过的时间、地点、金额或已做过的事。"
             : ""
 
         let header = """
@@ -582,9 +603,9 @@ final class GoutouSkillRouter {
         return (titles, header)
     }
 
-    /// 专供键盘 0.3s 极速 SSE 流式润色 / 换批链路使用的超紧凑招式提示（<= 190 字，零延迟拖累）。
-    func routedCompactStyleCue(for chatText: String, warmthScore: Int? = nil) -> String {
-        let matched = route(for: chatText, warmthScore: warmthScore, limit: 1)
+    /// 专供键盘 0.3s 极速 SSE 流式润色 / 换批链路使用的超紧凑招式提示（<= 190 字，按关系过滤，没命中就不塞）。
+    func routedCompactStyleCue(for chatText: String, warmthScore: Int? = nil, relationship: String? = nil) -> String {
+        let matched = route(for: chatText, warmthScore: warmthScore, relationship: relationship, limit: 1)
         let primaryCue: String = {
             guard let doc = matched.first else { return "" }
             if let cue = doc.streamCue, !cue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -598,78 +619,6 @@ final class GoutouSkillRouter {
         let deAIGate = "表达要求：微信真人口语8~22字、少用句末句号、单条单动作、禁AI客服腔。"
         if primaryCue.isEmpty { return deAIGate }
         return "实战招式：\(primaryCue)\n\(deAIGate)"
-    }
-
-    /// 本地离线快速风险与潜台词初筛（断网也能立刻给出一句靠谱判断 + 3 条应急回复）。
-    func offlineQuickAssist(for text: String) -> (headline: String, guideTitle: String, replies: [String]) {
-        let matched = route(for: text, limit: 1).first
-        let lower = text.lowercased()
-
-        if lower.contains("忙") || lower.contains("累") || lower.contains("加班") || lower.contains("崩溃") || lower.contains("难过") {
-            return (
-                "先接住情绪再轻陪伴，别急着讲大道理",
-                matched?.title ?? "战术共情、情绪价值与非暴力深度安抚",
-                [
-                    "听着今天够折腾的，先喘口气别硬撑着回工作消息了",
-                    "换我遇到这事估计也得郁闷半天，想吐槽我随时在",
-                    "今晚就当合法摆烂夜，缓过来再吃顿热乎的回血"
-                ]
-            )
-        }
-        if lower.contains("约") || lower.contains("吃饭") || lower.contains("见面") || lower.contains("周末") || lower.contains("有空") {
-            return (
-                "给具体且低压力的二选一，保留双方退路",
-                matched?.title ?? "事件驱动低压力邀约与约会前中后黄金闭环",
-                [
-                    "周六下午喝杯咖啡还是晚上吃顿热乎的？要是这周太累改下周也完全没事",
-                    "附近有家氛围挺舒服不用排队的小馆，周末挑个你轻松的时间一起去试试？",
-                    "看你这周安排紧不紧，有空咱就出来透透气，累了就在家好好充电"
-                ]
-            )
-        }
-        if lower.contains("算了") || lower.contains("随便") || lower.contains("哦") || lower.contains("嗯") || lower.contains("不聊了") || lower.contains("哈哈") {
-            return (
-                "对方情绪偏低或冷淡，先稳住节奏别追问施压",
-                matched?.title ?? "敷衍短句、去洗澡了与冷场救场破局",
-                [
-                    "感觉你今天有点累了，我不打扰你先好好休息，缓过来随时找我",
-                    "刚刚是不是哪句话没说到点子上？有想法直接跟我说就行",
-                    "行那你先忙手头的事，明儿我挖个更好玩的再来逗你"
-                ]
-            )
-        }
-        if lower.contains("借钱") || lower.contains("帮我") || lower.contains("不想") || lower.contains("拒绝") {
-            return (
-                "态度温和、边界清晰，不必过度解释和内疚",
-                matched?.title ?? "高情商拒绝他人",
-                [
-                    "谢谢你想到我，不过最近我自己安排也挺紧，这次确实帮不上忙啦",
-                    "这事我这边不太方便接手，怕耽误你进度，你看看要不要换个方案",
-                    "理解你的处境，但我自己也有固定规划，这块实在周转不开哈"
-                ]
-            )
-        }
-        if lower.contains("吵") || lower.contains("生气") || lower.contains("烦") || lower.contains("怪你") {
-            return (
-                "先降温停火，区分感受与事实再谈解决",
-                matched?.title ?? "微信吵架冷战修复与危险度分档止血（Gottman修复术）",
-                [
-                    "刚才那句确实是我没考虑周全，让你心里不舒服了，这事怪我",
-                    "不想咱俩憋着气过夜，等你稍微消点气我认真听你把委屈说完",
-                    "我先缓 20 分钟冷静下，不想情绪上头说伤人的话，晚点回来好好聊"
-                ]
-            )
-        }
-
-        return (
-            "保持松弛自然，一次只做一个主动作，留出好接的钩子",
-            matched?.title ?? "高段位推拉张力、故意曲解与角色扮演小剧场",
-            [
-                "哈哈你这个角度挺有意思的，展开说说？",
-                "懂你意思，换我遇到这事估计也得琢磨半天",
-                "刚看到个特好玩的事一下想到你，今天过得怎么样？"
-            ]
-        )
     }
 
     /// 8 大源自实战指南的键盘内离线速发锦囊（零网络可用）。

@@ -29,6 +29,7 @@ class GoutouBrainServerTests(unittest.TestCase):
             vision_model="demo-vision",
             allow_network=False,
             enable_dream_daemon=False,
+            enable_lab=True,
         )
         self.port = self.server.start_background()
         self.base = f"http://127.0.0.1:{self.port}"
@@ -36,6 +37,20 @@ class GoutouBrainServerTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.server.stop()
         self._tmp.cleanup()
+
+    def _use_fake_debate_llm(self, line_a: str, line_b: str):
+        """Route the debate orchestrator through a deterministic fake model (never a hardcoded fallback)."""
+        from unittest import mock
+
+        import server.goutou_brain_server as gbs
+
+        def fake(base, key, model, sys_p, usr_p, **_kw):
+            return {"thesis": "测试策略", "line": line_b if "共情" in sys_p else line_a}
+
+        self.server.orchestrator.llm_base_url = "http://fake.local/v1"
+        patcher = mock.patch.object(gbs, "_call_openai_json", side_effect=fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _req(self, method: str, path: str, body=None, auth: bool = True):
         headers = {"Content-Type": "application/json"}
@@ -125,6 +140,8 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertIsNone(violates_hard_constraints("我点杯无乳糖燕麦奶给你", ["乳糖不耐受"]))
         self.assertEqual(violates_hard_constraints("请你吃花生酱吐司", ["对花生过敏"]), "对花生过敏")
 
+        # One safe line + one line that trips a hard constraint: the firewall must drop only the latter
+        self._use_fake_debate_llm("那就换一家不用排队的，你想吃清淡点的吗", "那去吃麻辣火锅吧")
         status, _, raw = self._req(
             "POST",
             "/v1/agent/debate",
@@ -142,12 +159,14 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(len(res["specialists"]), 4)
         roles = [s["role"] for s in res["specialists"]]
         self.assertEqual(roles, ["strategist", "empathy", "twinCritic", "voiceSynthesizer"])
-        self.assertGreaterEqual(len(res["reply_cards"]), 1)
+        self.assertEqual([c["text"] for c in res["reply_cards"]], ["那就换一家不用排队的，你想吃清淡点的吗"])
+        self.assertEqual(res["filtered_unsafe_count"], 1)
         self.assertGreaterEqual(len(res["mcp_evidence"]), 2)
         for card in res["reply_cards"]:
             self.assertIsNone(violates_hard_constraints(card["text"], ["不吃辣", "乳糖不耐受"]))
 
     def test_05_sse_streaming_endpoint(self) -> None:
+        self._use_fake_debate_llm("新需求我先估下工期再跟您说", "明白这个急，我先看看影响多大")
         status, ctype, raw = self._req(
             "POST",
             "/v1/agent/stream",
@@ -162,7 +181,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertIn("text/event-stream", ctype)
         self.assertIn("event: specialist", raw)
         self.assertIn("event: done", raw)
-        self.assertIn("方案A", raw)
+        self.assertIn("新需求我先估下工期再跟您说", raw)
 
     def test_06_sync_push_pull_dream_compaction_and_warroom(self) -> None:
         pid = "person-demo-001"
@@ -873,7 +892,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(res["stage"], "暧昧")
         self.assertTrue(res["reply_cards"][0]["id"].startswith("cand_"))
         # 73-Skill KB routed emotion/overtime combat tactics into system prompt
-        self.assertTrue(any("高手实战心法" in p[0] for p in captured_prompts))
+        self.assertTrue(any("命中的实战参考" in p[0] for p in captured_prompts))
 
     def test_18_contact_canonicalization_and_no_false_short_merge(self) -> None:
         from server.reply_engine import canonicalize_contact_name
@@ -943,6 +962,17 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertTrue(any(r["rule_key"] == "prefer_shorter" for r in active_rules))
 
     def test_20_live_regenerate_and_ask_endpoints(self) -> None:
+        self.server.reply_engine.configure_llm(
+            lambda s, u, m, t, mt: {
+                "replies": [
+                    {"tag": "问想法", "text": "你有没有特别想去的地方"},
+                    {"tag": "看天气", "text": "先看看周六天气咱再定"},
+                    {"tag": "留余地", "text": "我都行，主要看你想动还是想歇"},
+                ],
+                "analysis": "对方在等提议",
+            },
+            fast_model="fast-test",
+        )
         self._req(
             "POST",
             "/v1/live/ingest",
@@ -1642,6 +1672,363 @@ Write-Output ("OK:" + ($results -join ","))
             engine.generate_for_inbox({"person_name": "小红", "messages": [{"role": "other", "text": "周六有空吗"}]})
         self.assertTrue(seen and min(seen) >= 4096, seen)
 
+    def test_30_3_2_no_fake_offline_fallback_and_exact_error_reasons(self) -> None:
+        """3.2: 无模型/失败绝不用写死句冒充 AI，返回「没生成出来 · 点重试（原因）」，并识别截断/密钥错/额度不足/超时。"""
+        from server.goutou_brain_server import BrainStore, _call_openai_json_detailed
+        from server.reply_engine import FastReplyEngine
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            eng = FastReplyEngine(BrainStore(Path(tmp)), violates_hard_constraints, llm_json_fn=None)
+            res = eng.generate(
+                contact_name="周明远",
+                messages=[{"role": "other", "text": "报表几点能发我"}],
+                dossier={"scene": "workplace", "relationship": "同事"},
+                allow_offline_fallback=True,
+            )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["reply_cards"], [])
+            self.assertEqual(res["replies"], [])
+            self.assertIn("没生成出来", res["error"])
+            self.assertIn("没配模型", res["error"])
+
+        # Fake local HTTP server returning finish_reason="length" (truncated), 401 (bad key), 429 (quota)
+        import http.server
+        import threading
+
+        mode = {"case": "length"}
+
+        class MockLLM(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length") or "0"))
+                if mode["case"] == "length":
+                    body = json.dumps({"choices": [{"finish_reason": "length", "message": {"content": '{"replies": ["半截'}}]}).encode()
+                    self.send_response(200)
+                elif mode["case"] == "401":
+                    body = json.dumps({"error": {"message": "invalid api key"}}).encode()
+                    self.send_response(401)
+                else:
+                    body = json.dumps({"error": {"message": "insufficient_quota"}}).encode()
+                    self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockLLM)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{port}/v1"
+            parsed, code, human = _call_openai_json_detailed(url, "k", "m", "sys", "usr", timeout=3.0)
+            self.assertIsNone(parsed)
+            self.assertEqual(code, "truncated")
+            self.assertEqual(human, "截断")
+
+            mode["case"] = "401"
+            parsed, code, human = _call_openai_json_detailed(url, "k", "m", "sys", "usr", timeout=3.0)
+            self.assertIsNone(parsed)
+            self.assertEqual(code, "invalid_api_key")
+            self.assertEqual(human, "密钥错")
+
+            mode["case"] = "429"
+            parsed, code, human = _call_openai_json_detailed(url, "k", "m", "sys", "usr", timeout=3.0)
+            self.assertIsNone(parsed)
+            self.assertEqual(code, "quota_exceeded")
+            self.assertEqual(human, "额度不足")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_31_3_3_neutral_default_relationship_and_8_relations(self) -> None:
+        """3.3: 未知/缺省关系必须默认普通熟人(scene=general)，严禁默认 dating；恋爱关系保留原有体验。"""
+        from server.goutou_brain_server import BrainStore
+        from server.reply_engine import FastReplyEngine
+        from server.swarm_engine import classify_swarm_mode
+
+        self.assertEqual(classify_swarm_mode("你好在吗"), "general")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            store = BrainStore(Path(tmp))
+            saved = store.upsert_dossier({"person_id": "p-neutral", "name": "方景明", "facts": []})
+            self.assertEqual(saved["scene"], "general")
+            self.assertEqual(saved["relationship"], "普通熟人")
+
+            prompts = []
+
+            def cap_llm(s, u, m, t, mt):
+                prompts.append(s)
+                return {
+                    "replies": [
+                        {"tag": "礼貌回应", "text": "你好，请多指教"},
+                        {"tag": "顺势交流", "text": "刚看到消息，平时多交流"},
+                        {"tag": "简短招呼", "text": "你好呀，以后多联系"},
+                    ],
+                    "analysis": "普通新熟人礼貌破冰",
+                }
+
+            eng = FastReplyEngine(store, violates_hard_constraints, llm_json_fn=cap_llm, fast_model="m")
+            eng.generate("方景明", [{"role": "other", "text": "你好，群里加的你"}], dossier={})
+            self.assertIn("普通熟人", prompts[-1])
+            self.assertIn("严禁", prompts[-1])
+            self.assertNotIn("dating", prompts[-1])
+
+            eng.generate("夏小悠", [{"role": "other", "text": "想你啦"}], dossier={"scene": "dating", "relationship": "恋爱"})
+            self.assertIn("恋爱", prompts[-1])
+
+    def test_32_3_5_dynamic_tags_and_similar_retry_and_anti_fabrication(self) -> None:
+        """3.5: 去掉固定标签，三条重复/不足时自动重出 1 次，且提示词含严禁编造时间地点金额规则。"""
+        from server.goutou_brain_server import BrainStore
+        from server.reply_engine import FastReplyEngine
+
+        calls = {"n": 0}
+        seen_sys = []
+
+        def llm_dup_then_good(s, u, m, t, mt):
+            calls["n"] += 1
+            seen_sys.append(s)
+            if calls["n"] == 1:
+                return {
+                    "replies": [
+                        {"tag": "先核对", "text": "我看下再回你"},
+                        {"tag": "再确认", "text": "我看下再回复你"},
+                        {"tag": "稍等", "text": "我先看下再回你"},
+                    ],
+                    "analysis": "重复测试",
+                }
+            return {
+                "replies": [
+                    {"tag": "先核对", "text": "我核对完最后两列立刻发你"},
+                    {"tag": "给预期", "text": "还在对口径，弄好第一时间同步你"},
+                    {"tag": "反问急缓", "text": "总监那边特别急吗，我优先先把这两列核完"},
+                ],
+                "analysis": "核对口径不乱承诺时间",
+            }
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            eng = FastReplyEngine(BrainStore(Path(tmp)), violates_hard_constraints, llm_json_fn=llm_dup_then_good, fast_model="m")
+            res = eng.generate(
+                "周明远",
+                [{"role": "other", "text": "报表大概几点能发我"}],
+                dossier={"scene": "workplace", "relationship": "同事"},
+            )
+            self.assertEqual(calls["n"], 2, "三条雷同时必须触发重出 1 次")
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["reply_cards"]), 3)
+            self.assertNotIn("最稳杀招", seen_sys[0])
+            self.assertNotIn("轻撩升温", seen_sys[0])
+            self.assertIn("编造", seen_sys[0])
+
+    def test_33_3_6_request_id_deduplication(self) -> None:
+        """3.6: 相同 request_id 重复请求 /v1/live/regenerate 必须去重，只调 1 次模型。"""
+        self._req(
+            "POST",
+            "/v1/live/ingest",
+            {
+                "auto_generate_replies": False,
+                "open_chat": {"contact_name": "周明远", "messages": [{"role": "other", "text": "报表几点发我"}]},
+            },
+        )
+        call_count = {"n": 0}
+
+        def fake_llm(s, u, m, t, mt):
+            call_count["n"] += 1
+            return {
+                "replies": [
+                    {"tag": "先核对", "text": "我核对完发你"},
+                    {"tag": "同步进度", "text": "在看最后两列，好了立刻发"},
+                    {"tag": "反问节点", "text": "那边最晚什么时候要呀"},
+                ],
+                "analysis": "不乱承诺时间",
+            }
+
+        self.server.reply_engine.configure_llm(fake_llm, fast_model="m", deep_model="m")
+        self.server.live_inbox.reply_generator = self.server.reply_engine.generate_for_inbox
+
+        rid = "req-dedup-test-001"
+        st1, _, r1 = self._req("POST", "/v1/live/regenerate", {"contact_name": "周明远", "request_id": rid})
+        st2, _, r2 = self._req("POST", "/v1/live/regenerate", {"contact_name": "周明远", "request_id": rid})
+        self.assertEqual(st1, 200)
+        self.assertEqual(st2, 200)
+        self.assertEqual(call_count["n"], 1, "相同 request_id 不得触发两次模型调用")
+        self.assertEqual(json.loads(r1)["active_thread"]["replies"], json.loads(r2)["active_thread"]["replies"])
+
+    def test_34_3_7_regenerate_excludes_old_candidates(self) -> None:
+        """3.7: 换一批传入 exclude_replies 时不得重复返回旧候选。"""
+        from server.goutou_brain_server import BrainStore
+        from server.reply_engine import FastReplyEngine
+
+        seen_usr = []
+
+        def fake_llm(s, u, m, t, mt):
+            seen_usr.append(u)
+            return {
+                "replies": [
+                    {"tag": "旧句", "text": "旧候选句子一"},
+                    {"tag": "新角度1", "text": "换个角度直接问清楚"},
+                    {"tag": "新角度2", "text": "先确认手头安排再定"},
+                    {"tag": "新角度3", "text": "你先说说大概方向"},
+                ],
+                "analysis": "换一批",
+            }
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            eng = FastReplyEngine(BrainStore(Path(tmp)), violates_hard_constraints, llm_json_fn=fake_llm, fast_model="m")
+            res = eng.generate(
+                "周明远",
+                [{"role": "other", "text": "这周什么时候碰一下"}],
+                dossier={"relationship": "同事", "scene": "workplace"},
+                exclude_replies=["旧候选句子一"],
+            )
+            self.assertTrue(res["ok"])
+            self.assertNotIn("旧候选句子一", res["replies"])
+            self.assertIn("旧候选句子一", seen_usr[0])
+
+    def test_35_3_8_skill_router_relationship_filter_and_empty_on_miss(self) -> None:
+        """3.8: 秘籍先按关系过滤、匹配最近几轮、没命中返回空数组绝不硬塞。"""
+        from server.reply_engine import SkillKBRouter
+
+        router = SkillKBRouter()
+        # Non-romantic client saying "哦哦最近财务在忙" MUST NOT match dating "去洗澡了" skill!
+        client_skills = router.route(
+            last_other="哦哦最近财务在忙月底结账，可能还要再缓一阵子",
+            context_text="我: 验收单签完了问下尾款进度\n对方: 哦哦最近财务在忙月底结账，可能还要再缓一阵子",
+            relationship="客户",
+            scene="negotiation",
+            top_k=2,
+        )
+        for sk in client_skills:
+            self.assertNotIn("洗澡", sk["title"])
+            self.assertNotIn("恋爱", sk["title"])
+            self.assertNotIn("约会", sk["title"])
+
+        # Completely unmatched routine message MUST return [] (no forced default injection!)
+        miss = router.route(
+            last_other="明天上午九点半带身份证去大厅盖章",
+            context_text="对方: 明天上午九点半带身份证去大厅盖章",
+            relationship="普通熟人",
+            scene="general",
+            top_k=2,
+        )
+        self.assertEqual(miss, [], f"未命中时不得硬塞默认秘籍，实际={miss}")
+
+    def test_36_3_9_lab_disabled_by_default_cors_exact_and_hmac(self) -> None:
+        """3.9: 沙盒/造工具/蜂群/MCP 默认关闭返回 404；CORS 精确匹配拒绝伪造后缀域名；令牌使用 hmac.compare_digest。"""
+        import inspect
+
+        # Check hmac.compare_digest is used in server source
+        import server.goutou_brain_server as srv_mod
+        src = inspect.getsource(srv_mod)
+        self.assertIn("hmac.compare_digest", src)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            default_srv = GoutouBrainServer(
+                host="127.0.0.1",
+                port=0,
+                data_dir=Path(tmp),
+                auth_token="lab-sec-tok",
+                allow_network=False,
+                enable_dream_daemon=False,
+            )
+            port = default_srv.start_background()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                def raw_call(method: str, path: str, body=None, origin: str = ""):
+                    headers = {"Content-Type": "application/json", "Authorization": "Bearer lab-sec-tok"}
+                    if origin:
+                        headers["Origin"] = origin
+                    data = json.dumps(body).encode("utf-8") if body is not None else None
+                    req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+                    try:
+                        with urllib.request.urlopen(req, timeout=5.0) as resp:
+                            return resp.status, dict(resp.headers), resp.read().decode("utf-8")
+                    except urllib.error.HTTPError as he:
+                        return he.code, dict(he.headers), he.read().decode("utf-8", errors="replace")
+
+                # Health reports lab_enabled=False
+                st, hdrs, raw = raw_call("GET", "/v1/health", origin="http://127.0.0.1.evil.com")
+                self.assertEqual(st, 200)
+                hdata = json.loads(raw)
+                self.assertFalse(hdata.get("lab_enabled"))
+                self.assertNotIn("python_sandbox", hdata.get("capabilities", []))
+                self.assertNotIn("tool_forge", hdata.get("capabilities", []))
+                self.assertNotIn("swarm_2round", hdata.get("capabilities", []))
+                # Evil CORS origin MUST NOT be reflected!
+                acao = hdrs.get("Access-Control-Allow-Origin", "")
+                self.assertNotEqual(acao, "http://127.0.0.1.evil.com")
+
+                # Exact loopback origin IS allowed
+                _, hdrs_ok, _ = raw_call("GET", "/v1/health", origin=f"http://127.0.0.1:{port}")
+                self.assertEqual(hdrs_ok.get("Access-Control-Allow-Origin"), f"http://127.0.0.1:{port}")
+
+                # All lab endpoints MUST return 404 when enable_lab is not set
+                for m, p, b in [
+                    ("POST", "/v1/sandbox/run", {"code": "RESULT={'a':1}"}),
+                    ("GET", "/v1/forge/list", None),
+                    ("POST", "/v1/forge/create", {"goal": "calc"}),
+                    ("POST", "/v1/forge/delete", {"name": "x"}),
+                    ("POST", "/v1/agent/swarm", {"query": "hi"}),
+                    ("POST", "/v1/agent/swarm/stream", {"query": "hi"}),
+                    ("POST", "/v1/mcp/rpc", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+                ]:
+                    code, _, _ = raw_call(m, p, b)
+                    self.assertEqual(code, 404, f"Lab endpoint {m} {p} must return 404 by default, got {code}")
+            finally:
+                default_srv.stop()
+
+    def test_37_4_1_live_inbox_long_poll(self) -> None:
+        import socket as _socket
+        import threading
+        import time as _time
+
+        def push(text: str) -> None:
+            self._req("POST", "/v1/live/ingest", {
+                "auto_generate_replies": False,
+                "sessions": [{"contact_name": "林知夏", "latest_preview": text, "latest_role": "other", "unread_count": 1}],
+            })
+
+        push("在吗")
+        rev = json.loads(self._req("GET", "/v1/live/inbox?since_rev=0")[2])["revision"]
+        self.assertGreater(rev, 0)
+
+        # 1. 没有新消息：等满 wait 才返回 unchanged
+        t0 = _time.monotonic()
+        d = json.loads(self._req("GET", f"/v1/live/inbox?since_rev={rev}&wait=0.6&passive=1")[2])
+        self.assertTrue(d["unchanged"])
+        self.assertGreaterEqual(_time.monotonic() - t0, 0.55)
+
+        # 2. 等待期间来了新消息：立刻返回，不等满
+        timer = threading.Timer(0.4, push, args=("周六有空吗",))
+        timer.start()
+        t0 = _time.monotonic()
+        d = json.loads(self._req("GET", f"/v1/live/inbox?since_rev={rev}&wait=4&passive=1")[2])
+        self.assertLess(_time.monotonic() - t0, 2.5)
+        self.assertFalse(d.get("unchanged"))
+        self.assertGreater(d["revision"], rev)
+        timer.join()
+
+        # 3. 手机断开后，等待线程很快退出，不再占着
+        rev = d["revision"]
+        gone = threading.Event()
+        orig = self.server.live_inbox.wait_for_change
+
+        def spy(*a, **k):
+            try:
+                return orig(*a, **k)
+            finally:
+                gone.set()
+
+        self.server.live_inbox.wait_for_change = spy
+        sk = _socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        sk.sendall(
+            f"GET /v1/live/inbox?since_rev={rev}&wait=15&passive=1 HTTP/1.1\r\nHost: x\r\n"
+            f"Authorization: Bearer {self.token}\r\n\r\n".encode()
+        )
+        _time.sleep(0.3)
+        sk.close()
+        self.assertTrue(gone.wait(2.0), "client disconnect must end the long poll promptly")
 
 if __name__ == "__main__":
     unittest.main()

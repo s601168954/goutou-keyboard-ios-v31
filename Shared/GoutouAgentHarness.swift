@@ -434,6 +434,7 @@ enum GoutouDigitalTwinSubagent {
     }
 
     /// 本地确定性孪生压测（离线可用，也作为在线孪生子代理的兜底校准）。
+    /// 只做本地规则检查（硬雷区 / 追问施压 / 套话 / 过长）；对方会怎么回、心里怎么想一律留空，绝不编造。
     static func simulateLocally(
         draft rawDraft: String,
         personName: String,
@@ -449,8 +450,8 @@ enum GoutouDigitalTwinSubagent {
         if let conflict = GoutouKeyboardReActEngine.detectHardConstraintConflict(draft: draft, constraints: allConstraints, now: now) {
             return GoutouDigitalTwinReport(
                 draftTested: draft,
-                predictedReply: "啊我之前说过\(conflict.constraint.label)呀，算了改天吧",
-                innerOS: "怎么我说过最基本的事他都没记住，有点下头",
+                predictedReply: "",
+                innerOS: "",
                 scoreDelta: -3,
                 verdict: "🔴 踩硬雷区 · 必须重写",
                 riskNote: conflict.reason,
@@ -462,8 +463,8 @@ enum GoutouDigitalTwinSubagent {
         if needyNeedles.contains(where: { draft.contains($0) }) {
             return GoutouDigitalTwinReport(
                 draftTested: draft,
-                predictedReply: "刚在忙，晚点再说吧",
-                innerOS: "压迫感有点重，不太想立刻回",
+                predictedReply: "",
+                innerOS: "",
                 scoreDelta: -2,
                 verdict: "🟠 需求感偏高 · 建议降压",
                 riskNote: "追问或施压会触发对方回避本能",
@@ -475,8 +476,8 @@ enum GoutouDigitalTwinSubagent {
         if dryNeedles.contains(where: { draft.contains($0) }) {
             return GoutouDigitalTwinReport(
                 draftTested: draft,
-                predictedReply: "没干嘛，刚歇会",
-                innerOS: "好客套像模板，不知道怎么往下接",
+                predictedReply: "",
+                innerOS: "",
                 scoreDelta: -1,
                 verdict: "🟡 偏干/有 AI 味 · 建议换具体切口",
                 riskNote: "空洞模板句容易终结话题",
@@ -488,8 +489,8 @@ enum GoutouDigitalTwinSubagent {
         if draft.count > max(38, style.avgOtherLen * 3) {
             return GoutouDigitalTwinReport(
                 draftTested: draft,
-                predictedReply: "哈哈好呀，听着不错",
-                innerOS: "他发这么一大段，我得想好怎么回才不失礼，有点压力",
+                predictedReply: "",
+                innerOS: "",
                 scoreDelta: 0,
                 verdict: "🟡 略长于对方节奏（均长 \(style.avgOtherLen) 字）",
                 riskNote: "建议压短到 15~24 字更显松弛",
@@ -501,10 +502,10 @@ enum GoutouDigitalTwinSubagent {
         if hasChoiceOrCare {
             return GoutouDigitalTwinReport(
                 draftTested: draft,
-                predictedReply: "哈哈那行呀，你挑好发我看下",
-                innerOS: "还挺细心省事的，不用我操心，好感加分",
+                predictedReply: "",
+                innerOS: "",
                 scoreDelta: 2,
-                verdict: "🟢 高胜率 · 省心自然",
+                verdict: "🟢 规则检查通过",
                 riskNote: nil,
                 betterRewrite: nil
             )
@@ -512,10 +513,10 @@ enum GoutouDigitalTwinSubagent {
 
         return GoutouDigitalTwinReport(
             draftTested: draft,
-            predictedReply: "好呀，听着挺轻松的",
-            innerOS: "语气挺自然的，没啥压迫感，愿意继续聊",
+            predictedReply: "",
+            innerOS: "",
             scoreDelta: 1,
-            verdict: "🟢 稳健自然",
+            verdict: "🟢 规则检查通过",
             riskNote: nil,
             betterRewrite: nil
         )
@@ -582,7 +583,7 @@ enum GoutouDigitalTwinSubagent {
                     predictedReply: reply.isEmpty ? localBaseline.predictedReply : reply,
                     innerOS: os.isEmpty ? localBaseline.innerOS : os,
                     scoreDelta: delta,
-                    verdict: (verdict?.isEmpty == false) ? verdict! : (delta >= 2 ? "🟢 孪生压测高胜率" : (delta <= -1 ? "🔴 孪生压测易翻车" : "🟡 孪生压测平稳")),
+                    verdict: (verdict?.isEmpty == false) ? verdict! : (delta >= 2 ? "🟢 预演顺利" : (delta <= -1 ? "🔴 预演易翻车" : "🟡 预演平稳")),
                     riskNote: (risk?.isEmpty == false) ? risk : nil,
                     betterRewrite: (rewrite?.isEmpty == false) ? rewrite : nil
                 )
@@ -1377,7 +1378,7 @@ enum GoutouAgentHarness {
         trace.append(skillStep)
         onStepUpdate?(skillStep)
 
-        // Step 3: Base ReAct Offline Synthesis + Universal Non-Dating Skill Support
+        // Step 3: 无模型时绝不编造写死 AI 候选或假孪生分数；仅返回明确标注「本地提示（非 AI 生成）」的诊断与失败提示（v5.0.21 3.2）
         let reactInput = GTKeyboardReActInput(
             query: input.query,
             personID: input.personID,
@@ -1397,90 +1398,27 @@ enum GoutouAgentHarness {
         )
         let offlineReAct = GoutouKeyboardReActEngine.runOffline(input: reactInput)
 
-        var rawCandidates = offlineReAct.suggestedLines
-        var answer = offlineReAct.answer
-        if let skill = primarySkill, ["workplace", "negotiation", "boundaries"].contains(skill.domain) {
-            switch skill.domain {
-            case "workplace":
-                answer = "💼 已启用「\(skill.name)」：先给结论和影响范围，直接递上两个可执行方案让领导拍板。"
-                rawCandidates = [
-                    "目前核心功能已就绪，若追加这项需求预计多 2 天；方案A 先按原期上线、下版补，方案B 顺延两天一次上齐，您看优先哪边？",
-                    "收到，我先评估了排期影响，今晚前把两个折中方案发您定夺"
-                ]
-            case "negotiation":
-                answer = "🤝 已启用「\(skill.name)」：守住价格锚点，任何优惠必须绑定对方对等条件。"
-                rawCandidates = [
-                    "理解您的预算考量，如果能锁定长期合作或简化这两项交付，我这边可以帮您申请一个更有诚意的打包价",
-                    "这个报价已经按标准交付压到很实在了，您看咱们是按原范围走，还是先聚焦最核心的两块来控预算？"
-                ]
-            case "boundaries":
-                answer = "🛡️ 已启用「\(skill.name)」：肯定关系 + 干净利落给短理由 + 不留模糊口子。"
-                rawCandidates = [
-                    "挺理解你的，不过这阵子我自己的安排/资金确实都卡死了，这次实在帮不上忙，见谅哈",
-                    "感谢想到我，但这块确实不太方便接手，就不耽误你进度啦"
-                ]
-            default:
-                break
-            }
-        }
+        let skillHint: String = {
+            guard let skill = primarySkill else { return "" }
+            return "｜本地参考技能：\(skill.name)"
+        }()
+        let answer = "本地提示（非 AI 生成）：没生成出来 · 点重试（没配模型）\(skillHint)"
 
-        // Step 4: Voice Cloner + Digital Twin + Final Hard-Constraint Firewall
-        var cards: [GoutouHarnessReplyCard] = []
-        let clonedLines = rawCandidates.map {
-            GoutouVoiceClonerSubagent.cloneLocally(draft: $0, tasteRules: input.tasteRules, toneDNA: input.toneDNA).clonedDraft
-        }
-        let vet = GoutouKeyboardReActEngine.vetCandidateReplies(
-            clonedLines,
-            constraints: activeConstraints,
-            memories: input.memories + (dossier?.facts ?? []),
-            isSuppressed: false,
-            now: input.now
-        )
         let vetStep = GoutouHarnessTraceItem(
             toolName: "vet_hard_constraints",
             displayTitle: toolDisplayTitle(for: "vet_hard_constraints"),
-            detail: vet.filteredCount > 0 ? "拦截 \(vet.filteredCount) 条踩雷，放行 \(vet.accepted.count) 条" : "\(vet.accepted.count) 条均避开硬约束与套话",
-            status: vet.filteredCount > 0 ? .warning : .done,
+            detail: "未配置可用模型，未生成 AI 候选（拒绝使用写死话术冒充）",
+            status: .warning,
             hop: 2
         )
         trace.append(vetStep)
         onStepUpdate?(vetStep)
 
-        for (idx, line) in vet.accepted.prefix(3).enumerated() {
-            let sim = GoutouDigitalTwinSubagent.simulateLocally(
-                draft: line,
-                personName: input.personName,
-                dossier: dossier,
-                sessionHistory: history,
-                constraints: activeConstraints,
-                now: input.now
-            )
-            if idx == 0 {
-                let deltaStr = sim.scoreDelta >= 0 ? "+\(sim.scoreDelta)" : "\(sim.scoreDelta)"
-                let twinStep = GoutouHarnessTraceItem(
-                    toolName: "spawn_digital_twin",
-                    displayTitle: toolDisplayTitle(for: "spawn_digital_twin"),
-                    detail: "\(sim.verdict)（\(deltaStr)）· 预计回「\(String(sim.predictedReply.prefix(14)))」",
-                    status: sim.scoreDelta < 0 ? .warning : .done,
-                    hop: 2
-                )
-                trace.append(twinStep)
-                onStepUpdate?(twinStep)
-            }
-            cards.append(GoutouHarnessReplyCard(
-                tag: idx == 0 ? "首选推荐" : "稳健备选",
-                text: line,
-                twinVerdict: sim.verdict,
-                twinPredictedReply: sim.predictedReply,
-                scoreDelta: sim.scoreDelta
-            ))
-        }
-
         return GoutouHarnessResult(
             answer: answer,
             trace: trace,
-            replyCards: cards,
-            sandboxBranches: offlineReAct.sandboxBranches,
+            replyCards: [],
+            sandboxBranches: [],
             suggestedGoal: offlineReAct.suggestedGoal,
             worldContextNote: nil,
             dossierUpdated: false,
@@ -1488,8 +1426,8 @@ enum GoutouAgentHarness {
             scheduledLoop: nil,
             usedNativeTools: false,
             hopCount: 2,
-            filteredUnsafeCount: vet.filteredCount,
-            blockedReasons: vet.vetted.compactMap(\.blockedReason)
+            filteredUnsafeCount: 0,
+            blockedReasons: []
         )
     }
 
@@ -1566,7 +1504,7 @@ enum GoutouAgentHarness {
                 tag: pair.tag,
                 text: cloned,
                 twinVerdict: twin?.verdict,
-                twinPredictedReply: twin?.predictedReply,
+                twinPredictedReply: (twin?.predictedReply).flatMap { $0.isEmpty ? nil : $0 },
                 scoreDelta: twin?.scoreDelta
             ))
             if finalCards.count >= 3 { break }
@@ -1646,7 +1584,7 @@ enum GoutouAgentHarness {
         return """
         当前对象：\(input.personName)（当前 \(input.currentScore)°\(input.sceneHint.map { " · 场景：\($0)" } ?? "")）
         \(rt)
-        当前上下文：\(input.publicContext.isEmpty ? "（无）" : String(input.publicContext.prefix(400)))
+        当前上下文：\(input.publicContext.isEmpty ? "（无）" : String(input.publicContext.suffix(400)))
         \(recentTurns.isEmpty ? "" : "最近私密对话：\n\(recentTurns)")
         用户指令：\(input.query)
         """

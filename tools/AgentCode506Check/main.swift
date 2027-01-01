@@ -502,7 +502,8 @@ do {
         constraints: [],
         now: fixedNow
     )
-    expect(goodChoice.scoreDelta == 2 && goodChoice.verdict.contains("高胜率"), "C07.4", "省心二选一应判 +2 高胜率")
+    expect(goodChoice.scoreDelta == 2 && goodChoice.verdict.contains("规则检查通过"), "C07.4", "省心二选一应通过本地规则检查")
+    expect([badHit, needyHit, wallOfText, goodChoice].allSatisfy { $0.predictedReply.isEmpty && $0.innerOS.isEmpty }, "C07.5", "本地检查绝不编造对方会怎么回、怎么想")
 }
 
 // ============================================================================
@@ -556,8 +557,8 @@ do {
             transport: nil
         )
     }
-    expect(offlineWP.trace.count >= 4, "C09.6", "离线工具链应输出完整 4 步轨迹（读档+载技能+自审+孪生）")
-    expect(!offlineWP.replyCards.isEmpty && offlineWP.replyCards[0].twinVerdict != nil, "C09.7", "离线职场场景应产出附带孪生压测的可用回复卡")
+    expect(offlineWP.trace.count >= 3, "C09.6", "离线工具链应输出读档+载技能+自审轨迹（实得 \(offlineWP.trace.count)）")
+    expect(offlineWP.replyCards.isEmpty && offlineWP.answer.contains("没生成出来"), "C09.7", "没配模型必须直说没生成出来，绝不编回复卡")
 }
 
 // ============================================================================

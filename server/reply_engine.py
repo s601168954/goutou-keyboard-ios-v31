@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -39,10 +40,81 @@ _AI_CLICHE_BANLIST = (
     "听起来你今天经历了很多",
 )
 
+# 首轮超过这个耗时就不再补跑第二次（6s + 单次上限 20s < 手机端等待 28s）
+RETRY_BUDGET_SECONDS = 6.0
+
+_NON_ROMANTIC_RELATIONSHIPS = ("同事", "老板", "客户", "朋友", "家人", "其他", "普通熟人", "未知")
+_ROMANTIC_RELATIONSHIPS = ("恋爱", "暧昧", "对象", "女友", "男友", "恋人", "伴侣", "dating", "crush", "partner")
+
+_ROMANTIC_SKILL_TITLE_KWS = (
+    "恋爱", "暧昧", "撩", "约会", "表白", "脱单", "前任", "海王", "异性",
+    "女生", "男生", "牵手", "调情", "心动", "冷战", "朋友区", "展示面",
+    "亲密", "追", "彩礼", "见家长", "社交软件", "请客", "爆金币", "洗澡",
+)
+_GENERAL_SAFE_SKILL_PREFIXES = ("combat/15-", "combat/20-")
+_GENERAL_SAFE_TITLE_KWS = ("拒绝", "边界", "高情商", "接话", "倾听", "情绪", "冲突", "法律", "防操控", "活人", "托人办事", "夸人")
+
+
+def is_romantic_relationship(relationship: str = "", scene: str = "") -> bool:
+    rel = str(relationship or "").strip().lower()
+    sc = str(scene or "").strip().lower()
+    if rel:
+        if any(k in rel for k in _ROMANTIC_RELATIONSHIPS):
+            return True
+        if any(k in rel for k in _NON_ROMANTIC_RELATIONSHIPS):
+            return False
+    return sc == "dating"
+
+
+def normalize_relationship_and_scene(relationship: str = "", scene: str = "") -> Tuple[str, str]:
+    rel = str(relationship or "").strip()
+    sc = str(scene or "").strip().lower()
+    if not rel or rel in ("未知", "其他", "熟悉中"):
+        if sc == "dating":
+            return "暧昧", "dating"
+        if sc == "workplace":
+            return "同事", "workplace"
+        if sc == "negotiation":
+            return "客户", "negotiation"
+        if sc == "friendship":
+            return "朋友", "friendship"
+        if sc == "family":
+            return "家人", "family"
+        return "普通熟人", "general"
+    if any(k in rel for k in ("恋爱", "对象", "女友", "男友", "恋人", "伴侣")):
+        return rel, "dating"
+    if "暧昧" in rel:
+        return "暧昧", "dating"
+    if any(k in rel for k in ("同事", "老板", "领导", "上级", "主管")):
+        return rel, "workplace"
+    if any(k in rel for k in ("客户", "甲方", "商务", "合作方")):
+        return rel, "negotiation"
+    if "家人" in rel or any(k in rel for k in ("爸", "妈", "哥", "姐", "弟", "妹", "亲戚")):
+        return rel, "family"
+    if "朋友" in rel:
+        return rel, "friendship"
+    return rel, (sc if sc in ("workplace", "negotiation", "friendship", "family", "general") else "general")
+
+
+def _is_romantic_only_skill(doc: Dict[str, Any]) -> bool:
+    if str(doc.get("category") or "") == "custom":
+        return False
+    did = str(doc.get("id") or "")
+    if any(did.startswith(p) for p in _GENERAL_SAFE_SKILL_PREFIXES):
+        return False
+    title = str(doc.get("title") or "")
+    summary = str(doc.get("summary") or "")
+    if any(k in title or k in summary for k in _ROMANTIC_SKILL_TITLE_KWS):
+        return True
+    if did.startswith("combat/"):
+        return not any(k in title for k in _GENERAL_SAFE_TITLE_KWS)
+    return False
+
+
 _TONE_HINT_PROMPTS = {
     "shorter": "极简口语模式：每条严格控制在 6~14 字，像真人随手回，零解释零铺垫。",
-    "playful": "轻趣推拉模式：带一点善意调侃、俏皮反差或轻量小剧场，好玩不油腻。",
-    "steady": "高稳重低需求模式：从容克制、有主见不讨好、给对方留舒服台阶。",
+    "playful": "轻松幽默模式：带一点善意调侃或轻松反差，贴合双方关系分寸，好玩不油腻不越界。",
+    "steady": "稳重克制模式：从容清晰、有主见不讨好、给对方留舒服台阶。",
     "warm": "温暖共情模式：先稳稳接住情绪与细节，松弛有余温，绝不讲大道理。",
     "rewrite": "润色改写模式：保留用户草稿原意，彻底去掉 AI 味、解释欲和生硬感，改得像真人微信随口发的。",
 }
@@ -204,41 +276,48 @@ class SkillKBRouter:
         stage_code: str = "S2",
         query: str = "",
         top_k: int = 2,
+        relationship: str = "",
+        scene: str = "",
     ) -> List[Dict[str, str]]:
+        """Route skills across recent turns, filtered by relationship FIRST; return [] on no match (v5.0.21 3.8)."""
         if not self.docs:
             return []
+        romantic_ok = is_romantic_relationship(relationship, scene)
+        # Match across recent turns (last 6 lines of context) rather than only last_other
+        ctx_lines = [ln.strip() for ln in str(context_text or "").splitlines() if ln.strip()]
+        recent_block = "\n".join(ctx_lines[-6:])
         primary = f"{last_other} {query}".lower()
-        secondary = context_text.lower()
+        secondary = recent_block.lower()
         scored: List[Tuple[float, Dict[str, Any]]] = []
 
         for d in self.docs:
+            if (not romantic_ok) and _is_romantic_only_skill(d):
+                continue
             kws = d.get("keywords") or []
-            score = 0.0
+            kw_score = 0.0
             for kw in kws:
                 k = str(kw).strip().lower()
-                if not k:
+                if len(k) < 2:
                     continue
                 if k in primary:
-                    score += 3.2
+                    kw_score += 3.2
                 elif k in secondary:
-                    score += 1.0
+                    kw_score += 1.6
+            if kw_score < 3.2:
+                continue
+            score = kw_score
             stages = d.get("stages") or []
-            if stage_code and stage_code in stages:
-                score += 0.8
-            if d.get("category") == "combat":
+            if romantic_ok and stage_code and stage_code in stages:
                 score += 0.6
-            if score >= 2.0:
-                scored.append((score, d))
+            if d.get("category") == "combat":
+                score += 0.5
+            scored.append((score, d))
+
+        if not scored:
+            return []
 
         scored.sort(key=lambda x: x[0], reverse=True)
         picked = [d for _, d in scored[:top_k]]
-        # Always ensure human-like anti-AI gate (`combat/20`) if room or no match
-        if not picked:
-            for d in self.docs:
-                if str(d.get("id", "")).startswith("combat/20") or str(d.get("id", "")).startswith("combat/04"):
-                    picked.append(d)
-                    if len(picked) >= top_k:
-                        break
 
         out: List[Dict[str, str]] = []
         for d in picked[:top_k]:
@@ -412,26 +491,55 @@ class FastReplyEngine:
         fast_model: str = "",
         deep_model: str = "",
         skill_router: Optional[SkillKBRouter] = None,
+        llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
     ) -> None:
         self.store = store
         self.violates_fn = violates_fn
         self.llm_json_fn = llm_json_fn
+        self.llm_detailed_fn = llm_detailed_fn
         self.fast_model = fast_model
         self.deep_model = deep_model
         self.skill_router = skill_router or SkillKBRouter()
 
     def is_llm_ready(self) -> bool:
-        return bool(self.llm_json_fn and (self.fast_model or self.deep_model))
+        return bool((self.llm_detailed_fn or self.llm_json_fn) and (self.fast_model or self.deep_model))
 
     def configure_llm(
         self,
         llm_json_fn: Optional[Callable[[str, str, str, float, int], Optional[Dict[str, Any]]]],
         fast_model: str = "",
         deep_model: str = "",
+        llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
     ) -> None:
         self.llm_json_fn = llm_json_fn
+        self.llm_detailed_fn = llm_detailed_fn
         self.fast_model = str(fast_model or "").strip()
         self.deep_model = str(deep_model or "").strip()
+
+    def _invoke_llm(
+        self, sys_prompt: str, usr_prompt: str, model: str, temp: float, max_tokens: int
+    ) -> Tuple[Optional[Dict[str, Any]], str, str]:
+        if self.llm_detailed_fn is not None:
+            return self.llm_detailed_fn(sys_prompt, usr_prompt, model, temp, max_tokens)
+        if self.llm_json_fn is not None:
+            raw = self.llm_json_fn(sys_prompt, usr_prompt, model, temp, max_tokens)
+            if raw is None:
+                return None, "llm_call_failed", "超时或返回异常"
+            return raw, "", ""
+        return None, "no_llm", "没配模型"
+
+    @staticmethod
+    def _cards_too_similar_or_short(cards: List[Dict[str, Any]]) -> bool:
+        if len(cards) < 3:
+            return True
+        norms = [_normalize_text_for_match(c.get("text", "")) for c in cards]
+        for i in range(len(norms)):
+            for j in range(i + 1, len(norms)):
+                if not norms[i] or not norms[j]:
+                    return True
+                if difflib.SequenceMatcher(None, norms[i], norms[j]).ratio() >= 0.68:
+                    return True
+        return False
 
     def generate(
         self,
@@ -442,12 +550,18 @@ class FastReplyEngine:
         draft: str = "",
         user_query: str = "",
         allow_offline_fallback: bool = False,
+        exclude_replies: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Generate 3 ready-to-send WeChat replies + compact relationship telemetry in ONE fast LLM call."""
+        """Generate 3 ready-to-send WeChat replies + compact telemetry in ONE fast LLM call (no fake fallback)."""
+        _ = allow_offline_fallback  # v5.0.21 (3.2): never fake AI replies with hardcoded sentences!
         cname = str(contact_name or "对方").strip() or "对方"
-        scene = str((dossier or {}).get("scene") or "dating").strip()
+        raw_scene = str((dossier or {}).get("scene") or "").strip()
+        raw_rel = str((dossier or {}).get("relationship") or (dossier or {}).get("relationship_label") or "").strip()
+        relationship, scene = normalize_relationship_and_scene(raw_rel, raw_scene)
+        romantic_ok = is_romantic_relationship(relationship, scene)
         hard_constraints = [str(c).strip() for c in ((dossier or {}).get("hard_constraints") or []) if str(c).strip()]
         facts = [str(f).strip() for f in ((dossier or {}).get("facts") or []) if str(f).strip()][:10]
+        excluded = [str(x).strip() for x in (exclude_replies or []) if str(x).strip()]
 
         recent_msgs = list(messages or [])[-12:]
         last_other = next((m.get("text", "") for m in reversed(recent_msgs) if m.get("role") == "other"), "")
@@ -458,72 +572,111 @@ class FastReplyEngine:
         ]
         context_text = "\n".join(context_lines)
 
-        # Retrieve learned personal style rules & concrete edit pairs
         style_rules = [r["rule_text"] for r in self.store.list_active_style_rules(min_count=2, limit=6)]
         edit_pairs = self.store.list_recent_edit_pairs(limit=4)
         self_profile = self.store.get_meta("self_profile")
 
-        # Estimate lightweight stage hint for Skill routing
         stage_code = "S2"
-        if len(recent_msgs) <= 2:
-            stage_code = "S1"
-        elif any(k in context_text for k in ("想你", "喜欢", "抱", "亲", "宝贝")):
-            stage_code = "S4"
+        if romantic_ok:
+            if len(recent_msgs) <= 2:
+                stage_code = "S1"
+            elif any(k in context_text for k in ("想你", "喜欢", "抱", "亲", "宝贝")):
+                stage_code = "S4"
         routed_skills = self.skill_router.route(
             last_other=last_other,
             context_text=context_text,
             stage_code=stage_code,
             query=user_query or draft,
             top_k=2,
+            relationship=relationship,
+            scene=scene,
         )
 
         model = self.fast_model or self.deep_model
-        llm_fail_brief = ""
-        if self.llm_json_fn and model:
-            sys_prompt = self._build_system_prompt(
-                scene=scene,
-                hard_constraints=hard_constraints,
-                facts=facts,
-                routed_skills=routed_skills,
-                style_rules=style_rules,
-                edit_pairs=edit_pairs,
-                self_profile=self_profile,
-                tone_hint=tone_hint,
-            )
-            usr_prompt = self._build_user_prompt(
-                cname=cname,
-                context_text=context_text,
-                last_other=last_other,
-                draft=draft,
-                user_query=user_query,
-            )
-            raw = self.llm_json_fn(sys_prompt, usr_prompt, model, 0.55, 4096)
-            parsed = self._parse_and_vet_llm_output(raw, cname, hard_constraints)
-            if parsed:
-                parsed["used_llm"] = True
-                parsed["model"] = model
-                parsed["skills_used"] = [s["title"] for s in routed_skills]
-                return parsed
-            llm_fail_brief = "模型未返回有效回复" if raw is None else "生成结果未通过格式或硬约束校验"
-
-        if not allow_offline_fallback:
-            no_llm = not (self.llm_json_fn and model)
+        if not ((self.llm_detailed_fn or self.llm_json_fn) and model):
             return {
                 "ok": False,
                 "used_llm": False,
-                "reason": "llm_not_configured" if no_llm else "llm_call_failed",
-                "error": "" if no_llm else (llm_fail_brief or "模型请求失败"),
+                "reason": "no_llm",
+                "error": "没生成出来 · 点重试（没配模型）",
                 "reply_cards": [],
                 "replies": [],
                 "intimacy_score": None,
                 "stage": "",
                 "stop_loss_level": 0,
-                "analysis": "尚未同步 AI 模型给 PC 后端，请在手机主 App「模型接口」点保存/测通自动下发" if no_llm else "AI 生成超时，点 ↻ 重试",
+                "analysis": "没生成出来 · 点重试（没配模型）",
                 "probe_question": "",
             }
 
-        # Deterministic safe offline fallback (for explicit user ask/regenerate when offline or unit testing)
-        return self._offline_fallback(cname, last_other, scene, hard_constraints, draft)
+        sys_prompt = self._build_system_prompt(
+            scene=scene,
+            relationship=relationship,
+            romantic_ok=romantic_ok,
+            hard_constraints=hard_constraints,
+            facts=facts,
+            routed_skills=routed_skills,
+            style_rules=style_rules,
+            edit_pairs=edit_pairs,
+            self_profile=self_profile,
+            tone_hint=tone_hint,
+        )
+        usr_prompt = self._build_user_prompt(
+            cname=cname,
+            context_text=context_text,
+            last_other=last_other,
+            draft=draft,
+            user_query=user_query,
+            exclude_replies=excluded,
+        )
+        started = time.monotonic()
+        raw, err_code, err_human = self._invoke_llm(sys_prompt, usr_prompt, model, 0.55, 4096)
+        parsed = self._parse_and_vet_llm_output(raw, cname, hard_constraints, exclude_replies=excluded)
+        # 手机端最多等 28s、单次模型调用上限 20s：首轮太慢就不再重出，否则手机先超时、结果白跑
+        can_retry = time.monotonic() - started <= RETRY_BUDGET_SECONDS
+
+        # 首轮格式坏了或全军覆没（不是密钥/额度/网络问题）时补跑一次
+        if parsed is None and can_retry and err_code in ("", "bad_json", "empty", "truncated"):
+            can_retry = False
+            raw, err_code, err_human = self._invoke_llm(
+                sys_prompt, usr_prompt + "\n\n【重出要求】只输出那一个 JSON 对象，恰好 3 条，严守全部硬规则。", model, 0.5, 4096
+            )
+            parsed = self._parse_and_vet_llm_output(raw, cname, hard_constraints, exclude_replies=excluded)
+
+        # v5.0.21 (3.5): Retry ONCE if fewer than 3 valid cards or replies are too similar
+        if parsed and can_retry and self._cards_too_similar_or_short(parsed["reply_cards"]):
+            prev_texts = [c["text"] for c in parsed["reply_cards"]]
+            retry_usr = (
+                usr_prompt
+                + "\n\n【重出要求】上一次生成的候选不足 3 条或措辞过于接近："
+                + " / ".join(prev_texts)
+                + "。请重新生成恰好 3 条策略角度完全不同、均严守全部硬雷区、且绝不编造未提及时间/地点/金额的真人微信短句！"
+            )
+            raw2, _, _ = self._invoke_llm(sys_prompt, retry_usr, model, 0.65, 4096)
+            parsed2 = self._parse_and_vet_llm_output(raw2, cname, hard_constraints, exclude_replies=excluded)
+            if parsed2 and len(parsed2["reply_cards"]) >= len(parsed["reply_cards"]):
+                parsed = parsed2
+
+        if parsed:
+            parsed["used_llm"] = True
+            parsed["model"] = model
+            parsed["skills_used"] = [s["title"] for s in routed_skills]
+            return parsed
+
+        reason_code = err_code or "bad_json"
+        human_reason = err_human or ("返回格式异常" if raw is None else "结果未通过雷区或格式校验")
+        return {
+            "ok": False,
+            "used_llm": False,
+            "reason": reason_code,
+            "error": f"没生成出来 · 点重试（{human_reason}）",
+            "reply_cards": [],
+            "replies": [],
+            "intimacy_score": None,
+            "stage": "",
+            "stop_loss_level": 0,
+            "analysis": f"没生成出来 · 点重试（{human_reason}）",
+            "probe_question": "",
+        }
 
     def generate_for_inbox(self, req: Dict[str, Any]) -> Dict[str, Any]:
         """Adapter matching `LiveInboxManager.reply_generator(req)` signature."""
@@ -532,7 +685,8 @@ class FastReplyEngine:
         dossier = req.get("dossier") if isinstance(req.get("dossier"), dict) else None
         if dossier is None:
             dossier = {
-                "scene": req.get("scene") or "dating",
+                "scene": req.get("scene") or "general",
+                "relationship": req.get("relationship") or "普通熟人",
                 "hard_constraints": req.get("hard_constraints") or [],
                 "facts": req.get("facts") or [],
             }
@@ -543,12 +697,15 @@ class FastReplyEngine:
             tone_hint=str(req.get("tone_hint") or ""),
             draft=str(req.get("draft") or ""),
             user_query=str(req.get("user_query") or ""),
-            allow_offline_fallback=bool(req.get("allow_offline_fallback", False)),
+            allow_offline_fallback=False,
+            exclude_replies=req.get("exclude_replies") if isinstance(req.get("exclude_replies"), list) else None,
         )
 
     def _build_system_prompt(
         self,
         scene: str,
+        relationship: str,
+        romantic_ok: bool,
         hard_constraints: List[str],
         facts: List[str],
         routed_skills: List[Dict[str, str]],
@@ -557,17 +714,25 @@ class FastReplyEngine:
         self_profile: Any,
         tone_hint: str,
     ) -> str:
+        rel_rule = (
+            f"当前对象关系为「{relationship}」（恋爱/暧昧场景），语气可以自然有温度或轻松俏皮，但同样绝不油腻、不越界。"
+            if romantic_ok
+            else f"当前对象关系为「{relationship}」（非恋爱关系），必须严格遵守{relationship}社交分寸，严禁使用暧昧、撩人、恋爱推拉或过度亲昵措辞！"
+        )
         parts = [
-            "你是顶级中文微信聊天军师。给用户生成 3 条直接能发给对方的真人短句回复，零 AI 味、零客服腔。",
+            "你是务实靠谱的中文微信沟通军师。给用户生成 3 条直接能发给对方的真人短句回复，零 AI 味、零客服腔。",
+            f"关系边界：{rel_rule}",
             "硬规则：",
-            "1. 每条回复长度 8~24 字为佳，不加句末句号，不加序号引号，只做 1 个主动作，3 条策略明显拉开（稳接/轻趣/推进或共情）；",
+            "1. 紧扣对方最新一句直接回应；每条 8~24 字为佳，不加句末句号，不加序号引号，只做 1 个主动作，3 条策略角度与措辞必须明显不同；",
             "2. 禁用 AI 黑话（如「我理解你的感受」「对齐预期」「尊重边界」「期待回复」）；",
-            "3. 严禁编造用户没说过的行程、订座或承诺；",
+            "3. 【严禁编造事实红线】用户没给过的时间（如四点半前/明早九点/两小时）、地点/餐厅、金额/折扣、爱好细节或已做过的事（如已订座/已发完/核心功能已就绪），一律不得断言；没确定的可以反问，或说「我看下再回你」「核对完发你」；",
         ]
         if hard_constraints:
-            parts.append(f"4. 【绝对硬雷区，严禁触碰】：{'；'.join(hard_constraints)}")
+            parts.append(
+                f"4. 【绝对硬雷区，3 条候选全部严禁触碰】：{'；'.join(hard_constraints)}（不要在回复中提议或包含任何违禁食物/饮品/行为）"
+            )
         if facts:
-            parts.append(f"对方档案记忆：{'；'.join(facts[:8])}")
+            parts.append(f"对方已知事实：{'；'.join(facts[:8])}")
         if isinstance(self_profile, dict):
             bio = str(self_profile.get("summary") or self_profile.get("bio") or "").strip()
             if bio:
@@ -583,16 +748,17 @@ class FastReplyEngine:
         if routed_skills:
             sk_lines = [f"- {s['title']}：{s['cue']}" for s in routed_skills if s.get("cue")]
             if sk_lines:
-                parts.append("命中的高手实战心法：\n" + "\n".join(sk_lines))
+                parts.append("命中的实战参考：\n" + "\n".join(sk_lines))
         if tone_hint and tone_hint in _TONE_HINT_PROMPTS:
             parts.append(f"本轮语气指令：{_TONE_HINT_PROMPTS[tone_hint]}")
         elif tone_hint:
             parts.append(f"本轮语气指令：{tone_hint[:60]}")
 
         parts.append(
-            f"当前场景：{scene}。严格只输出单个 JSON 对象，不要任何解释文字：\n"
-            '{"replies":[{"tag":"稳接","text":"..."},{"tag":"轻趣","text":"..."},{"tag":"推进","text":"..."}],'
-            '"intimacy_score":45,"stage":"熟悉","stop_loss_level":0,"analysis":"≤28字局势一句话","probe_question":"1条不查户口的顺嘴了解问题或空串"}'
+            f"当前场景：{scene}（关系：{relationship}）。每条回复的 tag 请由你按当前场景给出 2~4 字意图（如 答应/改时间/婉拒/先核对/接情绪/留余地），禁止套用固定套路标签。\n"
+            "严格只输出单个 JSON 对象，不要任何解释文字：\n"
+            '{"replies":[{"tag":"2~4字场景意图","text":"..."},{"tag":"2~4字场景意图","text":"..."},{"tag":"2~4字场景意图","text":"..."}],'
+            '"intimacy_score":null,"stage":"","stop_loss_level":0,"analysis":"≤28字局势一句话","probe_question":""}'
         )
         return "\n".join(parts)
 
@@ -603,6 +769,7 @@ class FastReplyEngine:
         last_other: str,
         draft: str,
         user_query: str,
+        exclude_replies: Optional[List[str]] = None,
     ) -> str:
         lines = [f"聊天对象：{cname}"]
         if context_text:
@@ -613,8 +780,10 @@ class FastReplyEngine:
             lines.append(f"用户输入框当前草稿：{draft.strip()}")
         if user_query.strip():
             lines.append(f"用户私密诉求：{user_query.strip()}")
+        if exclude_replies:
+            lines.append("禁止重复以下旧候选（请换全新角度与表达）：" + " / ".join(exclude_replies[:6]))
         if not draft.strip() and not user_query.strip():
-            lines.append("请直接针对对方最新一句给出 3 条不同策略的微信原话候选。")
+            lines.append("请直接针对对方最新一句给出 3 条角度不同、绝不编造事实的微信原话候选。")
         return "\n".join(lines)
 
     def _parse_and_vet_llm_output(
@@ -622,6 +791,7 @@ class FastReplyEngine:
         raw: Optional[Dict[str, Any]],
         cname: str,
         hard_constraints: List[str],
+        exclude_replies: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(raw, dict):
             return None
@@ -629,14 +799,15 @@ class FastReplyEngine:
         if not isinstance(raw_items, list) or not raw_items:
             return None
 
+        excluded_norms = {_normalize_text_for_match(x) for x in (exclude_replies or []) if str(x).strip()}
         cards: List[Dict[str, Any]] = []
         seen_norm: set = set()
-        for idx, item in enumerate(raw_items[:5]):
+        for idx, item in enumerate(raw_items[:6]):
             if isinstance(item, str):
-                tag = ["稳接", "轻趣", "推进"][min(idx, 2)]
+                tag = f"方案{idx + 1}"
                 txt = item
             elif isinstance(item, dict):
-                tag = str(item.get("tag") or ["稳接", "轻趣", "推进"][min(idx, 2)]).strip()[:16]
+                tag = str(item.get("tag") or f"方案{idx + 1}").strip()[:12]
                 txt = str(item.get("text") or "").strip()
             else:
                 continue
@@ -648,7 +819,7 @@ class FastReplyEngine:
             if self.violates_fn(txt, hard_constraints):
                 continue
             norm = _normalize_text_for_match(txt)
-            if norm in seen_norm:
+            if not norm or norm in seen_norm or norm in excluded_norms:
                 continue
             seen_norm.add(norm)
             cid = "cand_" + hashlib.sha1(f"{cname}|{txt}".encode("utf-8", errors="ignore")).hexdigest()[:8]
@@ -692,53 +863,3 @@ class FastReplyEngine:
         if len(s) > 1 and s.endswith("。") and not s.endswith("。。"):
             s = s[:-1].strip()
         return s[:120]
-
-    def _offline_fallback(
-        self,
-        cname: str,
-        last_other: str,
-        scene: str,
-        hard_constraints: List[str],
-        draft: str,
-    ) -> Dict[str, Any]:
-        joined_hc = " ".join(hard_constraints)
-        if draft.strip():
-            cleaned = self._clean_reply_text(draft)
-            raw_lines = [
-                ("精简", cleaned),
-                ("自然", f"行呀，{cleaned[:18]}"),
-                ("稳妥", "没问题，你按自己节奏来就行"),
-            ]
-        elif scene == "workplace":
-            raw_lines = [
-                ("稳接", "收到，我核对完第一时间发你"),
-                ("推进", "这块我整理好了，按原节奏推进还是顺延一天你定"),
-                ("省心", "明白，我先按最稳的方案把核心跑通"),
-            ]
-        else:
-            avoid_note = "不辣清淡的" if "不吃辣" in joined_hc else "清静舒服的"
-            raw_lines = [
-                ("稳接", "刚看到，你忙完这阵没"),
-                ("轻趣", "听着今天折腾够呛啊，晚上打算怎么回血"),
-                ("推进", f"正好这两天想探家{avoid_note}小馆，看你什么时候有空"),
-            ]
-
-        cards = []
-        for tag, txt in raw_lines:
-            if self.violates_fn(txt, hard_constraints):
-                txt = "没问题，按你舒服的节奏来就行"
-            cid = "cand_" + hashlib.sha1(f"{cname}|{txt}".encode("utf-8", errors="ignore")).hexdigest()[:8]
-            cards.append({"id": cid, "tag": tag, "text": txt, "twin_predicted_reply": ""})
-
-        return {
-            "ok": True,
-            "used_llm": False,
-            "reply_cards": cards,
-            "replies": [c["text"] for c in cards],
-            "intimacy_score": None,
-            "stage": "",
-            "stop_loss_level": 0,
-            "analysis": "当前为离线安全兜底（在手机主 App 保存/测通模型接口即可激活 AI 预生成）",
-            "probe_question": "",
-            "answer": "离线安全兜底已生成",
-        }

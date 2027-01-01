@@ -442,7 +442,8 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertTrue(hostInserted.isEmpty, "离线 ReAct 推理绝不能写入宿主输入框")
         let assistantMsg = try XCTUnwrap(vc.currentAgentChatMessagesForTesting.last(where: { !$0.isUser }))
         XCTAssertGreaterThanOrEqual(assistantMsg.reasoningTrace?.count ?? 0, 3, "离线 ReAct 必须记录多步思考轨迹")
-        XCTAssertFalse(assistantMsg.suggestedLines.isEmpty, "离线 ReAct 应给出已过硬约束自审的成品原话")
+        XCTAssertTrue(assistantMsg.suggestedLines.isEmpty, "没配模型时绝不编候选原话")
+        XCTAssertTrue(assistantMsg.text.contains("非 AI 生成"), "本地规则提示必须标明不是 AI 生成")
         let askLabels = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
         XCTAssertTrue(askLabels.contains("自主工具思考轨迹"), "问军师页应展示多步思考轨迹卡片")
 
@@ -662,9 +663,9 @@ final class AgentSessionBridgeTests: XCTestCase {
         vc.askKeyboardAgentForTesting("老板临时加需求要延期怎么汇报")
         XCTAssertTrue(hostInserted.isEmpty, "问军师绝不写入宿主")
         let lastReply = try XCTUnwrap(vc.currentAgentChatMessagesForTesting.last(where: { !$0.isUser }))
-        XCTAssertTrue(lastReply.reasoningTrace?.contains(where: { $0.contains("Load(SKILL)") }) == true, "应记录按需加载职场技能")
-        XCTAssertTrue(lastReply.reasoningTrace?.contains(where: { $0.contains("Subagent(Twin)") }) == true, "应记录数字孪生压测步骤")
-        XCTAssertNotNil(lastReply.twinVerdict, "应附带孪生预演结论")
+        XCTAssertTrue(lastReply.suggestedLines.isEmpty, "没配模型时绝不编候选原话")
+        XCTAssertNil(lastReply.twinVerdict, "没有真实预演就不显示孪生结论")
+        XCTAssertTrue(lastReply.text.contains("没生成出来") || lastReply.text.contains("非 AI 生成"), "必须直说没生成出来")
     }
 
     @MainActor
@@ -840,14 +841,15 @@ final class AgentSessionBridgeTests: XCTestCase {
         vc.openDeluxeHubForTesting(tab: .askAgent)
         vc.runParallelDebateForTesting(query: "老板临时加需求要延期怎么汇报")
         XCTAssertTrue(hostInserted.isEmpty, "3 专家辩论绝不可擅自写入宿主输入框")
-        XCTAssertEqual(vc.liveSpecialistsForTesting.count, 4, "应产生操盘手/共鸣师/孪生/口癖 4 路结论")
+        XCTAssertTrue(vc.liveSpecialistsForTesting.isEmpty, "没配模型时绝不伪造专家结论")
+        XCTAssertTrue(vc.currentAgentChatMessagesForTesting.last?.text.contains("没生成出来") == true, "必须直说没生成出来")
 
         let hub = try XCTUnwrap(vc.activeHubViewForTesting)
         hub.layoutIfNeeded()
         func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
         let labels = allViews(in: hub).compactMap { ($0 as? UILabel)?.text }.joined(separator: "\n")
-        XCTAssertTrue(labels.contains("预推演秒命中"), "应渲染 0.12s 预推演秒命中卡片")
-        XCTAssertTrue(labels.contains("多专家并发对抗"), "应渲染多专家并发对抗卡片")
+        XCTAssertFalse(labels.contains("预推演秒命中"), "没有真实预生成结果时绝不弹写死的秒命中卡")
+        XCTAssertFalse(labels.contains("多专家并发对抗"), "没有真实专家结论时不渲染辩论卡")
         XCTAssertTrue(labels.contains("目标路线图 DAG"), "应渲染多阶段自主目标路线图 DAG 卡片")
     }
 
@@ -970,5 +972,85 @@ final class AgentSessionBridgeTests: XCTestCase {
         XCTAssertFalse(masked.contains("天穹"))
         XCTAssertTrue(masked.contains("600元"))
         XCTAssertEqual(GoutouPrivacyVault.unmask(masked, session: session), original)
+    }
+
+    /// v5.0.21 第 2 步：没配模型时直说原因、不编候选；草稿和语气不丢；点顶栏按钮真的会重试。
+    @MainActor
+    func testV5021HonestFailureKeepsDraftToneAndRetryIsRealControl() throws {
+        let suite = "test.v5021.fail.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let vc = KeyboardViewController()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 332)
+        vc.view.layoutIfNeeded()
+        vc.resetGoalSession(defaults: defaults, bindTo: UUID())
+        var hostInserted: [String] = []
+        vc.onHostTextInsertedForTesting = { hostInserted.append($0) }
+
+        vc.triggerInlineRewriteForTesting(draft: "今晚加班去不了", tone: "稳重")
+        XCTAssertEqual(vc.activeRewriteDraftForTesting, "今晚加班去不了", "润色失败不能丢草稿")
+        XCTAssertEqual(vc.lastSelectedToneHintForTesting, "稳重", "润色失败不能丢语气选择")
+        XCTAssertNotNil(vc.lastFailureReasonForTesting)
+        XCTAssertEqual(vc.currentDeluxeBannerForTesting?.contains("没生成出来"), true)
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty, "失败时不许拿写死句冒充候选")
+
+        let bar = try XCTUnwrap(vc.weTypeTopBarForTesting)
+        bar.render(.failed(reason: "超时"))
+        bar.layoutIfNeeded()
+        func allViews(in root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews(in: $0) } }
+        let retry = try XCTUnwrap(allViews(in: bar).compactMap { $0 as? UIButton }.first {
+            $0.title(for: .normal)?.contains("点重试（超时）") == true
+        }, "顶栏应显示可点的失败原因")
+        retry.sendActions(for: .touchUpInside)
+        XCTAssertEqual(vc.activeRewriteDraftForTesting, "今晚加班去不了", "重试仍用原草稿")
+        XCTAssertEqual(vc.lastSelectedToneHintForTesting, "稳重", "重试仍用原语气")
+        XCTAssertFalse(allViews(in: bar).compactMap { ($0 as? UIButton)?.title(for: .normal) }.contains { $0.contains("（超时）") }, "重试后应刷新成这一次的真实原因")
+        XCTAssertTrue(hostInserted.isEmpty, "失败与重试都不得写入输入框")
+    }
+
+    /// v5.0.21 第 2 步：关系不知道就按普通熟人，知道就照实传；切人后清掉上一个人的关系与语气。
+    @MainActor
+    func testV5021RelationshipIsNeutralUntilKnownAndNeverLeaksAcrossPeople() throws {
+        let suite = "test.v5021.rel.\(UUID().uuidString)"
+        let bridgeSuite = "test.v5021.rel.bridge.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let bridgeDefaults = try XCTUnwrap(UserDefaults(suiteName: bridgeSuite))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("test-v5021-rel-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            bridgeDefaults.removePersistentDomain(forName: bridgeSuite)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+        let vc = KeyboardViewController()
+        vc.loadViewIfNeeded()
+        vc.setWorkspaceForTesting(GoutouOSWorkspace(customRootURL: tmpDir))
+        let personA = UUID()
+        let personB = UUID()
+        vc.resetGoalSession(defaults: defaults, bindTo: personA)
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人", "未知关系绝不默认恋爱")
+
+        let now = Date()
+        func payload(_ name: String, _ id: UUID, revision: Int, relationship: String?) -> GoutouBridgePayload {
+            var p = GoutouBridgePayload(
+                updatedAt: now,
+                smartReply: GoutouSmartReplyPacket(
+                    personName: name, analysis: "在对排期", tone: "自然",
+                    replies: ["我先看下排期再回你"], messages: [], generatedAt: now, fingerprint: "fp5021-\(revision)"
+                ),
+                prefs: nil, config: nil, activePersonName: name, activePersonMemories: nil,
+                activePersonID: id, eventID: UUID(), issuedAt: now,
+                expiresAt: now.addingTimeInterval(300), sessionRef: id,
+                revision: revision, decision: .offer
+            )
+            p.activePersonRelationship = relationship
+            return p
+        }
+        XCTAssertTrue(vc.applyBridgePayload(payload("丁皓", personA, revision: 60, relationship: "同事"), now: now, bridgeDefaults: bridgeDefaults))
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "同事")
+        XCTAssertTrue(vc.applyBridgePayload(payload("贺岚", personB, revision: 61, relationship: nil), now: now, bridgeDefaults: bridgeDefaults))
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人", "切到新的人不得沿用上一个人的关系")
     }
 }

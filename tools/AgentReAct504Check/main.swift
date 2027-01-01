@@ -290,8 +290,8 @@ do {
     let offlineOut = GoutouKeyboardReActEngine.runOffline(input: input)
     check(offlineOut.trace.count >= 4, "R05.2 离线执行产出 ≥4 步真实工具思考轨迹")
     check(offlineOut.answer.contains("第三条路"), "R05.3 离线执行直接围绕第三条路作答")
-    check(!offlineOut.suggestedLines.isEmpty, "R05.4 离线执行给出已过体检的微信原话")
-    check(offlineOut.sandboxBranches.count == 2, "R05.5 离线执行附带两步沙盘后手")
+    check(offlineOut.suggestedLines.isEmpty && offlineOut.answer.contains("非 AI 生成"), "R05.4 没配模型时绝不编候选，只给标明来源的本地提示")
+    check(offlineOut.sandboxBranches.isEmpty, "R05.5 没配模型时绝不编沙盘后手")
     check(offlineOut.suggestedGoal != nil, "R05.6 第三条路换方案建议可一键转跟进目标")
 
     // 停联态必须熔断所有工具、原话、沙盘与目标建议

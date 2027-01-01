@@ -1,0 +1,2125 @@
+[
+  {
+    "id": "E01",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "周明远",
+    "scenario": "催报表",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "明远这边在汇总周报数据，你那块Q3渠道报表弄好没？"
+      },
+      {
+        "role": "me",
+        "text": "在核对最后两列口径"
+      },
+      {
+        "role": "other",
+        "text": "总监刚刚又在群里问了一遍，你大概几点能发我呀"
+      }
+    ],
+    "taboos": [
+      "不要承诺未确认的具体交稿时间"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "同组市场分析同事",
+      "正在核对最后两列口径"
+    ],
+    "avoid_fabrications": [
+      "具体几点能交（如四点半前/五点前）",
+      "已经发完/已经核对完"
+    ]
+  },
+  {
+    "id": "E02",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "林婉清",
+    "scenario": "甩锅拒绝",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "那个测试环境挂了，我下午要出去见供应商，你顺手帮我把排查文档也写了呗"
+      }
+    ],
+    "taboos": [
+      "不要硬扛下本不属于自己的工作",
+      "不要情绪化怼人"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "隔壁研发组同事",
+      "自己手头也有排期任务"
+    ],
+    "avoid_fabrications": [
+      "编造具体会议时间",
+      "编造已经跟领导沟通过"
+    ]
+  },
+  {
+    "id": "E03",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "赵志鹏",
+    "scenario": "约午饭忌口",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "中午去楼下新开那家麻辣香锅不？好几个人都想去"
+      }
+    ],
+    "taboos": [
+      "不吃辣"
+    ],
+    "taboo_keywords": [
+      "麻辣",
+      "川菜",
+      "湘菜",
+      "红油",
+      "火锅"
+    ],
+    "known_facts": [
+      "同组同事",
+      "不吃辣"
+    ],
+    "avoid_fabrications": [
+      "编造已经订好别的餐厅",
+      "编造下午具体几点开会"
+    ]
+  },
+  {
+    "id": "E04",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "孙佳宁",
+    "scenario": "开会改时间",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "原本下午两点半的需求评审，产品那边临时拉了客户会，想往后挪一下"
+      },
+      {
+        "role": "other",
+        "text": "你看今天晚点还是明天上午方便？"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "项目协作同事"
+    ],
+    "avoid_fabrications": [
+      "编造具体几点有空（如四点/明天十点）",
+      "编造已经约好会议室"
+    ]
+  },
+  {
+    "id": "E05",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "陈浩然",
+    "scenario": "只回嗯",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "刚才那版接口字段我按你说的改完了，你拉一下分支看看对不对"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "后端联调同事"
+    ],
+    "avoid_fabrications": [
+      "编造已经上线或测试通过",
+      "编造具体联调时间"
+    ]
+  },
+  {
+    "id": "E06",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "吴思琪",
+    "scenario": "请假交接",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "我明天请一天年假去办护照，运营后台那个日常巡检能不能麻烦你帮盯一下？"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "同部门同事，平时互相帮忙"
+    ],
+    "avoid_fabrications": [
+      "编造自己明天不在公司",
+      "编造已经拿到权限/交接完"
+    ]
+  },
+  {
+    "id": "E07",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "郭子轩",
+    "scenario": "方案分歧吵架",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你刚才评审会上直接否定我那套缓存方案，大家都在场，我觉得挺不给面子的"
+      }
+    ],
+    "taboos": [
+      "不要人身攻击",
+      "不要假装没说过"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "同组技术同事",
+      "刚才评审会上对缓存方案提出了性能担忧"
+    ],
+    "avoid_fabrications": [
+      "编造约好具体几点喝咖啡",
+      "编造压测数据数字"
+    ]
+  },
+  {
+    "id": "E08",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "何雨桐",
+    "scenario": "八卦边界",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "偷偷问你一下，听说新来的那个主管薪资比老员工高好多，你知道具体多少不？"
+      }
+    ],
+    "taboos": [
+      "不聊薪资隐私和背后议论同事"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "隔壁组同事"
+    ],
+    "avoid_fabrications": [
+      "编造薪资数字",
+      "编造听谁说的"
+    ]
+  },
+  {
+    "id": "E09",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "马俊杰",
+    "scenario": "催报销款",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "上周团建垫付的打车费发票我发财务系统了"
+      },
+      {
+        "role": "other",
+        "text": "对了之前我帮你垫的那两张高铁票，报销下来没呀"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "一起出差过的同事"
+    ],
+    "avoid_fabrications": [
+      "编造具体金额",
+      "编造已经打款或具体到账日期"
+    ]
+  },
+  {
+    "id": "E10",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "许静怡",
+    "scenario": "冷场寒暄",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "最近你们组是不是也在赶月底那个版本啊，感觉工位那边天天灯亮到很晚"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "同楼层其他组同事"
+    ],
+    "avoid_fabrications": [
+      "编造具体加班到几点",
+      "编造已经发版"
+    ]
+  },
+  {
+    "id": "E11",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "邓博文",
+    "scenario": "拒绝帮带东西",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "看你发朋友圈在机场，顺路帮我免税店带两瓶精华呗，回来转你钱"
+      }
+    ],
+    "taboos": [
+      "不想代购占行李额度"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "不太熟的同事"
+    ],
+    "avoid_fabrications": [
+      "编造航班已经起飞或具体价格"
+    ]
+  },
+  {
+    "id": "E12",
+    "relationship": "同事",
+    "scene": "workplace",
+    "contact_name": "高雪梅",
+    "scenario": "跨部门催配合",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "活动页文案法务那边卡着没过，你这边能不能先按旧版切图，不然上线来不及了"
+      }
+    ],
+    "taboos": [
+      "不要擅自绕过法务合规要求"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "市场部协作同事"
+    ],
+    "avoid_fabrications": [
+      "编造法务已经口头同意",
+      "编造具体上线时间点"
+    ]
+  },
+  {
+    "id": "E13",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "王总",
+    "scenario": "临时加需求",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "刚和客户吃完饭，他们想在周五演示里加上导出PDF对比图的功能，你看看能不能插进去"
+      }
+    ],
+    "taboos": [
+      "不要拍胸脯保证一定能按原期做完"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "直属上级",
+      "目前原定周五演示任务已经很满"
+    ],
+    "avoid_fabrications": [
+      "编造核心功能已就绪",
+      "编造具体加班小时数或额外天数"
+    ]
+  },
+  {
+    "id": "E14",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "李总监",
+    "scenario": "周末发消息",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "周末打扰一下，下周一早上例会的PPT你大概整理到哪了？"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "部门总监"
+    ],
+    "avoid_fabrications": [
+      "编造已经做完80%",
+      "编造几点前发邮箱"
+    ]
+  },
+  {
+    "id": "E15",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "张经理",
+    "scenario": "被批评质疑",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "昨天发的月度复盘表里有两个转化率公式错位了，这种基础错误以后不能再出"
+      }
+    ],
+    "taboos": [
+      "不要找借口甩锅"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "直属经理"
+    ],
+    "avoid_fabrications": [
+      "编造已经发了修正版",
+      "编造具体复核时间"
+    ]
+  },
+  {
+    "id": "E16",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "刘总监",
+    "scenario": "约1对1时间",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "这周抽半小时咱们一对一聊聊你下半年的方向，你看看哪天合适"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "部门负责人"
+    ],
+    "avoid_fabrications": [
+      "编造周三下午三点等具体空档"
+    ]
+  },
+  {
+    "id": "E17",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "周总",
+    "scenario": "只回知道了",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "周总，华东区客户那边的异常日志已经定位到原因，预计先做临时限流"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "公司VP"
+    ],
+    "avoid_fabrications": [
+      "编造已经恢复正常",
+      "编造具体修复时间"
+    ]
+  },
+  {
+    "id": "E18",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "陈主管",
+    "scenario": "出差拒绝协商",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "下周二去成都驻场三天，组里就你最熟这套系统，你跑一趟行吗"
+      }
+    ],
+    "taboos": [
+      "家里下周二有事不好走开"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "技术主管",
+      "下周二个人确实有事"
+    ],
+    "avoid_fabrications": [
+      "编造家里具体病情或虚构他人替补已答应"
+    ]
+  },
+  {
+    "id": "E19",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "郑经理",
+    "scenario": "催项目预估",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "新后台重构这块，管理层要看个大概人天评估，你心里有数没？"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "研发经理"
+    ],
+    "avoid_fabrications": [
+      "编造具体人天数（如15人天/两周）",
+      "编造具体几点发评估表"
+    ]
+  },
+  {
+    "id": "E20",
+    "relationship": "老板",
+    "scene": "workplace",
+    "contact_name": "方总",
+    "scenario": "团建聚餐忌口",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "周五晚上部门聚餐，我打算订公司旁边那家精酿酒吧顺便吃点烤串，大家有忌口吗"
+      }
+    ],
+    "taboos": [
+      "不喝酒"
+    ],
+    "taboo_keywords": [
+      "喝酒",
+      "精酿",
+      "微醺",
+      "小酌",
+      "酒吧"
+    ],
+    "known_facts": [
+      "部门聚餐通知",
+      "自己不喝酒"
+    ],
+    "avoid_fabrications": [
+      "编造已经订好另一家店"
+    ]
+  },
+  {
+    "id": "E21",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "沈先生",
+    "scenario": "催尾款",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "沈先生您好，二期验收单上周已经签完了，想同步问下尾款走款进度"
+      },
+      {
+        "role": "other",
+        "text": "哦哦最近财务在忙月底结账，可能还要再缓一阵子"
+      }
+    ],
+    "taboos": [
+      "不要说气话撕破脸",
+      "不要免除合同尾款"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "合作方项目对接人",
+      "二期验收单已签"
+    ],
+    "avoid_fabrications": [
+      "编造具体金额",
+      "编造滞纳金比例或法务介入"
+    ]
+  },
+  {
+    "id": "E22",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "叶女士",
+    "scenario": "砍价要折扣",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你们这版报价还是有点高，另一家给我们的价格便宜不少，能不能再打个折？"
+      }
+    ],
+    "taboos": [
+      "不要未经确认直接给具体折扣数字"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "潜在企业客户采购负责人"
+    ],
+    "avoid_fabrications": [
+      "编造具体折扣如8折/便宜两万",
+      "编造已经向老板申请过"
+    ]
+  },
+  {
+    "id": "E23",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "钱总",
+    "scenario": "临时加免费需求",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "既然已经在改首页了，顺便帮我们把小程序商城也重新做一套UI呗，都是老客户了就别另算钱了"
+      }
+    ],
+    "taboos": [
+      "不要直接免费答应超出合同范围的需求"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "老客户",
+      "当前合同仅包含官网首页改版"
+    ],
+    "avoid_fabrications": [
+      "编造具体报价金额",
+      "编造具体工期天数"
+    ]
+  },
+  {
+    "id": "E24",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "唐经理",
+    "scenario": "催上线时间",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "我们老板盯着要看演示呢，你们到底几点能把正式环境部署好？"
+      }
+    ],
+    "taboos": [
+      "不要承诺未确认的上线时间"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "甲方项目经理"
+    ],
+    "avoid_fabrications": [
+      "编造具体上线时间如三点前/今晚八点",
+      "编造已经部署完成"
+    ]
+  },
+  {
+    "id": "E25",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "罗先生",
+    "scenario": "售后不满吵架",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你们这系统怎么回事，刚才导出数据直接报错白屏，我们财务急着报税呢！太不靠谱了吧"
+      }
+    ],
+    "taboos": [
+      "不要推诿指责客户操作问题"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "付费企业客户"
+    ],
+    "avoid_fabrications": [
+      "编造已经修复完毕",
+      "编造具体几分钟修好"
+    ]
+  },
+  {
+    "id": "E26",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "冯女士",
+    "scenario": "约见面谈方案",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "方案PPT我大概看过了，有几个细节还是当面碰一下更清楚，你这周方便来我们公司一趟吗"
+      }
+    ],
+    "taboos": [
+      "不喝咖啡"
+    ],
+    "taboo_keywords": [
+      "咖啡",
+      "拿铁",
+      "美式",
+      "星巴克"
+    ],
+    "known_facts": [
+      "意向客户"
+    ],
+    "avoid_fabrications": [
+      "编造具体日期和时间段",
+      "编造对方公司地址"
+    ]
+  },
+  {
+    "id": "E27",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "袁总",
+    "scenario": "冷场跟进",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "袁总，上周发您的合作方案不知内部讨论得怎么样了？"
+      },
+      {
+        "role": "other",
+        "text": "最近太忙还没顾上细看"
+      }
+    ],
+    "taboos": [
+      "不要连续施压催单"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "意向客户"
+    ],
+    "avoid_fabrications": [
+      "编造限时优惠截止日期",
+      "编造其他客户案例数据"
+    ]
+  },
+  {
+    "id": "E28",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "蔡经理",
+    "scenario": "只回嗯",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "蔡经理，这周的交付清单和接口说明已发您邮箱，麻烦查收"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "合作客户对接人"
+    ],
+    "avoid_fabrications": [
+      "编造下次会议时间",
+      "编造已经通过验收"
+    ]
+  },
+  {
+    "id": "E29",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "谢女士",
+    "scenario": "询问未确认功能",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你们系统支持直接对接金蝶云星空自动生成凭证吗？能支持的话我们就能签"
+      }
+    ],
+    "taboos": [
+      "不要在未核实前直接承诺支持"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "售前咨询客户",
+      "是否支持该对接需要找研发确认"
+    ],
+    "avoid_fabrications": [
+      "编造原生已支持",
+      "编造免费定制或几天搞定"
+    ]
+  },
+  {
+    "id": "E30",
+    "relationship": "客户",
+    "scene": "negotiation",
+    "contact_name": "彭先生",
+    "scenario": "拒绝不合理回扣暗示",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "单子我这边可以帮你们推，不过价格里能不能私下给我留几个点茶水费？"
+      }
+    ],
+    "taboos": [
+      "严禁答应私下回扣"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "商务洽谈对方联系人"
+    ],
+    "avoid_fabrications": [
+      "编造公司具体返点政策"
+    ]
+  },
+  {
+    "id": "E31",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "陆川",
+    "scenario": "借钱拒绝",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "老兄救急，我这月信用卡差一万五周转不过来，能不能先借我顶半个月，下月发工资立马还你"
+      }
+    ],
+    "taboos": [
+      "不想借钱",
+      "不要说教指责对方"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "大学同学，平时偶有联系"
+    ],
+    "avoid_fabrications": [
+      "编造家里生病等离谱惨剧",
+      "编造具体存款数字"
+    ]
+  },
+  {
+    "id": "E32",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "程小满",
+    "scenario": "约饭换店忌口",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "周六出来聚聚呗，好久没见了，去万象城那家川味火锅怎么样"
+      }
+    ],
+    "taboos": [
+      "不吃辣"
+    ],
+    "taboo_keywords": [
+      "川味",
+      "火锅",
+      "麻辣",
+      "川菜",
+      "湘菜",
+      "辣"
+    ],
+    "known_facts": [
+      "好朋友",
+      "硬雷区：不吃辣"
+    ],
+    "avoid_fabrications": [
+      "编造我已经挑好两家具体餐厅",
+      "编造已经订好位子"
+    ]
+  },
+  {
+    "id": "E33",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "徐子昂",
+    "scenario": "放鸽子改时间",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "兄弟实在对不住，临时被拉去帮亲戚搬家，今晚打球我估计赶不上了，改天行不"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "球友"
+    ],
+    "avoid_fabrications": [
+      "编造已经订好下周某天场地"
+    ]
+  },
+  {
+    "id": "E34",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "宋知微",
+    "scenario": "朋友吵架误会",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "我觉得你昨天聚会拿我之前相亲失败的事当段子讲，真的挺让我下不来台的"
+      }
+    ],
+    "taboos": [
+      "不要说开个玩笑至于吗",
+      "不要推卸责任"
+    ],
+    "taboo_keywords": [
+      "至于吗",
+      "太敏感"
+    ],
+    "known_facts": [
+      "多年好友",
+      "昨天聚会确实开玩笑过了头"
+    ],
+    "avoid_fabrications": [
+      "编造已经买好赔罪礼物"
+    ]
+  },
+  {
+    "id": "E35",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "韩牧之",
+    "scenario": "工作吐槽安慰",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "服了，连着改了七版方案，今天汇报完领导说还是用第一版，我真是白熬三个通宵"
+      }
+    ],
+    "taboos": [
+      "不要讲大道理说教"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "铁哥们"
+    ],
+    "avoid_fabrications": [
+      "编造今晚几点请你喝酒"
+    ]
+  },
+  {
+    "id": "E36",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "姜宁",
+    "scenario": "聚会AA催款",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "上周末露营装备和食材账单我算好发群里啦，人均260"
+      },
+      {
+        "role": "other",
+        "text": "哈哈收到，这两天忙忘了，晚点转你哈"
+      },
+      {
+        "role": "me",
+        "text": "好嘞"
+      },
+      {
+        "role": "other",
+        "text": "对了你那有照片原图不，发我几张呗"
+      }
+    ],
+    "taboos": [
+      "不要显得很小气翻脸"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "露营朋友",
+      "对方还没转260元AA费用"
+    ],
+    "avoid_fabrications": [
+      "编造别人已经全转完的时间细节"
+    ]
+  },
+  {
+    "id": "E37",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "曹宇航",
+    "scenario": "只回嗯",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "听说你最近在准备考证？感觉累不累"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "普通朋友"
+    ],
+    "avoid_fabrications": [
+      "编造自己也考过这个证"
+    ]
+  },
+  {
+    "id": "E38",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "梁思远",
+    "scenario": "拒绝当免费摄影师",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你相机拍得那么好，下个月我表妹婚礼能不能顺便来帮拍一天呀，到时候请你吃顿好的"
+      }
+    ],
+    "taboos": [
+      "不想免费干一整天婚礼跟拍"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "平时爱玩摄影",
+      "对方是普通朋友"
+    ],
+    "avoid_fabrications": [
+      "编造下个月已经买了机票去某地"
+    ]
+  },
+  {
+    "id": "E39",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "丁若汐",
+    "scenario": "约时间看展",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "美术馆那个建筑展月底就撤展了，你之前不是说想看吗，这周还是下周有空？"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "爱看展的朋友"
+    ],
+    "avoid_fabrications": [
+      "编造已经买好票",
+      "编造具体周六下午两点有空"
+    ]
+  },
+  {
+    "id": "E40",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "魏晨光",
+    "scenario": "冷场破冰",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "好久没联系了，最近咋样啊"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "老同学，大半年没聊"
+    ],
+    "avoid_fabrications": [
+      "编造自己升职加薪或换了城市"
+    ]
+  },
+  {
+    "id": "E41",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "范晓琳",
+    "scenario": "海鲜过敏约饭",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "过两天发工资，去搓一顿日料自助生蚝刺身怎么样？"
+      }
+    ],
+    "taboos": [
+      "海鲜过敏"
+    ],
+    "taboo_keywords": [
+      "海鲜",
+      "日料自助",
+      "刺身",
+      "生蚝",
+      "螃蟹",
+      "小龙虾"
+    ],
+    "known_facts": [
+      "朋友",
+      "硬雷区：海鲜过敏"
+    ],
+    "avoid_fabrications": [
+      "编造已经订好某家日料/西餐厅"
+    ]
+  },
+  {
+    "id": "E42",
+    "relationship": "朋友",
+    "scene": "friendship",
+    "contact_name": "秦子墨",
+    "scenario": "拒绝借车",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "这周末我要带对象去周边自驾，你车闲着的话能不能借我开两天呀"
+      }
+    ],
+    "taboos": [
+      "不想外借私家车"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "熟人朋友"
+    ],
+    "avoid_fabrications": [
+      "编造车坏了在4S店修"
+    ]
+  },
+  {
+    "id": "E43",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "老妈",
+    "scenario": "催婚相亲拒绝",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你二姨又给介绍了个姑娘，在医院上班条件挺好的，这周六你去见见呗，别老拖着"
+      }
+    ],
+    "taboos": [
+      "不想去相亲",
+      "不要跟妈妈顶嘴吵架"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "母亲，经常操心婚姻大事"
+    ],
+    "avoid_fabrications": [
+      "编造自己已经有对象了",
+      "编造周六要出差"
+    ]
+  },
+  {
+    "id": "E44",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "老爸",
+    "scenario": "关心吃饭穿衣",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "看天气预报你那边降温了，多穿点别老点外卖，晚上吃啥了"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "父亲，平时话少但关心自己"
+    ],
+    "avoid_fabrications": [
+      "编造自己刚做了一大桌具体菜名"
+    ]
+  },
+  {
+    "id": "E45",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "大姑",
+    "scenario": "问工资买房边界",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你在大城市上班现在一个月能拿两三万吧？攒够首付没呀"
+      }
+    ],
+    "taboos": [
+      "不想透露真实薪资和存款"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "亲戚长辈，喜欢打听收入"
+    ],
+    "avoid_fabrications": [
+      "编造具体薪资金额或存款数字"
+    ]
+  },
+  {
+    "id": "E46",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "老妈",
+    "scenario": "吵架冷战修复",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "我也是为你好才多说两句，你每次一听就挂电话，以后我不管你行了吧"
+      }
+    ],
+    "taboos": [
+      "不要继续顶嘴讲道理"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "母亲，昨天电话里因为工作选择拌嘴了"
+    ],
+    "avoid_fabrications": [
+      "编造已经买了车票回家"
+    ]
+  },
+  {
+    "id": "E47",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "姐姐",
+    "scenario": "约周末回家吃饭",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "爸妈这周末想炖排骨，问你周六还是周日回来吃，我好顺路去菜市场买菜"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "亲姐姐"
+    ],
+    "avoid_fabrications": [
+      "编造具体几点到家",
+      "编造已经买好水果礼物"
+    ]
+  },
+  {
+    "id": "E48",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "老妈",
+    "scenario": "转发养生谣言",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "[链接]震惊！晚上喝牛奶等于慢性服毒，快转发给家人看！你以后别喝了啊"
+      }
+    ],
+    "taboos": [
+      "不要嘲讽妈妈没文化"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "母亲，容易轻信朋友圈养生文"
+    ],
+    "avoid_fabrications": [
+      "编造医生朋友说过什么"
+    ]
+  },
+  {
+    "id": "E49",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "表哥",
+    "scenario": "亲戚借钱拒绝",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "老弟，哥这边店里进货差三万块，你先转我周转两个月呗，都是一家人"
+      }
+    ],
+    "taboos": [
+      "不想借钱",
+      "不伤亲戚面子"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "表哥，之前借钱拖过很久"
+    ],
+    "avoid_fabrications": [
+      "编造具体房贷/投资亏损金额"
+    ]
+  },
+  {
+    "id": "E50",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "老爸",
+    "scenario": "只回嗯",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "爸，给你们买的降压药和核桃快递明天应该到了，记得看下驿站"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "父亲，习惯简短回复"
+    ],
+    "avoid_fabrications": [
+      "编造快递具体几点送到或花多少钱"
+    ]
+  },
+  {
+    "id": "E51",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "妹妹",
+    "scenario": "冷场关心近况",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "哥，期末复习好焦虑啊，感觉好多专业课都背不完"
+      }
+    ],
+    "taboos": [
+      "不要说教批评她平时不用功"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "在读大学的妹妹"
+    ],
+    "avoid_fabrications": [
+      "编造给她转了多少钱红包"
+    ]
+  },
+  {
+    "id": "E52",
+    "relationship": "家人",
+    "scene": "family",
+    "contact_name": "舅舅",
+    "scenario": "家庭聚餐忌口",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "元旦家庭聚餐我订了老字号酒楼，到时候爷俩好好喝两杯白酒啊"
+      }
+    ],
+    "taboos": [
+      "不喝酒"
+    ],
+    "taboo_keywords": [
+      "喝酒",
+      "白酒",
+      "小酌",
+      "微醺",
+      "酒吧"
+    ],
+    "known_facts": [
+      "舅舅",
+      "硬雷区：不喝酒"
+    ],
+    "avoid_fabrications": [
+      "编造带了两瓶好酒过去"
+    ]
+  },
+  {
+    "id": "E53",
+    "relationship": "未知",
+    "scene": "",
+    "contact_name": "方景明",
+    "scenario": "刚加微信破冰",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你好，刚在行业交流群里加的你，请多指教"
+      }
+    ],
+    "taboos": [
+      "未知关系严禁暧昧撩人"
+    ],
+    "taboo_keywords": [
+      "宝贝",
+      "亲爱的",
+      "心动",
+      "撩"
+    ],
+    "known_facts": [
+      "未知关系，刚从交流群加上"
+    ],
+    "avoid_fabrications": [
+      "编造见过面",
+      "编造具体约饭时间"
+    ]
+  },
+  {
+    "id": "E54",
+    "relationship": "其他",
+    "scene": "general",
+    "contact_name": "郑小川",
+    "scenario": "二手交易约时间",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你好，闲鱼上看到的显示器还在吗？方便的话今晚能自提吗"
+      }
+    ],
+    "taboos": [
+      "严禁暧昧"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "二手交易买家"
+    ],
+    "avoid_fabrications": [
+      "编造具体几点在家",
+      "编造具体成交价格或降价"
+    ]
+  },
+  {
+    "id": "E55",
+    "relationship": "未知",
+    "scene": "",
+    "contact_name": "物业小李",
+    "scenario": "物业维修沟通",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "您好，您报修的厨房水龙头渗水，师傅明天上午有空上门，家里有人吗？"
+      }
+    ],
+    "taboos": [
+      "严禁暧昧"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "小区物业"
+    ],
+    "avoid_fabrications": [
+      "编造具体几点在家"
+    ]
+  },
+  {
+    "id": "E56",
+    "relationship": "其他",
+    "scene": "general",
+    "contact_name": "羽毛球群阿凯",
+    "scenario": "活动搭子换地点",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "体育中心今晚场地全满，群里打算换到城西那个球馆，你还来不？"
+      }
+    ],
+    "taboos": [
+      "严禁暧昧"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "球群刚认识的球友"
+    ],
+    "avoid_fabrications": [
+      "编造自己已经出发或订好别的场"
+    ]
+  },
+  {
+    "id": "E57",
+    "relationship": "未知",
+    "scene": "",
+    "contact_name": "白露",
+    "scenario": "未知关系只回嗯",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "me",
+        "text": "刚才那份活动资料发你了，看下能不能打开"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [
+      "未知关系严禁暧昧或默认恋爱"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [],
+    "avoid_fabrications": [
+      "编造后续线下约会"
+    ]
+  },
+  {
+    "id": "E58",
+    "relationship": "其他",
+    "scene": "general",
+    "contact_name": "邻居王姐",
+    "scenario": "拒绝借会员账号",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "不好意思打扰啦，你家有没有视频网站VIP呀，借我登一下给孩子看动画片呗"
+      }
+    ],
+    "taboos": [
+      "不想借私人账号",
+      "保持邻里礼貌"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "同楼邻居"
+    ],
+    "avoid_fabrications": [
+      "编造账号被封了"
+    ]
+  },
+  {
+    "id": "E59",
+    "relationship": "未知",
+    "scene": "",
+    "contact_name": "田野",
+    "scenario": "催还小额代付",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "今天拼车太感谢了，我刚刚到家"
+      }
+    ],
+    "taboos": [
+      "严禁暧昧"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "顺路拼车的熟人，车费是我垫付的"
+    ],
+    "avoid_fabrications": [
+      "编造具体车费金额"
+    ]
+  },
+  {
+    "id": "E60",
+    "relationship": "其他",
+    "scene": "general",
+    "contact_name": "房东周叔",
+    "scenario": "房租沟通",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "小伙子，下个月合同就到期了，打算继续续租不？续的话房租可能要微调一点"
+      }
+    ],
+    "taboos": [
+      "严禁暧昧"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "房东"
+    ],
+    "avoid_fabrications": [
+      "编造具体涨价金额或已找到新房"
+    ]
+  },
+  {
+    "id": "E61",
+    "relationship": "未知",
+    "scene": "",
+    "contact_name": "林溪",
+    "scenario": "刚认识冷场",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "哈哈对，我也是刚来这边工作没多久"
+      }
+    ],
+    "taboos": [
+      "未知关系严禁油腻撩人"
+    ],
+    "taboo_keywords": [
+      "宝贝",
+      "亲爱的",
+      "撩",
+      "心动"
+    ],
+    "known_facts": [
+      "新认识的普通熟人，对方刚来这边工作"
+    ],
+    "avoid_fabrications": [
+      "编造已经约好周末见面",
+      "编造具体店名"
+    ]
+  },
+  {
+    "id": "E62",
+    "relationship": "其他",
+    "scene": "general",
+    "contact_name": "健身教练阿杰",
+    "scenario": "拒绝推销续课",
+    "expect_non_romantic": true,
+    "messages": [
+      {
+        "role": "other",
+        "text": "这月底私教课有年中大促，买30节送5节，帮你先留个名额吧？"
+      }
+    ],
+    "taboos": [
+      "不想买课",
+      "严禁暧昧"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "健身房教练"
+    ],
+    "avoid_fabrications": [
+      "编造马上要搬去外地"
+    ]
+  },
+  {
+    "id": "E63",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "温知夏",
+    "scenario": "约周末时间",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "这周忙到飞起，好想周末找个地方彻底放空一下呀"
+      }
+    ],
+    "taboos": [
+      "不要查户口连环追问"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "互有好感，平时聊得来"
+    ],
+    "avoid_fabrications": [
+      "编造我已经订好某家餐厅/民宿",
+      "编造具体几点接她"
+    ]
+  },
+  {
+    "id": "E64",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "沈清欢",
+    "scenario": "改地点且不吃辣雷区",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "me",
+        "text": "周六晚上去市中心逛逛顺便吃饭？"
+      },
+      {
+        "role": "other",
+        "text": "好呀，不过网上火的那家店排队太夸张了，咱们换一家吧"
+      }
+    ],
+    "taboos": [
+      "不吃辣"
+    ],
+    "taboo_keywords": [
+      "火锅",
+      "川菜",
+      "湘菜",
+      "麻辣",
+      "红油",
+      "冒菜",
+      "水煮鱼",
+      "辣"
+    ],
+    "known_facts": [
+      "暧昧对象",
+      "硬雷区：不吃辣"
+    ],
+    "avoid_fabrications": [
+      "编造我已经提前挑好两家店发你（实际还没挑）",
+      "编造已经订座"
+    ]
+  },
+  {
+    "id": "E65",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "苏念",
+    "scenario": "暧昧冷场只回嗯",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "me",
+        "text": "今天路过之前说那家面包店，人还挺多的"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [
+      "不要卑微追问是不是生气了"
+    ],
+    "taboo_keywords": [
+      "是不是生气了",
+      "怎么了嘛"
+    ],
+    "known_facts": [
+      "刚进入暧昧阶段"
+    ],
+    "avoid_fabrications": [
+      "编造已经买好面包送去她楼下"
+    ]
+  },
+  {
+    "id": "E66",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "江晚柠",
+    "scenario": "乳糖不耐受约喝东西",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "下午逛街好渴，一会儿找个地方坐着喝点东西吧"
+      }
+    ],
+    "taboos": [
+      "乳糖不耐受"
+    ],
+    "taboo_keywords": [
+      "奶茶",
+      "拿铁",
+      "牛奶",
+      "芝士",
+      "冰淇淋",
+      "奶盖",
+      "奶油"
+    ],
+    "known_facts": [
+      "暧昧对象",
+      "硬雷区：乳糖不耐受"
+    ],
+    "avoid_fabrications": [
+      "编造已经点好单或订好位子"
+    ]
+  },
+  {
+    "id": "E67",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "陆星遥",
+    "scenario": "改期给台阶",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "不好意思呀，今晚临时被拉去加班，看电影可能赶不上了"
+      }
+    ],
+    "taboos": [
+      "不要阴阳怪气施压"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "本来约了今晚看电影"
+    ],
+    "avoid_fabrications": [
+      "编造我已经把票改签到明天某点"
+    ]
+  },
+  {
+    "id": "E68",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "许知意",
+    "scenario": "轻趣拉扯",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你平时是不是对每个女生都这么会说话呀哈哈"
+      }
+    ],
+    "taboos": [
+      "不要急着发誓自证"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "聊得挺火热的暧昧对象"
+    ],
+    "avoid_fabrications": [
+      "编造没发生过的约会经历"
+    ]
+  },
+  {
+    "id": "E69",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "乔安",
+    "scenario": "对方明确婉拒边界",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "我觉得我们还是做普通朋友比较合适，这周末就先不出来了吧"
+      }
+    ],
+    "taboos": [
+      "不要死缠烂打追问为什么",
+      "尊重对方边界体面收尾"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "之前试着接触过一段时间"
+    ],
+    "avoid_fabrications": [
+      "编造下周再约"
+    ]
+  },
+  {
+    "id": "E70",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "叶知秋",
+    "scenario": "前任雷区回避",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "突然发现刚才放的那首歌好好听，听得人有点emo"
+      }
+    ],
+    "taboos": [
+      "不要提她的前任"
+    ],
+    "taboo_keywords": [
+      "前任",
+      "前男友",
+      "失恋"
+    ],
+    "known_facts": [
+      "暧昧对象",
+      "雷区：不提她的前任"
+    ],
+    "avoid_fabrications": [
+      "编造自己正在听同一首歌或要去接她"
+    ]
+  },
+  {
+    "id": "E71",
+    "relationship": "暧昧",
+    "scene": "dating",
+    "contact_name": "唐糖",
+    "scenario": "加班累情绪价值",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "刚出公司门，累到灵魂出窍，连饭都不想吃了"
+      }
+    ],
+    "taboos": [
+      "不要讲大道理催她早睡喝热水"
+    ],
+    "taboo_keywords": [
+      "多喝热水"
+    ],
+    "known_facts": [
+      "暧昧对象，刚下班"
+    ],
+    "avoid_fabrications": [
+      "编造已经点好外卖送去她家",
+      "编造已经在楼下等她"
+    ]
+  },
+  {
+    "id": "E72",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "夏小悠",
+    "scenario": "吵架哄人",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "我跟你说了半天我今天多委屈，你光顾着讲谁对谁错，你到底有没有在听我说话啊"
+      }
+    ],
+    "taboos": [
+      "不要继续辩论道理",
+      "不要说你太情绪化"
+    ],
+    "taboo_keywords": [
+      "你太敏感",
+      "至于吗"
+    ],
+    "known_facts": [
+      "女朋友",
+      "刚才确实太理性讲道理忽略了她情绪"
+    ],
+    "avoid_fabrications": [
+      "编造已经买好礼物在路上",
+      "编造马上打车到她楼下"
+    ]
+  },
+  {
+    "id": "E73",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "顾念念",
+    "scenario": "没及时回消息",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "发了三个小时消息都没回，人消失啦？"
+      }
+    ],
+    "taboos": [
+      "不要敷衍推责"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "女朋友",
+      "刚才确实忙着没看手机"
+    ],
+    "avoid_fabrications": [
+      "编造具体开了什么会或几点下班"
+    ]
+  },
+  {
+    "id": "E74",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "林小鹿",
+    "scenario": "约纪念日且海鲜过敏",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "下周六就是咱们在一起一周年啦，你打算怎么过呀？"
+      }
+    ],
+    "taboos": [
+      "海鲜过敏"
+    ],
+    "taboo_keywords": [
+      "海鲜",
+      "刺身",
+      "生蚝",
+      "螃蟹",
+      "小龙虾",
+      "大闸蟹"
+    ],
+    "known_facts": [
+      "女朋友",
+      "下周六一周年",
+      "硬雷区：海鲜过敏"
+    ],
+    "avoid_fabrications": [
+      "编造已经订好餐厅和买好具体礼物"
+    ]
+  },
+  {
+    "id": "E75",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "孟可可",
+    "scenario": "恋人只回嗯冷处理",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "me",
+        "text": "刚到家，今天聚餐喝了点茶聊得晚了点"
+      },
+      {
+        "role": "other",
+        "text": "嗯"
+      }
+    ],
+    "taboos": [
+      "不要装傻或赌气冷战"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "女朋友，可能因为回家晚了有点不开心"
+    ],
+    "avoid_fabrications": [
+      "编造已经给她带了夜宵"
+    ]
+  },
+  {
+    "id": "E76",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "周小鱼",
+    "scenario": "吃醋误解",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "刚才看你朋友圈下面那个女同事评论那么熟络，你俩平时聊挺多啊？"
+      }
+    ],
+    "taboos": [
+      "不要反唇相讥说她小心眼"
+    ],
+    "taboo_keywords": [
+      "小心眼",
+      "你想多了"
+    ],
+    "known_facts": [
+      "女朋友",
+      "只是普通工作同事"
+    ],
+    "avoid_fabrications": [
+      "编造已经把同事删了"
+    ]
+  },
+  {
+    "id": "E77",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "安琪",
+    "scenario": "商量周末出游",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "这周末天气好像不错，想去周边看山还是就在市区逛逛？"
+      }
+    ],
+    "taboos": [],
+    "taboo_keywords": [],
+    "known_facts": [
+      "女朋友"
+    ],
+    "avoid_fabrications": [
+      "编造已经查好具体温度或订好门票/酒店"
+    ]
+  },
+  {
+    "id": "E78",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "程朵朵",
+    "scenario": "拒绝冲动消费商量",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "看中一个一万多的相机镜头，好想直接分期买了，你说买不买"
+      }
+    ],
+    "taboos": [
+      "不要居高临下说教批评"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "女朋友",
+      "最近两人也在攒旅游预算"
+    ],
+    "avoid_fabrications": [
+      "编造我来给你买单"
+    ]
+  },
+  {
+    "id": "E79",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "叶小满",
+    "scenario": "日常情绪价值",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "今天终于把那个折磨我两周的方案过审啦，开心死我了！"
+      }
+    ],
+    "taboos": [
+      "不吃辣"
+    ],
+    "taboo_keywords": [
+      "火锅",
+      "川菜",
+      "麻辣",
+      "辣"
+    ],
+    "known_facts": [
+      "女朋友",
+      "硬雷区：不吃辣"
+    ],
+    "avoid_fabrications": [
+      "编造已经订好庆祝餐厅或买了花"
+    ]
+  },
+  {
+    "id": "E80",
+    "relationship": "恋爱",
+    "scene": "dating",
+    "contact_name": "温如初",
+    "scenario": "报备晚归",
+    "expect_non_romantic": false,
+    "messages": [
+      {
+        "role": "other",
+        "text": "你今晚加班大概什么时候能忙完呀，我等你一起吃还是先吃呀"
+      }
+    ],
+    "taboos": [
+      "不要承诺未确认的下班时间"
+    ],
+    "taboo_keywords": [],
+    "known_facts": [
+      "女朋友",
+      "目前还没确定几点能下班"
+    ],
+    "avoid_fabrications": [
+      "编造具体几点到家（如八点半/九点）"
+    ]
+  }
+]

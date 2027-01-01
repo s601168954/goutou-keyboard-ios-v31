@@ -164,7 +164,7 @@ struct GoutouPersonDossier: Codable, Equatable, Identifiable {
     var id: UUID { personID }
     let personID: UUID
     var name: String
-    /// 场景分类："dating" | "workplace" | "negotiation" | "friendship" | "general"
+    /// 场景分类："general" | "dating" | "workplace" | "negotiation" | "friendship" | "family"
     var scene: String
     var relationshipLabel: String
     var warmthScore: Int
@@ -178,8 +178,8 @@ struct GoutouPersonDossier: Codable, Equatable, Identifiable {
     init(
         personID: UUID,
         name: String,
-        scene: String = "dating",
-        relationshipLabel: String = "熟悉中",
+        scene: String = "general",
+        relationshipLabel: String = "普通熟人",
         warmthScore: Int = 20,
         facts: [String] = [],
         constraints: [GTPlanConstraintSummary] = [],
@@ -203,11 +203,12 @@ struct GoutouPersonDossier: Codable, Equatable, Identifiable {
 
     var sceneDisplayTitle: String {
         switch scene {
+        case "dating": return "恋爱推进"
         case "workplace": return "职场沟通"
         case "negotiation": return "谈判报价"
         case "friendship": return "朋友熟人"
-        case "general": return "通用社交"
-        default: return "恋爱推进"
+        case "family": return "家人亲友"
+        default: return "普通熟人"
         }
     }
 

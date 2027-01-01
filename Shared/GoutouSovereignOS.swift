@@ -733,7 +733,7 @@ enum GoutouSemanticTabEngine {
         // 本地 PII 双射脱敏后再外发
         let maskedDraftRes = GoutouPrivacyVault.mask(trimmed, customTerms: customPrivacyTerms)
         let session = maskedDraftRes.session
-        let maskedContext = GoutouPrivacyVault.mask(String(publicContext.prefix(280)), customTerms: customPrivacyTerms, reusing: session).masked
+        let maskedContext = GoutouPrivacyVault.mask(String(publicContext.suffix(280)), customTerms: customPrivacyTerms, reusing: session).masked
         let tailSnap = String(rawDraft.suffix(32))
 
         // 优先走私有大脑后端 `/v1/agent/inline-tab`
@@ -893,38 +893,12 @@ enum GoutouSpokenIntentEngine {
             }
         }
 
-        // 离线高情商转化兜底（按拒绝排队/推辞/职场三类精准生成，且必过硬约束体检）
-        let rawFallback: [String]
-        let note: String
-        if ["排队", "网红店", "人太多", "不想去"].contains(where: { clean.contains($0) }) {
-            let avoidSpicy = constraints.contains { $0.isHard && $0.label.contains("不吃辣") }
-            let alt = avoidSpicy ? "不辣又不用排队的清静小馆" : "口碑稳还不用排队的清静小馆"
-            rawFallback = [
-                "那家排队动辄两小时太耗体力了，我另挑了两家\(alt)发你选一个？",
-                "咱把时间省下来多聊会儿，我刚找了两家不用排队的备选发你看看",
-                "排队两小时感觉饭没吃上先饿晕了，我物色了两家口碑更稳的你挑一下"
-            ]
-            note = "保住一起去的兴致，只替掉排队痛点"
-        } else if ["老板", "领导", "加班", "延期", "做不完"].contains(where: { clean.contains($0) }) {
-            rawFallback = [
-                "核心链路这周稳妥交付，新增需求拆了A/B两版排期方案发您拍板",
-                "这块工作量叠加后硬赶会影响线上稳定性，我整理了优先保核心的两套方案发您看",
-                "周末可先推进最高优项，剩余部分周一对齐资源后给出精准节点，您看可以吗"
-            ]
-            note = "把情绪拒绝转为专业 A/B 排期选择"
-        } else {
-            rawFallback = [
-                "我先按咱们最舒服的节奏来安排，挑两个省心备选发你定",
-                "这事我挺上心的，就是想尽量避开折腾，咱换个更轻松的方式怎么样",
-                "别有压力，按最顺手的方式推进就行，细节我来收尾"
-            ]
-            note = "保留真实诉求，去掉生硬与情绪阻力"
-        }
-        let vet = GoutouKeyboardReActEngine.vetCandidateReplies(rawFallback, constraints: constraints, memories: [], isSuppressed: false, now: now)
+        // v5.0.21 (3.2)：没有模型或模型失败时绝不用写死句冒充 AI 嘴替！
+        let failReason = fastTransport == nil ? "没配模型" : "生成超时或格式异常"
         return GoutouSpokenTransformResult(
             originalSpoken: clean,
-            replies: vet.accepted.isEmpty ? rawFallback : vet.accepted,
-            strategyNote: note,
+            replies: [],
+            strategyNote: "没生成出来 · 点重试（\(failReason)）",
             usedOnline: false
         )
     }
@@ -1301,7 +1275,7 @@ enum GoutouDynamicSwarmEngine {
             )
         }
         let sandboxHint: String? = (mode == "code" || mode == "forge")
-            ? "未连接 PC 私有大脑后端：已在手机本机完成 2 轮推理，配置 PC 私有大脑后解锁隔离 Python 沙盒执行与 MCP 自主造工具。"
+            ? "电脑端实验室接口默认关闭（需 --enable-lab 开启）；当前仅展示可用推理结果。"
             : nil
 
         return GoutouSwarmOutcome(
@@ -1377,6 +1351,8 @@ enum GoutouSovereignBrainClient {
         config: GoutouConfig,
         personID: UUID,
         personName: String,
+        scene: String = "general",
+        relationship: String = "普通熟人",
         facts: [String],
         hardConstraints: [String],
         openLoops: [[String: Any]] = [],
@@ -1392,6 +1368,8 @@ enum GoutouSovereignBrainClient {
             "dossiers": [[
                 "person_id": personID.uuidString,
                 "name": pRes.masked,
+                "scene": scene.isEmpty ? "general" : scene,
+                "relationship": relationship.isEmpty ? "普通熟人" : relationship,
                 "facts": safeFacts,
                 "hard_constraints": safeHard,
             ]],
@@ -1431,7 +1409,7 @@ enum GoutouSovereignBrainClient {
             "person_id": personID?.uuidString ?? "",
             "person_name": personName,
             "scene": scene,
-            "public_context": String(publicContext.prefix(600)),
+            "public_context": String(publicContext.suffix(600)),
             "hard_constraints": hardConstraints,
             "causal_directive": causalDirective,
             "goal_directive": goalDirective,
@@ -1623,10 +1601,14 @@ enum GoutouSovereignBrainClient {
         let terms = GoutouPrivacyTermsStore.load()
         let maskedCode = GoutouPrivacyVault.mask(code, customTerms: terms)
         let body: [String: Any] = ["code": maskedCode.masked, "args": args, "timeout": 5.0]
-        guard let req = makeRequest(url: base.appendingPathComponent("v1/sandbox/run"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds),
-              var res = await performJSON(req, timeout: timeoutSeconds) else {
+        guard let req = makeRequest(url: base.appendingPathComponent("v1/sandbox/run"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds) else {
             return nil
         }
+        let resp = await performJSONWithStatus(req, timeout: timeoutSeconds)
+        if resp.statusCode == 404 {
+            return ["ok": false, "lab_disabled": true, "error": "沙盒接口默认关闭（电脑端需加 --enable-lab 启动）"]
+        }
+        guard var res = resp.json else { return nil }
         if let out = res["stdout"] as? String {
             res["stdout"] = GoutouPrivacyVault.unmask(out, session: maskedCode.session)
         }
@@ -1649,7 +1631,11 @@ enum GoutouSovereignBrainClient {
         guard let req = makeRequest(url: base.appendingPathComponent("v1/forge/create"), method: "POST", token: config.brainServerToken, body: body, timeout: timeoutSeconds) else {
             return nil
         }
-        return await performJSON(req, timeout: timeoutSeconds)
+        let resp = await performJSONWithStatus(req, timeout: timeoutSeconds)
+        if resp.statusCode == 404 {
+            return ["ok": false, "lab_disabled": true, "error": "造工具接口默认关闭（电脑端需加 --enable-lab 启动）"]
+        }
+        return resp.json
     }
 
     // MARK: - v5.0.10 PC 微信无感伴侣实时收件箱（零截屏自动切换联系人 + 增量拉取）
@@ -1697,7 +1683,7 @@ enum GoutouSovereignBrainClient {
         config: GoutouConfig,
         contactName: String,
         waitForReplies: Bool = false,
-        timeoutSeconds: TimeInterval = 6.5
+        timeoutSeconds: TimeInterval = 28.0
     ) async -> GoutouLiveInboxSnapshot? {
         guard let base = config.resolvedBrainServerBaseURL else { return nil }
         let clean = contactName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1758,60 +1744,160 @@ enum GoutouSovereignBrainClient {
         return (true, models, "已同步模型 \(models.first ?? fastM) 至 PC 私有大脑")
     }
 
-    /// v5.0.16：向 PC 后端请求换一批 / 按语气偏向重算 3 条候选。
+    /// v5.0.21 (3.2/3.6/3.7)：向 PC 后端请求换一批 / 按语气偏向重算 3 条候选（等待 28s > 服务端 20s，带 request_id 去重，禁用假离线兜底，带精确失败原因）。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func regenerateLiveRepliesDetailed(
+        config: GoutouConfig,
+        contactName: String = "",
+        toneHint: String = "",
+        draft: String = "",
+        excludeReplies: [String] = [],
+        requestID: String = UUID().uuidString,
+        timeoutSeconds: TimeInterval = 28.0
+    ) async -> (snapshot: GoutouLiveInboxSnapshot?, errorReason: String?) {
+        guard let base = config.resolvedBrainServerBaseURL else { return (nil, "网关没开") }
+        var body: [String: Any] = [
+            "allow_offline_fallback": false,
+            "request_id": requestID,
+        ]
+        if !contactName.isEmpty { body["contact_name"] = contactName }
+        if !toneHint.isEmpty { body["tone_hint"] = toneHint }
+        if !draft.isEmpty { body["draft"] = draft }
+        if !excludeReplies.isEmpty { body["exclude_replies"] = excludeReplies }
+        guard var req = makeRequest(
+            url: base.appendingPathComponent("v1/live/regenerate"),
+            method: "POST",
+            token: config.brainServerToken,
+            body: body,
+            timeout: timeoutSeconds
+        ) else {
+            return (nil, "请求构造失败")
+        }
+        req.setValue(requestID, forHTTPHeaderField: "X-Request-ID")
+        let res = await performJSONWithError(req, timeout: timeoutSeconds)
+        if let dict = res.json {
+            if let snap = GoutouLiveInboxSnapshot.parse(from: dict) {
+                return (snap, nil)
+            }
+            let err = (dict["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (nil, (err?.isEmpty == false) ? err : "返回格式异常")
+        }
+        return (nil, res.errorReason ?? "网关没开")
+    }
+
     @available(iOS 15.0, macOS 12.0, *)
     static func regenerateLiveReplies(
         config: GoutouConfig,
         contactName: String = "",
         toneHint: String = "",
         draft: String = "",
-        timeoutSeconds: TimeInterval = 12.0
+        excludeReplies: [String] = [],
+        requestID: String = UUID().uuidString,
+        timeoutSeconds: TimeInterval = 28.0
     ) async -> GoutouLiveInboxSnapshot? {
-        guard let base = config.resolvedBrainServerBaseURL else { return nil }
-        var body: [String: Any] = ["allow_offline_fallback": true]
+        await regenerateLiveRepliesDetailed(
+            config: config,
+            contactName: contactName,
+            toneHint: toneHint,
+            draft: draft,
+            excludeReplies: excludeReplies,
+            requestID: requestID,
+            timeoutSeconds: timeoutSeconds
+        ).snapshot
+    }
+
+    /// v5.0.21 (3.2/3.6)：键盘私密问军师 / 草稿润色全托管给 PC 后端（等待 28s > 服务端 20s，带 request_id 去重，禁用假兜底）。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func askLiveBrainDetailed(
+        config: GoutouConfig,
+        contactName: String = "",
+        query: String = "",
+        draft: String = "",
+        requestID: String = UUID().uuidString,
+        timeoutSeconds: TimeInterval = 28.0
+    ) async -> (snapshot: GoutouLiveInboxSnapshot?, errorReason: String?) {
+        guard let base = config.resolvedBrainServerBaseURL else { return (nil, "网关没开") }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return (nil, "内容为空") }
+        var body: [String: Any] = [
+            "allow_offline_fallback": false,
+            "request_id": requestID,
+        ]
         if !contactName.isEmpty { body["contact_name"] = contactName }
-        if !toneHint.isEmpty { body["tone_hint"] = toneHint }
+        if !query.isEmpty { body["query"] = query }
         if !draft.isEmpty { body["draft"] = draft }
-        guard let req = makeRequest(
-            url: base.appendingPathComponent("v1/live/regenerate"),
+        guard var req = makeRequest(
+            url: base.appendingPathComponent("v1/live/ask"),
             method: "POST",
             token: config.brainServerToken,
             body: body,
             timeout: timeoutSeconds
-        ),
-        let dict = await performJSON(req, timeout: timeoutSeconds) else {
-            return nil
+        ) else {
+            return (nil, "请求构造失败")
         }
-        return GoutouLiveInboxSnapshot.parse(from: dict)
+        req.setValue(requestID, forHTTPHeaderField: "X-Request-ID")
+        let res = await performJSONWithError(req, timeout: timeoutSeconds)
+        if let dict = res.json {
+            if let snap = GoutouLiveInboxSnapshot.parse(from: dict) {
+                return (snap, nil)
+            }
+            let err = (dict["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (nil, (err?.isEmpty == false) ? err : "返回格式异常")
+        }
+        return (nil, res.errorReason ?? "网关没开")
     }
 
-    /// v5.0.16：键盘私密问军师 / 草稿润色全托管给 PC 后端。
     @available(iOS 15.0, macOS 12.0, *)
     static func askLiveBrain(
         config: GoutouConfig,
         contactName: String = "",
         query: String = "",
         draft: String = "",
-        timeoutSeconds: TimeInterval = 14.0
+        requestID: String = UUID().uuidString,
+        timeoutSeconds: TimeInterval = 28.0
     ) async -> GoutouLiveInboxSnapshot? {
-        guard let base = config.resolvedBrainServerBaseURL else { return nil }
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        var body: [String: Any] = [:]
-        if !contactName.isEmpty { body["contact_name"] = contactName }
-        if !query.isEmpty { body["query"] = query }
-        if !draft.isEmpty { body["draft"] = draft }
-        guard let req = makeRequest(
-            url: base.appendingPathComponent("v1/live/ask"),
-            method: "POST",
-            token: config.brainServerToken,
-            body: body,
-            timeout: timeoutSeconds
-        ),
-        let dict = await performJSON(req, timeout: timeoutSeconds) else {
-            return nil
+        await askLiveBrainDetailed(
+            config: config,
+            contactName: contactName,
+            query: query,
+            draft: draft,
+            requestID: requestID,
+            timeoutSeconds: timeoutSeconds
+        ).snapshot
+    }
+
+    @available(iOS 15.0, macOS 12.0, *)
+    private static func performJSONWithError(_ req: URLRequest, timeout: TimeInterval) async -> (json: [String: Any]?, statusCode: Int, errorReason: String?) {
+        var timedReq = req
+        timedReq.timeoutInterval = timeout
+        do {
+            let (data, resp) = try await sharedSession.data(for: timedReq)
+            guard let http = resp as? HTTPURLResponse else {
+                return (nil, 0, "网关没开")
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if (200...299).contains(http.statusCode) {
+                return (obj, http.statusCode, obj == nil ? "返回格式异常" : nil)
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                return (obj, http.statusCode, "密钥错")
+            }
+            if http.statusCode == 402 || http.statusCode == 429 {
+                return (obj, http.statusCode, "额度不足")
+            }
+            if let serverErr = (obj?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !serverErr.isEmpty {
+                return (obj, http.statusCode, serverErr)
+            }
+            return (obj, http.statusCode, "HTTP \(http.statusCode)")
+        } catch let err as NSError {
+            if err.domain == NSURLErrorDomain && err.code == NSURLErrorTimedOut {
+                return (nil, 0, "超时")
+            }
+            if err.domain == NSURLErrorDomain && (err.code == NSURLErrorCannotConnectToHost || err.code == NSURLErrorCannotFindHost || err.code == NSURLErrorNetworkConnectionLost) {
+                return (nil, 0, "网关没开")
+            }
+            return (nil, 0, "网络断开")
         }
-        return GoutouLiveInboxSnapshot.parse(from: dict)
     }
 
     /// v5.0.16：选词后删增发送实发闭环上报（供 PC 后端与真实绿色气泡核验并自动学习真实口癖）。

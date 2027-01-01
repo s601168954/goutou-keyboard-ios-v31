@@ -294,8 +294,8 @@ do {
         now: fixedNow
     )
     let workRes = runSync { await GoutouParallelDebateEngine.runDebate(input: workplaceInput) }
-    expect(!workRes.usedParallelOnline && workRes.specialists.count == 4, "U04.1", "离线职场并发辩论应完整产出 4 路结论")
-    expect(workRes.finalCards.contains(where: { $0.text.contains("方案A") }), "U04.2", "离线职场操盘手应给出 A/B 拍板方案")
+    expect(!workRes.usedParallelOnline && workRes.specialists.isEmpty, "U04.1", "没配模型时不伪造专家结论")
+    expect(workRes.finalCards.isEmpty && workRes.synthesisAnswer.contains("没生成出来"), "U04.2", "没配模型必须直说没生成出来")
 
     let negInput = GoutouHarnessInput(
         query: "客户压价让我降报价怎么谈",
@@ -315,7 +315,7 @@ do {
         now: fixedNow
     )
     let negRes = runSync { await GoutouParallelDebateEngine.runDebate(input: negInput) }
-    expect(negRes.finalCards.contains(where: { $0.text.contains("报价") || $0.text.contains("交付") }), "U04.3", "离线商务谈判应锚定交付价值")
+    expect(negRes.finalCards.isEmpty && negRes.sandboxBranches.isEmpty, "U04.3", "谈判场景同样不编候选和后手")
 }
 
 // ============================================================================
@@ -333,15 +333,13 @@ do {
         workspace: ws,
         now: fixedNow
     )
-    expect(bundle.branches.count == 3, "U05.1", "应预埋 3 条反手分支")
-    expect(bundle.branches.last?.counterReply.contains("不辣") == true, "U05.2", "换地点预埋分支应自动避开不吃辣硬约束")
+    expect(bundle.branches.isEmpty, "U05.1", "不再预埋写死的假回复")
 
     let hitBusy = GoutouSpeculativePrefetchStore.matchIncoming("今晚临时加班可能没空", for: personP, workspace: ws, now: fixedNow.addingTimeInterval(30))
-    expect(hitBusy != nil && hitBusy?.matchedKeyword == "加班", "U05.3", "应零延迟命中忙碌/改期分支")
-    expect((hitBusy?.latencyMs ?? 999) < 120, "U05.4", "本地预推演匹配耗时必须 < 120ms")
+    expect(hitBusy == nil, "U05.3", "没有真实预生成结果时绝不弹「秒命中」")
 
     let hitPlace = GoutouSpeculativePrefetchStore.matchIncoming("那家店排队人太多了", for: personP, workspace: ws, now: fixedNow.addingTimeInterval(40))
-    expect(hitPlace?.branch.counterReply.contains("不辣") == true, "U05.5", "换地点命中句必须合规")
+    expect(hitPlace == nil, "U05.5", "换地点同样不弹写死句")
 
     let miss = GoutouSpeculativePrefetchStore.matchIncoming("今天猫抓了沙发", for: personP, workspace: ws, now: fixedNow.addingTimeInterval(50))
     expect(miss == nil, "U05.6", "未匹配关键词时应安静返回 nil")

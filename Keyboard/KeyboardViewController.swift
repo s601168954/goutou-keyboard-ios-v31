@@ -131,6 +131,19 @@ final class KeyboardViewController: UIInputViewController {
     private var activeSmartReplies: [String] = []
     private var activeReplyOptions: [GoutouAgentReplyOption] = []
     private var activeSmartPersonName: String?
+    /// v5.0.21 (3.3)：当前联系人关系标签（缺省为 nil -> 默认「普通熟人」，绝不推断为恋爱）
+    private var activeSmartPersonRelationship: String?
+    /// v5.0.21 (3.2/3.7)：保留最近一次选中的语气和可重试动作，失败时草稿与语气不丢失
+    private var lastSelectedToneHint: String?
+    private enum LastFailedGenerationAction {
+        case quickNext(overrideText: String?)
+        case regenerate
+        case tone(toneHint: String, draft: String)
+        case rewrite(draft: String, tone: String)
+        case askBrain(query: String, draft: String)
+    }
+    private var lastFailedGenerationAction: LastFailedGenerationAction?
+    private var lastFailureReason: String?
     private var activeSmartHeadline: String = ""
     private var activeSmartSubtext: String = ""
     private var activeSmartGuides: [String] = []
@@ -448,6 +461,92 @@ final class KeyboardViewController: UIInputViewController {
         activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "默认对象"
     }
 
+    /// v5.0.21 (3.3)：当前对象关系（主 App 8 种关系直传；未知/旧数据一律默认「普通熟人」，严禁默认恋爱）
+    private var currentPersonRelationship: String {
+        if let rel = activeSmartPersonRelationship?.trimmingCharacters(in: .whitespacesAndNewlines), !rel.isEmpty {
+            return rel == "其他" ? "普通熟人" : rel
+        }
+        if let pid = currentEffectivePersonID {
+            let d = workspaceForAgent.loadDossier(personID: pid, fallbackName: currentPersonName)
+            let label = d.relationshipLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty && label != "熟悉中" {
+                return label == "其他" ? "普通熟人" : label
+            }
+        }
+        return "普通熟人"
+    }
+
+    private var isCurrentPersonRomantic: Bool {
+        GoutouSkillRouter.isRomanticRelationship(currentPersonRelationship)
+    }
+
+    private func classifyFailureReason(error: Error? = nil, statusCode: Int? = nil, finishReason: String? = nil, rawReason: String? = nil) -> String {
+        if let r = rawReason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+            let low = r.lowercased()
+            if r.contains("没配模型") || low.contains("no_llm") || low.contains("not_configured") { return "没配模型" }
+            if r.contains("密钥错") || low.contains("invalid_api_key") || low.contains("unauthorized") { return "密钥错" }
+            if r.contains("额度不足") || low.contains("quota") || low.contains("insufficient") || low.contains("rate_limit") { return "额度不足" }
+            if r.contains("超时") || low.contains("timeout") { return "超时" }
+            if r.contains("截断") || low.contains("truncat") || low.contains("length") { return "截断" }
+            if r.contains("网关没开") || low.contains("unreachable") || low.contains("connection refused") { return "网关没开" }
+            return String(r.prefix(24))
+        }
+        if finishReason == "length" { return "截断" }
+        if let code = statusCode {
+            if code == 401 || code == 403 { return "密钥错" }
+            if code == 402 || code == 429 { return "额度不足" }
+            if code == 408 || code == 504 { return "超时" }
+            if code >= 500 { return "网关没开" }
+        }
+        if let aiErr = error as? GoutouAIError {
+            switch aiErr {
+            case .notConfigured: return "没配模型"
+            case .badURL: return "网关地址错"
+            case .timeout: return "超时"
+            case .truncated, .reasoningOnly(true): return "截断"
+            case .http(let code, _):
+                if code == 401 || code == 403 { return "密钥错" }
+                if code == 402 || code == 429 { return "额度不足" }
+                return "HTTP \(code)"
+            case .network: return "网关没开"
+            case .empty, .badJSON, .reasoningOnly(false): return "返回格式异常"
+            }
+        }
+        if let nsErr = error as NSError? {
+            if nsErr.domain == NSURLErrorDomain {
+                if nsErr.code == NSURLErrorTimedOut { return "超时" }
+                if nsErr.code == NSURLErrorCannotConnectToHost || nsErr.code == NSURLErrorCannotFindHost || nsErr.code == NSURLErrorNotConnectedToInternet {
+                    return "网关没开"
+                }
+            }
+        }
+        return "网络异常"
+    }
+
+    private func presentGenerationFailure(
+        reason: String,
+        retryAction: LastFailedGenerationAction,
+        preserveDraftAndTone: Bool = false
+    ) {
+        let cleanReason = classifyFailureReason(rawReason: reason)
+        lastFailureReason = cleanReason
+        lastFailedGenerationAction = retryAction
+        deluxeLoading = false
+        isStreamingCandidates = false
+        if !preserveDraftAndTone {
+            activeSmartReplies = []
+            activeReplyOptions = []
+        }
+        let bannerText = "没生成出来 · 点重试（\(cleanReason)）"
+        deluxeBanner = bannerText
+        if activeOverlay == .deluxeHub {
+            refreshDeluxeHub()
+        } else if !isActivelyComposingOrSelecting {
+            updateKeyboardHeight(for: weTypeSmartHeight)
+            weTypeTopBar?.render(.failed(reason: cleanReason))
+        }
+    }
+
     private func currentStoragePersonKey() -> String {
         (currentEffectivePersonID ?? activeProfileID).uuidString
     }
@@ -633,6 +732,10 @@ final class KeyboardViewController: UIInputViewController {
         deluxeLoading = false
         deluxeBanner = nil
         activeSmartPersonName = name
+        activeSmartPersonRelationship = nil
+        lastSelectedToneHint = nil
+        lastFailedGenerationAction = nil
+        lastFailureReason = nil
         bridgePersonID = id
         bridgeMemories = []
         activeSmartReplies = []
@@ -3603,7 +3706,11 @@ extension KeyboardViewController {
             activeStrategicIntentTitle = nil
             activeStrategicIntentInstruction = nil
             deluxeBanner = nil
-            runQuickNextSentence()
+            if let retry = lastFailedGenerationAction, lastFailureReason != nil {
+                executeRetryAction(retry)
+            } else {
+                runQuickNextSentence()
+            }
 
         case .triggerPlaybookAI:
             deluxeBanner = "正在分析聊天…"
@@ -4060,7 +4167,7 @@ extension KeyboardViewController {
                 config: cfg,
                 contactName: contactName,
                 waitForReplies: waitForReplies,
-                timeoutSeconds: 8.5
+                timeoutSeconds: 28.0
             ) else {
                 await MainActor.run {
                     self?.deluxeBanner = "⚠️ 切换「\(contactName)」超时，请确认电脑端私有大脑在线后重试"
@@ -4280,37 +4387,17 @@ extension KeyboardViewController {
             workspace: workspaceForAgent
         )
 
-        // 离线或未配置模型：同步零延迟产出本地 3 专家辩论 + 孪生压测 + 口癖合成（0ms 可用！）
+        // v5.0.21 (3.2)：没有模型时严禁输出写死句或假孪生分数，直接返回诚实失败提示
         guard hasFullAccess, let cfg = config, cfg.isReady || cfg.hasBrainServer else {
-            let dossier = currentEffectivePersonID.map { workspaceForAgent.loadDossier(personID: $0, fallbackName: currentPersonName) }
-            let history = currentEffectivePersonID.map { workspaceForAgent.loadSessionMessages(for: $0, limit: 30) } ?? []
-            let isWP = query.contains("老板") || query.contains("领导") || query.contains("汇报")
-            let lineA = isWP
-                ? "核心进度已就绪，新增项预计多2天；方案A按原期先上、方案B顺延两天齐发，您看先走哪版？"
-                : "时间先不动，我挑两家清静不用排队的备选发你选一个就行"
-            let lineB = isWP
-                ? "理解这版节奏紧，我今晚先把核心模块跑通，顺带把折中排期发您定夺"
-                : "别太赶，按你舒服的节奏来，细节我来挑好发你看就行"
-            let simA = GoutouDigitalTwinSubagent.simulateLocally(draft: lineA, personName: currentPersonName, dossier: dossier, sessionHistory: history, constraints: persistedConstraints)
-            let simB = GoutouDigitalTwinSubagent.simulateLocally(draft: lineB, personName: currentPersonName, dossier: dossier, sessionHistory: history, constraints: persistedConstraints)
-            let winner = simA.scoreDelta >= simB.scoreDelta ? (lineA, simA) : (lineB, simB)
-            let deltaStr = winner.1.scoreDelta >= 0 ? "+\(winner.1.scoreDelta)" : "\(winner.1.scoreDelta)"
-            activeLiveSpecialists = [
-                GoutouSpecialistVerdict(role: .strategist, badge: "操盘手", thesis: "低需求感给二选一推进", proposedLine: lineA),
-                GoutouSpecialistVerdict(role: .empathy, badge: "共鸣师", thesis: "降低对方心理压力稳住松弛感", proposedLine: lineB),
-                GoutouSpecialistVerdict(role: .twinCritic, badge: "孪生\(String(currentPersonName.prefix(4))) \(deltaStr)", thesis: "预计回「\(winner.1.predictedReply)」", proposedLine: winner.0, scoreDelta: winner.1.scoreDelta),
-                GoutouSpecialistVerdict(role: .voiceSynthesizer, badge: "口癖已对齐", thesis: "已过硬约束与去 AI 味合成", proposedLine: winner.0)
-            ]
-            let safeLines = vetKeyboardCandidates([winner.0, simA.scoreDelta >= simB.scoreDelta ? lineB : lineA])
+            let reason = !hasFullAccess ? "未开完全访问" : "没配模型"
+            activeLiveSpecialists = []
             activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
                 isUser: false,
-                text: "⚔️ 本地 3 专家并发对抗完成：操盘手与共鸣师经 1:1 孪生\(currentPersonName)压测（\(deltaStr)），已合成最终合规原话。",
-                suggestedLines: Array(safeLines.prefix(2)),
-                reasoningTrace: activeLiveSpecialists.map { "[\($0.badge)] \($0.thesis)" },
-                twinVerdict: "\(winner.1.verdict)（\(deltaStr)）· 预计回「\(winner.1.predictedReply)」"
+                text: "没生成出来 · 点重试（\(reason)）",
+                suggestedLines: []
             ))
             agentChatStore.save(activeAgentChatMessages, for: currentStoragePersonKey())
-            deluxeBanner = nil
+            deluxeBanner = "没生成出来 · 点重试（\(reason)）"
             refreshDeluxeHub()
             return
         }
@@ -4597,34 +4684,54 @@ extension KeyboardViewController {
         }
     }
 
-    /// v5.0.18 Phase 3：军师菜单「换语气 / 润色」优先直连 PC 后端单次极速出 3 句到 38pt 顶栏，不跳 332pt 大屏！
-    private func runToneRegenerateFromBrainOrLocal(toneHint: String) {
-        let draft = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// v5.0.21 (3.2/3.6/3.7)：军师菜单「换语气 / 润色」优先直连 PC 后端（等待 28s > 服务端 20s，带请求 ID 去重）；
+    /// 失败时保留草稿与语气选择，显示「没生成出来 · 点重试（原因）」，绝不丢草稿/语气也不两头各跑一次！
+    private func runToneRegenerateFromBrainOrLocal(toneHint: String, explicitDraft: String? = nil) {
+        let draft = (explicitDraft ?? effectiveHostDraftBeforeInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        lastSelectedToneHint = toneHint
+        if !draft.isEmpty {
+            activeRewriteDraft = draft
+        }
+        let previousReplies = activeSmartReplies
         if hasFullAccess, let cfg = config, cfg.hasBrainServer {
             let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
             let capturedDocID = typingSessionGuard.documentID
+            let reqID = UUID().uuidString
             let label = toneHint == "rewrite" ? "正在润色草稿…" : "正在按新语气生成 3 句…"
             weTypeTopBar?.render(.loading(label))
             Task { [weak self] in
-                if let snap = await GoutouSovereignBrainClient.regenerateLiveReplies(
+                let res = await GoutouSovereignBrainClient.regenerateLiveRepliesDetailed(
                     config: cfg,
                     contactName: contact,
                     toneHint: toneHint,
                     draft: draft,
-                    timeoutSeconds: 12.0
-                ) {
-                    await MainActor.run {
-                        self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
-                    }
-                } else {
-                    await MainActor.run {
-                        self?.runQuickNextSentence(skipDraftDirectives: true)
+                    excludeReplies: previousReplies,
+                    requestID: reqID,
+                    timeoutSeconds: 28.0
+                )
+                await MainActor.run {
+                    guard let self else { return }
+                    if let snap = res.snapshot, let thread = snap.activeThread, !thread.replies.isEmpty {
+                        self.lastFailureReason = nil
+                        self.lastFailedGenerationAction = nil
+                        self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                    } else {
+                        let reason = res.errorReason ?? (res.snapshot?.llmConfigured == false ? "没配模型" : "超时")
+                        self.presentGenerationFailure(
+                            reason: reason,
+                            retryAction: .tone(toneHint: toneHint, draft: draft),
+                            preserveDraftAndTone: true
+                        )
                     }
                 }
             }
             return
         }
-        runQuickNextSentence(skipDraftDirectives: true)
+        if toneHint == "rewrite" && !draft.isEmpty {
+            runInlineDraftRewrite(overrideDraft: draft, overrideTone: toneHint)
+        } else {
+            runQuickNextSentence(skipDraftDirectives: true)
+        }
     }
 
     /// v5.0.3 / v5.0.12 安全加固版静默桥接同步：读取最新桥接包并统一走 `applyBridgePayload` 生产门禁。
@@ -4766,6 +4873,9 @@ extension KeyboardViewController {
             }
         }
 
+        if let rel = payload.activePersonRelationship?.trimmingCharacters(in: .whitespacesAndNewlines), !rel.isEmpty {
+            activeSmartPersonRelationship = (rel == "其他") ? "普通熟人" : rel
+        }
         if let snap = payload.publicSnapshot {
             activePublicSnapshot = snap
         }
@@ -5070,32 +5180,26 @@ extension KeyboardViewController {
         completion(false)
     }
 
+    /// v5.0.21 (3.4/3.7)：实时/识屏聊天绝对优先于剪贴板；普通复制内容绝不当成「对方说的」；绝不把旧候选拼回上下文！
     private func latestAvailableContext(overrideText: String? = nil) -> (text: String, hasIncoming: Bool) {
         if let text = overrideText?.trimmed, !text.isEmpty {
             return ("对方刚发来：\(text)", true)
         }
-        let clip = hasFullAccess ? clipboardText() : nil
-        let copiedChat = clip.flatMap { try? GoutouChatClipboardCodec.decode($0) }
-        if let messages = copiedChat?.messages ?? recognizedChat.active?.messages, !messages.isEmpty {
+        // 1. 实时/识屏聊天记录最高优先（绝不被剪贴板抢占）
+        if let messages = recognizedChat.active?.messages, !messages.isEmpty {
             let recent = messages.suffix(12)
             let text = recent.map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
             return (text, recent.contains { $0.role == .other && !$0.text.trimmed.isEmpty })
         }
-        if let clip, clip.count <= 800, !GoutouSmartBridge.isTextTransfer(clip), !clip.hasPrefix(GoutouConfig.marker) {
-            WeTypeClipboardHistory.record(clip)
-            return ("对方刚发来：\(clip)", true)
+        // 2. 仅当剪贴板是结构化聊天包（GoutouChatClipboardCodec）时才作为聊天记录读取；普通复制文本绝不当成对方说的话！
+        let clip = hasFullAccess ? clipboardText() : nil
+        if let copiedChat = clip.flatMap({ try? GoutouChatClipboardCodec.decode($0) }), !copiedChat.messages.isEmpty {
+            let recent = copiedChat.messages.suffix(12)
+            let text = recent.map { "\($0.role.displayName): \($0.text)" }.joined(separator: "\n")
+            return (text, recent.contains { $0.role == .other && !$0.text.trimmed.isEmpty })
         }
         if let draft = textDocumentProxy.documentContextBeforeInput?.trimmed, !draft.isEmpty {
             return ("我正在输入：\(draft)", false)
-        }
-        // v5.0.9：GTB1 不可信剪贴板识屏不含原始消息列表，回退用本轮局势摘要与候选支撑「换一批 / 1秒调教」
-        if !activeSmartHeadline.isEmpty || !activeSmartReplies.isEmpty {
-            let summary = [activeSmartHeadline, activeSmartReplies.first ?? ""]
-                .filter { !$0.isEmpty }
-                .joined(separator: "｜上一版候选：")
-            if !summary.isEmpty {
-                return ("当前局势参考：\(summary)", true)
-            }
         }
         return ("", false)
     }
@@ -5169,18 +5273,11 @@ extension KeyboardViewController {
         }
 
         if !hasFullAccess || config == nil || !(config?.isReady ?? false) {
-            // 离线/未配模型但已有本轮语义信号或已确认跟进目标时，直接给出有根据的本地动态决策与适配出句（绝不发送私密目标）
-            if buildDynamicGoalDecision().offlineReplies != nil {
-                applyGroundedOfflineDecision(sourceText: latestAvailableContext(overrideText: overrideText).text)
-                return
+            let reason = !hasFullAccess ? "未开完全访问" : "没配模型"
+            if let note = buildDynamicGoalDecision().note {
+                activeSmartHeadline = "本地提示（非 AI 生成）：\(note)"
             }
-            let msg = !hasFullAccess
-                ? "未开「允许完全访问」，微信内无法联网：设置→键盘→狗头军师开启"
-                : "请先在键盘「🐶 → ⚙ 设置 → 配置键盘本机接口」完成配置"
-            deluxeBanner = msg
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice(msg))
+            presentGenerationFailure(reason: reason, retryAction: .quickNext(overrideText: overrideText))
             return
         }
 
@@ -5189,7 +5286,7 @@ extension KeyboardViewController {
         let context = latestAvailableContext(overrideText: overrideText)
         let contextText = context.text
         guard !contextText.isEmpty else {
-            let msg = "请先识屏或复制对方的消息。"
+            let msg = "请先识屏或同步聊天记录。"
             deluxeBanner = msg
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
             updateKeyboardHeight(for: weTypeSmartHeight)
@@ -5197,7 +5294,14 @@ extension KeyboardViewController {
             return
         }
 
-        let routed = GoutouSkillRouter.shared.routedPromptSupplement(for: contextText, warmthScore: currentScore, maxDocs: 2)
+        let relLabel = currentPersonRelationship
+        let isRomantic = isCurrentPersonRomantic
+        let routed = GoutouSkillRouter.shared.routedPromptSupplement(
+            for: contextText,
+            warmthScore: currentScore,
+            relationship: relLabel,
+            maxDocs: 2
+        )
         activeSmartGuides = routed.titles
         activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: contextText)
         let myRecentTexts = (recognizedChat.active?.messages ?? []).filter { $0.role == .me }.map(\.text)
@@ -5221,14 +5325,16 @@ extension KeyboardViewController {
         let pluginHeader = activePluginBlock.isEmpty ? "" : "【用户已启用的自定义军师插件】\n\(activePluginBlock)"
         let memoryHints = currentMemories.prefix(8).map { "- \($0)" }.joined(separator: "\n")
         let priorOps = activeLovePlaybook?.agentPlan?.selfLearning
-        let grandmasterBlock = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
-            personName: currentPersonName,
-            relationship: "重点发展对象",
-            memories: currentMemories,
-            ecgSummary: activeInvestmentBadge ?? "结合聊天判断投入天平",
-            previousScore: currentScore,
-            priorSelfLearning: priorOps
-        )
+        let grandmasterBlock: String = isRomantic
+            ? GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
+                personName: currentPersonName,
+                relationship: relLabel,
+                memories: currentMemories,
+                ecgSummary: activeInvestmentBadge ?? "结合聊天判断投入天平",
+                previousScore: currentScore,
+                priorSelfLearning: priorOps
+            )
+            : "【当前对象关系：\(relLabel)（非恋爱关系）】请保持得体自然的分寸，严禁暧昧、撩人或恋爱推拉腔，聚焦当下实际问题。"
         let latestAnchorBlock: String = {
             if let msgs = recognizedChat.active?.messages, !msgs.isEmpty {
                 var tailCount = 0
@@ -5243,10 +5349,14 @@ extension KeyboardViewController {
             return ""
         }()
         let constraintBlock = GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints())
+        let roleHeader = isRomantic
+            ? "你是「狗头军师」中文沟通与恋爱助手，直接给出自然真人短句回复。"
+            : "你是「狗头军师」中文沟通助手（当前关系：\(relLabel)），直接给出得体自然的真人微信回复，严禁暧昧。"
         let systemPrompt = """
-        你是「狗头军师 AI Agent」——情商 200 的实战私人军师，不是背心理学名词的填表机器！
+        \(roleHeader)
+        【严禁编造事实红线】用户没给过的时间（如具体几点前）、地点、金额、折扣、已做过的事（如已订座/已发完），一律不得断言；没确定的可以反问，或说「我看下再回你」「核对完发你」。
         \(GoutouAgentCouncilProtocol.internalVettingInstruction)
-        【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)
+        \(isRomantic ? "【亲密度与微人设】\(intimacyBlock) 微人设：\(personaBlock)。\(mbtiBlock)" : "【关系分寸】严格按「\(relLabel)」沟通，不得越界。")
         \(constraintBlock)
         \(intentBlock)
         \(pluginHeader)
@@ -5261,19 +5371,17 @@ extension KeyboardViewController {
         \(grandmasterBlock)
         请结合聊天内容（务必紧扣最底端对方最新发的消息，绝不回旧句），输出严格合法 JSON（不要 Markdown 围栏）：
         {
-          "headline": "24字以内一针见血局势真诊断",
-          "subtext": "40字以内对方真实内心潜台词",
+          "headline": "24字以内一针见血局势判断",
+          "subtext": "40字以内对方真实意图",
           "reply_options": [
-            {"tag": "最稳杀招", "text": "零AI味真人微信短句", "expected_reaction": "预期她怎么回(<=18字)"},
-            {"tag": "轻推拉", "text": "...", "expected_reaction": "..."},
-            {"tag": "反客为主", "text": "...", "expected_reaction": "..."},
-            {"tag": "进退留白", "text": "...", "expected_reaction": "..."}
+            {"tag": "2~4字场景意图(如答应/改时间/婉拒/先核对)", "text": "零AI味真人微信短句", "expected_reaction": "预期对方怎么回(<=18字)"},
+            {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."},
+            {"tag": "2~4字场景意图", "text": "...", "expected_reaction": "..."}
           ],
-          "replies": ["回复1", "回复2", "回复3", "回复4"],
-          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."],
-          "playbook": { ...完整智能体操盘结构... }
+          "replies": ["回复1", "回复2", "回复3"],
+          "follow_ups": ["对方积极：...", "对方含糊：...", "对方冷淡：..."]\(isRomantic ? ",\n          \"playbook\": { ...完整智能体操盘结构... }" : "")
         }
-        要求：宁缺毋滥，reply_options 给 4 条可直接发微信、角度拉开、零 AI 味的真人口语成品，不带序号，高度贴合本人原声与真实档案。
+        要求：reply_options 给 3~4 条角度明显拉开、可直接发微信、零 AI 味、绝不编造未确认事实的真人口语成品，不带序号。
         """
         let userPrompt: String = {
             var parts: [String] = []
@@ -5344,7 +5452,7 @@ extension KeyboardViewController {
         let myTexts = recentMsgs.filter { $0.role == .me }.map(\.text)
         let prompts = GoutouAdversarialSimulation.buildPrompt(
             personName: currentPersonName,
-            relationship: "重点发展对象",
+            relationship: currentPersonRelationship,
             memories: currentMemories,
             recentChat: recentChat,
             selfLearning: activeLovePlaybook?.agentPlan?.selfLearning,
@@ -5418,13 +5526,8 @@ extension KeyboardViewController {
         activeRewriteDraft = "\(slash.command) \(slash.argument)".trimmed
 
         if !hasFullAccess || config == nil || !(config?.isReady ?? false) {
-            activeSmartReplies = slash.offlineTemplates
-            updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.smartReplies(
-                personName: "\(slash.command)\(slash.label)",
-                items: slash.offlineTemplates,
-                isRewrite: true
-            ))
+            let reason = !hasFullAccess ? "未开完全访问" : "没配模型"
+            presentGenerationFailure(reason: reason, retryAction: .quickNext(overrideText: nil), preserveDraftAndTone: true)
             return
         }
 
@@ -5454,27 +5557,25 @@ extension KeyboardViewController {
         flushComposing()
         flushFullPinyin()
 
+        let rawDraft = (overrideDraft ?? textDocumentProxy.documentContextBeforeInput ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tone = overrideTone ?? lastSelectedToneHint ?? keyboardPrefs.defaultTone
+        if !rawDraft.isEmpty {
+            activeRewriteDraft = rawDraft
+        }
+        lastSelectedToneHint = tone
+
         guard hasFullAccess else {
-            let msg = "未开「允许完全访问」：设置→键盘→狗头军师开启"
-            deluxeBanner = msg
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice(msg))
+            presentGenerationFailure(reason: "未开完全访问", retryAction: .rewrite(draft: rawDraft, tone: tone), preserveDraftAndTone: true)
             return
         }
         if config == nil || !(config?.isReady ?? false) {
             syncFromSmartBridge(allowPasteboard: hasFullAccess)
         }
         guard let cfg = config, cfg.isReady else {
-            let msg = "请先在狗头军师 App 配好模型接口"
-            deluxeBanner = msg
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            updateKeyboardHeight(for: weTypeSmartHeight)
-            weTypeTopBar?.render(.notice(msg))
+            presentGenerationFailure(reason: "没配模型", retryAction: .rewrite(draft: rawDraft, tone: tone), preserveDraftAndTone: true)
             return
         }
-        let rawDraft = (overrideDraft ?? textDocumentProxy.documentContextBeforeInput ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawDraft.isEmpty else {
             openDeluxeHub(tab: .strategy)
             return
@@ -5482,7 +5583,6 @@ extension KeyboardViewController {
         let targetDraft = rawDraft.count > 120 ? String(rawDraft.suffix(120)) : rawDraft
         draftLengthBeforeRewrite = (overrideDraft == nil) ? targetDraft.count : 0
         activeRewriteDraft = targetDraft
-        let tone = overrideTone ?? keyboardPrefs.defaultTone
         // v5.0.2 / v5.0.3：若对方已明确要求停止联系，润色同样拦截，不继续生成对外候选！
         if isCurrentContactSuppressed {
             clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，建议停手别再发。")
@@ -5498,7 +5598,8 @@ extension KeyboardViewController {
         let visibleEvidence = activePublicSnapshot ?? latestAvailableContext().text
         let compactSkillCue = GoutouSkillRouter.shared.routedCompactStyleCue(
             for: visibleEvidence.isEmpty ? targetDraft : "\(visibleEvidence)\n\(targetDraft)",
-            warmthScore: currentScore
+            warmthScore: currentScore,
+            relationship: currentPersonRelationship
         )
         let combinedBounds = ["润色目标风格：\(tone)", compactSkillCue, abstractBound, constraintBlock]
             .filter { !$0.isEmpty }
@@ -5660,12 +5761,11 @@ extension KeyboardViewController {
                         }
 
                     default:
-                        let msg = errMsg ?? "生成未完成，可点重试"
-                        self.deluxeBanner = msg
-                        if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                        if !self.isActivelyComposingOrSelecting {
-                            self.weTypeTopBar?.render(.notice(msg))
-                        }
+                        let reason = self.classifyFailureReason(rawReason: errMsg ?? "超时")
+                        let retryAct: LastFailedGenerationAction = isRewrite
+                            ? .rewrite(draft: self.activeRewriteDraft, tone: self.lastSelectedToneHint ?? self.keyboardPrefs.defaultTone)
+                            : .quickNext(overrideText: nil)
+                        self.presentGenerationFailure(reason: reason, retryAction: retryAct, preserveDraftAndTone: isRewrite)
                     }
                 }
             }
@@ -5726,59 +5826,34 @@ extension KeyboardViewController {
 
                 if let err = error as NSError?, err.code == NSURLErrorCancelled { return }
                 if let err = error as NSError? {
-                    let hint: String
-                    if err.code == NSURLErrorNotConnectedToInternet || err.code == NSURLErrorCannotFindHost {
-                        hint = "网络未通（若开着 LocalDevVPN 或代理请先检查），已切离线锦囊"
-                    } else if err.code == NSURLErrorTimedOut {
-                        hint = "模型响应超时，已切离线锦囊"
-                    } else {
-                        hint = "连接失败(\(err.code))：\(err.localizedDescription)"
-                    }
-                    // 断网自动兜底离线 43 篇锦囊，绝不让用户卡死
-                    let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: fallbackSourceText)
-                    self.activeSmartHeadline = offline.headline
-                    self.activeSmartSubtext = hint
-                    self.activeSmartGuides = [offline.guideTitle]
-                    if isRewrite {
-                        self.activeRewriteReplies = offline.replies
-                    } else {
-                        self.activeSmartReplies = offline.replies
-                    }
-                    self.deluxeBanner = hint
-                    if self.activeOverlay == .deluxeHub {
-                        self.refreshDeluxeHub()
-                    } else if !self.isActivelyComposingOrSelecting {
-                        self.weTypeTopBar?.render(.smartReplies(
-                            personName: "离线兜底",
-                            items: offline.replies,
-                            isRewrite: isRewrite
-                        ))
-                    }
+                    let reason = self.classifyFailureReason(error: err)
+                    let retryAct: LastFailedGenerationAction = isRewrite
+                        ? .rewrite(draft: self.activeRewriteDraft, tone: self.lastSelectedToneHint ?? self.keyboardPrefs.defaultTone)
+                        : .quickNext(overrideText: nil)
+                    self.presentGenerationFailure(reason: reason, retryAction: retryAct, preserveDraftAndTone: isRewrite)
                     return
                 }
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    let msg = http.statusCode == 401
-                        ? "API Key 无效 (HTTP 401)，请回 App 重新同步"
-                        : "模型接口异常 (HTTP \(http.statusCode))"
-                    self.deluxeBanner = msg
-                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                    if !self.isActivelyComposingOrSelecting {
-                        self.weTypeTopBar?.render(.notice(msg))
-                    }
+                    let reason = self.classifyFailureReason(statusCode: http.statusCode)
+                    let retryAct: LastFailedGenerationAction = isRewrite
+                        ? .rewrite(draft: self.activeRewriteDraft, tone: self.lastSelectedToneHint ?? self.keyboardPrefs.defaultTone)
+                        : .quickNext(overrideText: nil)
+                    self.presentGenerationFailure(reason: reason, retryAction: retryAct, preserveDraftAndTone: isRewrite)
                     return
                 }
                 guard let data,
                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let choices = root["choices"] as? [[String: Any]],
-                      let msg = choices.first?["message"] as? [String: Any]
+                      let firstChoice = choices.first,
+                      let msg = firstChoice["message"] as? [String: Any]
                 else {
-                    self.deluxeBanner = "模型返回为空，请重试"
-                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                    if !self.isActivelyComposingOrSelecting {
-                        self.weTypeTopBar?.render(.notice("模型返回为空，请重试"))
-                    }
+                    let retryAct: LastFailedGenerationAction = isRewrite
+                        ? .rewrite(draft: self.activeRewriteDraft, tone: self.lastSelectedToneHint ?? self.keyboardPrefs.defaultTone)
+                        : .quickNext(overrideText: nil)
+                    self.presentGenerationFailure(reason: "返回格式异常", retryAction: retryAct, preserveDraftAndTone: isRewrite)
                     return
                 }
+                let finishReason = firstChoice["finish_reason"] as? String
 
                 let rawText = GoutouAIClient.stripThinking(GoutouAIClient.extractText(from: msg))
                 let dict = GoutouAIClient.decodePayload(rawText) ?? GoutouAIClient.lenientFields(in: rawText)
@@ -5813,14 +5888,16 @@ extension KeyboardViewController {
                     }
                 }
                 guard !replies.isEmpty else {
-                    self.deluxeBanner = "解析失败，点 ↻ 重试"
-                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                    if !self.isActivelyComposingOrSelecting {
-                        self.weTypeTopBar?.render(.notice("解析失败，点 ↻ 重试"))
-                    }
+                    let reason = self.classifyFailureReason(finishReason: finishReason, rawReason: finishReason == "length" ? "截断" : "返回格式异常")
+                    let retryAct: LastFailedGenerationAction = isRewrite
+                        ? .rewrite(draft: self.activeRewriteDraft, tone: self.lastSelectedToneHint ?? self.keyboardPrefs.defaultTone)
+                        : .quickNext(overrideText: nil)
+                    self.presentGenerationFailure(reason: reason, retryAction: retryAct, preserveDraftAndTone: isRewrite)
                     return
                 }
 
+                self.lastFailureReason = nil
+                self.lastFailedGenerationAction = nil
                 self.deluxeBanner = nil
                 if isRewrite {
                     self.activeRewriteReplies = Array(replies.prefix(3))
@@ -6070,27 +6147,35 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             proposePrivateGoal(q)
             return
         }
-        // v5.0.18 Phase 3：连接 PC 私有大脑时，「问军师」全程托管给 PC 后端，3 句直出 38pt 顶栏零跳高！
+        // v5.0.21 (3.2/3.6)：连接 PC 私有大脑时，「问军师」托管给 PC 后端（等待 28s > 服务端 20s，带 request_id 去重，失败诚实提示不双发）
         if hasFullAccess, let cfg = config, cfg.hasBrainServer {
             let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
             let draft = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
             let capturedDocID = typingSessionGuard.documentID
+            let reqID = UUID().uuidString
             weTypeTopBar?.render(.loading("军师后端思考中…"))
             Task { [weak self] in
-                if let snap = await GoutouSovereignBrainClient.askLiveBrain(
+                let res = await GoutouSovereignBrainClient.askLiveBrainDetailed(
                     config: cfg,
                     contactName: contact,
                     query: q,
                     draft: draft,
-                    timeoutSeconds: 14.0
-                ) {
-                    await MainActor.run {
-                        self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
-                    }
-                } else {
-                    await MainActor.run {
-                        self?.openDeluxeHub(tab: .askAgent)
-                        self?.runKeyboardAgentChat(query: q)
+                    requestID: reqID,
+                    timeoutSeconds: 28.0
+                )
+                await MainActor.run {
+                    guard let self else { return }
+                    if let snap = res.snapshot, let thread = snap.activeThread, !thread.replies.isEmpty {
+                        self.lastFailureReason = nil
+                        self.lastFailedGenerationAction = nil
+                        self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                    } else {
+                        let reason = res.errorReason ?? (res.snapshot?.llmConfigured == false ? "没配模型" : "超时")
+                        self.presentGenerationFailure(
+                            reason: reason,
+                            retryAction: .askBrain(query: q, draft: draft),
+                            preserveDraftAndTone: !draft.isEmpty
+                        )
                     }
                 }
             }
@@ -6305,29 +6390,24 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         activePitfallWarning = "已停止对外出句与待发提醒，保留正常手动输入。"
     }
 
-    /// 依据本轮已核实语义信号与用户已确认目标状态生成本地动态决策：
+    /// 依据本轮已核实语义信号与用户已确认目标状态生成本地规则提示与在线动作边界（v5.0.21 3.2：彻底删除写死假 AI 回复，仅留本地规则提示）：
     /// 绝不引用或拼接任何私密目标原文、私密原因或 GTGoalCard 原文！
-    private func buildDynamicGoalDecision() -> (note: String?, abstractPromptBound: String?, offlineReplies: [String]?) {
-        guard !isCurrentContactSuppressed else { return (nil, nil, nil) }
+    private func buildDynamicGoalDecision() -> (note: String?, abstractPromptBound: String?) {
+        guard !isCurrentContactSuppressed else { return (nil, nil) }
         if let card = currentGoalCard, card.actions.contains(.resume) {
-            return (nil, nil, nil)
+            return (nil, nil)
         }
         if lastAuthorizedGoalAction == .pause {
-            return (nil, nil, nil)
+            return (nil, nil)
         }
         if lastAuthorizedGoalAction == .done {
-            return ("这件事已办完，按平时自然轻松聊就行。", nil, nil)
+            return ("这件事已办完，按平时自然轻松聊就行。", nil)
         }
 
         if let reflection = activeAgentInsight?.selfReflection, !reflectionAcknowledged {
             return (
                 "🪞 自省提示：\(reflection.adjustmentHint)",
-                "【本轮动作边界】收回连续降温策略，使用自然带温度的真实短句回应，不端着也不讨好。",
-                [
-                    "刚才忙完才看手机，你今天顺不顺利呀",
-                    "没冷着你哈哈，刚手头事堆一起了，这周想怎么放松",
-                    "刚腾出手，正好想起问问你今晚打算怎么安排"
-                ]
+                "【本轮动作边界】收回连续降温策略，使用自然带温度的真实短句回应，不端着也不讨好。"
             )
         }
 
@@ -6335,67 +6415,37 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             if !sig.reliable {
                 return (
                     "这轮信息还不够稳，先温和轻接或观望，别替对方拍板。",
-                    "【本轮动作边界】当前信号可靠度不足，回复保持温和中性，不擅自拍板推进。",
-                    [
-                        "嗯嗯收到，你看方便怎么来都行",
-                        "好呀不着急，等你方便的时候再说",
-                        "明白啦，先按你舒服的节奏来"
-                    ]
+                    "【本轮动作边界】当前信号可靠度不足，回复保持温和中性，不擅自拍板推进。"
                 )
             }
             switch sig.kind {
             case .changePlace:
                 return (
-                    "对方想换个地方，原定时间照旧；围绕换店给 1～2 个省心备选，别重新翻时间。",
-                    "【本轮动作边界】对方倾向更换地点，保留原定时间，给出1～2个低压力省心备选，不追问不施压。",
-                    [
-                        "好呀，时间照旧，我再挑两家评分稳的发你选",
-                        "没问题，换一家更顺心的，你想吃清淡点还是偏辣一点",
-                        "行嘞那就换个地儿，晚点我挑两家顺路的发你"
-                    ]
+                    "对方想换个地方，原定时间照旧；围绕换店沟通，别重新翻时间。",
+                    "【本轮动作边界】对方倾向更换地点，保留原定时间，不追问不施压，严禁编造未挑好的具体餐厅。"
                 )
             case .reschedule:
                 return (
                     "对方需要改期，先自然接住给台阶，别当成已经约妥，留好下次敲时间的余地。",
-                    "【本轮动作边界】对方需要改期，当前时间尚未敲定，回复保持松弛给台阶，不催促不默认已约好。",
-                    [
-                        "没事儿，你先忙你的，空下来咱们再重新约",
-                        "完全理解，那就改天顺手再定时间，不着急",
-                        "好呀，你先顾好手头的事，等方便了再碰时间"
-                    ]
+                    "【本轮动作边界】对方需要改期，当前时间尚未敲定，回复保持松弛给台阶，不催促不默认已约好。"
                 )
             case .declinePlan:
                 return (
                     "对方婉拒了这次安排，体面收口留余地，不追问原因也不硬推。",
-                    "【本轮动作边界】对方婉拒了本次安排，体面给台阶轻松收口，不追问原因不施压。",
-                    [
-                        "好嘞明白，那这次先算啦，回头有空再聊",
-                        "没事呀，你先按自己节奏安排，不用不好意思",
-                        "懂的，那就不折腾这次啦，好好歇着"
-                    ]
+                    "【本轮动作边界】对方婉拒了本次安排，体面给台阶轻松收口，不追问原因不施压。"
                 )
             case .confirm:
                 return (
                     "对方已经点头确认，简短利落接住收尾就行，不用重复确认或画蛇添足。",
-                    "【本轮动作边界】对方已确认当前安排，简短利落接住并收尾，不重复发问不画蛇添足。",
-                    [
-                        "好嘞就这么定，到时候提前碰一下",
-                        "稳的，那我就照这个安排啦",
-                        "行呀，到时候见"
-                    ]
+                    "【本轮动作边界】对方已确认当前安排，简短利落接住并收尾，不重复发问不画蛇添足。"
                 )
             case .unclear:
                 return (
                     "这轮意思还不太明朗，先温和轻接或观望，别擅自替对方拍板。",
-                    "【本轮动作边界】本轮语义尚不明确，回复保持温和中性，不擅自推进或替对方拍板。",
-                    [
-                        "嗯嗯收到，你看方便怎么来都行",
-                        "好呀不着急，等你方便的时候再说",
-                        "明白啦，先按你舒服的节奏来"
-                    ]
+                    "【本轮动作边界】本轮语义尚不明确，回复保持温和中性，不擅自推进或替对方拍板。"
                 )
             case .stop:
-                return (nil, nil, nil)
+                return (nil, nil)
             case .none:
                 break
             }
@@ -6404,15 +6454,10 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         if let card = currentGoalCard, !card.actions.contains(.accept), !card.actions.contains(.resume) {
             return (
                 "跟进稳步推进中：保持松弛省心，不催促、不查户口。",
-                "【本轮动作边界】保持低压力自然推进，替对方省心，不催促不查户口。",
-                [
-                    "不着急，你先忙完，回头咱们顺手把细节敲一下",
-                    "我先挑两个稳妥选项备着，回头你选个顺眼的就行",
-                    "怎么舒服怎么来，不用操心细节"
-                ]
+                "【本轮动作边界】保持低压力自然推进，替对方省心，不催促不查户口。"
             )
         }
-        return (nil, nil, nil)
+        return (nil, nil)
     }
 
     /// 返回给在线提示词使用的纯抽象动作边界（严格枚举常量，绝不含任何私密目标、原因或卡片原文）。
@@ -6420,37 +6465,23 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         buildDynamicGoalDecision().abstractPromptBound ?? ""
     }
 
+    /// v5.0.21 (3.2)：无模型时绝不伪造任何 AI 候选！仅展示明确标注「本地提示（非 AI 生成）」的规则建议 + 诚实失败重试提示。
     private func applyGroundedOfflineDecision(sourceText: String) {
         let decision = buildDynamicGoalDecision()
-        if let customReplies = decision.offlineReplies, !customReplies.isEmpty {
-            activeSmartHeadline = decision.note ?? "已按当前节奏为你调整好离线回复"
-            activeSmartSubtext = "结合本轮语义离线生成（未发送任何私密目标或联网检索）"
-            activeSmartGuides = ["本轮语义决策"]
-            activeTimingAdvice = decision.note ?? GoutouPreSendGuard.timingAdvice(forIncoming: sourceText)
-            activeSmartReplies = customReplies
-            activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: customReplies)
-            activeSmartFollowUps = [
-                "对方明确点头：简短接住即可，不用重复确认",
-                "对方提出改期/换店：只调整变动的那一项，不翻旧账",
-                "对方冷淡或婉拒：体面收口留余地，不追问不施压"
-            ]
+        activeSmartReplies = []
+        activeReplyOptions = []
+        activeSmartFollowUps = []
+        activeSmartGuides = ["本地规则提示（非 AI 生成）"]
+        if let note = decision.note, !note.isEmpty {
+            activeSmartHeadline = "本地提示（非 AI 生成）：\(note)"
+            activeSmartSubtext = "未配置可用模型，未生成 AI 候选"
+            activeTimingAdvice = note
         } else {
-            let offline = GoutouSkillRouter.shared.offlineQuickAssist(for: sourceText)
-            activeSmartHeadline = offline.headline
-            activeSmartSubtext = "已使用 43 篇离线军师知识库应急生成（零网络延迟）"
-            activeSmartGuides = [offline.guideTitle]
+            activeSmartHeadline = "本地提示（非 AI 生成）：当前未配置 AI 模型"
+            activeSmartSubtext = "配置模型后即可生成真实 AI 候选"
             activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: sourceText)
-            activeSmartReplies = offline.replies
-            activeReplyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: offline.replies)
-            activeSmartFollowUps = [
-                "对方积极：顺势聊细节或给具体时间邀约",
-                "对方含糊：轻松带过不追问，留半天观察窗口",
-                "对方冷淡：主动收线保边界，把精力留给自己"
-            ]
         }
-        deluxeBanner = nil
-        refreshDeluxeHub()
-        refreshTopBarAndComposing()
+        presentGenerationFailure(reason: "没配模型", retryAction: .quickNext(overrideText: nil))
     }
 
     // MARK: - v5.0.2 键盘原生 AI Agent 引擎（B3 本轮临时微调 + SSE 流式首句 + 两步自博弈预演 + 私密问军师）
@@ -6480,7 +6511,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             verifiedSentState: draftPartLedger.verifiedSentTexts.joined(separator: " / "),
             approvedAbstractBounds: combinedBounds,
             ephemeralTweak: steer.chipTitle,
-            requestedDraft: activeSmartReplies.first ?? "",
+            requestedDraft: "",
             requestMode: "user_requested"
         )
         activeTwoStepPreview = nil
@@ -6787,71 +6818,28 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
             isGroupChat: false
         )
 
-        // 停联保护或离线/未配置模型时：同步零延迟执行本地完整工具链 + 通用技能 + 1:1 孪生压测（0ms、零 dead-end！）
+        // v5.0.21 (3.2)：停联或未配置模型时绝不用写死句冒充 AI 候选、绝不伪造孪生分数！
         guard !isCurrentContactSuppressed, hasFullAccess, let cfg = config, cfg.isReady else {
             let offlineOut = GoutouKeyboardReActEngine.runOffline(input: reactInput)
-            let matchedSkill = isCurrentContactSuppressed ? nil : workspaceForAgent.resolveSkills(matching: query + " " + ctx, limit: 1).first
-            var augmentedLines = offlineOut.suggestedLines
-            var augmentedAnswer = offlineOut.answer
-            var traceTexts = offlineOut.trace.map { "[\($0.tool.displayTitle)] \($0.summary)" }
-            if !isCurrentContactSuppressed, let skill = matchedSkill {
-                traceTexts.insert("[Load(SKILL)] \(skill.name)（\(skill.domainLabel)）", at: min(1, traceTexts.count))
-                if ["workplace", "negotiation", "boundaries"].contains(skill.domain) {
-                    switch skill.domain {
-                    case "workplace":
-                        augmentedAnswer = "💼 已加载「\(skill.name)」：先抛结论和排期影响，直接递上两个方案让领导做选择题。"
-                        augmentedLines = [
-                            "核心需求已就绪，追加这项预计多 2 天；方案A 先按原期上、下版补，方案B 顺延两天一次上齐，您看优先哪边？",
-                            "收到，我先评估了排期影响，今晚前把两个折中方案发您定夺"
-                        ]
-                    case "negotiation":
-                        augmentedAnswer = "🤝 已加载「\(skill.name)」：守住价格锚点，任何优惠绑定对方对等条件。"
-                        augmentedLines = [
-                            "理解您的预算考量，如果能锁定长期合作或简化这两项交付，我这边帮您申请更有诚意的打包价",
-                            "报价已经按标准交付压到很实在了，咱们按原范围走还是先聚焦最核心两块来控预算？"
-                        ]
-                    case "boundaries":
-                        augmentedAnswer = "🛡️ 已加载「\(skill.name)」：肯定关系 + 干净短原因 + 不留模糊口子。"
-                        augmentedLines = [
-                            "挺理解你的，不过这阵子我自己的安排确实都卡死了，这次实在帮不上忙，见谅哈",
-                            "感谢想到我，但这块确实不太方便接手，就不耽误你进度啦"
-                        ]
-                    default:
-                        break
-                    }
-                }
-            }
-            let vettedLines = vetKeyboardCandidates(augmentedLines)
-            var twinSummary: String? = nil
-            if let firstLine = vettedLines.first, !isCurrentContactSuppressed {
-                let dossier = currentEffectivePersonID.map { workspaceForAgent.loadDossier(personID: $0, fallbackName: currentPersonName) }
-                let history = currentEffectivePersonID.map { workspaceForAgent.loadSessionMessages(for: $0, limit: 30) } ?? []
-                let sim = GoutouDigitalTwinSubagent.simulateLocally(
-                    draft: firstLine,
-                    personName: currentPersonName,
-                    dossier: dossier,
-                    sessionHistory: history,
-                    constraints: persistedConstraints
-                )
-                let deltaStr = sim.scoreDelta >= 0 ? "+\(sim.scoreDelta)" : "\(sim.scoreDelta)"
-                twinSummary = "\(sim.verdict)（\(deltaStr)）· 预计回「\(sim.predictedReply)」"
-                traceTexts.append("[Subagent(Twin)] \(twinSummary!)")
-            }
+            let reason = isCurrentContactSuppressed ? "停联保护" : (!hasFullAccess ? "未开完全访问" : "没配模型")
+            let answerText = isCurrentContactSuppressed
+                ? offlineOut.answer
+                : (offlineOut.answer.contains("本地提示") ? offlineOut.answer : "本地提示（非 AI 生成）：没生成出来 · 点重试（\(reason)）")
             activeAgentChatMessages.append(GoutouKeyboardAgentMessage(
                 isUser: false,
-                text: augmentedAnswer,
-                suggestedLines: isCurrentContactSuppressed ? [] : Array(vettedLines.prefix(3)),
-                worldContextNote: offlineOut.worldContextNote,
-                reasoningTrace: traceTexts,
-                sandboxBranches: isCurrentContactSuppressed ? nil : (offlineOut.sandboxBranches.isEmpty ? nil : offlineOut.sandboxBranches),
+                text: answerText,
+                suggestedLines: [],
+                worldContextNote: nil,
+                reasoningTrace: offlineOut.trace.map { "[\($0.tool.displayTitle)] \($0.summary)" },
+                sandboxBranches: nil,
                 suggestedGoal: isCurrentContactSuppressed ? nil : offlineOut.suggestedGoal,
-                twinVerdict: twinSummary
+                twinVerdict: nil
             ))
             if activeAgentChatMessages.count > 12 {
                 activeAgentChatMessages = Array(activeAgentChatMessages.suffix(12))
             }
             agentChatStore.save(activeAgentChatMessages, for: currentStoragePersonKey())
-            deluxeBanner = nil
+            deluxeBanner = isCurrentContactSuppressed ? "对方已明确拒绝联系，建议停手别再发。" : "没生成出来 · 点重试（\(reason)）"
             refreshDeluxeHub()
             return
         }
@@ -7160,7 +7148,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         let priorOps = activeLovePlaybook?.agentPlan?.selfLearning
         let systemPrompt = GoutouLovePlaybookEngine.buildGrandmasterJSONSchemaPrompt(
             personName: name,
-            relationship: "重点发展对象",
+            relationship: currentPersonRelationship,
             memories: memTexts,
             ecgSummary: ecgNote,
             previousScore: prevScore,
@@ -7473,30 +7461,97 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
 
     func weTypeTopBarDidTapRegenerate(_ bar: WeTypeTopBarView) {
         hasUnreadSmartReply = false
+        // 旧候选只用来告诉后端「别重复」；换一批失败时原来那批还在，不会两手空空
+        let previousReplies = activeSmartReplies
         if hasFullAccess, let cfg = config, cfg.hasBrainServer {
             let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
             let draft = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
             let capturedDocID = typingSessionGuard.documentID
+            let reqID = UUID().uuidString
+            // 「润色」只对草稿有意义：输入框空了就别再带着它换一批
+            let toneHint = (lastSelectedToneHint == "rewrite" && draft.isEmpty) ? "" : (lastSelectedToneHint ?? "")
             weTypeTopBar?.render(.loading("正在换一批自然回复…"))
             Task { [weak self] in
-                if let snap = await GoutouSovereignBrainClient.regenerateLiveReplies(
+                let res = await GoutouSovereignBrainClient.regenerateLiveRepliesDetailed(
                     config: cfg,
                     contactName: contact,
+                    toneHint: toneHint,
                     draft: draft,
-                    timeoutSeconds: 12.0
-                ) {
-                    await MainActor.run {
-                        self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
-                    }
-                } else {
-                    await MainActor.run {
-                        self?.runQuickNextSentence(skipDraftDirectives: true)
+                    excludeReplies: previousReplies,
+                    requestID: reqID,
+                    timeoutSeconds: 28.0
+                )
+                await MainActor.run {
+                    guard let self else { return }
+                    if let snap = res.snapshot, let thread = snap.activeThread, !thread.replies.isEmpty {
+                        self.lastFailureReason = nil
+                        self.lastFailedGenerationAction = nil
+                        self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                    } else {
+                        let reason = res.errorReason ?? (res.snapshot?.llmConfigured == false ? "没配模型" : "超时")
+                        self.presentGenerationFailure(reason: reason, retryAction: .regenerate, preserveDraftAndTone: true)
                     }
                 }
             }
             return
         }
         runQuickNextSentence(skipDraftDirectives: true)
+    }
+
+    func weTypeTopBarDidTapRetry(_ bar: WeTypeTopBarView) {
+        if let action = lastFailedGenerationAction {
+            executeRetryAction(action)
+        } else {
+            weTypeTopBarDidTapRegenerate(bar)
+        }
+    }
+
+    private func executeRetryAction(_ action: LastFailedGenerationAction) {
+        switch action {
+        case .quickNext(let overrideText):
+            runQuickNextSentence(overrideText: overrideText, skipDraftDirectives: true)
+        case .regenerate:
+            if let bar = weTypeTopBar {
+                weTypeTopBarDidTapRegenerate(bar)
+            } else {
+                runQuickNextSentence(skipDraftDirectives: true)
+            }
+        case .tone(let toneHint, let draft):
+            runToneRegenerateFromBrainOrLocal(toneHint: toneHint, explicitDraft: draft)
+        case .rewrite(let draft, let tone):
+            runInlineDraftRewrite(overrideDraft: draft, overrideTone: tone)
+        case .askBrain(let query, let draft):
+            if hasFullAccess, let cfg = config, cfg.hasBrainServer {
+                let contact = activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? ""
+                let capturedDocID = typingSessionGuard.documentID
+                let reqID = UUID().uuidString
+                weTypeTopBar?.render(.loading("军师后端重试中…"))
+                Task { [weak self] in
+                    let res = await GoutouSovereignBrainClient.askLiveBrainDetailed(
+                        config: cfg,
+                        contactName: contact,
+                        query: query,
+                        draft: draft,
+                        requestID: reqID,
+                        timeoutSeconds: 28.0
+                    )
+                    await MainActor.run {
+                        guard let self else { return }
+                        if let snap = res.snapshot, let thread = snap.activeThread, !thread.replies.isEmpty {
+                            self.lastFailureReason = nil
+                            self.lastFailedGenerationAction = nil
+                            self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                        } else {
+                            let reason = res.errorReason ?? (res.snapshot?.llmConfigured == false ? "没配模型" : "超时")
+                            self.presentGenerationFailure(reason: reason, retryAction: .askBrain(query: query, draft: draft), preserveDraftAndTone: !draft.isEmpty)
+                        }
+                    }
+                }
+            } else {
+                openDeluxeHub(tab: .askAgent)
+                runKeyboardAgentChat(query: query)
+            }
+        }
     }
 
     func weTypeTopBarDidTapLiveContactPill(_ bar: WeTypeTopBarView) {
@@ -8252,6 +8307,21 @@ extension KeyboardViewController {
     }
 
     var currentPersonNameForTesting: String { currentPersonName }
+    var currentPersonRelationshipForTesting: String { currentPersonRelationship }
+    var lastSelectedToneHintForTesting: String? { lastSelectedToneHint }
+    var activeRewriteDraftForTesting: String { activeRewriteDraft }
+    var currentDeluxeBannerForTesting: String? { deluxeBanner }
+    var lastFailureReasonForTesting: String? { lastFailureReason }
+    var weTypeTopBarForTesting: WeTypeTopBarView? { weTypeTopBar }
+    func latestAvailableContextForTesting(overrideText: String? = nil) -> (text: String, hasIncoming: Bool) {
+        latestAvailableContext(overrideText: overrideText)
+    }
+    func triggerToneRegenerateForTesting(_ toneHint: String, draft: String? = nil) {
+        runToneRegenerateFromBrainOrLocal(toneHint: toneHint, explicitDraft: draft)
+    }
+    func triggerInlineRewriteForTesting(draft: String, tone: String) {
+        runInlineDraftRewrite(overrideDraft: draft, overrideTone: tone)
+    }
     var isDeluxeHubVisibleForTesting: Bool { activeOverlay == .deluxeHub }
     var activeLiveContactsForTesting: [GoutouLiveContactSummary] { activeLiveContacts }
     var currentNineKeyDigitsForTesting: String { nineKeyEngine.digits }

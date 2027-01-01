@@ -169,7 +169,8 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
         const hRes = await fetch("/v1/health", { headers: authHeaders() });
         const h = await hRes.json();
         if (h.ok) {
-          document.getElementById("healthPill").textContent = `v${h.version} · ${h.mcp_tool_count} MCP (${h.forged_tool_count || 0} 锻造)`;
+          const labNote = h.lab_enabled ? `${h.mcp_tool_count} MCP (${h.forged_tool_count || 0} 锻造)` : "实验室已关闭";
+          document.getElementById("healthPill").textContent = `v${h.version} · ${labNote}`;
         }
         const wrRes = await fetch("/v1/warroom/overview", { headers: authHeaders() });
         const wr = await wrRes.json();
@@ -178,13 +179,23 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
           ? wr.radar.map(a => `<div class="item"><b>${a.category}</b> ${a.headline}<div class="muted">${a.action_hint || ""}</div></div>`).join("")
           : "当前无高优阻塞，同步手机档案后自动更新。";
 
-        const fRes = await fetch("/v1/forge/list", { headers: authHeaders() });
-        const fd = await fRes.json();
         const fbox = document.getElementById("forgedList");
-        document.getElementById("toolCount").textContent = `${(fd.tools || []).length} 个`;
-        fbox.innerHTML = (fd.tools && fd.tools.length)
-          ? fd.tools.map(t => `<div class="item"><b>${t.mcp_name}</b><div class="muted">${t.description}</div></div>`).join("")
-          : "输入需求点击⚡锻造，即可现场写代码、过AST安全审校、沙盒自测并热注册进 MCP！";
+        if (!h.lab_enabled) {
+          document.getElementById("toolCount").textContent = "已关闭";
+          fbox.innerHTML = '<div class="muted">实验室接口默认关闭（安全收口）；如需使用沙盒/造工具/蜂群/MCP，请以 <code>--enable-lab</code> 启动服务端。</div>';
+        } else {
+          const fRes = await fetch("/v1/forge/list", { headers: authHeaders() });
+          if (fRes.status === 404) {
+            document.getElementById("toolCount").textContent = "已关闭";
+            fbox.innerHTML = '<div class="muted">实验室接口默认关闭（需 --enable-lab 启动）。</div>';
+          } else {
+            const fd = await fRes.json();
+            document.getElementById("toolCount").textContent = `${(fd.tools || []).length} 个`;
+            fbox.innerHTML = (fd.tools && fd.tools.length)
+              ? fd.tools.map(t => `<div class="item"><b>${t.mcp_name}</b><div class="muted">${t.description}</div></div>`).join("")
+              : "输入需求点击⚡锻造，即可现场写代码、过AST安全审校、沙盒自测并热注册进 MCP！";
+          }
+        }
       } catch (e) {
         document.getElementById("healthPill").textContent = "未连接或需要 Token";
       }
@@ -202,6 +213,10 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
         hard_constraints: document.getElementById("hardInput").value.split(",").map(s => s.trim()).filter(Boolean),
       };
       const resp = await fetch("/v1/agent/swarm/stream", { method: "POST", headers: authHeaders(), body: JSON.stringify(body) });
+      if (resp.status === 404) {
+        term.textContent += "实验室蜂群接口默认关闭（需 --enable-lab 启动服务端）。\n";
+        return;
+      }
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
@@ -255,6 +270,10 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
         headers: authHeaders(),
         body: JSON.stringify({ code: document.getElementById("sbxCode").value }),
       });
+      if (resp.status === 404) {
+        out.textContent = "沙盒接口默认关闭（需 --enable-lab 启动服务端）。";
+        return;
+      }
       const data = await resp.json();
       out.textContent = JSON.stringify({ ok: data.ok, duration_ms: data.duration_ms, result: data.result, stdout: data.stdout, stderr: data.stderr }, null, 2);
       if (data.svg_chart) svg.innerHTML = data.svg_chart;
@@ -264,6 +283,10 @@ SVG_CHART = make_bar_chart_svg("周末约会预算拆分 (元)", ["晚餐", "看
       const goal = document.getElementById("forgeGoal").value.trim();
       if (!goal) return;
       const resp = await fetch("/v1/forge/create", { method: "POST", headers: authHeaders(), body: JSON.stringify({ goal }) });
+      if (resp.status === 404) {
+        document.getElementById("sbxOut").textContent = "造工具接口默认关闭（需 --enable-lab 启动服务端）。";
+        return;
+      }
       const data = await resp.json();
       document.getElementById("sbxOut").textContent = JSON.stringify(data, null, 2);
       if (data.test_run && data.test_run.svg_chart) document.getElementById("sbxSvg").innerHTML = data.test_run.svg_chart;

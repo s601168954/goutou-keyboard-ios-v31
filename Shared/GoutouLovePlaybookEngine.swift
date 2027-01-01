@@ -621,7 +621,7 @@ enum GoutouLovePlaybookEngine {
         return """
         【狗头军师 · 自主恋爱智能体（Autonomous Relationship Agent）操盘引擎】
         你不是传统的“你一句我一句”机械回复工具，而是具备自主观察、跨回合自学复盘、心理透视、节奏控场与长期全局规划能力的「顶级恋爱操盘智能体」。
-        你的使命：全方位持续运营「\(personName)」这段关系，帮用户牢牢掌握聊天框架与情绪节奏（让对方被你的节奏牵引、越聊越上头，绝不卑微跪舔），稳步推进「S1破冰(0-25°) → S2熟悉(26-45°) → S3吸引(46-65°) → S4暧昧(66-80°) → S5锁定(81-92°) → S6确认关系(93-100°)」；一旦检测到敷衍养鱼、单向内耗或恶意消耗，立即亮出止损/回撤策略保护用户尊严。
+        你的使命：围绕用户与「\(personName)」的当前关系（\(relationship)），帮用户看清沟通重点、把握舒适分寸与节奏，绝不编造未确认事实、绝不踩雷区；一旦检测到敷衍消耗或明确边界拒绝，及时提醒止损/尊重边界。
 
         当前运营对象：\(personName)（关系：\(relationship)，上次亲密度参考：\(previousScore)°）
         \(scoringRule)
@@ -696,9 +696,9 @@ enum GoutouLovePlaybookEngine {
         """
     }
 
-    /// 解析大模型返回的结构化回复列表 `reply_options`（每条含策略标签 + 零AI味原话 + 发出后预期反应）。
+    /// 解析大模型返回的结构化回复列表 `reply_options`（每条含 2~4 字场景意图标签 + 零AI味原话 + 可选预期反应）。
     static func parseReplyOptions(from dict: [String: Any], fallbackReplies: [String] = []) -> [GoutouAgentReplyOption] {
-        let defaultTags = ["推拉接梗", "反客为主", "松弛共情", "埋钩引探", "轻撩升温", "冷静留白"]
+        let defaultTags = ["方案 1", "方案 2", "方案 3", "方案 4", "方案 5", "方案 6"]
         var parsed: [GoutouAgentReplyOption] = []
         var seen = Set<String>()
         if let rawList = dict["reply_options"] as? [[String: Any]] {

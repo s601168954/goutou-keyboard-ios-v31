@@ -251,6 +251,8 @@ struct GoutouBridgePayload: Codable, Equatable {
     var agentInsight: GTAgentInsightCapsule? = nil
     /// v5.0.9：可信 App Group 通道镜像的自定义脱敏敏感词（绝不经不可信剪贴板传出）
     var customPrivacyTerms: [String]? = nil
+    /// v5.0.21 (3.3)：主 App 8 种关系标签直传键盘（缺省为 nil，键盘默认按「普通熟人」中性处理，绝不推断为恋爱）
+    var activePersonRelationship: String? = nil
 
     /// 生成严格遵循白名单的通用剪贴板安全胶囊（绝不带出 apiKey/baseURL/model/selfProfile/toneDNA/memories/tasks/目标/私密原文！G07-01）
     func sanitizedForUntrustedPasteboard(now: Date = Date()) -> GoutouBridgePayload {
@@ -326,7 +328,8 @@ struct GoutouBridgePayload: Codable, Equatable {
             fromUntrustedPasteboard: true,
             agentSignal: safeSignal,
             agentInsight: safeInsight,
-            customPrivacyTerms: nil
+            customPrivacyTerms: nil,
+            activePersonRelationship: activePersonRelationship.map { String($0.prefix(16)) }
         )
     }
 }

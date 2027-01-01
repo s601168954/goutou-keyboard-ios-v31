@@ -73,6 +73,10 @@ SWARM_ROLE_PROFILES: Dict[str, List[Dict[str, str]]] = {
         {"role": "empathy", "badge": "🫀 情绪共鸣师", "focus": "读懂潜台词与情绪缺口，给足松弛温度"},
         {"role": "subtext", "badge": "🕵️ 潜台词读心官", "focus": "检查三视角信息差、历史伏笔与微指纹反常"},
     ],
+    "general": [
+        {"role": "strategist", "badge": "🧭 务实沟通官", "focus": "紧扣对方原话，自然得体不越界、绝不编造事实"},
+        {"role": "empathy", "badge": "🤝 分寸共情官", "focus": "接住情绪并留好余地，保持普通熟人舒适边界"},
+    ],
 }
 
 
@@ -89,13 +93,13 @@ def classify_swarm_mode(query: str, scene_hint: str = "") -> str:
         return "audit"
     if low.startswith("/plan") or any(k in q for k in ["安排", "约会方案", "路线", "行程", "周六去", "周末去"]):
         return "plan"
-    if scene_hint in ("workplace", "negotiation", "dating", "research", "code", "audit", "plan", "forge"):
+    if scene_hint in ("workplace", "negotiation", "dating", "research", "code", "audit", "plan", "forge", "general"):
         return scene_hint
     if any(k in q for k in ["老板", "领导", "汇报", "延期", "加班", "需求"]):
         return "workplace"
     if any(k in q for k in ["谈薪", "报价", "涨薪", "甲方", "砍价"]):
         return "negotiation"
-    return "dating"
+    return "general"
 
 
 class SwarmBlackboard:
@@ -299,57 +303,36 @@ class DynamicSwarmOrchestrator:
         reply_cards: List[Dict[str, Any]] = []
         filtered_count = 0
         for tag, line, base_delta, note in raw_candidates:
+            if not str(line or "").strip():
+                continue
             violated = self.violates_fn(line, hard_constraints)
             if violated:
                 filtered_count += 1
                 continue
-            twin_reply = default_twin_reply
-            if self.llm_json_fn and fast_model and len(reply_cards) == 0:
-                t_parsed = self.llm_json_fn(
-                    f"你是「{person_name}」的数字孪生分身，用一句≤18字真实口语预测收到下面消息后会怎么回。"
-                    '只输出严格 JSON：{"predicted_reply":"预计回复"}',
-                    f"模式：{mode}\n准备发：{line}",
-                    fast_model,
-                    0.3,
-                    90,
-                )
-                if isinstance(t_parsed, dict) and str(t_parsed.get("predicted_reply", "")).strip():
-                    twin_reply = str(t_parsed["predicted_reply"]).strip()[:36]
             reply_cards.append(
                 {
                     "tag": tag,
                     "text": line,
-                    "twin_verdict": "🟢 2 轮交叉辩论 + 硬约束防火墙通过",
-                    "twin_predicted_reply": twin_reply,
-                    "score_delta": base_delta,
+                    "twin_verdict": "🟢 硬约束校验通过",
+                    "twin_predicted_reply": "",
+                    "score_delta": None,
                     "rationale": note,
                 }
             )
             if len(reply_cards) >= 3:
                 break
 
-        if not reply_cards:
-            fallback_line = "我把关键条件和避雷项都核对好了，整理了两版稳妥选项发你选一个就行"
-            reply_cards.append(
-                {
-                    "tag": "🛡️ 防火墙安全兜底",
-                    "text": fallback_line,
-                    "twin_verdict": "🟢 已拦截全部风险草案",
-                    "twin_predicted_reply": "好呀，发我看看",
-                    "score_delta": 1,
-                    "rationale": "全员候选触发硬约束后由安全层兜底合成",
-                }
-            )
-
         emit({"type": "twin", "accepted": len(reply_cards), "filtered": filtered_count})
 
         role_names = " + ".join(r["badge"] for r in roles)
         answer = (
-            f"🐝 动态蜂群（{mode} · {role_names}）完成 2 轮工具武装交叉辩论"
+            f"🐝 动态蜂群（{mode} · {role_names}）完成执行"
             f"（调用 {len(board.tool_evidence)} 项工具/沙盒，拦截 {filtered_count} 条违规草案）。"
+            if reply_cards
+            else "没生成出来 · 点重试（没配模型）"
         )
         result = {
-            "ok": True,
+            "ok": bool(reply_cards or board.sandbox_run),
             "mode": mode,
             "answer": answer,
             "spawned_roles": roles,
@@ -497,35 +480,21 @@ class DynamicSwarmOrchestrator:
                     "proposed_line": str(parsed["line"]).strip(),
                 }
 
-        # Deterministic mode-aware Round-1 specialist synthesis
+        # v5.0.21 (3.2): Only real code sandbox results are emitted offline; never fabricate hardcoded chat replies!
         if mode == "code":
             ev_line = ev_text.splitlines()[0].split("]", 1)[-1].strip() if ev_text else "已完成沙盒验算"
             return {
                 "role": role_spec["role"],
                 "badge": role_spec["badge"],
                 "thesis": role_spec["focus"][:28],
-                "proposed_line": f"刚跑完沙盒核算：{ev_line}",
+                "proposed_line": f"沙盒核算结果（本地计算，非 AI 编造）：{ev_line}",
             }
-        if mode == "audit":
-            if role_spec["role"] == "risk":
-                return {"role": "risk", "badge": role_spec["badge"], "thesis": "先标出责任不对等与模糊交付边界", "proposed_line": "条款整体清楚，有两处验收标准和违约上限建议先写明，方便两边推进"}
-            return {"role": role_spec["role"], "badge": role_spec["badge"], "thesis": "保底线同时给合作台阶", "proposed_line": "大方向我都认可，我们把交付节点和变更费用补一句明确口径就能定稿"}
-        if mode == "research":
-            snippet = ev_text.splitlines()[0].split("]", 1)[-1].strip()[:90] if ev_text else "已核查核心维度与客观差异"
-            return {"role": role_spec["role"], "badge": role_spec["badge"], "thesis": "多源提炼去水分，标清确定与未知", "proposed_line": f"快速核查结论：{snippet}"}
-        if mode == "workplace":
-            return {"role": role_spec["role"], "badge": role_spec["badge"], "thesis": "结论先行 + A/B 拍板选项", "proposed_line": "核心项已稳妥推进，新增需求预计顺延2天；方案A按原期上主链路、方案B延两天齐发，您看定哪版？"}
-        if mode == "negotiation":
-            return {"role": role_spec["role"], "badge": role_spec["badge"], "thesis": "先锚定核心价值，让步换对等条件", "proposed_line": "报价已按标准交付压到很实在，如果能锁定周期或精简范围，我来帮您争取更优打包价"}
-
-        avoid_note = "不辣、不含乳制品" if ("不吃辣" in " ".join(hard_constraints) and "乳糖" in " ".join(hard_constraints)) else (
-            "不辣" if "不吃辣" in " ".join(hard_constraints) else ("无乳糖" if "乳糖" in " ".join(hard_constraints) else "清静不用排队")
-        )
-        if role_spec["role"] == "empathy":
-            return {"role": "empathy", "badge": role_spec["badge"], "thesis": "降低压力留松弛感，细节替对方省心", "proposed_line": f"别太赶，按你舒服的节奏来，我挑两家{avoid_note}的清静去处发你看"}
-        if role_spec["role"] == "subtext":
-            return {"role": "subtext", "badge": role_spec["badge"], "thesis": "核对时间硬条件，只松开地点软偏好", "proposed_line": f"时间照旧，我换两家{avoid_note}且不用排队的备选发你选一个"}
-        return {"role": role_spec["role"], "badge": role_spec["badge"], "thesis": "低需求感省心二选一，守住全部硬约束", "proposed_line": f"时间先不动，我挑两家{avoid_note}的清静小馆发你选一个就行"}
+        return {
+            "role": role_spec["role"],
+            "badge": role_spec["badge"],
+            "thesis": "未配置可用模型",
+            "proposed_line": "",
+        }
 
     def _run_rebuttal(
         self,

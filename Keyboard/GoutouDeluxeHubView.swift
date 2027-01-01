@@ -178,7 +178,7 @@ final class GoutouDeluxeHubView: UIView {
     private let scrollView = UIScrollView()
     private let contentStack = UIStackView()
 
-    private let styleBadges = ["稳健接住", "轻松幽默", "温柔共情", "自然推进", "反客为主", "清晰边界"]
+    private let styleBadges = ["方案 1", "方案 2", "方案 3", "方案 4", "方案 5", "方案 6"]
     private let styleAccents: [UIColor] = [
         UIColor(goutouHex: 0x07C160),
         UIColor(goutouHex: 0x0EA5E9),
@@ -350,12 +350,23 @@ final class GoutouDeluxeHubView: UIView {
         clearContent()
 
         if let banner = snap.statusBanner, !banner.isEmpty {
-            let card = makeCalloutCard(
-                symbol: snap.isLoading ? "sparkles" : "info.circle.fill",
-                text: banner,
-                accent: snap.isLoading ? GoutouTheme.brand : GoutouTheme.warning
-            )
-            contentStack.addArrangedSubview(card)
+            if !snap.isLoading && banner.contains("没生成出来") {
+                let card = makeTappableCalloutCard(
+                    symbol: "arrow.clockwise.circle.fill",
+                    text: banner,
+                    accent: GoutouTheme.warning,
+                    action: #selector(didTapScanOrAnalyze)
+                )
+                card.accessibilityLabel = "点重试"
+                contentStack.addArrangedSubview(card)
+            } else {
+                let card = makeCalloutCard(
+                    symbol: snap.isLoading ? "sparkles" : "info.circle.fill",
+                    text: banner,
+                    accent: snap.isLoading ? GoutouTheme.brand : GoutouTheme.warning
+                )
+                contentStack.addArrangedSubview(card)
+            }
         }
 
         switch activeTab {

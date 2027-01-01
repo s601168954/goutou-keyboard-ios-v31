@@ -1130,7 +1130,7 @@ private struct AddPersonSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
-    @State private var relationship: RelationshipTag = .crush
+    @State private var relationship: RelationshipTag = .other
     @State private var toneStyle: ReplyToneStyle = .naturalEQ
     @State private var note = ""
 

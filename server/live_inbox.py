@@ -799,6 +799,7 @@ class LiveInboxManager:
         generator_override: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         explicit_request: bool = False,
         retry_count: int = 0,
+        exclude_replies: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         reschedule_job: Optional[Tuple[str, str, Dict[str, Any]]] = None
         applied: Optional[Dict[str, Any]] = None
@@ -820,7 +821,8 @@ class LiveInboxManager:
                 "query": user_query or f"对方刚发来：「{last_other}」，结合最近聊天直接给出自然、零 AI 味的高情商微信回复",
                 "user_query": user_query,
                 "person_name": cname,
-                "scene": (dossier or {}).get("scene") or "dating",
+                "scene": (dossier or {}).get("scene") or "general",
+                "relationship": (dossier or {}).get("relationship") or "普通熟人",
                 "hard_constraints": list((dossier or {}).get("hard_constraints") or []),
                 "facts": list((dossier or {}).get("facts") or []),
                 "dossier": dossier,
@@ -828,7 +830,8 @@ class LiveInboxManager:
                 "public_context": public_ctx,
                 "tone_hint": tone_hint,
                 "draft": draft,
-                "allow_offline_fallback": allow_offline_fallback,
+                "exclude_replies": list(exclude_replies or []),
+                "allow_offline_fallback": False,
             }
             gen = generator_override or self.reply_generator
             res = gen(req) if gen else None
@@ -896,20 +899,22 @@ class LiveInboxManager:
         tone_hint: str = "",
         draft: str = "",
         user_query: str = "",
-        allow_offline_fallback: bool = True,
+        allow_offline_fallback: bool = False,
         generator_override: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        exclude_replies: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Synchronously regenerate 3 fresh replies (explicit user action, permitted for any contact)."""
+        """Synchronously regenerate 3 fresh replies (explicit user action, permitted for any contact; never fakes AI)."""
+        _ = allow_offline_fallback
         with self._lock:
             cname = self._resolve_contact_name_locked(contact_name) if contact_name else (self._active_contact or "")
             if not cname:
-                return {"ok": False, "error": "当前暂无活跃联系人，请先打开或选择一位聊天对象"}
+                return {"ok": False, "error": "没生成出来 · 点重试（当前暂无活跃联系人）"}
             th_copy = dict(self._threads.get(cname) or self._new_thread(cname, time.time(), _dt.datetime.now(_dt.timezone.utc).isoformat()))
             fp = compute_thread_fingerprint(cname, th_copy.get("messages") or [])
 
         gen = generator_override or self.reply_generator
         if not gen:
-            return {"ok": False, "error": "后端尚未配置 AI 回复引擎"}
+            return {"ok": False, "reason": "no_llm", "error": "没生成出来 · 点重试（没配模型）"}
 
         updated = self._run_reply_prefetch(
             cname,
@@ -918,12 +923,18 @@ class LiveInboxManager:
             tone_hint=tone_hint,
             draft=draft,
             user_query=user_query,
-            allow_offline_fallback=allow_offline_fallback,
+            allow_offline_fallback=False,
             generator_override=gen,
             explicit_request=True,
+            exclude_replies=exclude_replies,
         )
         if not updated:
-            return {"ok": False, "error": "回复生成失败，请检查 AI 模型配置或稍后重试"}
+            with self._lock:
+                th = self._threads.get(cname) or {}
+                err = str(th.get("last_reply_error") or "").strip()
+            if not err:
+                err = "没生成出来 · 点重试（没配模型）" if not self.reply_generator else "没生成出来 · 点重试（模型未返回有效结果）"
+            return {"ok": False, "error": err}
         return self.get_inbox(since_rev=0, preferred_contact=cname)
 
     def set_focus(self, contact_name: str, pin_seconds: float = 180.0, wait_for_replies: bool = False) -> Dict[str, Any]:
@@ -981,6 +992,32 @@ class LiveInboxManager:
         out["reply_state"] = r_state
         out["reply_error"] = r_err
         return out
+
+    def wait_for_change(
+        self,
+        since_rev: int,
+        timeout: float,
+        tick: Optional[Callable[[], None]] = None,
+        is_gone: Optional[Callable[[], bool]] = None,
+        interval: float = 0.2,
+    ) -> bool:
+        """Long-poll helper (4.1): block until revision > since_rev, timeout, or the client hangs up.
+
+        `tick` runs outside the lock so an on-demand WeChat probe can surface new messages while we wait.
+        """
+        deadline = time.monotonic() + max(0.0, min(25.0, float(timeout)))
+        while True:
+            with self._lock:
+                if self._revision > since_rev:
+                    return True
+            if time.monotonic() >= deadline or (is_gone is not None and is_gone()):
+                return False
+            if tick is not None:
+                tick()
+                with self._lock:
+                    if self._revision > since_rev:
+                        return True
+            time.sleep(max(0.02, min(interval, deadline - time.monotonic())) if deadline > time.monotonic() else 0)
 
     def get_inbox(self, since_rev: int = 0, preferred_contact: str = "") -> Dict[str, Any]:
         """Return compact delta-aware inbox snapshot for iPhone Keyboard polling (strictly additive schema)."""

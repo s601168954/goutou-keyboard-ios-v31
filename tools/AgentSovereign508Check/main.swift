@@ -250,7 +250,7 @@ do {
             now: fixedNow
         )
     }
-    expect(offlineRes.replies.count == 3, "S08.3", "离线嘴替应输出 3 条高情商原话")
+    expect(offlineRes.replies.isEmpty && offlineRes.strategyNote.contains("没生成出来"), "S08.3", "没配模型时嘴替必须直说没生成出来，绝不编原话")
     expect(offlineRes.replies.allSatisfy { !$0.contains("麻辣") }, "S08.4", "嘴替输出必须全部避开硬约束")
 }
 

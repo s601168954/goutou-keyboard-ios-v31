@@ -212,7 +212,7 @@ struct GoutouAdversarialSimulation: Codable, Equatable {
         }
         return GoutouAdversarialSimulation(
             draftText: draft,
-            predictedReply: predicted.isEmpty ? "（可能简短敷衍或暂时不回）" : predicted,
+            predictedReply: predicted.isEmpty ? "（模型没给出）" : predicted,
             innerMonologue: inner,
             attractionDelta: att,
             defenseDelta: def,
