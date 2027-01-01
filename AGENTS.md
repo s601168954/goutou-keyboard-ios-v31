@@ -48,7 +48,7 @@
 
 ### 3.2 键盘扩展（`Keyboard/`）
 - 顶栏（`38pt`，5 槽：`🐶` / 聊天对象与电脑在线状态 / `😊` / `📋` / `⌄`；有候选时显示候选，打字时候选收起）。整机默认 `236pt`（38pt 顶栏 + 198pt 键区），设置里可选 `252pt`：[Keyboard/WeTypeTopBarView.swift](Keyboard/WeTypeTopBarView.swift)
-  - 点 `🐶` 原地展开同高的军师菜单：首页 4 个（切对象 / 换语气 / 问军师 / 记一条），其余在右上「更多」（你俩现在怎样 / 截图识别 / 键盘类型 / 皮肤 / 剪贴板 / 接口设置 / 高级工作台）
+  - 点 `🐶` 原地展开同高的军师菜单：首页 4 个（切对象 / 换语气 / 问军师 / 记一条），标题直接写「名字 · 聊得来 ↑ · 认识第 3 天」，点标题看凭什么、还差什么、下一步；其余在右上「更多」（你俩现在怎样 / 截图识别 / 键盘类型 / 皮肤 / 剪贴板 / 接口设置 / 高级工作台）
 - 拼音词库与全拼/九宫格引擎（线程安全异步预热、2~5 字简拼、`woxni` 混合拼、`niihao`/`woxiqng`/`shwnme` `<0.35ms` 物理邻键纠错、Viterbi 内建模糊音、`ProSpanCache` 10× 提速、英汉混输）：[Keyboard/GoutouPinyinTable.swift](Keyboard/GoutouPinyinTable.swift)、[Keyboard/NineKeyInputEngine.swift](Keyboard/NineKeyInputEngine.swift)、[Keyboard/FullPinyinInputEngine.swift](Keyboard/FullPinyinInputEngine.swift)
 - 习惯词频自学习（严格按消费音节记账 + 字长分层隔离，高频单字绝不抢占长词/整句）：[Shared/GoutouUserFrequencyStore.swift](Shared/GoutouUserFrequencyStore.swift)
 - 九宫格主键盘（零死区 `hitTest` 吸附 + `.touchDown` 0ms 出字 + 上滑 `2–9` 输数字 + 3 段加速连删）：[Keyboard/NineKeyKeyboardView.swift](Keyboard/NineKeyKeyboardView.swift)
@@ -64,15 +64,22 @@
 - AI 网络客户端（独立 ephemeral `URLSession` + 字节安全 UTF-8 SSE 流式解析器 `GoutouCandidateSSEParser` + 协议路由与有界重试/非流降级 + 跨厂商思考强度）：[Keyboard/GoutouAIClient.swift](Keyboard/GoutouAIClient.swift)
 - ATS 权限：[Keyboard/Info.plist](Keyboard/Info.plist) 与 [App/Info.plist](App/Info.plist) 均已开启 `NSAllowsArbitraryLoads = true`
 
-### 3.2.1 怎么说话、走到哪一步（v5.0.24 起，改候选质量先看这里）
-- **说人话**：[server/voice.py](server/voice.py) 是唯一源头。范例 `_SHOTS` 当成一问一答的聊天喂给模型，多写 8 条，本地 `choose()` 挑 3 条；AI 腔由 `smell()` 拦（`PATTERNS`、`QUIPS`）。
-  - **规矩不要写进提示词**：实测写得越细，模型想得越久、越像写文案（加一段“留口子”的要求，像真人从 98% 掉到 80%，还慢一倍）。想改口气就改范例，想拦什么就加本地规则。
+### 3.2.1 怎么说话、是什么关系、走到哪一步（改候选质量先看这里）
+- **说人话**：[server/voice.py](server/voice.py) 是唯一源头。范例 `_SHOTS` 当成一问一答的聊天喂给模型；本地 `choose()` 挑 3 条；AI 腔由 `smell()` 拦（`PATTERNS`、`QUIPS`）。
+  - **同时问两遍**（`FastReplyEngine._ask_both`）：一遍最高强度、一遍低强度，合在一起挑。两份里都冒出来的说法往往最像真人（`mark_agreement`）。快的那份先给第一条；深的超过 11 秒就不等。
+  - **尺子**：[server/spoken_lm.py](server/spoken_lm.py) 拿键盘打字那份语言模型（`goutou_lm_pro.bin`）给句子打分：真人常不常这么说。手机端是 `GoutouLexiconPro.spokenScore`，两边算出来必须一样。
+  - **规矩不要写进提示词**：写得越细，模型想得越久、越像写文案。想改口气就改范例，想拦什么就加本地规则。
+  - **范例只写平实、顺着接的话**：几千句候选逐句打分，露馅的大半是硬逗出来的；越短越像；最先写出来的最顺口。
+  - **挑选权重 `WEIGHTS` 只留 8 个数**。试过几百个字词权重、让三条动作错开、让模型自己再挑一遍：练习题上好看，换一批没见过的聊天就变差或白花时间，都不要再加。**改挑法必须在没见过的题上验**。
   - 手机端 [Shared/GoutouVoice.swift](Shared/GoutouVoice.swift) 读导出的 [Shared/Voice/voice.json](Shared/Voice/voice.json)。**改完 voice.py 必须跑 `python tools/export-voice.py`**，单测和键盘测试会逐条对两边的结果。
-  - 秘籍（SkillKB）里的“活人正例”本身有 AI 味，只借思路（`tactic_only`），例句不进提示词。
-  - 口头禅只从用户对**这个人**说过的话里取，对别人说的只看长短和语气词。
-- **走到哪一步**：[server/rapport.py](server/rapport.py)，只用在暧昧和恋爱。本地数信号；聊天停 2 分钟后，后台让模型看一遍，存 `rapport` 表。没依据的、替用户编近况的都丢掉；不出忽冷忽热、让人吃醋这类主意；对方明确拒绝就到此为止。
-- **TA 是你的谁**：键盘里一点就标（`/v1/live/relation`），决定用哪组范例、有没有“走到哪一步”。
-- 最高思考强度 11 秒没动静时，再派一路低强度的兜底（`FastReplyEngine._race`）。
+  - 秘籍（SkillKB）里的“活人正例”本身有 AI 味，只借思路（`tactic_only`）。口头禅只从用户对**这个人**说过的话里取。
+- **是什么关系、走到哪一步**：[server/rapport.py](server/rapport.py)，全自动，不问用户。
+  - 聊天停下来以后，后台让模型看一遍，**抄原话**当证据；`judge()` 按证据定：刚认识 / 聊得来 / 走近了 / 有意思 / 就差说开 / 在一起，或者朋友、家人、同事、客户。原话对不上的不算，撑不住就往回收。
+  - **「有意思」以上只认对方的原话**，同事、客户、家人、哥们嘴再甜也不算。误撩必须是 0，改规则先保这一条。
+  - 有对象、明确拒绝、冷下来各有说法；手动改过的关系（「你俩现在怎样 → 改关系」）永远优先，选「自动判断」交还。
+  - 只分析用户跟进的人（有档案、点开过、用键盘回过）。`RapportKeeper` 自己走表，不靠画面变化叫醒；看完会通知手机刷新。
+  - 关系决定用哪组范例：`fresh`（刚认识~走近了，不撩）、`dating`（有意思以上）、其余按关系；看不出来用 `general`。
+- **消息的真实时间**：微信窗口中间那行时间、「已添加…可以开始聊天了」都会用上（`parse_chat_time`），所以「认识第几天」「谁先开口」是准的。
 - 练习题：`server/evals/dev_voice.json`、`dev_taboo.json` 可以拿来调；`check_voice.json` 已经看过，不能再当验收。
 
 ### 3.3 主 App、Agent OS 5.0 运行时与无感识屏（`App/` & `Shared/`）

@@ -1506,6 +1506,7 @@ class GoutouBrainServer:
         )
         self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._known_about)
         self.live_inbox.rapport = self.rapport
+        self.rapport.on_update = self.live_inbox.note_rapport_changed
         self.wechat_companion = WeChatCompanionLoop(
             ingest_fn=self.live_inbox.ingest_snapshot,
             interval_seconds=1.8,

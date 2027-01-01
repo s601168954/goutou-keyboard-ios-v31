@@ -15,7 +15,10 @@ enum GoutouVoice {
         let patterns: [String: NSRegularExpression]
         let quips: [NSRegularExpression]
         let jokingTags: [String]
+        /// 哪句更像真人会直接发的：电脑端用打过分的句子回归出来的权重
         let weights: [String: Double]
+        let typical: [String: Double]
+        let crowded: [String: Double]
         let stepLean: [Int: [String: Double]]
         let workGroups: Set<String>
         let socialGroups: Set<String>
@@ -56,6 +59,8 @@ enum GoutouVoice {
             quips: quips,
             jokingTags: (root["joking_tags"] as? [String]) ?? [],
             weights: weights,
+            typical: (root["typical"] as? [String: Double]) ?? [:],
+            crowded: (root["crowded"] as? [String: Double]) ?? [:],
             stepLean: lean,
             workGroups: Set((root["work_groups"] as? [String]) ?? []),
             socialGroups: Set((root["social_groups"] as? [String]) ?? []),
@@ -211,9 +216,12 @@ enum GoutouVoice {
         } else if sizes.count >= 3 {
             score += 2
         }
+        if matches("blank", flat) { score += 9 }
         if rules.quips.contains(where: { matches($0, flat) }) { score += 4 }
         if matches("either_or", flat) { score += 2 }
-        if !work && group != "family" && matches("comfort", flat) { score += 4 }
+        if !work && group != "family" {
+            if matches("comfort", flat) { score += 4 } else if matches("there", flat) { score += 1 }
+        }
         if matches("bookish", flat) { score += 3 }
         if matches("lecture", flat) { score += 3 }
         if group == "dating" && matches("body_joke", flat) && !matches("body_joke", last) { score += 4 }
@@ -223,15 +231,17 @@ enum GoutouVoice {
         return score
     }
 
-    /// 越小越像真人会直接点发送的。`spoken`：真人会不会这么说，没有语言模型就不算这一项
-    private static func humanCost(_ text: String, tag: String, order: Int, smelled: Int, spoken: Double?, rules: Rules) -> Double {
+    /// 越大越像真人会直接点发送的。`spoken`：真人会不会这么说，没有语言模型就按平平算
+    private static func humanScore(_ text: String, tag: String, order: Int, last: String, spoken: Double?, rules: Rules) -> Double {
         let weight: (String) -> Double = { rules.weights[$0] ?? 0 }
-        let parts = pieces(text, " \u{3000}\n\t，,。；;！!？?").filter { !plain($0).isEmpty }
-        var cost = weight("char") * Double(plain(text).count) + weight("order") * Double(min(order, 9)) + weight("smell") * Double(min(smelled, 8))
-        if parts.count == 2 { cost += weight("two") }
-        if rules.jokingTags.contains(where: { tag.contains($0) }) { cost += weight("joke") }
-        if matches("question", text) { cost -= weight("ask") }
-        return cost - weight("spoken") * (spoken ?? 0)
+        let letters = plain(text.lowercased()), heard = Set(plain(last.lowercased()))
+        let seen = Set(letters)
+        var score = weight("char") * Double(letters.count) + weight("order") * Double(min(order, 9))
+        score += weight("spoken") * (spoken ?? rules.typical["spoken"] ?? 0) + weight("agree") * (rules.typical["agree"] ?? 0)
+        if matches("question", text) { score += weight("ask") }
+        if rules.jokingTags.contains(where: { tag.contains($0) }) { score += weight("joke") }
+        if pieces(text, " \u{3000}\n\t，,。；;！!？?").filter({ !plain($0).isEmpty }).count == 2 { score += weight("two") }
+        return score + weight("echo") * Double(seen.intersection(heard).count) / Double(max(1, seen.count))
     }
 
     /// 时机不对：TA 难受时开玩笑，TA 在敷衍时还追问
@@ -247,19 +257,22 @@ enum GoutouVoice {
         spoken: (String) -> Double? = { GoutouLexiconPro.shared.spokenScore($0) }
     ) -> [Card] {
         guard let rules else { return Array(cards.prefix(limit)) }
-        struct Entry { let card: Card; let smell: Int; let cost: Double; let size: Int; let isAsk: Bool; let isDeadEnd: Bool }
+        struct Entry { let card: Card; let smell: Int; let cost: Double; let isAsk: Bool; let isDeadEnd: Bool }
         let isBrushedOff = matches("brush_off", last.trimmingCharacters(in: .whitespacesAndNewlines))
         let pool = cards.enumerated().map { index, card -> Entry in
             let bad = smell(card.text, last: last, group: group)
             let flat = card.text.replacingOccurrences(of: "||", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             let isAsk = matches("question", flat)
-            var cost = humanCost(flat, tag: card.tag, order: index, smelled: bad, spoken: spoken(card.text), rules: rules)
-                + moodCost(card.text, tag: card.tag, last: last, group: group, isBrushedOff: isBrushedOff, rules: rules)
+            var cost = moodCost(card.text, tag: card.tag, last: last, group: group, isBrushedOff: isBrushedOff, rules: rules)
+                - humanScore(flat, tag: card.tag, order: index, last: last, spoken: spoken(card.text), rules: rules)
             if group == "dating" || group == "fresh" {
                 cost += rules.stepLean[step]?[card.tag] ?? 0
                 if askStreak >= 2 && isAsk { cost += 1.5 }
             }
-            return Entry(card: card, smell: bad, cost: cost, size: plain(card.text).count, isAsk: isAsk, isDeadEnd: matches("dead_end", flat))
+            // TA 没在敷衍的时候，光回一个「好」聊不下去，像归像，往后排
+            let isDeadEnd = !isBrushedOff && rules.socialGroups.contains(group) && matches("dead_end", flat)
+            if isDeadEnd { cost += rules.crowded["flat"] ?? 0 }
+            return Entry(card: card, smell: bad, cost: cost, isAsk: isAsk, isDeadEnd: isDeadEnd)
         }
         var rest = pool.filter { $0.smell < rules.tooAI }
         if rest.isEmpty, let lightest = pool.min(by: { $0.smell < $1.smell }) { rest = [lightest] }
@@ -267,10 +280,10 @@ enum GoutouVoice {
         while !rest.isEmpty && picked.count < limit {
             // 三条别都是一个路数：同一种动作、全是问句、全是接不下去的「好」
             let weight: (Entry) -> Double = { e in
-                var more = !isBrushedOff && picked.contains { $0.card.tag == e.card.tag } ? 0.5 : 0
-                if picked.contains(where: { $0.size == e.size }) { more += 0.2 }
-                if e.isAsk && picked.filter(\.isAsk).count >= 2 { more += 0.8 }
-                if e.isDeadEnd && !isBrushedOff && rules.socialGroups.contains(group) && picked.contains(where: \.isDeadEnd) { more += 1.5 }
+                var more = 0.0
+                let add: (String) -> Void = { more += rules.crowded[$0] ?? 0 }
+                if e.isAsk && picked.filter(\.isAsk).count >= 2 { add("ask") }
+                if e.isDeadEnd && picked.contains(where: \.isDeadEnd) { add("dead") }
                 return e.cost + more
             }
             guard let best = rest.indices.min(by: { weight(rest[$0]) < weight(rest[$1]) }) else { break }

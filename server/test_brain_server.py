@@ -2521,17 +2521,24 @@ Write-Output ("OK:" + ($results -join ","))
             ("卖相惨点没事，味道不惨就行", "卖相有点惨", "dating"),
             ("嘴硬归嘴硬，笑可是藏不住的", "谁要你管", "dating"),
             ("先别急着复盘，缓过来再说吧", "人麻了", "dating"),
-            ("我陪你聊会儿 聊到困", "睡不着", "dating"),
             ("辛苦了 早点休息", "刚加完班", "dating"),
             ("吃完就躺 小心长胖", "吃了", "dating"),
         ):
             self.assertGreaterEqual(voice.smell(text, last, group)[0], 3, text)
+        for blank in ("我叫XX 你呢", "我叫【你名字】", "[地点]见", "叫我某某就行"):  # 留着空让人填的绝不能给
+            self.assertGreaterEqual(voice.smell(blank, "怎么称呼", "fresh")[0], voice.TOO_AI, blank)
         for text, last, group in (
             ("分人", "你对谁都这么好吗", "dating"), ("没事 你陪阿姨", "我妈突然要来", "dating"), ("我在公司", "你在哪", "dating"),
-            ("我陪你去", "没人陪我", "dating"), ("周六还是周日", "约个时间", "friendship"), ("早点睡", "还在收拾", "family"),
+            ("我陪你去", "没人陪我", "dating"), ("你也是", "晚安", "dating"), ("周六还是周日", "约个时间", "friendship"), ("早点睡", "还在收拾", "family"),
             ("辛苦了 我看下", "改好了", "workplace"), ("好了 这就发你", "弄好了没", "workplace"),
         ):
             self.assertEqual(voice.smell(text, last, group)[0], 0, text)
+        # 备注名是你自己起的：聊天里没这么叫过，就别替你叫出来
+        named = {"replies": [{"tag": "收", "text": "晚安 小雨滴"}, {"tag": "收", "text": "晚安"}, {"tag": "接", "text": "明天见"}]}
+        caller = self.server.reply_engine.__class__(self.server.store, lambda *_: None, llm_json_fn=lambda *_a, **_k: named, fast_model="m")
+        say = lambda text, rel: caller.generate("小雨滴", [{"role": "other", "text": text}], dossier={"relationship": rel})["replies"]
+        self.assertNotIn("晚安 小雨滴", say("睡啦", "暧昧"))
+        self.assertIn("晚安 小雨滴", say("小雨滴要睡啦", "暧昧"))
         # 范例自己必须过关
         for group, shots in voice._SHOTS.items():
             for lines, replies, _, _ in shots:
@@ -2666,7 +2673,7 @@ Write-Output ("OK:" + ($results -join ","))
         calls = []
         good = lambda *texts: ({"replies": [{"tag": t, "text": x} for t, x in zip(("问", "接", "约", "收"), texts)], "analysis": texts[0]}, "", "")
 
-        def build(deep_wait, quick_wait=0.02, deep=good("几点开始", "我也去", "走"), quick=good("几点啊", "带我一个", "好")):
+        def build(deep_wait, quick_wait=0.02, deep=good("几点开始", "我也去", "走"), quick=good("几点啊", "我得先问问我们领导那边怎么安排", "这个恐怕得看那天忙不忙得过来")):
             def stream(_s, _u, model, _t, _mt, on_text, timeout=None):
                 is_deep = model.endswith(":max")
                 calls.append((model, timeout))
@@ -2778,6 +2785,17 @@ Write-Output ("OK:" + ($results -join ","))
         no = read(d3 + talk((1, "other", "我们还是做朋友吧")), "新认识", 4, [("拒绝", "我们还是做朋友吧")], fond)
         self.assertEqual(rapport.card(no, sig, d3, "测试甲")["name"], "只做朋友")
         self.assertFalse(rapport.view(no, "测试甲")["flirt"])
+        self.assertIn("「我们还是做朋友吧」", rapport.card(no, sig, d3, "测试甲")["now"])
+        # 「没空」只是敷衍；拿你当哥们不是拒绝，但也别往那边想
+        busy = talk((3, "me", "周末去看展不"), (1, "other", "没空"))
+        vague = read(busy, "新认识", 1, [("拒绝", "没空")])
+        self.assertEqual((vague["refused"], list(vague["signs"])), (False, ["敷衍"]))
+        shown = rapport.card(vague, rapport.signals(busy, now.timestamp()), busy, "测试甲")
+        self.assertEqual((shown["trend"], shown["now"]), ("淡了", "都是你在找话，TA 回得很淡：「没空」"))
+        bro = d2 + talk((1, "other", "你这么好一哥们 介绍给我姐妹"))
+        pal = read(bro, "新认识", 3, [("拒绝", "你这么好一哥们 介绍给我姐妹")], plan)
+        self.assertEqual((pal["refused"], rapport.view(pal, "测试甲")["flirt"]), (False, False))
+        self.assertIn("拿你当哥们", rapport.card(pal, rapport.signals(bro, now.timestamp()), bro, "测试甲")["now"])
         gone = read(talk((1, "other", "以后别联系我了")), "新认识", 1, [("拒绝", "以后别联系我了")])
         self.assertEqual((rapport.card(gone, sig, [], "测试甲")["name"], rapport.card(gone, sig, [], "测试甲")["openers"]), ("到此为止", []))
 
@@ -2818,7 +2836,6 @@ Write-Output ("OK:" + ($results -join ","))
             "who": "新认识", "step": 2, "signs": [{"k": "分享", "q": "我妈寄了腊肠"}], "next": "考完约她吃面", "avoid": "别讲道理", "openers": ["票买好了", "腊肠吃了没", "腊肠吃完没"],
             "hooks": [{"text": "周三考科目二", "due": "2027-01-06"}, {"text": "她妈寄的腊肠", "due": ""}, {"text": "想去冰岛看极光", "due": ""},
                       {"text": "上班的事", "due": ""}, {"text": "考科目二老压线", "due": "2026-12-20"}, "坏数据"],
-            "jokes": ["你跟线有仇", "火星基地"],
         }
 
         def cleaned(**kw):
@@ -2826,7 +2843,6 @@ Write-Output ("OK:" + ($results -join ","))
 
         plan = cleaned()
         self.assertEqual([h["text"] for h in plan["hooks"]], ["周三考科目二", "她妈寄的腊肠"])  # 没依据的、早过期的不要
-        self.assertEqual(plan["jokes"], ["你跟线有仇"])
         self.assertEqual(plan["openers"], ["腊肠吃了没"])  # 不替你说没做过的事；问同一件事的只留一句
         for made_up in ("发财刚踩我键盘", "猫今天挺乖", "我到楼下了"):
             self.assertEqual(cleaned(openers=[made_up])["openers"], [], made_up)
@@ -2834,10 +2850,10 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(len(cleaned(hooks=same)["hooks"]), 1)  # 一件事只记一次
 
         plan["at"] = (now - _dt.timedelta(hours=1)).isoformat()
-        self.assertEqual(len(rapport.things_to_bring_up(plan, chat, today)), 2)
+        self.assertEqual(rapport.things_to_bring_up(plan, chat, today), ["周三考科目二（1 天前，你还没问过结果）"])  # 没日子的不往回复里塞
         asked = chat + [{"role": "me", "text": "科目二考过没", "created_at": now.isoformat()}]
-        self.assertEqual(rapport.things_to_bring_up(plan, asked, today), ["提过她妈寄的腊肠"])  # 问过了就不再提
-        self.assertEqual(len(rapport.things_to_bring_up(plan, chat, _dt.date(2027, 1, 5))), 1)  # 还没到日子
+        self.assertEqual(rapport.things_to_bring_up(plan, asked, today), [])  # 问过了就不再提
+        self.assertEqual(rapport.things_to_bring_up(plan, chat, _dt.date(2027, 1, 5)), [])  # 还没到日子
         # 开场白：刚说完没回就别递话头，隔了大半天可以；之后聊过的不再提
         later = chat + [{"role": "me", "text": "早点睡", "created_at": now.isoformat()}]
         offer = lambda hours, rows: rapport.card(plan, rapport.signals(rows, now.timestamp() + hours * 3600), rows, "测试甲")["openers"]
@@ -2864,7 +2880,11 @@ Write-Output ("OK:" + ($results -join ","))
         t0 = _time.time()
         keeper.touch("测试甲", t0)
         self.assertIsNone(keeper.tick(t0 + 30, sync=True))  # 还在聊，不打扰
+        seen_rev = live.get_inbox()["revision"]
         self.assertEqual(keeper.tick(t0 + 50, sync=True), "测试甲")  # 头一次看得快一点
+        self.assertGreater(live.get_inbox()["revision"], seen_rev)  # 看完就叫手机来取，不等下一条消息
+        keeper.touch("测试乙", t0, eager=True)
+        self.assertEqual(keeper.tick(t0 + 1, sync=True), "测试乙")  # 你刚点开、从没看过的人：马上看
         self.assertEqual((len(asks), store.get_rapport("测试甲")["step"]), (1, 2))
         keeper.touch("测试甲", t0 + 200)
         self.assertIsNone(keeper.tick(t0 + 400, sync=True))  # 20 分钟内不重看

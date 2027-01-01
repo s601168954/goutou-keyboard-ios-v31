@@ -466,6 +466,12 @@ class LiveInboxManager:
     def dossier_of(self, contact_name: str) -> Optional[Dict[str, Any]]:
         return self._find_matching_dossier(contact_name)
 
+    def note_rapport_changed(self, cname: str) -> None:
+        """军师刚看完一遍：叫醒正在等的键盘来取新状态，不用等下一条消息。"""
+        with self._lock:
+            if cname in self._threads:
+                self._revision += 1  # 只动总版本号；TA 自己的版本号要留给「最新那句是我发的」用
+
     def _rapport_card_locked(self, cname: str, thread: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """你俩现在怎样：是什么关系、走到哪、凭什么、下一步、先别做。"""
         if self.rapport is None or thread.get("kind", "unknown") in ("group", "service"):
@@ -1186,7 +1192,7 @@ class LiveInboxManager:
             self._pinned_until = time.time() + max(10.0, pin_seconds)
             self._user_focused_contacts.add(matched)
             if self.rapport is not None:
-                self.rapport.touch(matched)  # 刚开始跟进的人，之前聊过的也看一遍
+                self.rapport.touch(matched, eager=True)  # 刚开始跟进的人，之前聊过的也看一遍
             self._revision += 1
             th = self._threads[matched]
             th["user_focused"] = True

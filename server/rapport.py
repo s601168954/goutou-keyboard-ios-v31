@@ -40,6 +40,7 @@ PRIVATE = ("新认识", "朋友")  # 只有这两种可能往「有意思」走
 
 # 表现：该是谁说的、给用户看的说法。排在前面的更能说明问题
 SIGNS: Dict[str, Tuple[str, str]] = {
+    "当哥们": ("other", "TA 拿你当哥们"),
     "好感": ("other", "TA 对你有意思"),
     "见过": ("", "你俩单独见过面"),
     "约他": ("other", "TA 主动约过你"),
@@ -56,6 +57,12 @@ SIGNS: Dict[str, Tuple[str, str]] = {
 }
 _WARM = ("反问", "分享", "玩笑", "约他")
 _CLOSE = ("心事", "惦记")
+# 说得明明白白才算拒绝；「没空」是敷衍，「你这么好一哥们」是没往那边想
+_REFUSE_RE = re.compile(
+    r"没(?:有)?.{0,6}感觉|(?:做|当|是).{0,4}朋友|不(?:太)?合适|不(?:太)?想.{0,6}(?:谈|恋爱|发展|开始)|不(?:太)?喜欢你|没(?:往|想).{0,6}(?:那|这|方面|过)"
+    r"|别(?:再)?.{0,3}(?:追|喜欢|等)我|对不起|抱歉|好人"
+)
+_BUDDY_RE = re.compile(r"哥们|兄弟|姐妹|闺蜜|介绍给|给你介绍|红娘")
 _CUT_OFF_RE = re.compile(r"(?:别|不要|不用|不想|不会|没必要).{0,4}(?:联系|找我|发|聊|打扰|烦)|删(?:了|掉|除)|拉黑|到此为止")
 
 # 还没看过聊天时，先从备注名猜个大概
@@ -222,11 +229,11 @@ _READ = (
     "有对象——对方说起自己的男朋友、女朋友、老公、老婆，而且不是他；拒绝——对方说不想发展、只做朋友或别再联系；敷衍——对方爱答不理。\n"
     "下面几样用大白话，越短越好：\n"
     "next 下一步具体做什么，用上对方提过的事，20 字内；avoid 现在先别做什么，12 字内；\n"
-    "openers 他想主动找对方时可以直接发的 3 句，各问一件对方提过的事，像随手打的，8 字内，别编他自己的近况；\n"
+    "openers 聊完过了大半天，他想主动找对方，可以直接发的第一句，最多 3 句，8 字内，像随手打的。只写真有下文的：对方那件事该有结果了（脚好点没、面试咋样）、"
+    "约好的事要定一下（周日几点走）。已经说清楚的、没人在意的小事别拿来硬找话，没有就空着；别编他自己的近况；\n"
     "hooks 对方提过、值得之后问一嘴的事（考试、面试、出门、生病、想去想吃的），最多 4 件，due 写该问的日子，没有日子写空；\n"
-    "jokes 他俩之间才懂的梗，最多 3 个，没有就空着。\n"
     "不许出这类主意：忽冷忽热、故意不回、让对方吃醋或内疚、试探底线、撒谎。\n"
-    '只输出 JSON：{"who":"","step":1,"signs":[{"k":"反问","q":"原话"}],"next":"","avoid":"","openers":["","",""],"hooks":[{"text":"","due":""}],"jokes":[]}'
+    '只输出 JSON：{"who":"","step":1,"signs":[{"k":"反问","q":"原话"}],"next":"","avoid":"","openers":["","",""],"hooks":[{"text":"","due":""}]}'
 )
 
 
@@ -273,6 +280,8 @@ def read_signs(raw: Any, messages: Sequence[Dict[str, Any]], previous: Optional[
         hit = find_quote(item.get("q"), messages, SIGNS[kind][0])
         if hit is None:
             continue
+        if kind == "拒绝" and not (_REFUSE_RE.search(str(item["q"])) or _CUT_OFF_RE.search(str(item["q"]))):
+            kind = "当哥们" if _BUDDY_RE.search(str(item["q"])) else "敷衍"
         text, on = str(hit.get("text") or "").strip()[:40], (_day(hit.get("created_at")) or _dt.date.today()).isoformat()
         rows = [r for r in out.get(kind, []) if r["q"] != text]
         out[kind] = sorted([*rows, {"q": text, "on": on}], key=lambda r: r["on"])[-3:]
@@ -304,7 +313,7 @@ def judge(who: str, step: int, signs: Dict[str, List[Dict[str, str]]], sig: Dict
             step = FOND
         if step >= FOND and not fond:
             step = 3
-        if step == 3 and not close:
+        if step == 3 and not (close or signs.get("当哥们")):
             step = 2
         if step == 2 and not (warm or close):
             step = 1
@@ -346,11 +355,6 @@ def clean(raw: Any, messages: Sequence[Dict[str, Any]], facts: Sequence[str], na
         if day and (today - day).days > 3:
             continue  # 早就过去了，再问就怪了
         hooks.append({"text": text, "due": day.isoformat() if day else ""})
-    jokes: List[str] = []
-    for x in raw.get("jokes") if isinstance(raw.get("jokes"), list) else []:
-        joke = str(x or "").strip(" 。，；")[:12]
-        if len(joke) >= 2 and _is_grounded(joke, transcript, name) and not any(_same_thing(joke, j) for j in jokes):
-            jokes.append(joke)
     # 开场白只能问 TA 的事：说自己近况的（猫刚踩我键盘、票买好了）都是替用户编的
     openers: List[str] = []
     for x in raw.get("openers") if isinstance(raw.get("openers"), list) else []:
@@ -366,7 +370,6 @@ def clean(raw: Any, messages: Sequence[Dict[str, Any]], facts: Sequence[str], na
         "avoid": short("avoid", 20),
         "openers": openers[:3],
         "hooks": hooks[:4],
-        "jokes": jokes[:3],
     }
 
 
@@ -379,7 +382,7 @@ def _asked_since(text: str, mine_after: Sequence[str]) -> bool:
 
 
 def things_to_bring_up(plan: Optional[Dict[str, Any]], messages: Sequence[Dict[str, Any]], today: Optional[_dt.date] = None) -> List[str]:
-    """现在提起正合适的事：到日子了、而且你还没问过。"""
+    """现在问一嘴正合适的事：到日子了、而且你还没问过。没日子的不带：硬把旧事塞进回复里最像 AI。"""
     if not plan:
         return []
     today = today or _dt.date.today()
@@ -387,10 +390,7 @@ def things_to_bring_up(plan: Optional[Dict[str, Any]], messages: Sequence[Dict[s
     mine = [str(m.get("text") or "") for m in messages if m.get("role") == "me" and _ts(m.get("created_at")) > since]
     out: List[str] = []
     for h in plan.get("hooks") or []:
-        if _asked_since(h["text"], mine):
-            continue
-        if not h.get("due"):
-            out.append(f"提过{h['text']}")
+        if not h.get("due") or _asked_since(h["text"], mine):
             continue
         days = (today - _dt.date.fromisoformat(h["due"])).days
         if 0 <= days <= 3:
@@ -447,10 +447,12 @@ def is_cold(plan: Dict[str, Any], sig: Dict[str, int], messages: Sequence[Dict[s
     hers = [str(m.get("text") or "") for m in messages if m.get("role") != "me"]
     if sig["she_short"] >= 3:
         return "TA 回得越来越短：" + "".join(f"「{t}」" for t in hers[-3:])
-    dull = (plan.get("signs") or {}).get("敷衍") or []
+    signs = plan.get("signs") or {}
+    dull = signs.get("敷衍") or []
     last = _day(messages[-1].get("created_at")) if messages else None
-    if dull and last and dull[-1]["on"] == last.isoformat() and not sig["she_started"]:
-        return "都是你在找话，TA 回得很淡：" + _said(dull[-1])
+    if dull and last and dull[-1]["on"] == last.isoformat():
+        if not any(row["on"] == last.isoformat() for k in (*_WARM, *_CLOSE, "好感") for row in signs.get(k) or []):
+            return "都是你在找话，TA 回得很淡：" + _said(dull[-1])
     return ""
 
 
@@ -481,9 +483,9 @@ def card(
         openers = [o for o in plan.get("openers") or [] if not _asked_since(o, later)]  # 之后聊过的就不再提
     out.update(opener=openers[0] if openers else "", openers=openers, next=plan.get("next") or "", avoid=hint(sig) or plan.get("avoid") or "")
     if plan.get("refused") and not fixed:
-        return {**out, "step": 0, "name": "只做朋友", "now": "TA 说过不想往那边发展", "next": "当朋友聊，别再提", "avoid": "别追问为什么"}
+        return {**out, "step": 0, "name": "只做朋友", "now": "TA 说过：" + _said(plan["signs"]["拒绝"][-1]), "next": "当朋友聊，别再提", "avoid": "别追问为什么"}
     if plan.get("taken") and not fixed:
-        return {**out, "step": 0, "name": "有对象了", "now": "TA 提过自己有对象", "next": "当朋友聊就好", "avoid": "别撩，别单独约"}
+        return {**out, "step": 0, "name": "有对象了", "now": "TA 提过：" + _said(plan["signs"]["有对象"][-1]), "next": "当朋友聊就好", "avoid": "别撩，别单独约"}
     if not now["who"]:
         return {**out, "name": "还在看", "now": "再聊几句就看得出来"}
     if not now["step"]:
@@ -506,6 +508,7 @@ class RapportKeeper:
         self.store = store
         self.llm = llm
         self.known = known  # 名字 → (你手动改过的关系，没改过为空；已知的事)
+        self.on_update: Callable[[str], None] = lambda _name: None  # 看完一遍：叫手机来取
         self._lock = threading.Lock()
         self._dirty: Dict[str, float] = {}
         self._last_try: Dict[str, float] = {}
@@ -551,9 +554,13 @@ class RapportKeeper:
         found = _iso_date((plan or {}).get("met"))
         return found or added_on(history if history is not None else self.store.list_recent_messages(name, limit=60))
 
-    def touch(self, name: str, now: Optional[float] = None) -> None:
+    def touch(self, name: str, now: Optional[float] = None, eager: bool = False) -> None:
+        """`eager`：你刚点开 TA，而且从没看过：不用等聊天停下来。"""
+        at = time.time() if now is None else now
+        if eager and not self._seen(name):
+            at -= FIRST_PAUSE_SECONDS
         with self._lock:
-            self._dirty[name] = time.time() if now is None else now
+            self._dirty[name] = at
 
     def tick(self, now: Optional[float] = None, sync: bool = False) -> Optional[str]:
         """随时可以调；该看谁就看谁，没有就立刻返回。"""
@@ -617,9 +624,6 @@ class RapportKeeper:
         for h in (previous or {}).get("hooks") or []:
             if h.get("due", "") >= day.isoformat() and not any(_same_thing(h["text"], x["text"]) for x in plan["hooks"]):
                 plan["hooks"].append(h)
-        for j in (previous or {}).get("jokes") or []:
-            if len(plan["jokes"]) < 4 and not any(_same_thing(j, x) for x in plan["jokes"]):
-                plan["jokes"].append(j)
         met = self.met(name, previous, messages)
         plan["met"] = met.isoformat() if met else ""
         was = int((previous or {}).get("step") or 0)
@@ -627,4 +631,5 @@ class RapportKeeper:
         plan["peak"] = max(plan["step"], int((previous or {}).get("peak") or 0))
         plan["at"] = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).isoformat()
         self.store.save_rapport(name, plan)
+        self.on_update(name)
         return plan

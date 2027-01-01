@@ -771,20 +771,16 @@ class FastReplyEngine:
         context_text = render_context(recent_msgs)
         known_text = "\n".join([context_text, draft, user_query, *facts])
 
-        # 追求或恋爱关系：把「该问一嘴的事」「你俩的梗」也当成已知的事带上，能回扣才有后劲
+        # TA 说过今天体检、昨天面试：到日子了就带上，能问一嘴才显得上心
+        group = voice.scene_group(scene, romantic_ok)
         plan: Optional[Dict[str, Any]] = None
         ask_streak = 0
-        if romantic_ok:
+        if group in ("dating", "fresh", "friendship"):
             ask_streak = rapport.signals(recent_msgs)["my_ask_streak"]
-            if hasattr(self.store, "get_rapport"):
-                plan = self.store.get_rapport(cname)
-                if plan:
-                    # 一次最多带三件：带多了模型想半天，回得也像在背档案
-                    extra = rapport.things_to_bring_up(plan, self.store.list_recent_messages(cname, limit=60))[:3]
-                    if plan.get("jokes"):
-                        extra.append("你俩的梗：" + "、".join(plan["jokes"]))
-                    facts = [*extra, *facts][:10]
-                    known_text += "\n" + "\n".join(extra)
+            plan = self.store.get_rapport(cname) if hasattr(self.store, "get_rapport") else None
+            due = rapport.things_to_bring_up(plan, self.store.list_recent_messages(cname, limit=60))[:2] if plan else []
+            facts = [*due, *facts][:10]
+            known_text += "\n" + "\n".join(due)
 
         scoped_pairs = self._scoped_edit_pairs(cname, relationship)
         style_rules = scoped_style_rules(scoped_pairs)
@@ -849,10 +845,15 @@ class FastReplyEngine:
             hard_constraints=hard_constraints,
         )
 
-        def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-            return self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text)
+        # 备注名是用户自己起的，聊天里没出现过就别拿来叫人（「晚安 小雨」）；同事、客户、家人叫一声很正常
+        nickname = _strip_contact_decorations(cname)[0]
+        calls_by_name = group in ("workplace", "negotiation", "family") or len(nickname) < 2 or nickname in context_text
 
-        group = voice.scene_group(scene, romantic_ok)
+        def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            got = self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text)
+            if got and not calls_by_name:
+                got["reply_cards"] = [c for c in got["reply_cards"] if nickname not in c["text"]]
+            return got if got and got["reply_cards"] else None
 
         def pick(cards: List[Dict[str, Any]], pinned: int = 0) -> List[Dict[str, Any]]:
             """多出来的候选里去掉意思重复的，再挑最像人的 3 条。"""
