@@ -1628,8 +1628,9 @@ let proLM = GoutouLexiconPro.loadFromDirectory(lexProDir)
 expect(proLM.entryKeyCount > 150_000, "GTLX 现代全拼词库应加载 >150k 拼音键（实得 \(proLM.entryKeyCount)）")
 expect(proLM.t9KeyCount > 100_000, "GTD9 原生 T9 索引应加载 >100k 数字键（实得 \(proLM.t9KeyCount)）")
 expect(proLM.lmLeadCount > 20_000, "GTLM 统计 2-gram 模型应加载 >20k 转移前导词（实得 \(proLM.lmLeadCount)）")
-expect(proLM.lmTransitionScore(from: "越", to: "来") >= 60, "GTLM 应含高置信度 越→来 转移概率")
-expect(proLM.lmTransitionScore(from: "今天", to: "晚上") >= 50, "GTLM 应含 今天→晚上 词级转移概率")
+// 新模型是词级的：「越来越」「今天晚上」本身就是整词，语境效果由下面的整句/前文用例把关
+expect(proLM.lmTransitionScore(from: "越", to: "来") >= 50, "GTLM 应含 越→来 转移概率（实得 \(proLM.lmTransitionScore(from: "越", to: "来"))）")
+expect(proLM.lmTransitionScore(from: "今天", to: "晚") > 0, "GTLM 应含 今天→晚 转移概率")
 
 let lmTable = GoutouPinyinTable()
 lmTable.load(charsText: repoChars, wordsText: repoWords)
@@ -1768,6 +1769,11 @@ lmTable.externalPrecedingContextProvider = nil
 let refLMTable = GoutouPinyinTable()
 refLMTable.load(charsText: repoChars, wordsText: repoWords)
 refLMTable.externalLexiconPro = proLM
+refLMTable.externalExactLookup = lmTable.externalExactLookup
+refLMTable.externalPrefixLookup = lmTable.externalPrefixLookup
+refLMTable.externalNextWordLookup = lmTable.externalNextWordLookup
+refLMTable.externalT9Lookup = lmTable.externalT9Lookup
+refLMTable.externalLMTransitionScore = lmTable.externalLMTransitionScore
 refLMTable.lmDecodingParams = lmTable.lmDecodingParams
 var incMismatches = 0
 lmTable.clearIncrementalDecodeCache()
