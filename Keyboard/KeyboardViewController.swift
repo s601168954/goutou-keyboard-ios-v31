@@ -105,6 +105,7 @@ final class KeyboardViewController: UIInputViewController {
     private var composingBaseBefore: String = ""
     private var composingBaseAfter: String = ""
     private var hasRecordedComposingBase = false
+    private var hostEchoedMarkedText = false
 
     private let bridgeWatcher = GoutouSmartBridgeWatcher()
 
@@ -292,7 +293,7 @@ final class KeyboardViewController: UIInputViewController {
             || (mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty)
     }
 
-    private func markOwnProxyMutation(window: TimeInterval = 0.08) {
+    private func markOwnProxyMutation(window: TimeInterval = 0.25) {
         let now = currentMediaTime()
         ownProxyMutationSuppressUntil = max(ownProxyMutationSuppressUntil, now + window)
         suppressSelectionInvalidationUntil = max(suppressSelectionInvalidationUntil, now + window)
@@ -307,6 +308,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func resetComposingBase() {
         hasRecordedComposingBase = false
+        hostEchoedMarkedText = false
         composingBaseBefore = ""
         composingBaseAfter = ""
     }
@@ -1621,6 +1623,10 @@ final class KeyboardViewController: UIInputViewController {
         updateReturnKeyTitle()
         // 2.6 正在拼字时区分「自身 setMarkedText 回声」与「宿主清空/点到别处/外部改写」：外部变更时仅本地复位，绝不误删正文
         if !nineKeyEngine.digits.isEmpty || !fullPinyinEngine.isEmpty || hasMarkedComposingText {
+            let markedNow = typingSessionGuard.markedTextTracker.lastMarkedText ?? ""
+            if !markedNow.isEmpty && effectiveHostDraftBeforeInput.hasSuffix(markedNow) {
+                hostEchoedMarkedText = true
+            }
             let shouldReset = GoutouComposingExternalResetEvaluator.shouldResetComposingLocally(
                 isComposing: true,
                 isSecureField: textDocumentProxy.isSecureTextEntry == true,
@@ -1630,7 +1636,8 @@ final class KeyboardViewController: UIInputViewController {
                 lastMarkedText: typingSessionGuard.markedTextTracker.lastMarkedText,
                 currentBefore: effectiveHostDraftBeforeInput,
                 currentAfter: effectiveHostDraftAfterInput,
-                currentSelected: effectiveHostSelectedText
+                currentSelected: effectiveHostSelectedText,
+                hostEchoedMarkedText: hostEchoedMarkedText
             )
             if shouldReset {
                 resetComposingAfterExternalEvent(clearHostMarkedText: false)

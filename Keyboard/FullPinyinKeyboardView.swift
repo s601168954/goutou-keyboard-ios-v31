@@ -339,7 +339,6 @@ final class FullPinyinKeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             self.delegate?.fullKeyboard(self, didTrigger: .moveCursor(offset))
         }
-        space.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
         spaceButtonRef = space
         row.addArrangedSubview(space)
         hitTargetKeys.append(space)

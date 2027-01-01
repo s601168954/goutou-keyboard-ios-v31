@@ -308,7 +308,7 @@ class NineKeyButton: UIButton {
 }
 
 /// 2.4 专用空格键控件：不使用会误吞点击的 UIPanGestureRecognizer，直接用 GoutouSpacebarStateMachine 追踪触控：
-/// - 抬起且位移 < 18pt 一律触发空格，绝不丢键；
+/// - 未进入光标模式时，在按键附近抬起一律触发空格，绝不丢键；
 /// - 仅无拼音时，长按（0.35s）或横向滑动 ≥ 18pt 才进入光标移动模式；
 /// - 有拼音时严禁进入光标模式。
 final class GoutouSpacebarButton: NineKeyButton {
@@ -394,6 +394,13 @@ final class GoutouSpacebarButton: NineKeyButton {
     private func cancelLongPress() {
         longPressWorkItem?.cancel()
         longPressWorkItem = nil
+    }
+
+    /// 空格只由状态机触发；不挂 `.touchUpInside`，否则真机每次点击会触发两次。旁白激活走这里。
+    override func accessibilityActivate() -> Bool {
+        onTouchDownRollover?()
+        onSpaceTap?()
+        return true
     }
 
     // 供 UIKit 自动化测试驱动真实空格状态机
@@ -922,7 +929,6 @@ final class NineKeyKeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             self.delegate?.nineKeyKeyboardView(self, didTrigger: .moveCursor(offset))
         }
-        spaceKey.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
         spaceButtonRef = spaceKey
         row.addArrangedSubview(spaceKey)
         hitTargetKeys.append(spaceKey)

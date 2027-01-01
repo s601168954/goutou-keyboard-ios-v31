@@ -1110,11 +1110,67 @@ final class TypingStabilityTests: XCTestCase {
         XCTAssertFalse(space.isInCursorModeForTesting, "有拼音时严禁进入光标模式")
         space.simulateTouchEndForTesting(at: CGPoint(x: 82, y: 20))
         XCTAssertTrue(rec.cursorMoves.isEmpty, "有拼音时不得移光标")
+        XCTAssertEqual(rec.spaceCount, 1, "有拼音时手指漂移不得丢掉上屏用的空格")
+        rec.spaceCount = 0
 
         space.simulateTouchBeginForTesting(at: CGPoint(x: 50, y: 20))
         space.simulateTouchMoveForTesting(to: CGPoint(x: 60, y: 20))
         space.simulateTouchEndForTesting(at: CGPoint(x: 60, y: 20))
         XCTAssertEqual(rec.spaceCount, 1, "有拼音时位移 <18pt 抬起必须正常触发空格提交")
+    }
+
+    /// 真机触摸在 `endTracking` 之后还会派发 `.touchUpInside`：空格必须恰好触发一次，移光标后松手为零次。
+    func testV5021SpaceFiresExactlyOnceWithSystemTouchUpInside() throws {
+        final class Recorder: NineKeyKeyboardViewDelegate, FullPinyinKeyboardViewDelegate {
+            var spaces = 0
+            func nineKeyKeyboardView(_ view: NineKeyKeyboardView, didTrigger action: NineKeyAction) {
+                if case .space = action { spaces += 1 }
+            }
+            func fullKeyboard(_ view: FullPinyinKeyboardView, didTrigger action: FullKeyboardAction) {
+                if case .space = action { spaces += 1 }
+            }
+        }
+        let rec = Recorder()
+        let nine = NineKeyKeyboardView(showsGlobeKey: false)
+        nine.delegate = rec
+        let full = FullPinyinKeyboardView(isChineseMode: true, showsGlobeKey: false)
+        full.delegate = rec
+        for space in [try XCTUnwrap(nine.spaceButtonForTesting), try XCTUnwrap(full.spaceButtonForTesting)] {
+            rec.spaces = 0
+            space.simulateTouchBeginForTesting(at: CGPoint(x: 40, y: 20))
+            space.simulateTouchEndForTesting(at: CGPoint(x: 41, y: 20))
+            space.sendActions(for: .touchUpInside)
+            XCTAssertEqual(rec.spaces, 1, "点一次空格只能出一个空格")
+
+            rec.spaces = 0
+            space.simulateTouchBeginForTesting(at: CGPoint(x: 40, y: 20))
+            space.simulateTouchMoveForTesting(to: CGPoint(x: 70, y: 20))
+            space.simulateTouchEndForTesting(at: CGPoint(x: 70, y: 20))
+            space.sendActions(for: .touchUpInside)
+            XCTAssertEqual(rec.spaces, 0, "移光标后松手不得插入空格")
+
+            XCTAssertTrue(space.accessibilityActivate())
+            XCTAssertEqual(rec.spaces, 1)
+        }
+    }
+
+    /// 宿主回声滞后、不上报拼音、或把拼音当选中文字上报时，不得误清正在打的拼音。
+    func testV5021SlowOrSilentHostEchoKeepsComposing() {
+        func reset(base: String, marked: String, before: String, selected: String = "", echoed: Bool = false) -> Bool {
+            GoutouComposingExternalResetEvaluator.shouldResetComposingLocally(
+                isComposing: true, isSecureField: false, withinOwnMutationWindow: false,
+                baseBeforeComposing: base, baseAfterComposing: "", lastMarkedText: marked,
+                currentBefore: before, currentAfter: "", currentSelected: selected, hostEchoedMarkedText: echoed
+            )
+        }
+        XCTAssertFalse(reset(base: "今天", marked: "wo'xiang", before: "今天wo"), "滞后的旧拼音是自己的回声")
+        XCTAssertFalse(reset(base: "今天", marked: "wo", before: "今天wo xi"), "删字后宿主仍报旧拼音")
+        XCTAssertFalse(reset(base: "", marked: "w", before: ""), "空框里宿主不上报拼音时不得清掉第一个字母")
+        XCTAssertFalse(reset(base: "今天", marked: "wo", before: "今天", selected: "wo"), "把拼音当选中文字上报不算框选")
+        XCTAssertTrue(reset(base: "", marked: "wo", before: "", echoed: true), "见过回声后变空就是被清空")
+        XCTAssertTrue(reset(base: "今天", marked: "wo", before: ""), "正文被清空")
+        XCTAssertTrue(reset(base: "今天", marked: "wo", before: "今天", selected: "今天"), "框选了正文")
+        XCTAssertTrue(reset(base: "今天", marked: "wo", before: "别的正文"))
     }
 
     /// 2.5 26 键上滑符号沿用九宫格规则（>=44pt、明显向上、无拼音），且系统取消触摸时不丢字。

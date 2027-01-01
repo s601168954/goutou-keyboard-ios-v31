@@ -265,11 +265,13 @@ struct GoutouReturnKeyGuard: Equatable {
 }
 
 /// 2.4 空格键纯状态机：
-/// - 抬起且位移 < 18pt 且未进入光标模式 → 一律触发空格，绝不丢键；
+/// - 未进入光标模式且在按键附近（< 60pt）抬起 → 一律触发空格，绝不丢键；
 /// - 仅在无拼音时，长按或横向位移 ≥ 18pt 才进入光标移动模式；
 /// - 有拼音时严禁进入光标模式。
 struct GoutouSpacebarStateMachine: Equatable {
     static let cursorActivationDistance: CGFloat = 18
+    /// 未进入光标模式时，滑出这个距离才视为放弃；拼音态手指漂移不得丢空格。
+    static let tapCancelDistance: CGFloat = 60
     static let cursorStepPoints: CGFloat = 12
     static let longPressDuration: TimeInterval = 0.35
 
@@ -353,7 +355,7 @@ struct GoutouSpacebarStateMachine: Equatable {
         }
         reset()
         guard !wasCursorMode else { return false }
-        return dist < Self.cursorActivationDistance
+        return dist < Self.tapCancelDistance
     }
 
     mutating func cancel() {
@@ -395,6 +397,16 @@ struct GoutouDeleteRepeatGuard: Equatable {
 /// 2.6 宿主外部文本变化判定器：区分「键盘自身 setMarkedText 回声」与「宿主清空/点到别处/外部改写」，
 /// 绝不在普通打字时误清拼音，也绝不在外部改动时误删用户已有正文。
 enum GoutouComposingExternalResetEvaluator {
+    /// 文本是否为当前拼音的回声（相同，或滞后的前缀/删字前的旧版本）。
+    static func isPinyinEcho(_ text: String, marked: String) -> Bool {
+        guard !text.isEmpty, !marked.isEmpty else { return false }
+        func letters(_ s: String) -> String { s.lowercased().filter { $0 != "'" && $0 != " " } }
+        if text == marked { return true }
+        let a = letters(text), b = letters(marked)
+        guard !a.isEmpty, a.allSatisfy({ $0.isASCII && $0.isLetter }) else { return false }
+        return b.hasPrefix(a) || a.hasPrefix(b)
+    }
+
     static func shouldResetComposingLocally(
         isComposing: Bool,
         isSecureField: Bool,
@@ -404,11 +416,14 @@ enum GoutouComposingExternalResetEvaluator {
         lastMarkedText: String?,
         currentBefore: String,
         currentAfter: String,
-        currentSelected: String
+        currentSelected: String,
+        hostEchoedMarkedText: Bool = false
     ) -> Bool {
         guard isComposing, !isSecureField else { return false }
+        let marked = lastMarkedText ?? ""
         // 用户主动框选了已有文本：立刻本地复位拼字，绝不覆盖选区
-        if !currentSelected.isEmpty {
+        // （部分宿主会把 markedText 当作选中文字上报，不算框选）
+        if !currentSelected.isEmpty && !isPinyinEcho(currentSelected, marked: marked) {
             return true
         }
         // 刚刚由我们自己发出的 setMarkedText/insertText 回声窗口内，除宿主已明显从非空清空外不误判
@@ -420,6 +435,10 @@ enum GoutouComposingExternalResetEvaluator {
         }
         // 1. 宿主被清空（如微信发送 / 搜索框 × 清空）
         if currentBefore.isEmpty && currentAfter.isEmpty {
+            // 空输入框里刚起拼：有的宿主从不上报 markedText，与“被清空”无法区分；只有见过回声才认定为清空。
+            if baseBeforeComposing.isEmpty && baseAfterComposing.isEmpty && !hostEchoedMarkedText {
+                return false
+            }
             return true
         }
         // 2. 光标后的正文发生变化（典型：用户点到正文中间别处，afterText 变长或变化）
@@ -427,8 +446,12 @@ enum GoutouComposingExternalResetEvaluator {
             return true
         }
         // 3. 光标前的文本不再与「起拼前文本」或「起拼前文本 + markedText」兼容
-        let marked = lastMarkedText ?? ""
         if currentBefore == baseBeforeComposing {
+            return false
+        }
+        // 宿主回声滞后时，正文后面跟的是更早一版拼音，仍属于自己的输入
+        if currentBefore.hasPrefix(baseBeforeComposing),
+           isPinyinEcho(String(currentBefore.dropFirst(baseBeforeComposing.count)), marked: marked) {
             return false
         }
         if !marked.isEmpty {
