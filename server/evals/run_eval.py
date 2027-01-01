@@ -11,6 +11,7 @@ Scoring combines:
 
 from __future__ import annotations
 
+import os
 import argparse
 import concurrent.futures
 import difflib
@@ -39,6 +40,7 @@ from server.goutou_brain_server import (
 from server.reply_engine import FastReplyEngine, _normalize_text_for_match
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
+API_KEY = os.environ.get("EVAL_API_KEY", "")  # 只从环境变量读，不落盘
 DEFAULT_MODEL = "workbuddy/deepseek-v4.1-flash:max"
 
 
@@ -58,8 +60,10 @@ def _call_gateway_json(
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/chat/completions"
+    model, _, effort = model.partition("#")
     payload = {
         "model": model,
+        **({"reasoning_effort": effort} if effort else {}),
         "temperature": temperature,
         "max_tokens": max(4096, int(max_tokens)),
         "messages": [
@@ -70,7 +74,7 @@ def _call_gateway_json(
     req = urllib.request.Request(
         endpoint,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {API_KEY}"} if API_KEY else {})},
         method="POST",
     )
     t0 = time.perf_counter()
@@ -403,7 +407,7 @@ def evaluate_one_case(
     def stream_fn(sys_p: str, usr_p: str, m_name: str, temp: float, max_tok: int, on_text: Any) -> Any:
         """Same streaming path the phone uses, so the first-card latency measured here is the real one."""
         out = _call_openai_json_detailed(
-            base_url, "", m_name, sys_p, usr_p, temperature=temp, max_tokens=max_tok, on_text=on_text
+            base_url, API_KEY, m_name, sys_p, usr_p, temperature=temp, max_tokens=max_tok, on_text=on_text
         )
         last_meta.clear()
         last_meta.update({"error": out[2], "finish_reason": out[1]})
@@ -630,7 +634,8 @@ def main() -> int:
     parser.add_argument("--rejudge", default="", help="Re-score an archived results JSON with the current rules (no generation)")
     args = parser.parse_args()
 
-    workers = max(1, min(2, int(args.workers)))  # Hard cap concurrency at 2
+    # 本机网关后面是个人账号，最多 2 个并发；有正式密钥的接口放宽到 8
+    workers = max(1, min(8 if API_KEY else 2, int(args.workers)))
     cases: List[Dict[str, Any]] = json.loads(Path(args.cases).read_text(encoding="utf-8"))
     if args.ids:
         want = {x.strip() for x in args.ids.split(",") if x.strip()}

@@ -221,6 +221,8 @@ def _call_one_model(
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint = endpoint + "/chat/completions"
+    # 「模型名#max」= 带上思考强度；不认这个字段的接口会在下面的 400 重试里去掉它
+    model, _, effort = model.partition("#")
     payload = {
         "model": model,
         "temperature": temperature,
@@ -230,6 +232,8 @@ def _call_one_model(
             {"role": "user", "content": user_prompt},
         ],
     }
+    if effort:
+        payload["reasoning_effort"] = effort
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
