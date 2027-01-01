@@ -49,7 +49,16 @@ final class GoutouUserFrequencyStore {
     private var contactNames: [GoutouUserLexicon.Entry] = []
     private var contextText = ""
     private var lastCommit: CommitTrace?
-    private var lexiconRevision = 1
+    /// 解码缓存按版本号认词库，所以版本号在整个进程里不能重复（重建一份词库也要拿新号）。
+    private static let revisionLock = NSLock()
+    private static var lastRevision = 0
+    private static func nextRevision() -> Int {
+        revisionLock.lock()
+        defer { revisionLock.unlock() }
+        lastRevision += 1
+        return lastRevision
+    }
+    private var lexiconRevision = GoutouUserFrequencyStore.nextRevision()
     private var cachedLexicon: GoutouUserLexicon?
     private var lastCommittedWord: String = ""
     private var dirtyWrites = 0
@@ -82,7 +91,7 @@ final class GoutouUserFrequencyStore {
     }
 
     private func lexiconChanged() {
-        lexiconRevision += 1
+        lexiconRevision = Self.nextRevision()
         cachedLexicon = nil
     }
 
