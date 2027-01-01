@@ -126,6 +126,27 @@
 
 ## 6. 当前进度与交接清单（每次会话结束前更新）
 
+- **最新 iOS 成品 v5.0.21「手感止血 + 真实打字评测」（2.1–2.10 全落地）**（2027-01-01，[Run #76](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/53119668008)，构建提交 `24db248`，`build` + `vision-regression` 双 Job 一次全绿）：
+  1. **手感止血（2.1–2.9）**：
+     - **2.1 滑得动**：新增 `GoutouScrollView`（`touchesShouldCancel(in:) -> true`），接入顶栏候选/智能回复、展开候选网格、符号面板、九键左侧标点与拼音列；
+     - **2.2 不乱序**：`FullPinyinKeyboardView` 所有功能键（空格/删除/符号/数字/中英/分词/Shift/回车/地球）按下即触发 `flushActiveKeyForRollover()`，模拟字母未抬起按空格/删除各 200 次错序 0；
+     - **2.3 不误发**：新增 `GoutouReturnKeyGuard`，有拼音时回车仅上屏且标题显示「确定」，上屏后 0.4 秒内忽略再次回车；九键「重输」变「换行」同样 0.4 秒保护；普通无拼音回车/发送零延迟不误吞；
+     - **2.4 空格**：移除会吞点击的 `UIPanGestureRecognizer`，改用 `GoutouSpacebarButton` + `GoutouSpacebarStateMachine`，抬起且位移 `<18pt` 一律出空格，无拼音时横移 `≥18pt` 或长按进光标模式，有拼音严禁进光标模式；
+     - **2.5 26 键上滑符号**：统一至九宫格规则（`dy ≥ 44pt`、明显向上、无拼音），系统 `cancelTracking` 时结算主/副字符不丢字；
+     - **2.6 不残留**：键盘收起、切换输入框、宿主清空、点到别处及宿主文本外部变化时，引擎与 `markedText` 同步复位（外部变更仅本地复位，绝不误删用户已有正文）；
+     - **2.7 长按删除**：新增 `GoutouDeleteRepeatGuard`，从拼音起手的长按删除到拼音清空即停，松手重按才删正文；
+     - **2.8 换聊天就清场**：切换输入框同步清空上一聊天的 AI 候选、连发队列与私密提问态；
+     - **2.9 触觉与按键音**：`GoutouHaptics.prepare()` 提前预热；九键/26 键遵循 `UIInputViewAudioFeedback` + `WeTypeSoundPlayer` / `GoutouSoundPack.system` 支持系统按键音；`preferredScreenEdgesDeferringSystemGestures` + 清除窗口边缘手势 `delaysTouchesBegan`。
+  2. **真实打字评测与词库重合门禁（2.10）**：
+     - 新增 `tools/TypingBench/main.swift`、`eval-open.tsv`（126 句虚构日常口语）与 `check_overlap.py`（检查 `goutou_lexicon_pro.bin`、`goutou_t9_pro.bin`、`pinyin-words.tsv`、`build-lm-assets.py` 写死表整句重合率，>3% 则 CI 失败）；当前重合率 **3/126 (2.38%) ≤ 3.0%**；
+     - CI（`swiftc -O`）`t9`/`py` 并行跑准确率、`latT9`/`latPY` 顺序单独跑耗时并写入 `GITHUB_STEP_SUMMARY`，支持 `workflow_dispatch` 通过 `env` 安全传入可选 Base64 评测集；
+     - **v5.0.21 真实基线数字（`eval-open.tsv` 126 句，未调引擎）**：
+       - **九键 T9**：首选 **57/126 (45.2%)**、前 3 **74/126 (58.7%)**、单字 **81.6% (725/889)**；按句长 `<=4`: 2/4 (50.0%)、`5-7`: 36/73 (49.3%)、`>=8`: 19/49 (38.8%)；每键耗时（688 键）**p50 7.07 ms / p95 29.85 ms / max 118.41 ms**（`>=15keys`: p50 15.99 ms / p95 43.31 ms）；
+       - **26 键 PY**：首选 **88/126 (69.8%)**、前 3 **102/126 (81.0%)**、单字 **91.6% (814/889)**；按句长 `<=4`: 2/4 (50.0%)、`5-7`: 54/73 (74.0%)、`>=8`: 32/49 (65.3%)；每键耗时（688 键）**p50 3.50 ms / p95 17.15 ms / max 35.26 ms**（`>=15keys`: p50 7.33 ms / p95 23.89 ms）；
+     - `tools/NineKeyCheck/main.swift` 原 16 条金标保留作回归并修正注释说明整句在词库中、不代表真实准确率。
+  3. **测试与产物验收**：
+     - Swift 括号配平 144/144 0 错；后端单测 **28/28**；`NineKeyCheck` **530/530**；UIKit 模拟器测试 **59/59** 全绿（含新增 9 项 v5.0.21 回归测试，`TypingStabilityTests` 18/18）；`vision-regression` 全绿；
+     - 桌面未签名 IPA `GoutouInput-v5.0.21-unsigned.ipa`（112,368,732 bytes，SHA-256 `B17C00D6A55D5A11A89D16327D9E3636F92ABFD9FC0F97750BFAD835BB6CBEF6`，CRC `None`，`PlugIns == ['GoutouKeyboard.appex']`，双端 `5.0.21 (1)`）；桌面已签名 IPA `GoutouInput-v5.0.21-signed.ipa`（112,667,253 bytes，SHA-256 `BED37854A2D64AF66C90750E847AD7DF0DC0B0D8E229D4BCDEAFEF5AC347032A`，CRC `None`，XML+DER 双签校验通过，未自动安装，由用户决定是否装机）。
 - **最新后端版本 v5.0.20「电脑端说真话」（仅改 `server/` + 版本号，手机端无代码改动，沿用 v5.0.19 安装包）**（2027-01-01）：
   1. **窗口过滤与版面校验（1.1）**：`server/wechat_companion.py` `FindWeChatWindows` 新增纯函数 `IsWeChatMainWindowCandidate`，仅接受标题为 `微信/WeChat/Weixin`（及旧版 `WeChatMainWndForPC`）、类名不含 `ToolSaveBits`、非铺满显示器无边框窗口的主窗口；新增 OCR 版面校验（左栏至少 2 行带时间标记的会话，否则整帧丢弃并记 `not_chat_view`）；丢弃日志仅记录类名、尺寸与原因，绝不记标题和正文。
   2. **全像素帧哈希与按句柄提交（1.2）**：C# `ComputeFrameHash` 改用 `LockBits(Format24bppRgb)` + `SHA-256` 覆盖「会话列表」「聊天区」两块全部像素并严格排除输入框区域；Python 侧按 `hwnd` 分别维护哈希，仅在 `ingest` 成功后提交，失败自动重试。
