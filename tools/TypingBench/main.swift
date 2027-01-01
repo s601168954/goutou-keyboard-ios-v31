@@ -54,14 +54,19 @@ func text(_ n: String) -> String {
 let rssBefore = currentRSSMB()
 let pro = GoutouLexiconPro.loadFromDirectory(repo.appendingPathComponent("Keyboard/Resources/LexiconPro"))
 let t0 = Date()
-let table = GoutouPinyinTable()
-table.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
-table.externalLexiconPro = pro
-table.externalExactLookup = { pro.exactWords(forPinyin: $0) }
-table.externalPrefixLookup = { pro.prefixWords(forPinyin: $0, limit: $1) }
-table.externalNextWordLookup = { pro.nextWordPredictions(after: $0, limit: $1) }
-table.externalT9Lookup = { pro.t9Words(forDigits: $0) }
-table.externalLMTransitionScore = { pro.lmTransitionScore(from: $0, to: $1) }
+/// 与真机一致的完整接线；自检的对照表也必须用它，否则比的是「接线差异」而不是「增量 vs 全量」。
+func makeTable() -> GoutouPinyinTable {
+    let t = GoutouPinyinTable()
+    t.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
+    t.externalLexiconPro = pro
+    t.externalExactLookup = { pro.exactWords(forPinyin: $0) }
+    t.externalPrefixLookup = { pro.prefixWords(forPinyin: $0, limit: $1) }
+    t.externalNextWordLookup = { pro.nextWordPredictions(after: $0, limit: $1) }
+    t.externalT9Lookup = { pro.t9Words(forDigits: $0) }
+    t.externalLMTransitionScore = { pro.lmTransitionScore(from: $0, to: $1) }
+    return t
+}
+let table = makeTable()
 
 // Optional env overrides for dev-set hyperparameter sweeps & grammar-rule ablation
 let env = ProcessInfo.processInfo.environment
@@ -140,37 +145,15 @@ func runSelfCheck() {
     ]
     var parityOps = 0
     var parityMismatches = 0
-    for seq in t9Cases {
-        let chars = Array(seq)
-        table.clearIncrementalDecodeCache()
-        // Append 1 by 1
-        for i in 1...chars.count {
-            let sub = String(chars[0..<i])
-            let inc = table.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
-            let coldTable = table
-            // Compare against fresh table instance? Or clone cold check on a second table
-            _ = coldTable
-            parityOps += 1
-            // Build fresh non-cached comparison via separate table sharing same pro
-            let refTable = GoutouPinyinTable()
-            refTable.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
-            refTable.externalLexiconPro = pro
-            refTable.lmDecodingParams = table.lmDecodingParams
-            let ref = refTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
-            if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
-                parityMismatches += 1
-                print("PARITY MISMATCH T9 append \(sub): inc=\(inc.candidates.prefix(3)) ref=\(ref.candidates.prefix(3))")
-            }
-            break // full loop below using single shared refTable!
+    func noteMismatch(_ label: String, _ inc: [String], _ ref: [String]) {
+        parityMismatches += 1
+        if parityMismatches <= 6 {
+            print("FAIL: parity \(label): inc=\(inc.prefix(4)) ref=\(ref.prefix(4))")
         }
     }
     // Full comprehensive parity test using one refTable (fast!)
-    let refTable = GoutouPinyinTable()
-    refTable.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
-    refTable.externalLexiconPro = pro
+    let refTable = makeTable()
     refTable.lmDecodingParams = table.lmDecodingParams
-    parityOps = 0
-    parityMismatches = 0
 
     for seq in t9Cases {
         let chars = Array(seq)
@@ -183,7 +166,7 @@ func runSelfCheck() {
             let ref = refTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
             parityOps += 1
             if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
-                parityMismatches += 1
+                noteMismatch(sub, inc.candidates, ref.candidates)
             }
         }
         // Backspace rollback
@@ -194,7 +177,7 @@ func runSelfCheck() {
             let ref = refTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
             parityOps += 1
             if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
-                parityMismatches += 1
+                noteMismatch(sub, inc.candidates, ref.candidates)
             }
         }
         // Divergent edit after rollback
@@ -205,7 +188,7 @@ func runSelfCheck() {
         let refAlt = refTable.weTypeNineKeyState(digits: alt, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
         parityOps += 1
         if incAlt.candidates != refAlt.candidates || incAlt.pinyinDisplay != refAlt.pinyinDisplay {
-            parityMismatches += 1
+            noteMismatch("T9 alt \(alt)", incAlt.candidates, refAlt.candidates)
         }
     }
 
@@ -223,7 +206,7 @@ func runSelfCheck() {
             let ref = refTable.weTypeFullPinyinState(rawPinyin: sub, limit: 12)
             parityOps += 1
             if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
-                parityMismatches += 1
+                noteMismatch(sub, inc.candidates, ref.candidates)
             }
         }
         for i in stride(from: chars.count - 1, through: 1, by: -1) {
@@ -233,7 +216,7 @@ func runSelfCheck() {
             let ref = refTable.weTypeFullPinyinState(rawPinyin: sub, limit: 12)
             parityOps += 1
             if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
-                parityMismatches += 1
+                noteMismatch(sub, inc.candidates, ref.candidates)
             }
         }
     }

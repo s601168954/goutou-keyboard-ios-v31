@@ -52,6 +52,7 @@ jobs:
         run: python3 tools/TypingBench/check_overlap.py . tools/TypingBench/eval-open.tsv
 
       - name: Compile TypingBench (-O) on Ubuntu Swift
+        id: compile
         run: |
           swiftc -O -swift-version 5 \
             Shared/GoutouLexiconPro.swift \
@@ -64,10 +65,19 @@ jobs:
             -o "$RUNNER_TEMP/typingbench"
 
       - name: Run Engine Self-Check (incremental parity, lv/nv, T9 typo, LRU, threads)
+        shell: bash
         run: |
-          "$RUNNER_TEMP/typingbench" . tools/TypingBench/eval-open.tsv selfcheck
+          set +e
+          "$RUNNER_TEMP/typingbench" . tools/TypingBench/eval-open.tsv selfcheck > "$RUNNER_TEMP/selfcheck.txt" 2>&1
+          rc=$?
+          cat "$RUNNER_TEMP/selfcheck.txt"
+          lvl=notice; [ $rc -ne 0 ] && lvl=error
+          msg=$(grep -E '^(load_ms|rss_mb|FAIL|selfcheck|Fatal)' "$RUNNER_TEMP/selfcheck.txt" | head -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
+          echo "::$lvl title=selfcheck rc=$rc::$msg"
+          exit $rc
 
       - name: Run TypingBench on Dev / Selected Eval Set
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         shell: bash
         env:
           EVAL_MODE: ${{ inputs.eval_mode || 'dev' }}
@@ -95,6 +105,10 @@ jobs:
               grep -h -E '^(rss_mb|lat )' "$RUNNER_TEMP/lat_t9_${label}.txt" "$RUNNER_TEMP/lat_py_${label}.txt" || true
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            local note
+            note=$(cat "$RUNNER_TEMP/t9_${label}.txt" "$RUNNER_TEMP/py_${label}.txt" "$RUNNER_TEMP/lat_t9_${label}.txt" "$RUNNER_TEMP/lat_py_${label}.txt" \
+              | grep -E '^(load_ms|rss_mb|T9 |PY |lat )' | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
+            echo "::notice title=bench ${label}::${note}"
           }
 
           if [ -n "${EVAL_TSV_B64:-}" ]; then
@@ -118,3 +132,31 @@ jobs:
               grep -E '^   miss ' "$RUNNER_TEMP/py_open.txt" || true
             fi
           fi
+
+      # 只在开发集上扫参；考卷（eval-open）不参与。
+      - name: Dev-only parameter sweep
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && contains(github.event.head_commit.message, '[sweep]') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/one.sh" <<'SH'
+          #!/bin/bash
+          # $1 = "WP EOS SP GR BT BP"
+          read -r wp eos sp gr bt bp <<< "$1"
+          export GOUTOU_LM_WP=$wp GOUTOU_LM_EOS=$eos GOUTOU_LM_SINGLE_PEN=$sp GOUTOU_LM_GRAMMAR=$gr GOUTOU_LM_BEAM_T9=$bt GOUTOU_LM_BEAM_PY=$bp
+          t=$("$RUNNER_TEMP/typingbench" . tools/TypingBench/eval-dev.tsv t9 | grep '^T9 ' | grep -oE 'top[13] [0-9]+/' | tr -d '/' | tr '\n' ' ')
+          p=$("$RUNNER_TEMP/typingbench" . tools/TypingBench/eval-dev.tsv py | grep '^PY ' | grep -oE 'top[13] [0-9]+/' | tr -d '/' | tr '\n' ' ')
+          echo "wp=$wp eos=$eos sp=$sp gr=$gr beam=$bt/$bp | T9 $t| PY $p"
+          SH
+          chmod +x "$RUNNER_TEMP/one.sh"
+          export RUNNER_TEMP
+          {
+            for wp in 600 200 -220 -600 -1000 -1500; do for eos in 0.3 0.7 1.0; do echo "$wp $eos -1100 0 18 14"; done; done
+            for sp in 0 -2500; do echo "-220 0.7 $sp 0 18 14"; done
+            for gr in 20 60; do echo "-220 0.7 -1100 $gr 18 14"; done
+            for b in "32 24" "60 40" "10 8"; do echo "-220 0.7 -1100 0 $b"; done
+          } > "$RUNNER_TEMP/grid.txt"
+          xargs -P 4 -d '\n' -n 1 "$RUNNER_TEMP/one.sh" < "$RUNNER_TEMP/grid.txt" > "$RUNNER_TEMP/sweep.txt"
+          cat "$RUNNER_TEMP/sweep.txt"
+          note=$(sort -t'|' -k2,2 -r "$RUNNER_TEMP/sweep.txt" | awk '{printf "%s%%0A",$0}')
+          echo "::notice title=sweep dev::${note}"
