@@ -56,7 +56,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.16")
+        self.assertEqual(data["version"], "5.0.20")
         self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
@@ -562,7 +562,18 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(merged[-1]["text"], "周末去吃寿喜烧呀")
 
         # 2. Multi-contact automatic focus switching over /v1/live/ingest + /v1/live/inbox + /v1/live/focus
-        # Incoming message from A -> automatically switches active_contact to A
+        # v5.0.20 (1.5): auto-focus only switches on new messages from followed contacts (dossier or user_focused)
+        self._req(
+            "POST",
+            "/v1/sync/push",
+            {
+                "dossiers": [
+                    {"person_id": "p-t13-a", "name": "林夏", "scene": "dating", "facts": [], "hard_constraints": []},
+                    {"person_id": "p-t13-b", "name": "王总", "scene": "workplace", "facts": [], "hard_constraints": []},
+                ]
+            },
+        )
+        # Incoming message from followed contact A -> automatically switches active_contact to A
         status, _, raw1 = self._req(
             "POST",
             "/v1/live/ingest",
@@ -754,8 +765,9 @@ class GoutouBrainServerTests(unittest.TestCase):
                 {"text": "林 夏", "x": 115, "y": 82, "w": 42, "h": 18, "is_green": False, "has_red_badge": True},
                 {"text": "17:08", "x": 255, "y": 82, "w": 36, "h": 14, "is_green": False, "has_red_badge": False},
                 {"text": "周 末 去 吃 寿 喜 烧 呀", "x": 115, "y": 106, "w": 135, "h": 16, "is_green": False, "has_red_badge": False},
-                # Left session row 2
+                # Left session row 2 (v5.0.20 1.1: >=2 left sessions with time labels required for chat view gate)
                 {"text": "王 总", "x": 115, "y": 152, "w": 40, "h": 18, "is_green": False, "has_red_badge": False},
+                {"text": "16:40", "x": 255, "y": 152, "w": 36, "h": 14, "is_green": False, "has_red_badge": False},
                 {"text": "方 案 发 我 一 下", "x": 115, "y": 176, "w": 110, "h": 16, "is_green": False, "has_red_badge": False},
                 # Right chat header
                 {"text": "林 夏", "x": 330, "y": 24, "w": 44, "h": 20, "is_green": False, "has_red_badge": False},
@@ -968,6 +980,614 @@ class GoutouBrainServerTests(unittest.TestCase):
         d_after = json.loads(after)
         self.assertTrue(d_after.get("unchanged"))
         self.assertEqual(d_after["revision"], rev_before)
+
+    def test_22_v5020_repro_abcd_inbox_invariants(self) -> None:
+        import time as _time
+        from server.goutou_brain_server import BrainStore
+        from server.live_inbox import LiveInboxManager
+        from server.reply_engine import FeedbackReconciler
+
+        msgs_w = [
+            {"role": "me", "text": "昨天那家店怎么样"},
+            {"role": "other", "text": "还不错就是有点远"},
+            {"role": "me", "text": "那下次换个近点的地方吧"},
+            {"role": "other", "text": "好呀你定时间我这周末两天都有空的"},
+        ]
+
+        def mk_mgr(reply_gen=None):
+            d = Path(tempfile.mkdtemp(prefix="goutou_repro_"))
+            st = BrainStore(d)
+            mgr = LiveInboxManager(st, reply_generator=reply_gen, feedback_reconciler=FeedbackReconciler(st))
+            return d, st, mgr
+
+        import shutil
+
+        # Repro A: 4 messages + truncated left preview fed 5 frames -> stays 4 msgs, 4 DB rows, revision stops rising
+        d_a, st_a, m_a = mk_mgr()
+        try:
+            snap_a = {
+                "open_chat": {"contact_name": "林夏夏", "messages": list(msgs_w), "is_foreground": True},
+                "sessions": [
+                    {
+                        "contact_name": "林夏夏",
+                        "latest_preview": "好呀你定时间我这周末两..",
+                        "latest_role": "other",
+                        "unread_count": 0,
+                    }
+                ],
+            }
+            revs = []
+            for _ in range(5):
+                r = m_a.ingest_snapshot(snap_a)
+                revs.append(r["revision"])
+            self.assertEqual(len(m_a._threads["林夏夏"]["messages"]), 4)
+            self.assertEqual(len(st_a.list_recent_messages("林夏夏", limit=99)), 4)
+            self.assertEqual(revs[0], revs[-1])
+        finally:
+            shutil.rmtree(d_a, ignore_errors=True)
+
+        # Repro B: 1-char OCR jitter across 4 frames -> stays 4 msgs, 0 sent_feedback
+        d_b, st_b, m_b = mk_mgr()
+        try:
+            for variant in [
+                "还不错就是有点远",
+                "还不错就是有点远 ",
+                "还不错,就是有点远",
+                "还不错就是有点運",
+            ]:
+                w_var = [dict(x) for x in msgs_w]
+                w_var[1]["text"] = variant
+                m_b.ingest_snapshot({"open_chat": {"contact_name": "林夏夏", "messages": w_var}})
+            self.assertEqual(len(m_b._threads["林夏夏"]["messages"]), 4)
+            self.assertEqual(len(st_b.list_recent_messages("林夏夏", limit=99)), 4)
+            self.assertEqual(len(st_b.list_recent_feedback("林夏夏", limit=99)), 0)
+            self.assertEqual(st_b.count_verified_feedback(), 0)
+        finally:
+            shutil.rmtree(d_b, ignore_errors=True)
+
+        # Repro C: manually pinned contact must NOT be stolen by group or another contact message
+        d_c, st_c, m_c = mk_mgr()
+        try:
+            st_c.upsert_dossier({"person_id": "p-c1", "name": "林夏夏", "scene": "dating", "facts": [], "hard_constraints": []})
+            st_c.upsert_dossier({"person_id": "p-c2", "name": "陈知遥", "scene": "dating", "facts": [], "hard_constraints": []})
+            m_c.ingest_snapshot(
+                {"sessions": [{"contact_name": "林夏夏", "latest_preview": "在吗", "latest_role": "other", "unread_count": 1}]}
+            )
+            m_c.set_focus("林夏夏")
+            m_c.ingest_snapshot(
+                {"sessions": [{"contact_name": "游戏开黑群", "latest_preview": "张三:来不来", "latest_role": "other", "unread_count": 5}]}
+            )
+            self.assertEqual(m_c._active_contact, "林夏夏")
+            self.assertEqual(m_c._threads["游戏开黑群"]["unread_count"], 5)
+            # Even another followed person coming in during lock only increments unread, does not switch focus
+            m_c.ingest_snapshot(
+                {"sessions": [{"contact_name": "陈知遥", "latest_preview": "晚上吃饭吗", "latest_role": "other", "unread_count": 2}]}
+            )
+            self.assertEqual(m_c._active_contact, "林夏夏")
+            self.assertEqual(m_c._threads["陈知遥"]["unread_count"], 2)
+        finally:
+            shutil.rmtree(d_c, ignore_errors=True)
+
+        # Repro D: stale candidate fingerprint returns empty replies + reply_state states + discard & reschedule
+        d_d, st_d, m_d = mk_mgr()
+        try:
+            m_d.ingest_snapshot({"open_chat": {"contact_name": "林夏夏", "messages": list(msgs_w)}})
+            m_d._apply_generation_result("林夏夏", "oldfp", {"reply_cards": [{"id": "1", "text": "周六下午三点行不"}]}, None)
+            m_d.ingest_snapshot(
+                {"open_chat": {"contact_name": "林夏夏", "messages": list(msgs_w) + [{"role": "other", "text": "算了我周末要加班"}]}}
+            )
+            inbox_d = m_d.get_inbox()
+            self.assertEqual(inbox_d["active_thread"]["replies"], [])
+            self.assertEqual(inbox_d["active_thread"]["reply_state"], "no_llm")
+
+            # Last message from me -> not_needed
+            m_d.ingest_snapshot(
+                {
+                    "open_chat": {
+                        "contact_name": "林夏夏",
+                        "messages": list(msgs_w)
+                        + [{"role": "other", "text": "算了我周末要加班"}, {"role": "me", "text": "辛苦啦下周再约"}],
+                    }
+                }
+            )
+            self.assertEqual(m_d.get_inbox()["active_thread"]["reply_state"], "not_needed")
+        finally:
+            shutil.rmtree(d_d, ignore_errors=True)
+
+        # Verify error state + discard-and-reschedule when message changes mid-generation
+        calls = []
+
+        def flaky_gen(req):
+            calls.append(list(req["messages"]))
+            if len(calls) == 1:
+                # Simulate a new message arriving while LLM call #1 is in flight
+                m_e.ingest_snapshot(
+                    {
+                        "auto_generate_replies": False,
+                        "open_chat": {
+                            "contact_name": "林夏夏",
+                            "messages": list(msgs_w) + [{"role": "other", "text": "算了我周末要加班"}],
+                        },
+                    }
+                )
+                return {"ok": True, "reply_cards": [{"id": "stale", "text": "周六下午三点行不"}]}
+            return {"ok": True, "reply_cards": [{"id": "fresh", "text": "辛苦啦，那你先忙完这阵"}]}
+
+        d_e, st_e, m_e = mk_mgr(reply_gen=flaky_gen)
+        try:
+            st_e.upsert_dossier({"person_id": "p-e1", "name": "林夏夏", "scene": "dating", "facts": [], "hard_constraints": []})
+            m_e.ingest_snapshot(
+                {"sync_generate_replies": True, "open_chat": {"contact_name": "林夏夏", "messages": list(msgs_w)}}
+            )
+            deadline = _time.time() + 3.0
+            while len(calls) < 2 and _time.time() < deadline:
+                _time.sleep(0.05)
+            inbox_e = m_e.get_inbox()
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(inbox_e["active_thread"]["replies"], ["辛苦啦，那你先忙完这阵"])
+            self.assertEqual(inbox_e["active_thread"]["reply_state"], "ready")
+        finally:
+            shutil.rmtree(d_e, ignore_errors=True)
+
+        # Verify error reply_state with brief reason
+        def err_gen(req):
+            return {"ok": False, "reason": "llm_call_failed", "error": "模型请求超时", "reply_cards": []}
+
+        d_f, st_f, m_f = mk_mgr(reply_gen=err_gen)
+        try:
+            st_f.upsert_dossier({"person_id": "p-f1", "name": "林夏夏", "scene": "dating", "facts": [], "hard_constraints": []})
+            m_f.ingest_snapshot(
+                {"sync_generate_replies": True, "open_chat": {"contact_name": "林夏夏", "messages": list(msgs_w)}}
+            )
+            inbox_f = m_f.get_inbox()
+            self.assertEqual(inbox_f["active_thread"]["reply_state"], "error")
+            self.assertTrue(bool(inbox_f["active_thread"].get("reply_error")))
+        finally:
+            shutil.rmtree(d_f, ignore_errors=True)
+
+    def test_23_v5020_merge_scrollback_and_consecutive_duplicates(self) -> None:
+        # 1. Scrollback landing in middle of history MUST NOT append
+        history = [
+            {"role": "other", "text": "第一句"},
+            {"role": "me", "text": "第二句"},
+            {"role": "other", "text": "第三句"},
+            {"role": "me", "text": "第四句"},
+            {"role": "other", "text": "第五句"},
+        ]
+        merged_mid, added_mid = merge_incremental_messages(
+            history,
+            [
+                {"role": "me", "text": "第二句"},
+                {"role": "other", "text": "第三句"},
+                {"role": "me", "text": "第四句"},
+            ],
+        )
+        self.assertEqual(added_mid, 0)
+        self.assertEqual(len(merged_mid), 5)
+
+        # Scrollback showing earlier history + overlapping middle MUST NOT append at tail
+        merged_earlier, added_earlier = merge_incremental_messages(
+            history,
+            [
+                {"role": "other", "text": "更早的第零句"},
+                {"role": "other", "text": "第一句"},
+                {"role": "me", "text": "第二句"},
+                {"role": "other", "text": "第三句"},
+            ],
+        )
+        self.assertEqual(added_earlier, 0)
+        self.assertEqual(len(merged_earlier), 5)
+
+        # 2. Genuine consecutive duplicate messages ("哈哈", "哈哈") MUST preserve both
+        m1, a1 = merge_incremental_messages([], [{"role": "other", "text": "哈哈"}])
+        self.assertEqual((len(m1), a1), (1, 1))
+        m2, a2 = merge_incremental_messages(m1, [{"role": "other", "text": "哈哈"}, {"role": "other", "text": "哈哈"}])
+        self.assertEqual((len(m2), a2), (2, 1))
+        # Feeding the exact same 2-"哈哈" screen again must NOT become 3
+        m3, a3 = merge_incremental_messages(m2, [{"role": "other", "text": "哈哈"}, {"role": "other", "text": "哈哈"}])
+        self.assertEqual((len(m3), a3), (2, 0))
+
+        # 3. Fuzzy alignment (>=0.85) keeps the longer / more complete text
+        m_long, a_long = merge_incremental_messages(
+            [{"role": "other", "text": "今天天气还不错"}],
+            [{"role": "other", "text": "今天天气还不错呀"}],
+        )
+        self.assertEqual(a_long, 0)
+        self.assertEqual(m_long[0]["text"], "今天天气还不错呀")
+
+    def test_24_v5020_contact_kind_truncation_and_auto_gen_gate(self) -> None:
+        import shutil
+        from server.goutou_brain_server import BrainStore
+        from server.live_inbox import LiveInboxManager, normalize_contact_name
+        from server.reply_engine import canonicalize_contact_name
+        from server.wechat_companion import classify_contact_kind
+
+        # 1. Kind classification BEFORE stripping (count)
+        self.assertEqual(classify_contact_kind("周末出游(8)", "周六出发"), "group")
+        self.assertEqual(classify_contact_kind("项目沟通群（12）", ""), "group")
+        self.assertEqual(classify_contact_kind("开发小分队", "张三:晚上发版"), "group")
+        self.assertEqual(classify_contact_kind("服务通知", "支付成功"), "service")
+        self.assertEqual(classify_contact_kind("星辰官方客服", "您好"), "service")
+        self.assertEqual(classify_contact_kind("https://example.com/a", "ok"), "unknown")
+        self.assertEqual(classify_contact_kind("林夏夏", "今晚吃啥"), "person")
+
+        # 2. Trailing ellipsis and timestamps stripped; truncated name merges uniquely, NOT when ambiguous
+        self.assertEqual(normalize_contact_name("陈知遥…… 15:30"), "陈知遥")
+        self.assertEqual(normalize_contact_name("陈知遥...昨天"), "陈知遥")
+        self.assertEqual(canonicalize_contact_name("陈知遥…", ["陈知遥同学", "林夏夏"]), "陈知遥同学")
+        # Ambiguous prefix -> MUST NOT merge
+        self.assertEqual(canonicalize_contact_name("陈知遥…", ["陈知遥同学", "陈知遥学姐"]), "陈知遥")
+
+        # 3. Auto-generation gate: ONLY person AND (has dossier OR user_focused persisted)
+        gen_contacts = []
+
+        def spy_gen(req):
+            gen_contacts.append(req["person_name"])
+            return {"ok": True, "reply_cards": [{"id": "c1", "text": "好呀晚上见"}]}
+
+        d = Path(tempfile.mkdtemp(prefix="goutou_gate_"))
+        try:
+            st = BrainStore(d)
+            st.upsert_dossier({"person_id": "p1", "name": "林夏夏", "scene": "dating", "facts": [], "hard_constraints": []})
+            mgr = LiveInboxManager(st, reply_generator=spy_gen)
+            mgr.ingest_snapshot(
+                {
+                    "sync_generate_replies": True,
+                    "sessions": [
+                        {"contact_name": "游戏开黑群(5)", "latest_preview": "张三:来打一把", "latest_role": "other", "unread_count": 1},
+                        {"contact_name": "星辰官方客服", "latest_preview": "您的订单已发货", "latest_role": "other", "unread_count": 1},
+                        {"contact_name": "路人甲", "latest_preview": "你好请问在吗", "latest_role": "other", "unread_count": 1},
+                        {"contact_name": "林夏夏", "latest_preview": "今晚看展吗", "latest_role": "other", "unread_count": 1},
+                    ],
+                }
+            )
+            self.assertEqual(gen_contacts, ["林夏夏"])
+            self.assertEqual(mgr._threads["游戏开黑群"]["kind"], "group")
+            self.assertEqual(mgr._threads["星辰官方客服"]["kind"], "service")
+            self.assertEqual(mgr._threads["路人甲"]["kind"], "person")
+            self.assertEqual(mgr._threads["林夏夏"]["kind"], "person")
+
+            # Manual set_focus on un-dossiered person enables generation AND persists user_focused across restart
+            mgr.set_focus("路人甲", wait_for_replies=True)
+            self.assertIn("路人甲", gen_contacts)
+
+            # Manual set_focus on group also allows explicit generation, but group still won't auto-gen on later background msgs
+            gen_contacts.clear()
+            mgr.set_focus("游戏开黑群", wait_for_replies=True)
+            self.assertEqual(gen_contacts, ["游戏开黑群"])
+
+            # Restart LiveInboxManager -> 路人甲 remains persisted as user_focused and auto-generates on new message
+            gen_contacts.clear()
+            mgr2 = LiveInboxManager(st, reply_generator=spy_gen)
+            mgr2.ingest_snapshot(
+                {
+                    "sync_generate_replies": True,
+                    "sessions": [
+                        {"contact_name": "路人甲", "latest_preview": "周六方便吗", "latest_role": "other", "unread_count": 2},
+                        {"contact_name": "游戏开黑群(5)", "latest_preview": "李四:开冲", "latest_role": "other", "unread_count": 2},
+                    ],
+                }
+            )
+            self.assertEqual(gen_contacts, ["路人甲"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_25_v5020_verified_sent_count_and_30day_retention(self) -> None:
+        import datetime as _dt
+        import shutil
+        from server.goutou_brain_server import BrainStore
+        from server.reply_engine import FeedbackReconciler
+
+        d = Path(tempfile.mkdtemp(prefix="goutou_ret_"))
+        try:
+            st = BrainStore(d)
+            rec = FeedbackReconciler(st)
+            # PC observed manual `.me` message with NO keyboard adoption MUST NOT write sent_feedback
+            res = rec.reconcile_pc_me_message("林夏夏", "我自己手打的消息")
+            self.assertFalse(res["matched"])
+            self.assertEqual(len(st.list_recent_feedback("林夏夏", limit=10)), 0)
+            self.assertEqual(st.count_verified_feedback(), 0)
+
+            # Manual sent_feedback row even if verified_sent=1 must NOT inflate verified_sent_count
+            st.insert_sent_feedback("林夏夏", "", "", "纯手打", "manual", "keyboard", verified_sent=True)
+            self.assertEqual(st.count_verified_feedback(), 0)
+
+            # Adopted candidate verified by PC `.me` DOES count
+            rec.record_keyboard_feedback(
+                contact_name="林夏夏",
+                final_sent_text="晚上七点见",
+                candidate_id="cand_abc",
+                original_candidate="晚上七点老地方见呀",
+            )
+            res2 = rec.reconcile_pc_me_message("林夏夏", "晚上七点见")
+            self.assertTrue(res2["matched"])
+            self.assertEqual(st.count_verified_feedback(), 1)
+
+            # 30-day retention cleanup removes old rows and keeps recent rows
+            old_ts = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=35)).isoformat()
+            fresh_ts = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            with st._connect() as conn:
+                conn.execute(
+                    "INSERT INTO chat_messages (contact_name, role, text, text_hash, source, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    ("林夏夏", "other", "35天前的旧消息", "other:35天前的旧消息", "pc_window", old_ts),
+                )
+                conn.execute(
+                    "INSERT INTO chat_messages (contact_name, role, text, text_hash, source, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    ("林夏夏", "other", "今天的新消息", "other:今天的新消息", "pc_window", fresh_ts),
+                )
+            purged = st.purge_old_chat_messages(retention_days=30)
+            self.assertEqual(purged, 1)
+            remain = st.list_recent_messages("林夏夏", limit=20)
+            self.assertEqual([m["text"] for m in remain], ["今天的新消息"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_26_v5020_window_filter_and_non_chat_layout_gate(self) -> None:
+        import base64
+        import io
+        import os
+        import subprocess
+        from server.wechat_companion import (
+            _PS_UIA_WORKER_SCRIPT,
+            parse_ocr_window_snapshot,
+            run_rapidocr_on_raw_window,
+        )
+
+        # 1. OCR layout gate rejects non-chat windows (missing >=2 timed left session rows)
+        code_ide_ocr = {
+            "width": 1200,
+            "height": 800,
+            "div_x": 360,
+            "input_y": 600,
+            "is_foreground": True,
+            "lines": [
+                {"text": "EXPLORER", "x": 80, "y": 90, "w": 90, "h": 16, "is_green": False, "has_red_badge": False},
+                {"text": "server", "x": 90, "y": 120, "w": 60, "h": 16, "is_green": False, "has_red_badge": False},
+                {"text": "live_inbox.py", "x": 100, "y": 150, "w": 110, "h": 16, "is_green": False, "has_red_badge": False},
+                {"text": "def ingest_snapshot(self, payload):", "x": 420, "y": 140, "w": 300, "h": 18, "is_green": False, "has_red_badge": False},
+                {"text": "return snapshot_summary", "x": 440, "y": 180, "w": 220, "h": 18, "is_green": False, "has_red_badge": False},
+            ],
+        }
+        parsed_code = parse_ocr_window_snapshot(code_ide_ocr)
+        self.assertFalse(parsed_code.get("valid_chat_view", True))
+        self.assertEqual(parsed_code.get("sessions"), [])
+        self.assertIsNone(parsed_code.get("open_chat"))
+
+        conv_non_chat = convert_raw_uia_probe({"status": "ok", "wechat_version": "4.2.2.16", "ocr_windows": [code_ide_ocr]})
+        self.assertEqual(conv_non_chat["companion_status"]["state"], "not_chat_view")
+        self.assertEqual(conv_non_chat["sessions"], [])
+        self.assertEqual(conv_non_chat["open_chats"], [])
+
+        # 2. Synthetic PNG end-to-end test (full-screen code UI + built-in web page) when PIL + RapidOCR installed
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+            from server.wechat_companion import _get_rapidocr
+
+            if _get_rapidocr() is not None:
+                try:
+                    font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 16)
+                except Exception:
+                    font = ImageFont.load_default()
+                for label, lines_to_draw in [
+                    (
+                        "code_ui",
+                        [
+                            (70, 80, "资源管理器 EXPLORER"),
+                            (80, 120, "live_inbox.py"),
+                            (80, 160, "wechat_companion.py"),
+                            (400, 100, "class DemoWorker:"),
+                            (420, 140, "def run(self): return 42"),
+                        ],
+                    ),
+                    (
+                        "builtin_web",
+                        [
+                            (70, 35, "https://news.example.com/article"),
+                            (100, 120, "今日科技资讯精选头条"),
+                            (100, 180, "点击订阅每周深度技术周刊"),
+                            (420, 240, "版权所有 2027 Example Corp"),
+                        ],
+                    ),
+                ]:
+                    img = Image.new("RGB", (1100, 760), (30, 30, 30) if label == "code_ui" else (255, 255, 255))
+                    draw = ImageDraw.Draw(img)
+                    fg = (220, 220, 220) if label == "code_ui" else (30, 30, 30)
+                    for tx, ty, txt in lines_to_draw:
+                        draw.text((tx, ty), txt, fill=fg, font=font)
+                    buf = io.BytesIO()
+                    img.save(buf, format="PNG")
+                    raw_win = {
+                        "hwnd": 999,
+                        "width": 1100,
+                        "height": 760,
+                        "div_x": 340,
+                        "input_y": 560,
+                        "is_foreground": True,
+                        "png_b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                    }
+                    ocr_out = run_rapidocr_on_raw_window(raw_win)
+                    self.assertIsNotNone(ocr_out)
+                    self.assertGreater(len(ocr_out["lines"]), 0, f"{label} OCR should detect text lines")
+                    conv = convert_raw_uia_probe({"status": "ok", "wechat_version": "4.2.2.16", "raw_windows": [raw_win]})
+                    self.assertEqual(conv["companion_status"]["state"], "not_chat_view", f"{label} must be dropped")
+                    self.assertEqual(conv["sessions"], [])
+                    self.assertEqual(conv["open_chats"], [])
+                    # Also confirm ingest_snapshot writes 0 contacts and 0 messages
+                    d_tmp = Path(tempfile.mkdtemp(prefix="goutou_nonchat_"))
+                    try:
+                        import shutil
+                        from server.goutou_brain_server import BrainStore
+                        from server.live_inbox import LiveInboxManager
+
+                        st_nc = BrainStore(d_tmp)
+                        m_nc = LiveInboxManager(st_nc)
+                        ing = m_nc.ingest_snapshot(conv)
+                        self.assertTrue(ing.get("dropped"))
+                        self.assertEqual(len(m_nc._threads), 0)
+                        with st_nc._connect() as conn:
+                            cnt = conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0]
+                        self.assertEqual(cnt, 0)
+                    finally:
+                        shutil.rmtree(d_tmp, ignore_errors=True)
+        except ImportError:
+            pass
+
+        # 3. Windows real C# GoutouWinHelper.IsWeChatMainWindowCandidate verification
+        if os.name == "nt":
+            m = _PS_UIA_WORKER_SCRIPT.find('Add-Type -ReferencedAssemblies System.Drawing @"')
+            end_m = _PS_UIA_WORKER_SCRIPT.find('"@', m + 40)
+            self.assertGreater(m, 0)
+            cs_block = _PS_UIA_WORKER_SCRIPT[m : end_m + 2]
+            ps_test = (
+                "Add-Type -AssemblyName System.Drawing\n"
+                + cs_block
+                + "\n"
+                + r'''
+$r = ""
+$cases = @(
+    @("Qt51514QWindowIcon", "微信", 980, 720, 0x14CF0000, 1920, 1080, $true),
+    @("Qt51514QWindowToolSaveBits", "Weixin", 980, 720, 0x14000000, 1920, 1080, $false),
+    @("Qt51514QWindowIcon", "微信", 1920, 1080, -2147483648, 1920, 1080, $false),
+    @("Qt51514QWindowIcon", "图片查看", 980, 720, 0x14CF0000, 1920, 1080, $false),
+    @("ChatWnd", "林夏夏", 700, 600, 0x14CF0000, 1920, 1080, $false),
+    @("WeChatMainWndForPC", "微信", 980, 720, 0x14CF0000, 1920, 1080, $true)
+)
+$fails = @()
+foreach ($c in $cases) {
+    $reason = ""
+    $ok = [GoutouWinHelper]::IsWeChatMainWindowCandidate($c[0], $c[1], [int]$c[2], [int]$c[3], [int]$c[4], [int]$c[5], [int]$c[6], [ref]$reason)
+    if ($ok -ne $c[7]) { $fails += "$($c[0])/$($c[1]) expected=$($c[7]) got=$ok reason=$reason" }
+}
+if ($fails.Count -gt 0) { Write-Output ("FAIL:" + ($fails -join "; ")); exit 1 }
+Write-Output "OK"
+'''
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_test],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"C# window filter failed: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("OK", proc.stdout)
+
+    def test_27_v5020_frame_hash_zero_miss_and_commit_on_success(self) -> None:
+        import os
+        import subprocess
+        from server.wechat_companion import WeChatCompanionLoop, _PS_UIA_WORKER_SCRIPT
+
+        # 1. Cross-platform: frame hashes are ONLY committed after ingest succeeds, and tracked per-hwnd
+        sent_hashes = []
+        fail_first = [True]
+
+        def fake_probe(keep_bottom=False, auto_wake=False, last_frame_hashes=None):
+            sent_hashes.append(dict(last_frame_hashes or {}))
+            return {
+                "companion_status": {"running": True, "state": "ok", "detail": "", "wechat_version": "4.2.2.16"},
+                "woke_hwnd": 0,
+                "woke_origin": "",
+                "frame_hashes": {1001: "aaa111", 2002: "bbb222"},
+                "sessions": [],
+                "open_chats": [],
+            }
+
+        def fake_ingest(snap):
+            if fail_first[0]:
+                fail_first[0] = False
+                raise RuntimeError("transient db error")
+            return {"ok": True}
+
+        loop = WeChatCompanionLoop(
+            ingest_fn=fake_ingest,
+            on_demand=True,
+            auto_hide_seconds=0.0,
+            probe_fn=fake_probe,
+        )
+        loop.trigger_on_demand_probe(force=True)
+        # First ingest failed -> second probe MUST still see empty committed hashes (retry!)
+        loop.trigger_on_demand_probe(force=True)
+        # Second ingest succeeded -> third probe MUST see per-hwnd committed hashes!
+        loop.trigger_on_demand_probe(force=True)
+        self.assertEqual(sent_hashes[0], {})
+        self.assertEqual(sent_hashes[1], {})
+        self.assertEqual(sent_hashes[2], {1001: "aaa111", 2002: "bbb222"})
+
+        # 2. Windows real C# GoutouWinHelper.ComputeFrameHash: 3 backgrounds x 400 cases = 1200 cases, 0 misses!
+        if os.name != "nt":
+            return
+        m = _PS_UIA_WORKER_SCRIPT.find('Add-Type -ReferencedAssemblies System.Drawing @"')
+        end_m = _PS_UIA_WORKER_SCRIPT.find('"@', m + 40)
+        self.assertGreater(m, 0)
+        cs_block = _PS_UIA_WORKER_SCRIPT[m : end_m + 2]
+        ps_hash_test = (
+            "Add-Type -AssemblyName System.Drawing\n"
+            + cs_block
+            + "\n"
+            + r'''
+$rng = New-Object System.Random(1)
+$chars = "好的在吗嗯哈你吃饭了没到家"
+$font = New-Object System.Drawing.Font("Microsoft YaHei", 10)
+$bgs = @(
+    @([System.Drawing.Color]::FromArgb(245,245,245), [System.Drawing.Color]::FromArgb(255,255,255), [System.Drawing.Color]::FromArgb(20,20,20), "bg245"),
+    @([System.Drawing.Color]::FromArgb(237,237,237), [System.Drawing.Color]::FromArgb(255,255,255), [System.Drawing.Color]::FromArgb(20,20,20), "bg237"),
+    @([System.Drawing.Color]::FromArgb(25,25,25),    [System.Drawing.Color]::FromArgb(44,44,44),    [System.Drawing.Color]::FromArgb(230,230,230), "dark")
+)
+$divX = 333
+$inputY = 518
+$results = @()
+foreach ($cfg in $bgs) {
+    $bgCol = $cfg[0]; $bubCol = $cfg[1]; $txtCol = $cfg[2]; $tag = $cfg[3]
+    $baseBmp = New-Object System.Drawing.Bitmap(980, 720, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g0 = [System.Drawing.Graphics]::FromImage($baseBmp)
+    $g0.Clear($bgCol)
+    $g0.Dispose()
+    $baseHash = [GoutouWinHelper]::ComputeFrameHash($baseBmp, $divX, $inputY)
+
+    # Verify input box cursor blink below inputY is IGNORED
+    $curBmp = $baseBmp.Clone()
+    $gc = [System.Drawing.Graphics]::FromImage($curBmp)
+    $pen = New-Object System.Drawing.Pen($txtCol, 2)
+    $gc.DrawLine($pen, 400, 560, 400, 590)
+    $pen.Dispose(); $gc.Dispose()
+    $curHash = [GoutouWinHelper]::ComputeFrameHash($curBmp, $divX, $inputY)
+    $curBmp.Dispose()
+    if ($curHash -ne $baseHash) { Write-Output "FAIL:input_area_not_excluded_$tag"; exit 1 }
+
+    # 400 synthetic 1..8 char bubbles in chat region
+    $miss = 0
+    $bubBrush = New-Object System.Drawing.SolidBrush($bubCol)
+    $txtBrush = New-Object System.Drawing.SolidBrush($txtCol)
+    for ($i = 0; $i -lt 400; $i++) {
+        $bmp = $baseBmp.Clone()
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $x = 360 + $rng.Next(0, 21)
+        $y = $rng.Next(80, 460)
+        $n = $rng.Next(1, 9)
+        $sb = New-Object System.Text.StringBuilder
+        for ($j = 0; $j -lt $n; $j++) { [void]$sb.Append($chars[$rng.Next(0, $chars.Length)]) }
+        $g.FillRectangle($bubBrush, $x, $y, 20 + 14 * $n, 36)
+        $g.DrawString($sb.ToString(), $font, $txtBrush, [float]($x + 8), [float]($y + 8))
+        $g.Dispose()
+        $h = [GoutouWinHelper]::ComputeFrameHash($bmp, $divX, $inputY)
+        $bmp.Dispose()
+        if ($h -eq $baseHash) { $miss++ }
+    }
+    $bubBrush.Dispose(); $txtBrush.Dispose(); $baseBmp.Dispose()
+    $results += "$tag=$miss"
+    if ($miss -gt 0) { Write-Output ("FAIL:" + ($results -join ",")); exit 1 }
+}
+$font.Dispose()
+Write-Output ("OK:" + ($results -join ","))
+'''
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_hash_test],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, f"C# frame hash test failed: {proc.stdout}\n{proc.stderr}")
+        self.assertIn("OK:bg245=0,bg237=0,dark=0", proc.stdout)
 
 
 if __name__ == "__main__":

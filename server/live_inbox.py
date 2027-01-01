@@ -1,17 +1,17 @@
-"""Goutou OS v5.0.16 · Zero-Screenshot Multi-Contact Live Inbox, Contact Canonicalization & Resident Reply Engine.
+"""Goutou OS v5.0.20 · Zero-Screenshot Multi-Contact Live Inbox, Contact Canonicalization & Resident Reply Engine.
 
 Pure Python 3.9+ stdlib implementation (zero pip dependencies):
-- Tracks ALL active WeChat contacts simultaneously (left session previews + full open-window multi-turn threads)
-- Contact name canonicalization (prevents 1-char OCR jitter from splitting ghost threads)
-- Persists incremental chat messages into normalized SQLite `chat_messages` table
-- Automatically reconciles PC-observed `.me` bubbles with iPhone keyboard `sent_feedback` for closed-loop style learning
-- 3-Signal Automatic Contact Focus Resolver + background fast LLM reply pre-generation + synchronous regenerate/ask
-- Ultra-lightweight `since_rev` delta protocol so iPhone Keyboard over HTTPS tunnel uses <2KB per check
+- Tracks active WeChat contacts simultaneously with fuzzy sequence-aligned incremental merging
+- Contact kind classification (`person / group / service / unknown`) before stripping `(count)` suffixes
+- Strict auto-generation gate (`person` only + dossier or persisted user focus)
+- Strict focus priority: user pin > followed contact new message > desktop open chat (never steals active pin)
+- Fingerprint-verified candidate validity with mid-flight discard & single reschedule + `reply_state`
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import difflib
 import hashlib
 import re
 import threading
@@ -19,19 +19,89 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
-    from server.reply_engine import canonicalize_contact_name
+    from server.reply_engine import _strip_contact_decorations, canonicalize_contact_name
+    from server.wechat_companion import classify_contact_kind
 except ImportError:
-    from reply_engine import canonicalize_contact_name
+    from reply_engine import _strip_contact_decorations, canonicalize_contact_name
+    from wechat_companion import classify_contact_kind
+
+
+_MSG_NORM_RE = re.compile(r"[\s，。！？、；：,.!?;:'\"“”‘’（）()\[\]【】~～…·\-—]+")
+_PREVIEW_ELLIPSIS_RE = re.compile(r"(?:\.{2,}|…+|⋯+|·\.{1,}|。\.{1,})\s*$")
 
 
 def normalize_contact_name(raw: str) -> str:
-    """Strip unread count suffixes, ASCII/fullwidth group count noise, and excess whitespace."""
-    text = str(raw or "").strip()
-    text = re.sub(r"\s+", " ", text)
-    text = re.sub(r"\s*(?:\.{2,}|…)?\s*\d{1,2}\s*[:：]\s*\d{2}\s*$", "", text).strip()
-    text = re.sub(r"[（(]\d+[）)]\s*$", "", text).strip()
-    text = re.sub(r"\[\d+条\]\s*$", "", text).strip()
-    return text[:40]
+    """Strip trailing timestamps, ellipsis markers, unread counts, and group counts."""
+    cleaned, _ = _strip_contact_decorations(raw)
+    return cleaned
+
+
+def _normalize_msg_text(text: str) -> str:
+    s = str(text or "").strip().lower()
+    norm = _MSG_NORM_RE.sub("", s)
+    if norm:
+        return norm
+    return re.sub(r"\s+", "", s)
+
+
+def _messages_similar(a: Dict[str, str], b: Dict[str, str], threshold: float = 0.85) -> bool:
+    if a.get("role", "other") != b.get("role", "other"):
+        return False
+    na = _normalize_msg_text(a.get("text", ""))
+    nb = _normalize_msg_text(b.get("text", ""))
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    return difflib.SequenceMatcher(None, na, nb).ratio() >= threshold
+
+
+def _pick_better_text(old_text: str, new_text: str) -> str:
+    old_s = str(old_text or "").strip()
+    new_s = str(new_text or "").strip()
+    if not old_s:
+        return new_s
+    if not new_s:
+        return old_s
+    n_old = _normalize_msg_text(old_s)
+    n_new = _normalize_msg_text(new_s)
+    if len(n_new) != len(n_old):
+        return new_s if len(n_new) > len(n_old) else old_s
+    if len(new_s) != len(old_s):
+        return new_s if len(new_s) > len(old_s) else old_s
+    return old_s
+
+
+def _is_preview_redundant_with_last(
+    preview: str,
+    role: str,
+    last_msg: Optional[Dict[str, str]],
+) -> bool:
+    """Return True if a left-pane preview duplicates or is a truncated prefix of the last chat message."""
+    prev_raw = str(preview or "").strip()
+    if not prev_raw:
+        return True
+    if not last_msg:
+        return False
+    last_text = str(last_msg.get("text", "")).strip()
+    if not last_text:
+        return False
+
+    prev_stripped = _PREVIEW_ELLIPSIS_RE.sub("", prev_raw).strip()
+    np = _normalize_msg_text(prev_stripped)
+    nl = _normalize_msg_text(last_text)
+    if not np:
+        return True
+    if np == nl:
+        return True
+    if len(np) >= 2 and nl.startswith(np):
+        return True
+    if _messages_similar({"role": role, "text": prev_stripped}, last_msg):
+        return True
+    # Left session previews often omit "你:" for self messages; if text matches with >=0.85, treat as same
+    if len(np) >= 4 and difflib.SequenceMatcher(None, np, nl).ratio() >= 0.85:
+        return True
+    return False
 
 
 def merge_incremental_messages(
@@ -39,8 +109,12 @@ def merge_incremental_messages(
     incoming: List[Dict[str, str]],
     max_messages: int = 30,
 ) -> Tuple[List[Dict[str, str]], int]:
-    """Merge a new bubble snapshot onto existing history using longest suffix-prefix overlap.
+    """Fuzzy sequence-aligned incremental message merge (similarity >= 0.85).
 
+    Properties:
+    - Normalizes punctuation/whitespace and aligns sequences with >= 0.85 similarity, keeping the longer/more complete text.
+    - Never appends when the incoming screen lands in the middle of history (user scrolling up).
+    - Preserves genuine consecutive duplicate messages (e.g. two separate "哈哈").
     Returns `(merged_messages, newly_added_count)`.
     """
     clean_in: List[Dict[str, str]] = []
@@ -54,45 +128,94 @@ def merge_incremental_messages(
         clean_in.append({"role": role, "text": text[:400]})
 
     if not clean_in:
-        return list(existing)[-max_messages:], 0
+        return [dict(m) for m in existing][-max_messages:], 0
     if not existing:
         trimmed = clean_in[-max_messages:]
         return trimmed, len(trimmed)
 
-    def sig(msg: Dict[str, str]) -> Tuple[str, str]:
-        return (msg.get("role", "other"), msg.get("text", "").strip())
+    out = [{"role": m.get("role", "other"), "text": str(m.get("text", "")).strip()[:400]} for m in existing]
+    m_len = len(out)
+    n_len = len(clean_in)
 
-    old_sigs = [sig(m) for m in existing]
-    new_sigs = [sig(m) for m in clean_in]
+    # 1. Contiguous fuzzy match anywhere inside existing (covers unchanged screen AND scrolling up inside history)
+    if n_len <= m_len:
+        for start in range(m_len - n_len, -1, -1):
+            if all(_messages_similar(out[start + j], clean_in[j]) for j in range(n_len)):
+                for j in range(n_len):
+                    out[start + j]["text"] = _pick_better_text(out[start + j]["text"], clean_in[j]["text"])
+                return out[-max_messages:], 0
 
-    # Exact duplicate tail already present?
-    if len(new_sigs) <= len(old_sigs) and old_sigs[-len(new_sigs) :] == new_sigs:
-        return list(existing)[-max_messages:], 0
-
-    max_k = min(len(old_sigs), len(new_sigs))
-    overlap = 0
+    # 2. Longest suffix(existing) == prefix(incoming) fuzzy overlap
+    max_k = min(m_len, n_len)
     for k in range(max_k, 0, -1):
-        if old_sigs[-k:] == new_sigs[:k]:
-            overlap = k
-            break
+        if all(_messages_similar(out[m_len - k + j], clean_in[j]) for j in range(k)):
+            for j in range(k):
+                out[m_len - k + j]["text"] = _pick_better_text(out[m_len - k + j]["text"], clean_in[j]["text"])
+            to_append = clean_in[k:]
+            if not to_append:
+                return out[-max_messages:], 0
+            merged = (out + to_append)[-max_messages:]
+            return merged, len(to_append)
 
-    to_append = clean_in[overlap:]
-    if not to_append:
-        return list(existing)[-max_messages:], 0
+    # 3. Scrollback showing earlier history + overlapping middle of existing (tail lands strictly before existing[-1])
+    if n_len >= 2:
+        for k in range(min(m_len, n_len), 1, -1):
+            tail_in = clean_in[n_len - k :]
+            for pos in range(0, m_len - k):  # strictly pos + k < m_len
+                if all(_messages_similar(out[pos + j], tail_in[j]) for j in range(k)):
+                    for j in range(k):
+                        out[pos + j]["text"] = _pick_better_text(out[pos + j]["text"], tail_in[j]["text"])
+                    return out[-max_messages:], 0
 
-    merged = (list(existing) + to_append)[-max_messages:]
-    return merged, len(to_append)
+    # 4. Monotonic subsequence alignment (handles occasional single OCR dropped line without breaking consecutive duplicates)
+    if n_len >= 2:
+        matched_pairs: List[Tuple[int, int]] = []  # (out_idx, in_idx)
+        search_from = 0
+        for j, inc in enumerate(clean_in):
+            for i in range(search_from, m_len):
+                if _messages_similar(out[i], inc):
+                    matched_pairs.append((i, j))
+                    search_from = i + 1
+                    break
+        if len(matched_pairs) >= 2:
+            last_out_i, last_in_j = matched_pairs[-1]
+            for oi, ij in matched_pairs:
+                out[oi]["text"] = _pick_better_text(out[oi]["text"], clean_in[ij]["text"])
+            # If the last incoming item aligned strictly before the tail of history, user scrolled up -> do not append
+            if last_in_j == n_len - 1 and last_out_i < m_len - 1:
+                return out[-max_messages:], 0
+            if last_out_i == m_len - 1:
+                to_append = clean_in[last_in_j + 1 :]
+                if not to_append:
+                    return out[-max_messages:], 0
+                merged = (out + to_append)[-max_messages:]
+                return merged, len(to_append)
+
+    merged = (out + clean_in)[-max_messages:]
+    return merged, len(clean_in)
 
 
 def compute_thread_fingerprint(contact_name: str, messages: List[Dict[str, str]]) -> str:
     payload = contact_name + "\n" + "\n".join(
-        f"{m.get('role', 'other')}:{m.get('text', '')}" for m in messages[-12:]
+        f"{m.get('role', 'other')}:{_normalize_msg_text(m.get('text', ''))}" for m in messages[-12:]
     )
     return hashlib.sha1(payload.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
+def _merge_contact_kind(existing_kind: str, incoming_kind: str, has_dossier: bool) -> str:
+    if has_dossier and existing_kind != "group" and incoming_kind != "group":
+        return "person"
+    if "group" in (existing_kind, incoming_kind):
+        return "group"
+    if "service" in (existing_kind, incoming_kind):
+        return "service"
+    if "person" in (existing_kind, incoming_kind):
+        return "person"
+    return incoming_kind or existing_kind or "unknown"
+
+
 class LiveInboxManager:
-    """Thread-safe multi-contact live inbox with automatic focus switching, canonicalization, and async reply prefetch."""
+    """Thread-safe multi-contact live inbox with strict focus rules, contact classification, and valid reply prefetch."""
 
     def __init__(
         self,
@@ -111,6 +234,7 @@ class LiveInboxManager:
         self._active_contact: Optional[str] = None
         self._pinned_contact: Optional[str] = None
         self._pinned_until: float = 0.0
+        self._user_focused_contacts: set = set()
         self._in_flight_reply_fps: set = set()
         self._companion_status: Dict[str, Any] = {
             "running": False,
@@ -128,10 +252,20 @@ class LiveInboxManager:
             if isinstance(saved, dict):
                 self._revision = int(saved.get("revision", 0) or 0)
                 self._active_contact = saved.get("active_contact")
+                for fc in saved.get("user_focused_contacts") or []:
+                    fs = str(fc or "").strip()
+                    if fs:
+                        self._user_focused_contacts.add(fs)
                 raw_threads = saved.get("threads") or {}
                 if isinstance(raw_threads, dict):
                     for k, v in raw_threads.items():
                         if isinstance(v, dict) and v.get("contact_name"):
+                            v.setdefault("kind", classify_contact_kind(str(v.get("contact_name", "")), str(v.get("latest_preview", ""))))
+                            v.setdefault("user_focused", str(k) in self._user_focused_contacts)
+                            v.setdefault("last_reply_error_fp", "")
+                            v.setdefault("last_reply_error", "")
+                            if v.get("user_focused"):
+                                self._user_focused_contacts.add(str(k))
                             self._threads[str(k)] = v
         except Exception:
             pass
@@ -149,6 +283,7 @@ class LiveInboxManager:
                 {
                     "revision": self._revision,
                     "active_contact": self._active_contact,
+                    "user_focused_contacts": sorted(self._user_focused_contacts),
                     "threads": self._threads,
                 },
             )
@@ -156,7 +291,8 @@ class LiveInboxManager:
             pass
 
     def _resolve_contact_name_locked(self, raw: str) -> str:
-        base = normalize_contact_name(raw)
+        raw_str = str(raw or "").strip()
+        base = normalize_contact_name(raw_str)
         if not base:
             return ""
         known_names: List[str] = []
@@ -174,13 +310,59 @@ class LiveInboxManager:
                 alias_map = self.store.list_contact_aliases()
         except Exception:
             pass
-        resolved = canonicalize_contact_name(base, known_names, alias_map=alias_map)
+        # Pass raw_str so trailing ellipsis truncation can merge onto a unique full known name
+        resolved = canonicalize_contact_name(raw_str, known_names, alias_map=alias_map)
         if resolved and resolved.lower() != base.lower() and hasattr(self.store, "upsert_contact_alias"):
             try:
                 self.store.upsert_contact_alias(base, resolved)
             except Exception:
                 pass
         return resolved
+
+    def _find_matching_dossier(self, contact_name: str) -> Optional[Dict[str, Any]]:
+        norm = normalize_contact_name(contact_name).lower()
+        if not norm:
+            return None
+        try:
+            for d in self.store.list_dossiers():
+                if normalize_contact_name(d.get("name", "")).lower() == norm:
+                    return d
+        except Exception:
+            pass
+        return None
+
+    def _is_followed_person_locked(self, cname: str, thread: Optional[Dict[str, Any]]) -> bool:
+        """Return True iff contact is a `person` AND (has a dossier OR was explicitly focused by the user)."""
+        if not cname or not thread:
+            return False
+        if thread.get("kind", "unknown") != "person":
+            return False
+        if cname in self._user_focused_contacts or bool(thread.get("user_focused")):
+            return True
+        return self._find_matching_dossier(cname) is not None
+
+    def _compute_reply_state_locked(self, cname: str, thread: Dict[str, Any]) -> Tuple[str, str]:
+        """Compute `(reply_state, reply_error)` for a thread without mutating it."""
+        msgs = thread.get("messages") or []
+        if not msgs:
+            return "not_needed", ""
+        cur_fp = compute_thread_fingerprint(cname, msgs)
+        has_valid_replies = bool(thread.get("replies_fingerprint") == cur_fp and thread.get("replies"))
+        last_role = str(msgs[-1].get("role", "other")).lower()
+        if last_role == "me":
+            # Only return ready if user explicitly generated replies for this exact fingerprint
+            if has_valid_replies and thread.get("replies_explicit_for_fp") == cur_fp:
+                return "ready", ""
+            return "not_needed", ""
+        if has_valid_replies:
+            return "ready", ""
+        if cur_fp in self._in_flight_reply_fps:
+            return "generating", ""
+        if self.reply_generator is None:
+            return "no_llm", ""
+        if thread.get("last_reply_error_fp") == cur_fp and str(thread.get("last_reply_error") or "").strip():
+            return "error", str(thread["last_reply_error"]).strip()[:80]
+        return "not_needed", ""
 
     def update_companion_status(
         self,
@@ -210,15 +392,6 @@ class LiveInboxManager:
             st["llm_reply_ready"] = self.reply_generator is not None
             return st
 
-    def _find_matching_dossier(self, contact_name: str) -> Optional[Dict[str, Any]]:
-        norm = normalize_contact_name(contact_name).lower()
-        if not norm:
-            return None
-        for d in self.store.list_dossiers():
-            if normalize_contact_name(d.get("name", "")).lower() == norm:
-                return d
-        return None
-
     def ingest_snapshot(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Ingest a snapshot from PC WeChat UIA/RapidOCR companion or manual/simulator push."""
         now_ts = time.time()
@@ -226,7 +399,6 @@ class LiveInboxManager:
         auto_gen = bool(payload.get("auto_generate_replies", True))
 
         if payload.get("frame_unchanged"):
-            # Zero-CPU idle heartbeat: update companion timestamp without touching threads or revision
             if isinstance(payload.get("companion_status"), dict):
                 cs = payload["companion_status"]
                 self.update_companion_status(
@@ -245,25 +417,40 @@ class LiveInboxManager:
                     "tracked_contacts": len(self._threads),
                 }
 
+        comp_state = ""
         if isinstance(payload.get("companion_status"), dict):
             cs = payload["companion_status"]
+            comp_state = str(cs.get("state", "ok"))
             self.update_companion_status(
-                state=str(cs.get("state", "ok")),
+                state=comp_state,
                 detail=str(cs.get("detail", "")),
                 wechat_version=str(cs.get("wechat_version", "")),
                 running=bool(cs.get("running", True)),
             )
 
+        if comp_state == "not_chat_view":
+            with self._lock:
+                return {
+                    "ok": True,
+                    "dropped": True,
+                    "drop_reason": "not_chat_view",
+                    "revision": self._revision,
+                    "active_contact": self._active_contact,
+                    "changed_contacts": [],
+                    "tracked_contacts": len(self._threads),
+                }
+
         jobs_to_generate: List[Tuple[str, str, Dict[str, Any]]] = []
         changed_contacts: List[str] = []
         newly_observed_me: List[Tuple[str, str]] = []
         newly_persisted_msgs: List[Tuple[str, List[Dict[str, str]], str]] = []
-        freshest_incoming_contact: Optional[str] = None
-        freshest_outgoing_contact: Optional[str] = None
+        followed_incoming_contact: Optional[str] = None
+        followed_outgoing_contact: Optional[str] = None
         foreground_open_contact: Optional[str] = None
+        open_chat_contacts: set = set()
 
         with self._lock:
-            # 1. Process all open chat windows (main right pane + popped-out standalone windows)
+            # 1. Process all open chat windows
             open_list: List[Dict[str, Any]] = []
             if isinstance(payload.get("open_chat"), dict):
                 open_list.append(payload["open_chat"])
@@ -271,100 +458,163 @@ class LiveInboxManager:
                 open_list.extend(x for x in payload["open_chats"] if isinstance(x, dict))
 
             for oc in open_list:
-                cname = self._resolve_contact_name_locked(oc.get("contact_name", ""))
+                raw_name = str(oc.get("raw_contact_name") or oc.get("contact_name") or "")
+                cname = self._resolve_contact_name_locked(raw_name)
                 msgs = oc.get("messages") if isinstance(oc.get("messages"), list) else []
                 if not cname:
                     continue
+                open_chat_contacts.add(cname)
+                dossier = self._find_matching_dossier(cname)
+                in_kind = str(oc.get("kind") or "").strip().lower() or classify_contact_kind(raw_name)
                 if oc.get("is_foreground", True) and foreground_open_contact is None:
                     foreground_open_contact = cname
-                thread = self._threads.get(cname) or self._new_thread(cname, now_ts, now_iso)
+
+                is_new_thread = cname not in self._threads or not (self._threads[cname].get("messages"))
+                thread = self._threads.get(cname) or self._new_thread(cname, now_ts, now_iso, kind=in_kind)
+                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None)
+                if dossier and dossier.get("person_id"):
+                    thread["person_id"] = dossier["person_id"]
+                if cname in self._user_focused_contacts:
+                    thread["user_focused"] = True
+
+                old_fp = compute_thread_fingerprint(cname, thread.get("messages") or []) if thread.get("messages") else ""
                 merged, added = merge_incremental_messages(thread["messages"], msgs)
-                if added > 0 or thread.get("source") != "uia_window":
+                new_fp = compute_thread_fingerprint(cname, merged) if merged else ""
+
+                if added > 0 or merged != thread["messages"] or thread.get("source") != "uia_window":
                     new_slice = merged[-added:] if added > 0 else []
                     thread["messages"] = merged
                     if merged:
                         thread["latest_preview"] = merged[-1]["text"][:80]
                         thread["latest_role"] = merged[-1]["role"]
                     thread["source"] = "uia_window"
-                    thread["updated_at"] = now_iso
+                    if new_fp != old_fp:
+                        # Invalidate stale candidates immediately when messages change
+                        if thread.get("replies_fingerprint") != new_fp:
+                            thread["replies"] = []
+                            thread["reply_options"] = []
+                            thread["replies_fingerprint"] = ""
+                            thread["replies_explicit_for_fp"] = ""
+                        thread["last_reply_error_fp"] = ""
+                        thread["last_reply_error"] = ""
                     if added > 0:
+                        thread["updated_at"] = now_iso
                         thread["last_activity_ts"] = now_ts
-                        thread["revision"] = self._revision + 1
                         changed_contacts.append(cname)
                         newly_persisted_msgs.append((cname, new_slice, "pc_window"))
-                        for nm in new_slice:
-                            if nm.get("role") == "me" and nm.get("text"):
-                                newly_observed_me.append((cname, nm["text"]))
-                        if merged and merged[-1]["role"] == "other":
-                            freshest_incoming_contact = cname
-                        elif merged and merged[-1]["role"] == "me":
-                            freshest_outgoing_contact = cname
+                        # For initial historical screen load, only attempt reconciling the final bubble if it's `.me`;
+                        # subsequent incremental bubbles check newly added `.me` messages (verify-only, never writes manual).
+                        if is_new_thread:
+                            if new_slice and new_slice[-1].get("role") == "me" and new_slice[-1].get("text"):
+                                newly_observed_me.append((cname, new_slice[-1]["text"]))
+                        else:
+                            for nm in new_slice:
+                                if nm.get("role") == "me" and nm.get("text"):
+                                    newly_observed_me.append((cname, nm["text"]))
+                        if self._is_followed_person_locked(cname, thread):
+                            if merged and merged[-1]["role"] == "other" and followed_incoming_contact is None:
+                                followed_incoming_contact = cname
+                            elif merged and merged[-1]["role"] == "me" and followed_outgoing_contact is None:
+                                followed_outgoing_contact = cname
                     self._threads[cname] = thread
 
-            # 2. Process left session list items (sees ALL contacts without clicking / without clearing unread dots!)
+            # 2. Process left session list items (updates preview & unread; never appends truncated/prefix preview of last msg)
             sessions = payload.get("sessions") if isinstance(payload.get("sessions"), list) else []
             for idx, item in enumerate(sessions[:20]):
                 if not isinstance(item, dict):
                     continue
-                cname = self._resolve_contact_name_locked(item.get("contact_name", ""))
+                raw_name = str(item.get("raw_contact_name") or item.get("contact_name") or "")
                 preview = str(item.get("latest_preview", "")).strip()
                 role = "me" if str(item.get("latest_role", "other")).lower() == "me" else "other"
                 unread = max(0, int(item.get("unread_count", 0) or 0))
+                cname = self._resolve_contact_name_locked(raw_name)
                 if not cname:
                     continue
-                thread = self._threads.get(cname) or self._new_thread(cname, now_ts - idx * 0.001, now_iso)
-                prev_preview = str(thread.get("latest_preview", "")).strip()
+
+                dossier = self._find_matching_dossier(cname)
+                in_kind = str(item.get("kind") or "").strip().lower() or classify_contact_kind(raw_name, preview)
+                thread = self._threads.get(cname) or self._new_thread(cname, now_ts - idx * 0.001, now_iso, kind=in_kind)
+                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None)
+                if dossier and dossier.get("person_id"):
+                    thread["person_id"] = dossier["person_id"]
+                if cname in self._user_focused_contacts:
+                    thread["user_focused"] = True
+
                 prev_unread = int(thread.get("unread_count", 0) or 0)
+                unread_increased = unread > prev_unread
                 thread["unread_count"] = unread
 
-                preview_changed = bool(preview and preview != prev_preview)
-                unread_increased = unread > prev_unread
+                # If this contact's full open chat window was already processed in this same snapshot,
+                # left pane ONLY updates unread_count and kind (never appends/overwrites with truncated preview).
+                if cname in open_chat_contacts:
+                    if unread_increased and cname not in changed_contacts:
+                        changed_contacts.append(cname)
+                    self._threads[cname] = thread
+                    continue
+
+                last_msg = thread["messages"][-1] if thread.get("messages") else None
+                redundant_preview = _is_preview_redundant_with_last(preview, role, last_msg)
+                prev_preview = str(thread.get("latest_preview", "")).strip()
+                preview_changed = bool(preview and preview != prev_preview and not redundant_preview)
 
                 if preview_changed:
+                    old_fp = compute_thread_fingerprint(cname, thread.get("messages") or []) if thread.get("messages") else ""
                     merged, added = merge_incremental_messages(
                         thread["messages"], [{"role": role, "text": preview}]
                     )
+                    new_fp = compute_thread_fingerprint(cname, merged) if merged else ""
                     thread["messages"] = merged
                     thread["latest_preview"] = preview[:80]
                     thread["latest_role"] = role
                     thread["updated_at"] = now_iso
                     thread["last_activity_ts"] = now_ts - idx * 0.001
+                    if new_fp != old_fp:
+                        thread["replies"] = []
+                        thread["reply_options"] = []
+                        thread["replies_fingerprint"] = ""
+                        thread["replies_explicit_for_fp"] = ""
+                        thread["last_reply_error_fp"] = ""
+                        thread["last_reply_error"] = ""
                     if added > 0:
                         newly_persisted_msgs.append((cname, [{"role": role, "text": preview}], "pc_session"))
                         if role == "me":
                             newly_observed_me.append((cname, preview))
                     if added > 0 or unread_increased:
                         changed_contacts.append(cname)
-                        if role == "other" and freshest_incoming_contact is None:
-                            freshest_incoming_contact = cname
-                        elif role == "me" and freshest_outgoing_contact is None:
-                            freshest_outgoing_contact = cname
+                        if self._is_followed_person_locked(cname, thread):
+                            if role == "other" and followed_incoming_contact is None:
+                                followed_incoming_contact = cname
+                            elif role == "me" and followed_outgoing_contact is None:
+                                followed_outgoing_contact = cname
                 elif unread_increased:
                     thread["updated_at"] = now_iso
                     thread["last_activity_ts"] = now_ts - idx * 0.001
                     changed_contacts.append(cname)
-                    if freshest_incoming_contact is None:
-                        freshest_incoming_contact = cname
+                    if self._is_followed_person_locked(cname, thread) and followed_incoming_contact is None:
+                        followed_incoming_contact = cname
 
                 self._threads[cname] = thread
 
-            # 3. 3-Signal Automatic Contact Focus Resolver
+            # 3. Strict Focus Priority (v5.0.20 1.5):
+            #    User Pin > Followed Person New Message > Desktop Foreground Open Chat
             pin_active = bool(self._pinned_contact and now_ts < self._pinned_until and self._pinned_contact in self._threads)
             prev_active = self._active_contact
 
-            if freshest_incoming_contact:
-                self._active_contact = freshest_incoming_contact
-                self._pinned_contact = None
-            elif freshest_outgoing_contact:
-                self._active_contact = freshest_outgoing_contact
-                self._pinned_contact = None
-            elif not pin_active:
-                if foreground_open_contact and foreground_open_contact in self._threads:
+            if pin_active:
+                self._active_contact = self._pinned_contact
+            else:
+                if self._pinned_contact and now_ts >= self._pinned_until:
+                    self._pinned_contact = None
+                if followed_incoming_contact:
+                    self._active_contact = followed_incoming_contact
+                elif followed_outgoing_contact:
+                    self._active_contact = followed_outgoing_contact
+                elif foreground_open_contact and foreground_open_contact in self._threads:
                     self._active_contact = foreground_open_contact
                 elif not self._active_contact and self._threads:
-                    self._active_contact = max(
-                        self._threads.values(), key=lambda t: float(t.get("last_activity_ts", 0.0))
-                    )["contact_name"]
+                    person_threads = [t for t in self._threads.values() if t.get("kind") == "person"]
+                    pool = person_threads or list(self._threads.values())
+                    self._active_contact = max(pool, key=lambda t: float(t.get("last_activity_ts", 0.0)))["contact_name"]
 
             if changed_contacts or self._active_contact != prev_active:
                 self._revision += 1
@@ -372,17 +622,21 @@ class LiveInboxManager:
                     if cname in self._threads:
                         self._threads[cname]["revision"] = self._revision
 
-            # 4. Schedule async pre-generation for contacts that received a new `.other` message
+            # 4. Schedule async pre-generation ONLY for eligible `person` contacts (has dossier OR user_focused)
             if auto_gen and self.reply_generator:
                 targets_for_gen = list(
                     dict.fromkeys(
-                        ([freshest_incoming_contact] if freshest_incoming_contact else [])
+                        ([followed_incoming_contact] if followed_incoming_contact else [])
                         + [c for c in changed_contacts if self._threads.get(c, {}).get("latest_role") == "other"]
                     )
                 )
                 for cname in targets_for_gen[:3]:
                     th = self._threads.get(cname)
                     if not th or not th.get("messages"):
+                        continue
+                    if not self._is_followed_person_locked(cname, th):
+                        continue
+                    if th["messages"][-1].get("role") != "other":
                         continue
                     fp = compute_thread_fingerprint(cname, th["messages"])
                     if th.get("replies_fingerprint") == fp or fp in self._in_flight_reply_fps:
@@ -402,7 +656,7 @@ class LiveInboxManager:
                 "tracked_contacts": len(self._threads),
             }
 
-        # Persist messages to normalized SQLite table & reconcile PC-observed `.me` feedback OUTSIDE lock
+        # Persist messages to normalized SQLite table & verify PC-observed `.me` feedback OUTSIDE lock
         if hasattr(self.store, "append_chat_messages"):
             for cname, msgs_slice, src in newly_persisted_msgs:
                 try:
@@ -431,7 +685,7 @@ class LiveInboxManager:
         return snapshot_summary
 
     def warm_active_contact(self, sync: bool = False) -> bool:
-        """Trigger pre-generation for the active contact (e.g. right after iPhone pushes LLM config)."""
+        """Trigger pre-generation for the active contact if eligible (e.g. right after iPhone pushes LLM config)."""
         if not self.reply_generator:
             return False
         job: Optional[Tuple[str, str, Dict[str, Any]]] = None
@@ -441,7 +695,9 @@ class LiveInboxManager:
                 return False
             th = self._threads[cname]
             msgs = th.get("messages") or []
-            if not msgs:
+            if not msgs or msgs[-1].get("role") != "other":
+                return False
+            if not self._is_followed_person_locked(cname, th) and self._pinned_contact != cname:
                 return False
             fp = compute_thread_fingerprint(cname, msgs)
             if th.get("replies_fingerprint") == fp and th.get("replies"):
@@ -470,13 +726,12 @@ class LiveInboxManager:
         fp: str,
         res: Dict[str, Any],
         dossier: Optional[Dict[str, Any]],
+        explicit_request: bool = False,
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(res, dict):
             return None
         cards = res.get("reply_cards") or []
         replies = [str(c.get("text", "")).strip() for c in cards if isinstance(c, dict) and str(c.get("text", "")).strip()]
-        if not replies:
-            return None
         with self._lock:
             th = self._threads.get(cname)
             if th is None:
@@ -484,6 +739,22 @@ class LiveInboxManager:
                 now_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
                 th = self._new_thread(cname, now_ts, now_iso)
                 self._threads[cname] = th
+            cur_fp = compute_thread_fingerprint(cname, th.get("messages") or []) if th.get("messages") else ""
+            # Strict fingerprint check (v5.0.20 1.6): discard stale generation if messages changed!
+            if cur_fp and fp != cur_fp:
+                return {"stale": True, "current_fp": cur_fp}
+
+            if not replies:
+                reason = str(res.get("reason") or "")
+                if reason != "llm_not_configured":
+                    err_brief = str(res.get("error") or res.get("analysis") or "生成失败").strip()[:80]
+                    th["last_reply_error_fp"] = fp
+                    th["last_reply_error"] = err_brief
+                    self._revision += 1
+                    th["revision"] = self._revision
+                    self._persist_locked()
+                return None
+
             th["replies"] = replies[:4]
             th["reply_options"] = [
                 {
@@ -504,7 +775,10 @@ class LiveInboxManager:
             if res.get("probe_question"):
                 th["probe_question"] = str(res["probe_question"])[:80]
             th["replies_fingerprint"] = fp
+            th["replies_explicit_for_fp"] = fp if explicit_request else ""
             th["replies_generated_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            th["last_reply_error_fp"] = ""
+            th["last_reply_error"] = ""
             if dossier and dossier.get("person_id"):
                 th["person_id"] = dossier["person_id"]
             self._revision += 1
@@ -522,11 +796,14 @@ class LiveInboxManager:
         user_query: str = "",
         allow_offline_fallback: bool = False,
         generator_override: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        explicit_request: bool = False,
+        retry_count: int = 0,
     ) -> Optional[Dict[str, Any]]:
+        reschedule_job: Optional[Tuple[str, str, Dict[str, Any]]] = None
+        applied: Optional[Dict[str, Any]] = None
         try:
             dossier = self._find_matching_dossier(cname)
             messages = list(th_copy.get("messages") or [])
-            # Backfill fuller history from SQLite if thread only has 1-line session preview
             if len(messages) < 6 and hasattr(self.store, "list_recent_messages"):
                 try:
                     db_msgs = self.store.list_recent_messages(cname, limit=12)
@@ -555,13 +832,62 @@ class LiveInboxManager:
             gen = generator_override or self.reply_generator
             res = gen(req) if gen else None
             if isinstance(res, dict):
-                return self._apply_generation_result(cname, fp, res, dossier)
-        except Exception:
-            pass
+                applied = self._apply_generation_result(cname, fp, res, dossier, explicit_request=explicit_request)
+                if isinstance(applied, dict) and applied.get("stale"):
+                    applied = None
+                    if retry_count < 1:
+                        with self._lock:
+                            th_latest = self._threads.get(cname)
+                            msgs_latest = (th_latest or {}).get("messages") or []
+                            if th_latest and msgs_latest and (explicit_request or msgs_latest[-1].get("role") == "other"):
+                                latest_fp = compute_thread_fingerprint(cname, msgs_latest)
+                                if latest_fp != fp and latest_fp not in self._in_flight_reply_fps:
+                                    self._in_flight_reply_fps.add(latest_fp)
+                                    reschedule_job = (cname, latest_fp, dict(th_latest))
+            elif gen is not None:
+                with self._lock:
+                    th = self._threads.get(cname)
+                    if th:
+                        cur_fp = compute_thread_fingerprint(cname, th.get("messages") or [])
+                        if cur_fp == fp:
+                            th["last_reply_error_fp"] = fp
+                            th["last_reply_error"] = "模型未返回有效结果"
+                            self._revision += 1
+                            th["revision"] = self._revision
+                            self._persist_locked()
+        except Exception as exc:
+            with self._lock:
+                th = self._threads.get(cname)
+                if th:
+                    cur_fp = compute_thread_fingerprint(cname, th.get("messages") or [])
+                    if cur_fp == fp:
+                        th["last_reply_error_fp"] = fp
+                        th["last_reply_error"] = f"生成异常: {type(exc).__name__}"[:80]
+                        self._revision += 1
+                        th["revision"] = self._revision
+                        self._persist_locked()
         finally:
             with self._lock:
                 self._in_flight_reply_fps.discard(fp)
-        return None
+
+        if reschedule_job is not None:
+            r_cname, r_fp, r_th = reschedule_job
+            threading.Thread(
+                target=self._run_reply_prefetch,
+                args=(r_cname, r_fp, r_th),
+                kwargs={
+                    "tone_hint": tone_hint,
+                    "draft": draft,
+                    "user_query": user_query,
+                    "allow_offline_fallback": allow_offline_fallback,
+                    "generator_override": generator_override,
+                    "explicit_request": explicit_request,
+                    "retry_count": retry_count + 1,
+                },
+                name=f"goutou-live-retry-{r_fp[:6]}",
+                daemon=True,
+            ).start()
+        return applied
 
     def regenerate_for_contact(
         self,
@@ -572,7 +898,7 @@ class LiveInboxManager:
         allow_offline_fallback: bool = True,
         generator_override: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        """Synchronously regenerate 3 fresh replies (optionally with tone_hint / draft / private query)."""
+        """Synchronously regenerate 3 fresh replies (explicit user action, permitted for any contact)."""
         with self._lock:
             cname = self._resolve_contact_name_locked(contact_name) if contact_name else (self._active_contact or "")
             if not cname:
@@ -593,13 +919,14 @@ class LiveInboxManager:
             user_query=user_query,
             allow_offline_fallback=allow_offline_fallback,
             generator_override=gen,
+            explicit_request=True,
         )
         if not updated:
             return {"ok": False, "error": "回复生成失败，请检查 AI 模型配置或稍后重试"}
         return self.get_inbox(since_rev=0, preferred_contact=cname)
 
     def set_focus(self, contact_name: str, pin_seconds: float = 180.0, wait_for_replies: bool = False) -> Dict[str, Any]:
-        """Explicitly switch active contact (e.g., user tapped a contact chip on iPhone Keyboard)."""
+        """Explicitly switch and pin active contact; persists user_focused and allows manual generation."""
         with self._lock:
             cname = self._resolve_contact_name_locked(contact_name)
             matched = cname if cname in self._threads else next(
@@ -610,8 +937,10 @@ class LiveInboxManager:
             self._active_contact = matched
             self._pinned_contact = matched
             self._pinned_until = time.time() + max(10.0, pin_seconds)
+            self._user_focused_contacts.add(matched)
             self._revision += 1
             th = self._threads[matched]
+            th["user_focused"] = True
             msgs = th.get("messages") or []
             fp = compute_thread_fingerprint(matched, msgs) if msgs else ""
             needs_gen = bool(
@@ -627,19 +956,33 @@ class LiveInboxManager:
 
         if needs_gen and th_copy is not None:
             if wait_for_replies:
-                self._run_reply_prefetch(matched, fp, th_copy)
+                self._run_reply_prefetch(matched, fp, th_copy, explicit_request=True)
             else:
                 threading.Thread(
                     target=self._run_reply_prefetch,
                     args=(matched, fp, th_copy),
+                    kwargs={"explicit_request": True},
                     name=f"goutou-live-focus-{fp[:6]}",
                     daemon=True,
                 ).start()
 
         return self.get_inbox(since_rev=0, preferred_contact=matched)
 
+    def _serialize_thread_locked(self, cname: str, thread: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(thread)
+        msgs = out.get("messages") or []
+        cur_fp = compute_thread_fingerprint(cname, msgs) if msgs else ""
+        r_state, r_err = self._compute_reply_state_locked(cname, thread)
+        if not cur_fp or out.get("replies_fingerprint") != cur_fp or r_state != "ready":
+            out["replies"] = []
+            out["reply_options"] = []
+        out["kind"] = out.get("kind") or "person"
+        out["reply_state"] = r_state
+        out["reply_error"] = r_err
+        return out
+
     def get_inbox(self, since_rev: int = 0, preferred_contact: str = "") -> Dict[str, Any]:
-        """Return compact delta-aware inbox snapshot for iPhone Keyboard polling."""
+        """Return compact delta-aware inbox snapshot for iPhone Keyboard polling (strictly additive schema)."""
         with self._lock:
             pref = self._resolve_contact_name_locked(preferred_contact) if preferred_contact else ""
             if since_rev > 0 and since_rev >= self._revision and not pref:
@@ -660,24 +1003,33 @@ class LiveInboxManager:
             selected_name = pref if (pref and pref in self._threads) else self._active_contact
             if not selected_name and ordered:
                 selected_name = ordered[0]["contact_name"]
-            active_thread = dict(self._threads[selected_name]) if (selected_name and selected_name in self._threads) else None
+            active_thread = (
+                self._serialize_thread_locked(selected_name, self._threads[selected_name])
+                if (selected_name and selected_name in self._threads)
+                else None
+            )
 
-            active_contacts = [
-                {
-                    "contact_name": t["contact_name"],
-                    "person_id": t.get("person_id") or "",
-                    "unread_count": int(t.get("unread_count", 0) or 0),
-                    "latest_preview": str(t.get("latest_preview", ""))[:60],
-                    "latest_role": str(t.get("latest_role", "other")),
-                    "updated_at": str(t.get("updated_at", "")),
-                    "has_replies": bool(t.get("replies")),
-                    "intimacy_score": t.get("intimacy_score"),
-                    "stage": str(t.get("stage") or ""),
-                    "stop_loss_level": int(t.get("stop_loss_level") or 0),
-                    "revision": int(t.get("revision", 0) or 0),
-                }
-                for t in ordered[:8]
-            ]
+            active_contacts = []
+            for t in ordered[:8]:
+                t_name = t["contact_name"]
+                t_state, _ = self._compute_reply_state_locked(t_name, t)
+                active_contacts.append(
+                    {
+                        "contact_name": t_name,
+                        "kind": t.get("kind") or "person",
+                        "person_id": t.get("person_id") or "",
+                        "unread_count": int(t.get("unread_count", 0) or 0),
+                        "latest_preview": str(t.get("latest_preview", ""))[:60],
+                        "latest_role": str(t.get("latest_role", "other")),
+                        "updated_at": str(t.get("updated_at", "")),
+                        "has_replies": t_state == "ready",
+                        "reply_state": t_state,
+                        "intimacy_score": t.get("intimacy_score"),
+                        "stage": str(t.get("stage") or ""),
+                        "stop_loss_level": int(t.get("stop_loss_level") or 0),
+                        "revision": int(t.get("revision", 0) or 0),
+                    }
+                )
 
             return {
                 "ok": True,
@@ -685,16 +1037,20 @@ class LiveInboxManager:
                 "revision": self._revision,
                 "active_contact": selected_name,
                 "llm_configured": self.reply_generator is not None,
+                "reply_state": active_thread["reply_state"] if active_thread else "not_needed",
+                "reply_error": active_thread["reply_error"] if active_thread else "",
                 "active_contacts": active_contacts,
                 "active_thread": active_thread,
                 "companion_status": dict(self._companion_status),
             }
 
     @staticmethod
-    def _new_thread(contact_name: str, ts: float, iso: str) -> Dict[str, Any]:
+    def _new_thread(contact_name: str, ts: float, iso: str, kind: str = "person") -> Dict[str, Any]:
         return {
             "contact_name": contact_name,
+            "kind": kind or "person",
             "person_id": "",
+            "user_focused": False,
             "messages": [],
             "latest_preview": "",
             "latest_role": "other",
@@ -708,7 +1064,10 @@ class LiveInboxManager:
             "stop_loss_level": 0,
             "probe_question": "",
             "replies_fingerprint": "",
+            "replies_explicit_for_fp": "",
             "replies_generated_at": "",
+            "last_reply_error_fp": "",
+            "last_reply_error": "",
             "updated_at": iso,
             "last_activity_ts": ts,
             "revision": 0,

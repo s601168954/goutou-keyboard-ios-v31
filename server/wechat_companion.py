@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime as _dt
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -30,6 +32,50 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+try:
+    from server.reply_engine import _strip_contact_decorations
+except ImportError:
+    from reply_engine import _strip_contact_decorations
+
+
+_DROP_STATS_LOCK = threading.Lock()
+_DROP_COUNTS: Dict[str, int] = {}
+
+
+def _record_drop(
+    event: str,
+    reason: str,
+    class_name: str = "",
+    width: int = 0,
+    height: int = 0,
+    extra: str = "",
+) -> None:
+    """Record privacy-safe frame/window drop stats (NEVER logs titles, contact names, or message text)."""
+    rkey = str(reason or "unknown").strip()[:40] or "unknown"
+    with _DROP_STATS_LOCK:
+        _DROP_COUNTS[rkey] = _DROP_COUNTS.get(rkey, 0) + 1
+    if "unittest" in sys.modules:
+        return
+    try:
+        log_dir = Path.home() / ".goutou_brain"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        ts = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        cls_clean = re.sub(r"[^A-Za-z0-9_.\-]", "", str(class_name or ""))[:64]
+        ext_clean = re.sub(r"[^A-Za-z0-9_=,:.\- ]", "", str(extra or ""))[:80]
+        line = f"{ts} event={event} reason={rkey} class={cls_clean or '-'} size={int(width)}x{int(height)}"
+        if ext_clean:
+            line += f" {ext_clean}"
+        with open(log_dir / "companion_frames.log", "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
+
+
+def get_companion_drop_stats() -> Dict[str, int]:
+    """Return a thread-safe snapshot of dropped window/frame counts by reason."""
+    with _DROP_STATS_LOCK:
+        return dict(_DROP_COUNTS)
 
 
 _RAPIDOCR_LOCK = threading.Lock()
@@ -185,7 +231,7 @@ def run_rapidocr_on_raw_window(raw_win: Dict[str, Any]) -> Optional[Dict[str, An
 # MARK: - Pure Cross-Platform Parsers (100% unit-testable on macOS / Linux / Windows)
 
 _TIME_TOKEN_RE = re.compile(
-    r"^(?:\d{1,2}\s*[:：]\s*\d{2}|昨天(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|星期[一二三四五六日天]|周[一二三四五六日天]|\d{2,4}/\d{1,2}/\d{1,2}|刚刚)$"
+    r"^(?:\d{1,2}\s*[:：]\s*\d{2}|(?:昨天|前天)(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|星期[一二三四五六日天]|周[一二三四五六日天]|\d{2,4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}|\d{1,2}月\d{1,2}日(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|刚刚)$"
 )
 _UNREAD_RE = re.compile(r"(\d+)\s*条未读|未读\s*(\d+)")
 _ME_PREFIXES = ("你:", "你：", "我:", "我：", "[我]", "You:")
@@ -209,6 +255,68 @@ _SYSTEM_NOISE_NAMES = frozenset(
         "文件传输助手",
     }
 )
+_SERVICE_EXACT_NAMES = _SYSTEM_NOISE_NAMES | frozenset(
+    {
+        "订阅号",
+        "服务号",
+        "腾讯客服",
+        "微信安全中心",
+        "QQ邮箱提醒",
+        "微信公众平台",
+        "微信游戏",
+        "微信收款助手",
+        "商家收款",
+        "企业微信通知",
+        "小程序客服消息",
+    }
+)
+_SERVICE_SUFFIX_RE = re.compile(r"(?:服务号|订阅号|公众号|官方账号|官方客服|客服中心|通知中心|小助手|助手)$")
+_GROUP_COUNT_SUFFIX_RE = re.compile(r"[（(]\s*\d{1,4}\s*[）)]\s*$")
+_GROUP_PREVIEW_SENDER_RE = re.compile(r"^([^\s:：\[\]()（）]{1,16})\s*[:：]\s*\S")
+_GROUP_NAME_KEYWORD_RE = re.compile(r"(?:群聊|交流群|工作群|开黑群|通知群|家人群|校友群|项目群|讨论群)$")
+_UNKNOWN_NAME_NOISE_RE = re.compile(r"(?:https?://|://|\.(?:com|cn|net|org|io|py|swift|js|ts|json)\b|[{}<>\\]|^\s*[\d\W_]+\s*$)", re.I)
+
+
+def classify_contact_kind(raw_name: str, latest_preview: str = "", extra_hint: str = "") -> str:
+    """Classify contact into `person / group / service / unknown` BEFORE stripping `(member_count)` suffix."""
+    raw_clean = clean_win_ocr_cjk_spaces(raw_name)
+    # Strip trailing time/ellipsis first, while KEEPING `(count)` for group detection
+    no_time = re.sub(
+        r"\s*(?:\d{1,2}\s*[:：]\s*\d{2}|(?:昨天|前天)(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|星期[一二三四五六日天]|周[一二三四五六日天]|\d{2,4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}|刚刚)\s*$",
+        "",
+        raw_clean,
+    ).strip()
+    no_time = re.sub(r"\[\d+条\]\s*$", "", no_time).strip()
+    has_group_count = bool(_GROUP_COUNT_SUFFIX_RE.search(no_time))
+
+    base_name, _ = _strip_contact_decorations(raw_clean)
+    hint = str(extra_hint or "").strip().lower()
+    if hint in ("group", "service"):
+        return hint
+
+    if not base_name or len(base_name) > 24 or _UNKNOWN_NAME_NOISE_RE.search(base_name):
+        return "unknown"
+
+    if base_name in _SERVICE_EXACT_NAMES or _SERVICE_SUFFIX_RE.search(base_name):
+        return "service"
+
+    if has_group_count:
+        return "group"
+
+    preview_s = str(latest_preview or "").strip()
+    if preview_s and not preview_s.startswith("[") and not any(preview_s.startswith(p) for p in _ME_PREFIXES):
+        m_sender = _GROUP_PREVIEW_SENDER_RE.match(preview_s)
+        if m_sender:
+            sender_tok = m_sender.group(1).lower()
+            if sender_tok not in ("http", "https", "草稿", "提醒", "引用", "有人@我"):
+                return "group"
+
+    if len(base_name) >= 3 and (base_name.endswith("群") or _GROUP_NAME_KEYWORD_RE.search(base_name)):
+        return "group"
+
+    if hint in ("person", "unknown"):
+        return hint
+    return "person"
 
 
 def clean_win_ocr_cjk_spaces(text: str) -> str:
@@ -266,11 +374,7 @@ def parse_session_item_text(raw_name: str, child_texts: Optional[List[str]] = No
     if not filtered:
         return None
 
-    contact_name = re.sub(r"\s*(?:\.{2,}|…)?\s*\d{1,2}\s*[:：]\s*\d{2}\s*$", "", filtered[0]).strip()
-    contact_name = re.sub(r"\s*[（(]\d+[）)]\s*$", "", contact_name).strip()
-    if not contact_name or contact_name in _SYSTEM_NOISE_NAMES:
-        return None
-
+    raw_title = filtered[0]
     preview = " ".join(filtered[1:]).strip() if len(filtered) > 1 else ""
     latest_role = "other"
     for prefix in _ME_PREFIXES:
@@ -282,8 +386,17 @@ def parse_session_item_text(raw_name: str, child_texts: Optional[List[str]] = No
     if preview.startswith("[草稿]") or preview.startswith("草稿:"):
         return None
 
+    # Classify contact kind BEFORE stripping `(count)` suffix!
+    kind = classify_contact_kind(raw_title, preview)
+    contact_name, was_truncated = _strip_contact_decorations(raw_title)
+    if not contact_name or contact_name in _SYSTEM_NOISE_NAMES:
+        return None
+
     return {
         "contact_name": contact_name[:40],
+        "raw_contact_name": raw_title[:48],
+        "was_truncated": was_truncated,
+        "kind": kind,
         "latest_preview": preview[:120],
         "latest_role": latest_role,
         "unread_count": unread,
@@ -413,13 +526,33 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
                 item["unread_count"] = 1
             parsed_sessions.append(item)
 
+    # Layout gate (v5.0.20 1.1): require >= 2 left session rows WITH time labels before parsing right chat pane
+    timed_sessions_count = sum(1 for s in parsed_sessions if str(s.get("time_label") or "").strip())
+    if len(parsed_sessions) < 2 or timed_sessions_count < 2:
+        return {
+            "valid_chat_view": False,
+            "drop_reason": "not_chat_view",
+            "left_sessions": len(parsed_sessions),
+            "timed_sessions": timed_sessions_count,
+            "sessions": [],
+            "open_chat": None,
+        }
+
     # 2. Parse Right Chat Pane Header + Bubbles (merge multi-line wrapped bubbles of same role)
     header_lines.sort(key=lambda r: r["x"])
-    chat_title = ""
-    if header_lines:
-        chat_title = re.sub(r"\s*[（(]\d+[）)]\s*$", "", header_lines[0]["text"]).strip()
+    raw_chat_title = header_lines[0]["text"] if header_lines else ""
+    chat_kind = classify_contact_kind(raw_chat_title) if raw_chat_title else "unknown"
+    chat_title, _ = _strip_contact_decorations(raw_chat_title)
     if not chat_title and parsed_sessions:
         chat_title = parsed_sessions[0]["contact_name"]
+        chat_kind = parsed_sessions[0].get("kind", "person")
+    elif chat_title:
+        for s_item in parsed_sessions:
+            if s_item["contact_name"] == chat_title:
+                s_kind = s_item.get("kind", "person")
+                if s_kind in ("group", "service") and chat_kind == "person":
+                    chat_kind = s_kind
+                break
 
     pane_x = div_x
     pane_w = max(100.0, win_w - div_x)
@@ -464,13 +597,22 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
     open_chat = (
         {
             "contact_name": chat_title,
+            "raw_contact_name": raw_chat_title[:48],
+            "kind": chat_kind,
             "is_foreground": is_fg,
             "messages": messages,
         }
         if chat_title and messages
         else None
     )
-    return {"sessions": parsed_sessions, "open_chat": open_chat}
+    return {
+        "valid_chat_view": True,
+        "drop_reason": "",
+        "left_sessions": len(parsed_sessions),
+        "timed_sessions": timed_sessions_count,
+        "sessions": parsed_sessions,
+        "open_chat": open_chat,
+    }
 
 
 # MARK: - Persistent Warm Windows Hybrid Worker (UIA + Native In-RAM PrintWindow + WinRT zh-Hans OCR)
@@ -490,6 +632,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Collections.Generic;
 public class GoutouWinHelper {
@@ -503,6 +646,12 @@ public class GoutouWinHelper {
         public POINT ptMaxPosition;
         public RECT rcNormalPosition;
     }
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
@@ -510,6 +659,9 @@ public class GoutouWinHelper {
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+    [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -517,33 +669,91 @@ public class GoutouWinHelper {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
-    // Returns [hwnd, isVisible(0/1), isMin(0/1), isMain(0/1), normalArea]
+    // Pure testable main-window filter (v5.0.20 1.1)
+    public static bool IsWeChatMainWindowCandidate(
+        string cls, string title, int width, int height, int style, int monW, int monH, out string dropReason
+    ) {
+        dropReason = "";
+        string c = cls ?? "";
+        string t = (title ?? "").Trim();
+        bool isLegacyMain = c.Contains("WeChatMainWndForPC");
+        bool isQt = c.Contains("Qt515");
+        if (!isQt && !isLegacyMain) {
+            dropReason = "unsupported_class";
+            return false;
+        }
+        if (c.IndexOf("ToolSaveBits", StringComparison.OrdinalIgnoreCase) >= 0) {
+            dropReason = "tool_save_bits";
+            return false;
+        }
+        bool isMainTitle = (t == "微信" || t == "WeChat" || t == "Weixin");
+        if (!isLegacyMain && !isMainTitle) {
+            dropReason = "non_main_title";
+            return false;
+        }
+        if (width < 420 || height < 360) {
+            dropReason = "too_small";
+            return false;
+        }
+        // Reject borderless windows covering an entire monitor (e.g. screenshot overlay)
+        bool hasCaptionOrThickFrame = ((style & 0x00C00000) != 0) || ((style & 0x00040000) != 0);
+        bool coversFullMonitor = (monW > 0 && monH > 0 && width >= monW - 2 && height >= monH - 2);
+        if (!hasCaptionOrThickFrame && coversFullMonitor) {
+            dropReason = "fullscreen_borderless";
+            return false;
+        }
+        return true;
+    }
+
     public static List<long[]> FindWeChatWindows(HashSet<uint> pids) {
+        return FindWeChatWindows(pids, null);
+    }
+
+    // Returns [hwnd, isVisible(0/1), isMin(0/1), isMain(0/1), normalArea]; droppedLog records ONLY class|w|h|reason (no titles)
+    public static List<long[]> FindWeChatWindows(HashSet<uint> pids, List<string> droppedLog) {
         var res = new List<long[]>();
         EnumWindows((h, l) => {
             uint p; GetWindowThreadProcessId(h, out p);
             if (!pids.Contains(p)) return true;
             var csb = new StringBuilder(128); GetClassName(h, csb, csb.Capacity);
             string cls = csb.ToString();
-            bool isCandidate = cls.Contains("Qt515") || cls.Contains("WeChatMainWndForPC") || cls.Contains("ChatWnd");
-            if (!isCandidate) return true;
-
             bool vis = IsWindowVisible(h);
             bool min = IsIconic(h);
+
             var wp = new WINDOWPLACEMENT();
             wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
             GetWindowPlacement(h, ref wp);
-            long nw = Math.Max(0, wp.rcNormalPosition.Right - wp.rcNormalPosition.Left);
-            long nh = Math.Max(0, wp.rcNormalPosition.Bottom - wp.rcNormalPosition.Top);
-            long area = nw * nh;
+            int nw = Math.Max(0, wp.rcNormalPosition.Right - wp.rcNormalPosition.Left);
+            int nh = Math.Max(0, wp.rcNormalPosition.Bottom - wp.rcNormalPosition.Top);
+            int rw = nw, rh = nh;
+            if (vis && !min) {
+                RECT wr;
+                if (GetWindowRect(h, out wr)) {
+                    int cw = Math.Max(0, wr.Right - wr.Left);
+                    int ch = Math.Max(0, wr.Bottom - wr.Top);
+                    if (cw > 0 && ch > 0) { rw = cw; rh = ch; }
+                }
+            }
+            int style = GetWindowLong(h, -16); // GWL_STYLE
+            int monW = 0, monH = 0;
+            IntPtr hMon = MonitorFromWindow(h, 2); // MONITOR_DEFAULTTONEAREST
+            if (hMon != IntPtr.Zero) {
+                var mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                if (GetMonitorInfo(hMon, ref mi)) {
+                    monW = Math.Max(0, mi.rcMonitor.Right - mi.rcMonitor.Left);
+                    monH = Math.Max(0, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+                }
+            }
 
             var tsb = new StringBuilder(128); GetWindowText(h, tsb, tsb.Capacity);
             string ttl = tsb.ToString().Trim();
-            bool isMainTitle = (ttl == "微信" || ttl == "WeChat" || ttl == "Weixin" || cls.Contains("WeChatMainWndForPC"));
-            bool isMain = isMainTitle && nw >= 420 && nh >= 360;
-
-            if ((vis && nw >= 300 && nh >= 250) || isMain) {
-                res.Add(new long[] { h.ToInt64(), vis ? 1 : 0, min ? 1 : 0, isMain ? 1 : 0, area });
+            string reason;
+            if (IsWeChatMainWindowCandidate(cls, ttl, rw, rh, style, monW, monH, out reason)) {
+                long area = (long)rw * (long)rh;
+                res.Add(new long[] { h.ToInt64(), vis ? 1 : 0, min ? 1 : 0, 1, area });
+            } else if (droppedLog != null && vis && !min && rw >= 100 && rh >= 100) {
+                droppedLog.Add(cls + "|" + rw + "|" + rh + "|" + reason);
             }
             return true;
         }, IntPtr.Zero);
@@ -656,21 +866,63 @@ public class GoutouWinHelper {
     }
 
     public static string ComputeFrameHash(Bitmap bmp) {
+        int divX = FindVerticalDivider(bmp);
+        int inputY = FindInputDividerY(bmp, divX);
+        return ComputeFrameHash(bmp, divX, inputY);
+    }
+
+    // Exact full-pixel LockBits + SHA-256 over [Session List] + [Chat Pane], strictly excluding input box (y >= inputY)
+    public static string ComputeFrameHash(Bitmap bmp, int divX, int inputY) {
         int w = bmp.Width, h = bmp.Height;
-        ulong hash = 14695981039346656037UL;
-        int xStart = (int)(w * 0.06), xEnd = (int)(w * 0.96);
-        int yStart = (int)(h * 0.08), yEnd = (int)(h * 0.86);
-        int xStep = Math.Max(1, (xEnd - xStart) / 22);
-        int yStep = Math.Max(1, (yEnd - yStart) / 18);
-        for (int y = yStart; y < yEnd; y += yStep) {
-            for (int x = xStart; x < xEnd; x += xStep) {
-                Color c = bmp.GetPixel(x, y);
-                uint q = (uint)(((c.R >> 4) << 8) | ((c.G >> 4) << 4) | (c.B >> 4));
-                hash ^= q;
-                hash *= 1099511628211UL;
+        if (w <= 0 || h <= 0) return "";
+        int railX = (w >= 100) ? Math.Max(46, (int)(w * 0.055)) : 0;
+        if (railX >= w - 1) railX = 0;
+        int dX = (divX > railX && divX < w) ? divX : Math.Max(railX + 1, (int)(w * 0.34));
+        if (dX >= w) dX = w - 1;
+        int inY = (inputY > 0 && inputY <= h) ? inputY : Math.Max(1, (int)(h * 0.72));
+        if (inY > h) inY = h;
+
+        var rect = new Rectangle(0, 0, w, h);
+        BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+        try {
+            int stride = Math.Abs(data.Stride);
+            int totalBytes = stride * h;
+            byte[] pixels = new byte[totalBytes];
+            Marshal.Copy(data.Scan0, pixels, 0, totalBytes);
+
+            using (var sha = SHA256.Create()) {
+                byte[] header = Encoding.ASCII.GetBytes(w + ":" + h + ":" + railX + ":" + dX + ":" + inY + "|");
+                sha.TransformBlock(header, 0, header.Length, null, 0);
+
+                // Region 1: Left session list [railX, dX) x [0, h)
+                int leftOffset = railX * 3;
+                int leftLen = (dX - railX) * 3;
+                if (leftLen > 0) {
+                    for (int y = 0; y < h; y++) {
+                        sha.TransformBlock(pixels, y * stride + leftOffset, leftLen, null, 0);
+                    }
+                }
+
+                // Region 2: Right chat pane [dX, w) x [0, inY) — excludes input box below inY (cursor blink)
+                int rightOffset = dX * 3;
+                int rightLen = (w - dX) * 3;
+                if (rightLen > 0 && inY > 0) {
+                    for (int y = 0; y < inY; y++) {
+                        sha.TransformBlock(pixels, y * stride + rightOffset, rightLen, null, 0);
+                    }
+                }
+
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                byte[] digest = sha.Hash;
+                var sb = new StringBuilder(32);
+                for (int i = 0; i < 16 && i < digest.Length; i++) {
+                    sb.Append(digest[i].ToString("x2"));
+                }
+                return sb.ToString();
             }
+        } finally {
+            bmp.UnlockBits(data);
         }
-        return hash.ToString("x16");
     }
 
     public static byte[] EncodePngBytes(Bitmap bmp, int scale) {
@@ -799,16 +1051,17 @@ function Invoke-GoutouWindowRawCapture([long]$hwndVal, [bool]$isFg, [string]$las
     $bmp = [GoutouWinHelper]::CaptureWindowBitmap($hwndVal)
     if ($null -eq $bmp) { return $null }
     try {
-        $fh = [GoutouWinHelper]::ComputeFrameHash($bmp)
-        if ($lastHash -ne "" -and $fh -eq $lastHash) {
-            return @{ unchanged = $true; frame_hash = $fh }
-        }
         $winW = $bmp.Width
         $winH = $bmp.Height
         $divX = [GoutouWinHelper]::FindVerticalDivider($bmp)
         $inputY = [GoutouWinHelper]::FindInputDividerY($bmp, $divX)
+        $fh = [GoutouWinHelper]::ComputeFrameHash($bmp, $divX, $inputY)
+        if ($lastHash -ne "" -and $fh -eq $lastHash) {
+            return @{ hwnd = $hwndVal; unchanged = $true; frame_hash = $fh }
+        }
         $pngBytes = [GoutouWinHelper]::EncodePngBytes($bmp, 1)
         return @{
+            hwnd = $hwndVal
             unchanged = $false
             frame_hash = $fh
             width = $winW
@@ -823,12 +1076,12 @@ function Invoke-GoutouWindowRawCapture([long]$hwndVal, [bool]$isFg, [string]$las
     }
 }
 
-function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, [string]$LastFrameHash) {
+function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, [string]$LastFrameHashMap) {
     $procs = @()
     $procs += Get-Process -Name "Weixin" -ErrorAction SilentlyContinue
     $procs += Get-Process -Name "WeChat" -ErrorAction SilentlyContinue
     if ($procs.Count -eq 0) {
-        return (@{ status = "wechat_not_running"; detail = "未检测到运行中的 PC 微信进程（Weixin.exe / WeChat.exe）"; wechat_version = ""; woke_hwnd = 0; woke_origin = ""; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
+        return (@{ status = "wechat_not_running"; detail = "未检测到运行中的 PC 微信进程（Weixin.exe / WeChat.exe）"; wechat_version = ""; woke_hwnd = 0; woke_origin = ""; window_hashes = @{}; dropped_windows = @(); sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
 
     $ver = ""
@@ -840,9 +1093,27 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, 
 
     $pidSet = New-Object 'System.Collections.Generic.HashSet[uint32]'
     foreach ($p in $procs) { [void]$pidSet.Add([uint32]$p.Id) }
-    $wins = [GoutouWinHelper]::FindWeChatWindows($pidSet)
+    $droppedList = New-Object 'System.Collections.Generic.List[string]'
+    $wins = [GoutouWinHelper]::FindWeChatWindows($pidSet, $droppedList)
+    $droppedOut = @()
+    foreach ($dl in $droppedList) {
+        $segs = $dl.Split("|")
+        if ($segs.Count -ge 4) {
+            $droppedOut += @{ class_name = $segs[0]; width = [int]$segs[1]; height = [int]$segs[2]; reason = $segs[3] }
+        }
+    }
     if ($wins.Count -eq 0) {
-        return (@{ status = "wechat_minimized_to_tray"; detail = "PC 微信已缩进托盘，请点托盘图标在桌面 1 展开主窗口"; wechat_version = $ver; woke_hwnd = 0; woke_origin = ""; sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
+        return (@{ status = "wechat_minimized_to_tray"; detail = "PC 微信已缩进托盘，请点托盘图标在桌面 1 展开主窗口"; wechat_version = $ver; woke_hwnd = 0; woke_origin = ""; window_hashes = @{}; dropped_windows = @($droppedOut); sessions = @(); open_chats = @(); ocr_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
+    }
+
+    $lastHashByHwnd = @{}
+    if ($LastFrameHashMap -ne "") {
+        foreach ($pair in $LastFrameHashMap.Split(",")) {
+            $kv = $pair.Split("=")
+            if ($kv.Count -eq 2 -and $kv[0] -ne "" -and $kv[1] -ne "") {
+                $lastHashByHwnd[$kv[0]] = $kv[1]
+            }
+        }
     }
 
     $hasActiveVisible = $false
@@ -864,7 +1135,7 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, 
             $wokeOrigin = if ($bestMain[1] -eq 0) { "tray" } else { "minimized" }
             [GoutouWinHelper]::WakeBottomNoActivate($wokeHwnd)
             Start-Sleep -Milliseconds 220
-            $wins = [GoutouWinHelper]::FindWeChatWindows($pidSet)
+            $wins = [GoutouWinHelper]::FindWeChatWindows($pidSet, $null)
         }
     }
 
@@ -989,12 +1260,14 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, 
     if (-not $sawRichTree) {
         if ($RawPngMode -eq 1) {
             $rawWindowsOut = @()
-            $combinedHashes = @()
+            $winHashesOut = @{}
             $allUnchanged = ($visibleHandles.Count -gt 0)
             foreach ($vh in $visibleHandles) {
-                $cap = Invoke-GoutouWindowRawCapture -hwndVal ([long]$vh[0]) -isFg ([bool]$vh[1]) -lastHash $LastFrameHash
+                $hwKey = ([long]$vh[0]).ToString()
+                $prevH = if ($lastHashByHwnd.ContainsKey($hwKey)) { [string]$lastHashByHwnd[$hwKey] } else { "" }
+                $cap = Invoke-GoutouWindowRawCapture -hwndVal ([long]$vh[0]) -isFg ([bool]$vh[1]) -lastHash $prevH
                 if ($null -ne $cap) {
-                    $combinedHashes += ($cap.frame_hash + "")
+                    $winHashesOut[$hwKey] = ($cap.frame_hash + "")
                     if (-not $cap.unchanged) {
                         $allUnchanged = $false
                         $rawWindowsOut += $cap
@@ -1003,13 +1276,13 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, 
                     $allUnchanged = $false
                 }
             }
-            $joinedHash = ($combinedHashes -join ",")
-            if ($allUnchanged -and $joinedHash -ne "") {
+            if ($allUnchanged -and $winHashesOut.Count -gt 0) {
                 return (@{
                     status = "unchanged"
                     detail = "PC 微信 $ver 常驻静默监听中（画面未变化，0 耗时跳过）"
                     wechat_version = $ver
-                    frame_hash = $joinedHash
+                    window_hashes = $winHashesOut
+                    dropped_windows = @($droppedOut)
                     woke_hwnd = $wokeHwnd
                     woke_origin = $wokeOrigin
                     sessions = @()
@@ -1023,7 +1296,8 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, 
                     status = "ok"
                     detail = "PC 微信 $ver 桌面 1 后台无感直读在线（RapidOCR 高清分区识别，零手机截屏）"
                     wechat_version = $ver
-                    frame_hash = $joinedHash
+                    window_hashes = $winHashesOut
+                    dropped_windows = @($droppedOut)
                     woke_hwnd = $wokeHwnd
                     woke_origin = $wokeOrigin
                     sessions = @()
@@ -1044,7 +1318,8 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, 
                 status = "ok"
                 detail = "PC 微信 $ver 桌面 1 后台无感直读在线（Windows 原生离线识别，零手机截屏）"
                 wechat_version = $ver
-                frame_hash = ""
+                window_hashes = @{}
+                dropped_windows = @($droppedOut)
                 woke_hwnd = $wokeHwnd
                 woke_origin = $wokeOrigin
                 sessions = @()
@@ -1053,13 +1328,15 @@ function Invoke-GoutouProbe([int]$KeepBottom, [int]$AutoWake, [int]$RawPngMode, 
                 raw_windows = @()
             } | ConvertTo-Json -Depth 6 -Compress)
         }
-        return (@{ status = "uia_tree_hidden_need_accessibility_launch"; detail = "未能从微信 $ver 读取到控件或画面，请确认微信已完成登录且桌面 1 主界面正常显示"; wechat_version = $ver; frame_hash = ""; woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @(); ocr_windows = @(); raw_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
+        return (@{ status = "uia_tree_hidden_need_accessibility_launch"; detail = "未能从微信 $ver 读取到控件或画面，请确认微信已完成登录且桌面 1 主界面正常显示"; wechat_version = $ver; window_hashes = @{}; dropped_windows = @($droppedOut); woke_hwnd = $wokeHwnd; woke_origin = $wokeOrigin; sessions = @(); open_chats = @(); ocr_windows = @(); raw_windows = @() } | ConvertTo-Json -Depth 6 -Compress)
     }
 
     return (@{
         status = "ok"
         detail = "PC 微信 $ver 桌面 1 无感直读在线（$($sessionsOut.Count) 个会话 / $($openChatsOut.Count) 个窗口）"
         wechat_version = $ver
+        window_hashes = @{}
+        dropped_windows = @($droppedOut)
         woke_hwnd = $wokeHwnd
         woke_origin = $wokeOrigin
         sessions = @($sessionsOut)
@@ -1080,7 +1357,7 @@ while ($true) {
         $aw = if ($parts.Count -gt 2) { [int]$parts[2] } else { 0 }
         $rawMode = if ($parts.Count -gt 3) { [int]$parts[3] } else { 0 }
         $lastH = if ($parts.Count -gt 4) { $parts[4] } else { "" }
-        Write-Output (Invoke-GoutouProbe -KeepBottom $kb -AutoWake $aw -RawPngMode $rawMode -LastFrameHash $lastH)
+        Write-Output (Invoke-GoutouProbe -KeepBottom $kb -AutoWake $aw -RawPngMode $rawMode -LastFrameHashMap $lastH)
     } elseif ($parts[0] -eq "RESTORE" -and $parts.Count -ge 3) {
         $hw = [long]$parts[1]
         $org = $parts[2]
@@ -1175,10 +1452,20 @@ class _PersistentWindowsUIAWorker:
         keep_bottom: bool = False,
         auto_wake: bool = False,
         raw_png_mode: bool = False,
-        last_frame_hash: str = "",
+        last_frame_hashes: Optional[Dict[int, str]] = None,
         timeout: float = 8.0,
     ) -> Dict[str, Any]:
-        h_arg = re.sub(r"[^0-9a-fA-F,]", "", str(last_frame_hash or ""))[:64]
+        pairs: List[str] = []
+        if isinstance(last_frame_hashes, dict):
+            for hw, fh in list(last_frame_hashes.items())[:8]:
+                try:
+                    hw_i = int(hw)
+                except Exception:
+                    continue
+                fh_clean = re.sub(r"[^0-9a-fA-F]", "", str(fh or ""))[:64]
+                if hw_i and fh_clean:
+                    pairs.append(f"{hw_i}={fh_clean}")
+        h_arg = ",".join(pairs)[:512]
         cmd = f"PROBE {1 if keep_bottom else 0} {1 if auto_wake else 0} {1 if raw_png_mode else 0}"
         if h_arg:
             cmd += f" {h_arg}"
@@ -1188,7 +1475,8 @@ class _PersistentWindowsUIAWorker:
                 "status": "probe_empty",
                 "detail": "微信伴侣探测未返回数据",
                 "wechat_version": "",
-                "frame_hash": "",
+                "window_hashes": {},
+                "dropped_windows": [],
                 "woke_hwnd": 0,
                 "woke_origin": "",
                 "sessions": [],
@@ -1246,7 +1534,28 @@ def restore_windows_wechat_window(hwnd: int, origin: str) -> bool:
     return _get_worker().restore_window(hwnd, origin)
 
 
-_LAST_FRAME_HASH: str = ""
+_LAST_FRAME_HASHES: Dict[int, str] = {}
+_LAST_FRAME_HASHES_LOCK = threading.Lock()
+
+
+def commit_frame_hashes(frame_hashes: Optional[Dict[int, str]]) -> None:
+    """Commit per-hwnd frame hashes ONLY after ingest succeeds."""
+    if not isinstance(frame_hashes, dict) or not frame_hashes:
+        return
+    with _LAST_FRAME_HASHES_LOCK:
+        for hw, fh in frame_hashes.items():
+            try:
+                hw_i = int(hw)
+            except Exception:
+                continue
+            fh_s = str(fh or "").strip()
+            if hw_i and fh_s:
+                _LAST_FRAME_HASHES[hw_i] = fh_s
+
+
+def reset_frame_hashes() -> None:
+    with _LAST_FRAME_HASHES_LOCK:
+        _LAST_FRAME_HASHES.clear()
 
 
 def probe_windows_wechat_uia(
@@ -1254,9 +1563,12 @@ def probe_windows_wechat_uia(
     auto_wake: bool = False,
     timeout: float = 8.0,
     skip_unchanged: bool = True,
+    last_frame_hashes: Optional[Dict[int, str]] = None,
 ) -> Dict[str, Any]:
-    """Capture a single read-only UIA (or RapidOCR / WinRT OCR fallback) snapshot of PC WeChat on Windows."""
-    global _LAST_FRAME_HASH
+    """Capture a single read-only UIA (or RapidOCR / WinRT OCR fallback) snapshot of PC WeChat on Windows.
+
+    Note: per-hwnd frame hashes are returned in `frame_hashes` and MUST be committed only after ingest succeeds.
+    """
     if os.name != "nt":
         return {
             "companion_status": {
@@ -1267,17 +1579,24 @@ def probe_windows_wechat_uia(
             },
             "woke_hwnd": 0,
             "woke_origin": "",
+            "frame_hashes": {},
             "sessions": [],
             "open_chats": [],
         }
 
     use_rapid = _get_rapidocr() is not None
+    if last_frame_hashes is not None:
+        active_hashes = dict(last_frame_hashes) if (use_rapid and skip_unchanged) else {}
+    else:
+        with _LAST_FRAME_HASHES_LOCK:
+            active_hashes = dict(_LAST_FRAME_HASHES) if (use_rapid and skip_unchanged) else {}
+
     try:
         data = _get_worker().probe(
             keep_bottom=keep_bottom,
             auto_wake=auto_wake,
             raw_png_mode=use_rapid,
-            last_frame_hash=(_LAST_FRAME_HASH if (use_rapid and skip_unchanged) else ""),
+            last_frame_hashes=active_hashes,
             timeout=timeout,
         )
     except Exception as exc:
@@ -1290,15 +1609,10 @@ def probe_windows_wechat_uia(
             },
             "woke_hwnd": 0,
             "woke_origin": "",
+            "frame_hashes": {},
             "sessions": [],
             "open_chats": [],
         }
-
-    fh = str(data.get("frame_hash") or "").strip()
-    if fh:
-        _LAST_FRAME_HASH = fh
-    elif data.get("status") not in ("ok", "unchanged"):
-        _LAST_FRAME_HASH = ""
 
     return convert_raw_uia_probe(data)
 
@@ -1311,9 +1625,33 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
     woke_hwnd = int(data.get("woke_hwnd") or 0)
     woke_origin = str(data.get("woke_origin") or "")
 
+    # Log privacy-safe dropped window metadata (class_name, size, reason ONLY)
+    for dw in data.get("dropped_windows") or []:
+        if isinstance(dw, dict):
+            _record_drop(
+                event="drop_window",
+                reason=str(dw.get("reason", "window_filtered")),
+                class_name=str(dw.get("class_name", "")),
+                width=int(dw.get("width", 0) or 0),
+                height=int(dw.get("height", 0) or 0),
+            )
+
+    frame_hashes: Dict[int, str] = {}
+    raw_wh = data.get("window_hashes")
+    if isinstance(raw_wh, dict):
+        for k, v in raw_wh.items():
+            try:
+                hw_i = int(k)
+            except Exception:
+                continue
+            vs = str(v or "").strip()
+            if hw_i and vs:
+                frame_hashes[hw_i] = vs
+
     if status == "unchanged":
         return {
             "frame_unchanged": True,
+            "frame_hashes": frame_hashes,
             "companion_status": {
                 "running": True,
                 "state": "ok",
@@ -1338,9 +1676,12 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
     for raw_oc in data.get("open_chats") or []:
         if not isinstance(raw_oc, dict):
             continue
-        title = str(raw_oc.get("title", "")).strip()
+        raw_title = str(raw_oc.get("title", "")).strip()
+        kind = classify_contact_kind(raw_title) if raw_title else "unknown"
+        title, _ = _strip_contact_decorations(raw_title)
         if not title and parsed_sessions:
             title = parsed_sessions[0]["contact_name"]
+            kind = parsed_sessions[0].get("kind", "person")
         if not title:
             continue
         pane_x = float(raw_oc.get("pane_x", 0.0) or 0.0)
@@ -1364,6 +1705,8 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
             parsed_open_chats.append(
                 {
                     "contact_name": title,
+                    "raw_contact_name": raw_title[:48],
+                    "kind": kind,
                     "is_foreground": bool(raw_oc.get("is_foreground", True)),
                     "messages": messages,
                 }
@@ -1371,14 +1714,38 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
 
     # Parse WeChat 4.2+ Raw PNG windows using Python Dual-Zone RapidOCR (when installed)
     used_rapidocr = False
+    ocr_attempted = 0
+    ocr_accepted = 0
     for raw_win in data.get("raw_windows") or []:
         if not isinstance(raw_win, dict):
             continue
+        ocr_attempted += 1
+        if raw_win.get("hwnd") and raw_win.get("frame_hash"):
+            try:
+                frame_hashes[int(raw_win["hwnd"])] = str(raw_win["frame_hash"]).strip()
+            except Exception:
+                pass
         ocr_win = run_rapidocr_on_raw_window(raw_win)
         if not ocr_win:
+            _record_drop(
+                event="drop_frame",
+                reason="ocr_empty",
+                width=int(raw_win.get("width", 0) or 0),
+                height=int(raw_win.get("height", 0) or 0),
+            )
             continue
         used_rapidocr = True
         parsed_ocr = parse_ocr_window_snapshot(ocr_win)
+        if not parsed_ocr.get("valid_chat_view", True):
+            _record_drop(
+                event="drop_frame",
+                reason=str(parsed_ocr.get("drop_reason") or "not_chat_view"),
+                width=int(ocr_win.get("width", 0) or 0),
+                height=int(ocr_win.get("height", 0) or 0),
+                extra=f"left={parsed_ocr.get('left_sessions', 0)},timed={parsed_ocr.get('timed_sessions', 0)}",
+            )
+            continue
+        ocr_accepted += 1
         for s_item in parsed_ocr.get("sessions") or []:
             if not any(x["contact_name"] == s_item["contact_name"] for x in parsed_sessions):
                 parsed_sessions.append(s_item)
@@ -1389,14 +1756,29 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
     for ocr_win in data.get("ocr_windows") or []:
         if not isinstance(ocr_win, dict):
             continue
+        ocr_attempted += 1
         parsed_ocr = parse_ocr_window_snapshot(ocr_win)
+        if not parsed_ocr.get("valid_chat_view", True):
+            _record_drop(
+                event="drop_frame",
+                reason=str(parsed_ocr.get("drop_reason") or "not_chat_view"),
+                width=int(ocr_win.get("width", 0) or 0),
+                height=int(ocr_win.get("height", 0) or 0),
+                extra=f"left={parsed_ocr.get('left_sessions', 0)},timed={parsed_ocr.get('timed_sessions', 0)}",
+            )
+            continue
+        ocr_accepted += 1
         for s_item in parsed_ocr.get("sessions") or []:
             if not any(x["contact_name"] == s_item["contact_name"] for x in parsed_sessions):
                 parsed_sessions.append(s_item)
         if parsed_ocr.get("open_chat"):
             parsed_open_chats.append(parsed_ocr["open_chat"])
 
-    if status == "ok" and (parsed_sessions or parsed_open_chats):
+    # If OCR windows were inspected and NONE passed chat layout validation -> discard entire frame!
+    if ocr_attempted > 0 and ocr_accepted == 0 and not parsed_sessions and not parsed_open_chats:
+        status = "not_chat_view"
+        detail = f"PC 微信 {ver} 当前非聊天主视图，已丢弃整帧（not_chat_view）"
+    elif status == "ok" and (parsed_sessions or parsed_open_chats):
         engine_tag = "RapidOCR" if used_rapidocr else "WinRT/UIA"
         detail = f"PC 微信 {ver} 常驻无感直读在线（{engine_tag} · {len(parsed_sessions)} 会话 / {len(parsed_open_chats)} 窗口）"
 
@@ -1409,6 +1791,7 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
         },
         "woke_hwnd": woke_hwnd,
         "woke_origin": woke_origin,
+        "frame_hashes": frame_hashes,
         "sessions": parsed_sessions,
         "open_chats": parsed_open_chats,
     }
@@ -1443,6 +1826,41 @@ class WeChatCompanionLoop:
         self._last_probe_ms: int = 0
         self._woke_hwnd: int = 0
         self._woke_origin: str = ""
+        self._committed_frame_hashes: Dict[int, str] = {}
+
+    def _call_probe_locked(self, keep_bottom: bool, auto_wake: bool) -> Dict[str, Any]:
+        """Invoke `_probe_fn`, passing per-hwnd `last_frame_hashes` when supported."""
+        try:
+            sig = inspect.signature(self._probe_fn)
+            accepts_hashes = "last_frame_hashes" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except Exception:
+            accepts_hashes = False
+        if accepts_hashes:
+            return self._probe_fn(
+                keep_bottom=keep_bottom,
+                auto_wake=auto_wake,
+                last_frame_hashes=dict(self._committed_frame_hashes),
+            )
+        return self._probe_fn(keep_bottom=keep_bottom, auto_wake=auto_wake)
+
+    def _ingest_and_commit_hashes_locked(self, snap: Dict[str, Any]) -> bool:
+        """Ingest snapshot and commit per-hwnd frame hashes ONLY if ingest succeeds."""
+        st = str((snap.get("companion_status") or {}).get("state", ""))
+        try:
+            res = self.ingest_fn(snap)
+        except Exception:
+            return False
+        if isinstance(res, dict) and res.get("ok") is False:
+            return False
+        if st in ("wechat_not_running", "wechat_minimized_to_tray", "probe_error"):
+            self._committed_frame_hashes.clear()
+        else:
+            fh_map = snap.get("frame_hashes")
+            if isinstance(fh_map, dict) and fh_map:
+                self._committed_frame_hashes = {int(k): str(v) for k, v in fh_map.items() if str(v).strip()}
+        return True
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -1478,7 +1896,7 @@ class WeChatCompanionLoop:
             if not force and (now2 - self._last_probe_ts) < min_interval:
                 return None
             t0 = time.monotonic()
-            snap = self._probe_fn(keep_bottom=self.keep_bottom, auto_wake=True)
+            snap = self._call_probe_locked(keep_bottom=self.keep_bottom, auto_wake=True)
             self._last_probe_ms = int((time.monotonic() - t0) * 1000)
             self._last_probe_ts = time.time()
 
@@ -1488,10 +1906,7 @@ class WeChatCompanionLoop:
                 self._woke_hwnd = woke_hw
                 self._woke_origin = woke_org
 
-            try:
-                self.ingest_fn(snap)
-            except Exception:
-                pass
+            self._ingest_and_commit_hashes_locked(snap)
 
             if self.auto_hide_seconds == 0 and self._woke_hwnd:
                 self._restore_woken_if_any_locked()
@@ -1518,10 +1933,10 @@ class WeChatCompanionLoop:
                 if not self.on_demand:
                     with self._probe_lock:
                         t0 = time.monotonic()
-                        snap = self._probe_fn(keep_bottom=self.keep_bottom, auto_wake=False)
+                        snap = self._call_probe_locked(keep_bottom=self.keep_bottom, auto_wake=False)
                         self._last_probe_ms = int((time.monotonic() - t0) * 1000)
                         self._last_probe_ts = time.time()
-                        self.ingest_fn(snap)
+                        self._ingest_and_commit_hashes_locked(snap)
                     self._stop_ev.wait(self.interval_seconds)
                     continue
 
@@ -1531,10 +1946,10 @@ class WeChatCompanionLoop:
                     if (now - self._last_probe_ts) >= self.interval_seconds:
                         with self._probe_lock:
                             t0 = time.monotonic()
-                            snap = self._probe_fn(keep_bottom=self.keep_bottom, auto_wake=False)
+                            snap = self._call_probe_locked(keep_bottom=self.keep_bottom, auto_wake=False)
                             self._last_probe_ms = int((time.monotonic() - t0) * 1000)
                             self._last_probe_ts = time.time()
-                            self.ingest_fn(snap)
+                            self._ingest_and_commit_hashes_locked(snap)
                 elif self.auto_hide_seconds >= 0 and self._woke_hwnd and idle >= self.auto_hide_seconds:
                     self._restore_woken_if_any()
             except Exception:

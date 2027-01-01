@@ -73,15 +73,39 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+_TRAILING_TIME_RE = re.compile(
+    r"\s*(?:\d{1,2}\s*[:：]\s*\d{2}|昨天(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|前天(?:\s*\d{1,2}\s*[:：]\s*\d{2})?|星期[一二三四五六日天]|周[一二三四五六日天]|\d{2,4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}|\d{1,2}月\d{1,2}日|刚刚)\s*$"
+)
+_TRAILING_ELLIPSIS_RE = re.compile(r"(?:\.{2,}|…+|⋯+|·\.{1,}|。\.{1,})\s*$")
+
+
+def _strip_contact_decorations(raw_name: str) -> Tuple[str, bool]:
+    """Strip trailing timestamps, ellipsis markers, group counts, and unread badges.
+
+    Returns `(cleaned_name, was_truncated_by_ellipsis)`.
+    """
+    text = re.sub(r"\s+", " ", str(raw_name or "")).strip()
+    was_truncated = False
+    for _ in range(4):
+        prev = text
+        text = _TRAILING_TIME_RE.sub("", text).strip()
+        if _TRAILING_ELLIPSIS_RE.search(text):
+            was_truncated = True
+            text = _TRAILING_ELLIPSIS_RE.sub("", text).strip()
+        text = re.sub(r"[（(]\s*\d{1,4}\s*[）)]\s*$", "", text).strip()
+        text = re.sub(r"\[\d+条\]\s*$", "", text).strip()
+        if text == prev:
+            break
+    return text[:40], was_truncated
+
+
 def canonicalize_contact_name(
     raw_name: str,
     known_names: Sequence[str],
     alias_map: Optional[Dict[str, str]] = None,
 ) -> str:
-    """Resolve minor 1-char OCR jitter on 3+ char names against known dossiers/threads without false-merging short names."""
-    clean = re.sub(r"\s+", " ", str(raw_name or "")).strip()
-    clean = re.sub(r"\(\d+\)\s*$", "", clean).strip()
-    clean = re.sub(r"\[\d+条\]\s*$", "", clean).strip()[:40]
+    """Resolve truncated prefixes (only when unique) and 1-char OCR jitter on 3+ char names."""
+    clean, was_truncated = _strip_contact_decorations(raw_name)
     if not clean:
         return ""
 
@@ -89,7 +113,14 @@ def canonicalize_contact_name(
     if alias_map and norm in alias_map:
         return alias_map[norm]
 
-    known_clean = [str(k).strip() for k in known_names if str(k).strip()]
+    known_clean: List[str] = []
+    seen_k: set = set()
+    for k in known_names:
+        ks = str(k).strip()
+        if ks and ks.lower() not in seen_k:
+            seen_k.add(ks.lower())
+            known_clean.append(ks)
+
     for k in known_clean:
         if k.lower() == norm:
             return k
@@ -99,6 +130,20 @@ def canonicalize_contact_name(
     for k in known_clean:
         if re.sub(r"\s+", "", k).lower() == compact.lower():
             return k
+
+    # Truncated name (had trailing ellipsis): merge ONLY when prefix matches a UNIQUE longer full name
+    if was_truncated and len(compact) >= 2:
+        low_c = compact.lower()
+        prefix_matches = [
+            k for k in known_clean
+            if len(re.sub(r"\s+", "", k)) > len(compact)
+            and re.sub(r"\s+", "", k).lower().startswith(low_c)
+        ]
+        if len(prefix_matches) == 1:
+            return prefix_matches[0]
+        # Ambiguous prefix (0 or >=2 matches): keep clean truncated name without fuzzy mis-merging
+        if len(prefix_matches) > 1:
+            return clean
 
     # Only fuzzy-correct 3+ character names with edit distance == 1 and identical length
     # to avoid merging distinct 2-char names like 林夏 vs 林冬.
@@ -303,7 +348,10 @@ class FeedbackReconciler:
         }
 
     def reconcile_pc_me_message(self, contact_name: str, me_text: str) -> Optional[Dict[str, Any]]:
-        """Match a PC-observed `.me` bubble against pending keyboard feedback (or log as verified manual send)."""
+        """Verify a PC-observed `.me` bubble ONLY against pending iPhone keyboard adopted-candidate feedback.
+
+        Manually typed messages and historical bubbles go to `chat_messages` only and never write `sent_feedback`.
+        """
         cname = str(contact_name or "").strip()
         txt = str(me_text or "").strip()[:400]
         if not cname or not txt:
@@ -313,6 +361,10 @@ class FeedbackReconciler:
         best_row = None
         best_score = 0.0
         for row in pending:
+            orig_cand = str(row.get("original_candidate") or "").strip()
+            cand_id = str(row.get("candidate_id") or "").strip()
+            if not orig_cand and not cand_id:
+                continue
             sim = self._text_similarity(txt, row.get("final_sent_text", ""))
             if sim > best_score:
                 best_score = sim
@@ -328,21 +380,7 @@ class FeedbackReconciler:
                     self.store.bump_style_rule(rkey, rtext)
             return {"matched": True, "feedback_id": best_row["id"], "edit_type": edit_type}
 
-        # Avoid duplicate manual logging if identical verified record already exists recently
-        recent_fb = self.store.list_recent_feedback(cname, limit=3)
-        if any(self._texts_match(txt, r.get("final_sent_text", "")) for r in recent_fb):
-            return {"matched": False, "duplicate": True}
-
-        rec = self.store.insert_sent_feedback(
-            contact_name=cname,
-            candidate_id="",
-            original_candidate="",
-            final_sent_text=txt,
-            edit_type="manual",
-            trigger_source="pc_wechat_observed",
-            verified_sent=True,
-        )
-        return {"matched": False, "feedback_id": rec["id"], "edit_type": "manual"}
+        return {"matched": False}
 
     @staticmethod
     def _text_similarity(a: str, b: str) -> float:
@@ -440,6 +478,7 @@ class FastReplyEngine:
         )
 
         model = self.fast_model or self.deep_model
+        llm_fail_brief = ""
         if self.llm_json_fn and model:
             sys_prompt = self._build_system_prompt(
                 scene=scene,
@@ -465,18 +504,21 @@ class FastReplyEngine:
                 parsed["model"] = model
                 parsed["skills_used"] = [s["title"] for s in routed_skills]
                 return parsed
+            llm_fail_brief = "模型未返回有效回复" if raw is None else "生成结果未通过格式或硬约束校验"
 
         if not allow_offline_fallback:
+            no_llm = not (self.llm_json_fn and model)
             return {
                 "ok": False,
                 "used_llm": False,
-                "reason": "llm_not_configured" if not (self.llm_json_fn and model) else "llm_call_failed",
+                "reason": "llm_not_configured" if no_llm else "llm_call_failed",
+                "error": "" if no_llm else (llm_fail_brief or "模型请求失败"),
                 "reply_cards": [],
                 "replies": [],
                 "intimacy_score": None,
                 "stage": "",
                 "stop_loss_level": 0,
-                "analysis": "尚未同步 AI 模型给 PC 后端，请在手机主 App「模型接口」点保存/测通自动下发" if not (self.llm_json_fn and model) else "AI 生成超时，点 ↻ 重试",
+                "analysis": "尚未同步 AI 模型给 PC 后端，请在手机主 App「模型接口」点保存/测通自动下发" if no_llm else "AI 生成超时，点 ↻ 重试",
                 "probe_question": "",
             }
 

@@ -41,7 +41,7 @@ try:
         run_true_deep_dream,
     )
     from server.tool_forge import ToolForgeManager
-    from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name
+    from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats
 except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
@@ -55,9 +55,9 @@ except ImportError:
         run_true_deep_dream,
     )
     from tool_forge import ToolForgeManager
-    from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name
+    from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats
 
-VERSION = "5.0.16"
+VERSION = "5.0.20"
 
 # Hard-constraint deterministic triggers (matches iOS GoutouKeyboardReActEngine firewall)
 HARD_CONSTRAINT_TRIGGERS: List[Tuple[str, List[str], List[str]]] = [
@@ -171,7 +171,9 @@ class BrainStore:
         (self.workspace_dir / "CONTACTS").mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "goutou_brain.db"
         self._lock = threading.Lock()
+        self._last_chat_purge_ts: float = 0.0
         self._init_db()
+        self.purge_old_chat_messages(retention_days=30)
 
     @contextlib.contextmanager
     def _connect(self):
@@ -466,10 +468,26 @@ class BrainStore:
             row = conn.execute("SELECT v FROM kv_meta WHERE k = ?", (key,)).fetchone()
             return json.loads(row["v"]) if row else None
 
+    def purge_old_chat_messages(self, retention_days: int = 30) -> int:
+        """Delete chat_messages older than `retention_days` (default 30 days)."""
+        cutoff = (
+            _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=max(1, int(retention_days)))
+        ).isoformat()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM chat_messages WHERE created_at < ?", (cutoff,))
+            deleted = int(cur.rowcount or 0)
+        self._last_chat_purge_ts = time.time()
+        return deleted
+
     def append_chat_messages(self, contact_name: str, messages: List[Dict[str, str]], source: str = "pc_window") -> int:
         cname = str(contact_name or "").strip()
         if not cname or not messages:
             return 0
+        if (time.time() - self._last_chat_purge_ts) >= 21600.0:
+            try:
+                self.purge_old_chat_messages(retention_days=30)
+            except Exception:
+                pass
         now = _dt.datetime.now(_dt.timezone.utc).isoformat()
         inserted = 0
         with self._lock, self._connect() as conn:
@@ -609,8 +627,16 @@ class BrainStore:
         ]
 
     def count_verified_feedback(self) -> int:
+        """Count ONLY adopted-candidate feedback rows that were verified as sent."""
         with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS c FROM sent_feedback WHERE verified_sent = 1").fetchone()
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS c FROM sent_feedback
+                WHERE verified_sent = 1
+                  AND edit_type IN ('verbatim', 'edited')
+                  AND (TRIM(original_candidate) != '' OR TRIM(candidate_id) != '')
+                """
+            ).fetchone()
             return int(row["c"]) if row else 0
 
     def bump_style_rule(self, rule_key: str, rule_text: str) -> int:
@@ -657,6 +683,10 @@ class BrainStore:
 
     def run_dream_compaction(self, person_id: Optional[str] = None) -> Dict[str, Any]:
         """Run Dreaming memory compaction with reversible snapshots across one or all contacts."""
+        try:
+            self.purge_old_chat_messages(retention_days=30)
+        except Exception:
+            pass
         targets = [self.get_dossier(person_id)] if person_id else self.list_dossiers()
         reports: List[Dict[str, Any]] = []
         now = _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -1319,7 +1349,12 @@ class GoutouBrainServer:
                 if path == "/v1/live/status":
                     self._send_json(
                         200,
-                        {"ok": True, **app.live_inbox.get_status(), **app.wechat_companion.get_runtime_state()},
+                        {
+                            "ok": True,
+                            **app.live_inbox.get_status(),
+                            **app.wechat_companion.get_runtime_state(),
+                            "drop_counts": get_companion_drop_stats(),
+                        },
                     )
                     return
 
