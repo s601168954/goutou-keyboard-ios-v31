@@ -176,23 +176,41 @@ enum GoutouVoice {
         text.components(separatedBy: CharacterSet(charactersIn: separators)).filter { !$0.isEmpty }
     }
 
-    /// 去掉书面标点：逗号变空格或拆成两个气泡。只动标点，不改字。
+    /// 收拾标点：去掉句号和多余的标点，太长的拆成两个气泡。只动标点，不改字；逗号和空格照它写的留着，真人也是混着用。
     static func polish(_ text: String) -> String {
+        let breaks: Set<Character> = ["，", ",", "。", "；", ";"]
+        let edges = CharacterSet(charactersIn: " 。，、；：,.;:")
         var bubbles: [String] = []
         for raw in text.components(separatedBy: "||") {
-            let parts = pieces(raw, "，,。；;")
-                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " 。，、；：,.;:")) }
-                .filter { !$0.isEmpty }
-            guard var line = parts.first else { continue }
-            for part in parts.dropFirst() {
-                if line.count + part.count <= 11 {
-                    line += " " + part
+            var line = "", joint = " ", part = ""
+            var isInBreak = false
+            func flush() {
+                let clean = part.trimmingCharacters(in: edges)
+                part = ""
+                guard !clean.isEmpty else { return }
+                if line.isEmpty {
+                    line = clean
+                } else if line.count + clean.count <= 11 {
+                    line += joint + clean
                 } else {
                     bubbles.append(line)
-                    line = part
+                    line = clean
                 }
             }
-            bubbles.append(line)
+            for character in raw {
+                if breaks.contains(character) {
+                    if !isInBreak {
+                        flush()
+                        joint = character == "，" || character == "," ? "，" : " "
+                    }
+                    isInBreak = true
+                } else {
+                    isInBreak = false
+                    part.append(character)
+                }
+            }
+            flush()
+            if !line.isEmpty { bubbles.append(line) }
         }
         bubbles = bubbles.map { $0.replacingOccurrences(of: "[!！]{2,}", with: "！", options: .regularExpression) }
         if bubbles.count > 2 { bubbles = [bubbles[0], bubbles.dropFirst().joined(separator: " ")] }
@@ -238,7 +256,7 @@ enum GoutouVoice {
         let seen = Set(letters)
         var score = weight("char") * Double(letters.count) + weight("order") * Double(min(order, 9))
         score += weight("spoken") * (spoken ?? rules.typical["spoken"] ?? 0) + weight("agree") * (rules.typical["agree"] ?? 0)
-        if matches("question", text) && matches("asking", last.trimmingCharacters(in: .whitespacesAndNewlines)) { score += weight("dodge") }
+        if pieces(text, " ，,").count >= 2 { score += weight("cut") }
         if rules.jokingTags.contains(where: { tag.contains($0) }) { score += weight("joke") }
         return score + weight("echo") * Double(seen.intersection(heard).count) / Double(max(1, seen.count))
     }

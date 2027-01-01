@@ -86,7 +86,7 @@ final class VoiceTests: XCTestCase {
     func testTidyDropsAIFlavourButNeverReturnsNothing() {
         XCTAssertEqual(
             GoutouVoice.tidy(["没事，你陪阿姨", "嘴硬归嘴硬，笑可是藏不住的", "那下周？"], group: "dating"),
-            ["没事 你陪阿姨", "那下周？"]
+            ["没事，你陪阿姨", "那下周？"]
         )
         XCTAssertEqual(GoutouVoice.tidy(["辛苦了 抱抱", "一切都会好起来的，早点休息"], group: "dating").count, 1)
         XCTAssertEqual(GoutouVoice.tidy([], group: "dating"), [])

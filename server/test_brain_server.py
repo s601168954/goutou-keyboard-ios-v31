@@ -2545,7 +2545,14 @@ Write-Output ("OK:" + ($results -join ","))
                 for r in replies:
                     self.assertEqual(voice.smell(r[1], lines[-1], group)[0], 0, (group, r[1]))
 
-        self.assertEqual(voice.polish("没事，你陪阿姨。"), "没事 你陪阿姨")
+        self.assertEqual(voice.polish("没事，你陪阿姨。"), "没事，你陪阿姨")  # 逗号空格照它写的留着，句号去掉
+        self.assertEqual(voice.polish("行 你先忙！！"), "行 你先忙！")
+        # 攒够用户自己的话，就按他的习惯打标点、用词；样本不够不乱猜
+        self.assertEqual(voice.dress("行 那你几点到", voice.typing_habits(["好，我等会到"] * 5)), "行 那你几点到")
+        neat = voice.typing_habits(["好，我等会到", "嗯，知道了"] * 3 + ["吃什么？", "几点？", "为什么？"] * 3)
+        self.assertEqual([voice.dress(t, neat) for t in ("行 那你几点到", "啥时候||我等会来", "咋了")], ["行，那你几点到？", "什么时候？||我等会来", "咋了？"])
+        loose = voice.typing_habits(["好 我等会到", "嗯 知道了"] * 3 + ["吃啥", "几点", "为啥"] * 3)
+        self.assertEqual([voice.dress(t, loose) for t in ("行，那你几点到？", "什么时候？")], ["行 那你几点到", "啥时候"])
         self.assertEqual(voice.polish("老三也来？那这局人挺齐啊，我先看下周六的安排"), "老三也来？那这局人挺齐啊||我先看下周六的安排")
 
         def pick(rows, last, group="dating", **kw):
@@ -3033,7 +3040,7 @@ Write-Output ("OK:" + ($results -join ","))
             papers += [m[1] for c in json.loads((folder / name).read_text(encoding="utf-8")) for m in c["messages"] if m[0] != "gap"]
         papers = [voice._plain(t) for t in papers]
         for text in map(voice._plain, voice.shot_texts()):
-            if len(text) >= 4:
+            if len(text) >= 4 and len(set(text)) > 1:  # 「哈哈哈哈」谁都会发，不算撞题
                 worst = max(voice._shared_run(text, p) for p in papers)
                 self.assertFalse(worst >= 5 or (worst >= 4 and worst >= 0.7 * len(text)), text)
 

@@ -849,8 +849,10 @@ class FastReplyEngine:
         nickname = _strip_contact_decorations(cname)[0]
         calls_by_name = group in ("workplace", "negotiation", "family") or len(nickname) < 2 or nickname in context_text
 
+        habits = self._typing_habits(cname)
+
         def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-            got = self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text)
+            got = self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text, habits=habits)
             if got and not calls_by_name:
                 got["reply_cards"] = [c for c in got["reply_cards"] if nickname not in c["text"]]
             return got if got and got["reply_cards"] else None
@@ -1020,6 +1022,15 @@ class FastReplyEngine:
             return line
         return voice.habit_line(self.store.list_own_messages_anyone(), same_person=False)
 
+    def _typing_habits(self, cname: str) -> Dict[str, Any]:
+        """标点和用词：对这个人说得够多就看对 TA 的，不够就看平时对所有人的。"""
+        if not hasattr(self.store, "list_own_phrases"):
+            return {}
+        own = self.store.list_own_phrases(cname, limit=120)
+        if len(own) < 30 and hasattr(self.store, "list_own_messages_anyone"):
+            own = self.store.list_own_messages_anyone()
+        return voice.typing_habits(own)
+
     def _build_system_prompt(
         self,
         scene: str,
@@ -1106,6 +1117,7 @@ class FastReplyEngine:
         hard_constraints: List[str],
         exclude_replies: Optional[List[str]] = None,
         known_text: Optional[str] = None,
+        habits: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(raw, dict):
             return None
@@ -1125,7 +1137,7 @@ class FastReplyEngine:
                 txt = str(item.get("text") or "").strip()
             else:
                 continue
-            txt = voice.polish(self._clean_reply_text(txt))
+            txt = voice.dress(voice.polish(self._clean_reply_text(txt)), habits)
             if not txt:
                 continue
             if any(bad in txt for bad in _AI_CLICHE_BANLIST):

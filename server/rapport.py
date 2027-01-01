@@ -551,7 +551,12 @@ class RapportKeeper:
     def card(self, name: str) -> Dict[str, Any]:
         history = self.store.list_recent_messages(name, limit=60)
         plan = self.store.get_rapport(name)
-        return card(plan, signals(history), history, name, self.known(name)[0], self.met(name, plan, history))
+        out = card(plan, signals(history), history, name, self.known(name)[0], self.met(name, plan, history))
+        if out["openers"] and hasattr(self.store, "list_own_messages_anyone"):  # 开场白也照用户自己的打字习惯
+            habits = voice.typing_habits(self.store.list_own_messages_anyone())
+            out["openers"] = [voice.dress(o, habits) for o in out["openers"]]
+            out["opener"] = out["openers"][0]
+        return out
 
     def met(self, name: str, plan: Optional[Dict[str, Any]] = None, history: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[_dt.date]:
         """哪天加的好友。聊天只留 30 天，所以看到过一次就记在判断里。"""
