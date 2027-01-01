@@ -2525,6 +2525,9 @@ Write-Output ("OK:" + ($results -join ","))
             ("吃完就躺 小心长胖", "吃了", "dating"),
         ):
             self.assertGreaterEqual(voice.smell(text, last, group)[0], 3, text)
+        for stock in ("这句我记下了", "这顿记你账上", "你负责好看", "罚我 我认", "别憋着"):  # 私聊里的套路话；同事之间「记下了」很正常
+            self.assertGreaterEqual(voice.smell(stock, "你真好", "dating")[0], voice.TOO_AI, stock)
+        self.assertEqual(voice.smell("好 记下了", "周五前给我", "workplace")[0], 0)
         for blank in ("我叫XX 你呢", "我叫【你名字】", "[地点]见", "叫我某某就行"):  # 留着空让人填的绝不能给
             self.assertGreaterEqual(voice.smell(blank, "怎么称呼", "fresh")[0], voice.TOO_AI, blank)
         for text, last, group in (

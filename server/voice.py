@@ -229,6 +229,8 @@ PATTERNS: Dict[str, str] = {
     "either_or": r"(?:是|去|来).{2,6}还是.{2,8}$",
     "body_joke": r"胖|长肉|减肥|体重|[几十百]斤|显老|年纪|大龄|丑|黑了|皱纹|痘",
     "modal": r"[呀呢哦啦喔~～]",
+    # 私聊里的套路话：五千多句标注里反复被认出来、又没有一句得满分的（同事说「我记下了」很正常，所以只管私聊）
+    "stock": r"(?:记|收|存)(?:下|着)了?$|账上|[你我]负责|(?:^|[ ，])我认(?:了|罚|输|栽)?$|憋着|不许|不准|批准",
     # 「我叫XX」「我叫【你名字】」：留着空让用户自己填，不能当成品给
     "blank": r"[XxＸ]{2,}|某某|[【】]|[\[［(（](?:你|我|他|她)?的?(?:名字|姓名|称呼|昵称|地点|地址|时间|城市|店名)|你名字",
     "hurt": r"难过|难受|想哭|哭了|感冒|发烧|住院|好疼|头疼|头好痛|胃疼|失恋|分手|去世|没考过|没过|被骂|委屈|崩溃|想家|撑不住|不想活|压力好大",
@@ -400,6 +402,8 @@ def smell(text: str, last_other: str = "", group: str = "dating") -> Tuple[int, 
             why.append((4, "安慰套话"))
         elif _has("there", flat):
             why.append((1, "陪伴腔"))
+    if group in SOCIAL_GROUPS and _has("stock", flat):
+        why.append((4, "套路话"))
     if _has("bookish", flat):
         why.append((3, "书面词"))
     if _has("lecture", flat):
@@ -572,6 +576,8 @@ _VECTOR_TEXTS: List[Tuple[str, str, str]] = [
     ("我也想去。下次叫我", "周末去露营", "fresh"),
     ("好，，那你忙；。", "先忙了", "friendship"),
     ("我叫XX 你呢", "怎么称呼", "fresh"),
+    ("这句我记下了", "你真好", "dating"),
+    ("好 记下了", "周五前给我", "workplace"),
 ]
 
 

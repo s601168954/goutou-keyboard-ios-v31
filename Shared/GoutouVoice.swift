@@ -240,6 +240,7 @@ enum GoutouVoice {
         if !work && group != "family" {
             if matches("comfort", flat) { score += 4 } else if matches("there", flat) { score += 1 }
         }
+        if rules.socialGroups.contains(group) && matches("stock", flat) { score += 4 }
         if matches("bookish", flat) { score += 3 }
         if matches("lecture", flat) { score += 3 }
         if group == "dating" && matches("body_joke", flat) && !matches("body_joke", last) { score += 4 }
