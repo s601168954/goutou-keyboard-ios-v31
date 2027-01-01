@@ -83,11 +83,11 @@ final class GoutouPinyinTable {
     /// v5.0.21：统一对数概率解码超参数（全部通过独立开发集校准，严禁针对公开集调参）。
     struct LMDecodingParams: Equatable {
         /// 每增加一个词（词边界）的对数概率微惩罚（Q16 刻度，2000 = 1.0 log10 单位）
-        var wordStepPenaltyQ16: Int = -220
+        var wordStepPenaltyQ16: Int = -1000
         /// 非句首单字母音节（a/e/o 等）防误切微惩罚（Q16 刻度）
         var singleLetterMidPenaltyQ16: Int = -1100
         /// 句尾 `</s>` 转移权重（仅在最终提取完整句时叠加，绝不污染增量 DP 状态）
-        var eosWeight: Double = 0.55
+        var eosWeight: Double = 1.0
         /// 前文语境首词衔接权重（0.0...1.0）
         var precedingContextWeight: Double = 0.45
         /// 26 键音节级模糊音对数概率惩罚（Q16 刻度）
@@ -325,7 +325,8 @@ final class GoutouPinyinTable {
         }
 
         // 构建音节常用度名次 & 九键数字前缀索引（不改动 syllablesByDigits 原顺序，保证既有测试 100% 兼容）
-        for syl in localSyllableSet {
+        // 一律按键名固定次序遍历：Swift 字典/集合的遍历次序每个实例都不同，同分候选会因此每次启动顺序不一样
+        for syl in localSyllableSet.sorted() {
             var best = Int.max
             if let chars = localCharsTextBySyllable[syl] {
                 for ch in chars.prefix(4) {
@@ -368,7 +369,7 @@ final class GoutouPinyinTable {
         }
 
         // 为高频词（口语核心词 2~5 字 + 内置词库 bucket >= 2 的 2~5 字词）建立轻量简拼索引
-        for (py, words) in Self.spokenHighFreqWords {
+        for (py, words) in Self.spokenHighFreqWords.sorted(by: { $0.key < $1.key }) {
             for word in words where word.count >= 2 && word.count <= 5 {
                 guard let segs = localExactSyllables(of: py, targetCount: word.count) else { continue }
                 let abbr = String(segs.compactMap(\.first))
@@ -544,12 +545,13 @@ final class GoutouPinyinTable {
             }
         }
 
-        for (py, words) in spokenHighFreqWords {
+        let orderedSpoken = spokenHighFreqWords.sorted { $0.key < $1.key }
+        for (py, words) in orderedSpoken {
             for word in words {
                 registerLatticeWord(pinyin: py, bucket: 10, word: word, cachedSegs: nil)
             }
         }
-        for (py, tokens) in wordsByPinyin {
+        for (py, tokens) in wordsByPinyin.sorted(by: { $0.key < $1.key }) {
             let greedy = greedySyllables(of: py, in: syllableSet)
             for tok in tokens {
                 guard let decoded = GoutouPinyinTable.decode(tok) else { continue }
@@ -571,7 +573,7 @@ final class GoutouPinyinTable {
         }
 
         // 4. 构建首字母分桶的口语高频短语混拼索引
-        for (py, words) in spokenHighFreqWords {
+        for (py, words) in orderedSpoken {
             for word in words where word.count >= 2 && word.count <= 5 {
                 guard let segs = exactSyllables(of: py, targetCount: word.count, in: syllableSet),
                       let firstCh = segs.first?.first else { continue }
@@ -788,8 +790,8 @@ final class GoutouPinyinTable {
         // 5. 词条前缀联想（例如打 "niha" 联想 "nihao"）
         if result.count < limit && pinyin.count >= 2 {
             var prefixWords: [(bucket: Int, word: String)] = []
-            for (key, tokens) in wordsByPinyin where key.hasPrefix(pinyin) {
-                if let first = tokens.first, let d = GoutouPinyinTable.decode(first) {
+            for key in sortedWordKeys where key.hasPrefix(pinyin) {
+                if let first = wordsByPinyin[key]?.first, let d = GoutouPinyinTable.decode(first) {
                     prefixWords.append(d)
                 }
                 if prefixWords.count >= 24 { break }

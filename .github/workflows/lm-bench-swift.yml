@@ -76,6 +76,41 @@ jobs:
           echo "::$lvl title=selfcheck rc=$rc::$msg"
           exit $rc
 
+      - name: Smoke test nine-key logic
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        shell: bash
+        run: |
+          swiftc -Onone -swift-version 5 \
+            Shared/SharedConstants.swift \
+            Shared/GoutouLexiconPro.swift \
+            Shared/GoutouIMEProvider.swift \
+            Keyboard/NineKeyMapper.swift \
+            Keyboard/GoutouPinyinTable.swift \
+            Keyboard/NineKeyInputEngine.swift \
+            Keyboard/GoutouConfig.swift \
+            Keyboard/GoutouPrompt.swift \
+            Keyboard/GoutouProfileStore.swift \
+            Keyboard/PersonMemory.swift \
+            Keyboard/GoutouMemoryRepository.swift \
+            Keyboard/MemoryRankingConfig.swift \
+            Keyboard/MemoryDecayConfig.swift \
+            Keyboard/MemoryMaintenance.swift \
+            Keyboard/MemoryManagement.swift \
+            Keyboard/MemorySelector.swift \
+            Keyboard/GoutouMemoryExtractor.swift \
+            Keyboard/GoutouSegmentStore.swift \
+            Keyboard/GoutouAIClient.swift \
+            tools/NineKeyCheck/main.swift \
+            -o "$RUNNER_TEMP/ninekeycheck"
+          set +e
+          "$RUNNER_TEMP/ninekeycheck" > "$RUNNER_TEMP/ninekey.txt" 2>&1
+          rc=$?
+          tail -60 "$RUNNER_TEMP/ninekey.txt"
+          lvl=notice; [ $rc -ne 0 ] && lvl=error
+          msg=$(grep -E 'FAIL|失败|全部通过|rror' "$RUNNER_TEMP/ninekey.txt" | tail -40 | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
+          echo "::$lvl title=ninekeycheck rc=$rc::$msg"
+          exit $rc
+
       - name: Run TypingBench on Dev / Selected Eval Set
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         shell: bash
@@ -109,6 +144,13 @@ jobs:
             note=$(cat "$RUNNER_TEMP/t9_${label}.txt" "$RUNNER_TEMP/py_${label}.txt" "$RUNNER_TEMP/lat_t9_${label}.txt" "$RUNNER_TEMP/lat_py_${label}.txt" \
               | grep -E '^(load_ms|rss_mb|T9 |PY |lat )' | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
             echo "::notice title=bench ${label}::${note}"
+            if [ "$label" = "dev" ]; then
+              for m in T9 PY; do
+                f="$RUNNER_TEMP/$(echo $m | tr A-Z a-z)_dev.txt"
+                miss=$(grep -E "^   miss $m " "$f" | sed "s/^   miss $m //" | awk 'NR%4==1' | head -110 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
+                echo "::notice title=dev misses ${m}::${miss}"
+              done
+            fi
           }
 
           if [ -n "${EVAL_TSV_B64:-}" ]; then
