@@ -245,9 +245,16 @@ class LiveInboxManager:
             "last_seen_at": "",
             "tracked_contacts": 0,
         }
+        self._unread_cleared_log: List[Dict[str, Any]] = []
         self._restore_from_store()
 
     def _restore_from_store(self) -> None:
+        try:
+            log = self.store.get_meta("unread_cleared_log_v1")
+            if isinstance(log, list):
+                self._unread_cleared_log = [x for x in log if isinstance(x, dict)][-200:]
+        except Exception:
+            pass
         try:
             saved = self.store.get_meta("live_inbox_v1")
             if isinstance(saved, dict):
@@ -331,6 +338,22 @@ class LiveInboxManager:
         except Exception:
             pass
         return None
+
+    def _note_unread_cleared_locked(self, cname: str, prev_unread: int, opened_on_pc: bool) -> None:
+        """4.6 observation only: does reading a chat on the phone clear the PC badge? No names or text are kept."""
+        self._unread_cleared_log.append(
+            {
+                "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+                "who": hashlib.sha256(cname.encode("utf-8")).hexdigest()[:8],
+                "prev": int(prev_unread),
+                "opened_on_pc": bool(opened_on_pc),
+            }
+        )
+        del self._unread_cleared_log[:-200]
+        try:
+            self.store.set_meta("unread_cleared_log_v1", list(self._unread_cleared_log))
+        except Exception:
+            pass
 
     def _is_followed_person_locked(self, cname: str, thread: Optional[Dict[str, Any]]) -> bool:
         """Return True iff contact is a `person` AND (has a dossier OR was explicitly focused by the user)."""
@@ -544,6 +567,8 @@ class LiveInboxManager:
                 prev_unread = int(thread.get("unread_count", 0) or 0)
                 unread_increased = unread > prev_unread
                 thread["unread_count"] = unread
+                if prev_unread > 0 and unread == 0:
+                    self._note_unread_cleared_locked(cname, prev_unread, opened_on_pc=cname in open_chat_contacts)
 
                 # If this contact's full open chat window was already processed in this same snapshot,
                 # left pane ONLY updates unread_count and kind (never appends/overwrites with truncated preview).
@@ -1008,7 +1033,7 @@ class LiveInboxManager:
         deadline = time.monotonic() + max(0.0, min(25.0, float(timeout)))
         while True:
             with self._lock:
-                if self._revision > since_rev:
+                if self._revision != since_rev:
                     return True
             if time.monotonic() >= deadline or (is_gone is not None and is_gone()):
                 return False
@@ -1019,11 +1044,16 @@ class LiveInboxManager:
                         return True
             time.sleep(max(0.02, min(interval, deadline - time.monotonic())) if deadline > time.monotonic() else 0)
 
-    def get_inbox(self, since_rev: int = 0, preferred_contact: str = "") -> Dict[str, Any]:
+    def get_inbox(
+        self, since_rev: int = 0, preferred_contact: str = "", delta_only: bool = False
+    ) -> Dict[str, Any]:
         """Return compact delta-aware inbox snapshot for iPhone Keyboard polling (strictly additive schema)."""
         with self._lock:
             pref = self._resolve_contact_name_locked(preferred_contact) if preferred_contact else ""
-            if since_rev > 0 and since_rev >= self._revision and not pref:
+            # Long-pollers already hold the full state for their locked contact: same revision means nothing to send.
+            # A client ahead of us (data dir reset) must get the full state, not "unchanged" forever.
+            same_rev = since_rev > 0 and since_rev == self._revision
+            if same_rev and (delta_only or not pref):
                 return {
                     "ok": True,
                     "unchanged": True,

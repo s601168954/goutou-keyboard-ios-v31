@@ -1475,7 +1475,12 @@ class GoutouBrainServer:
                         if self._client_gone():
                             self.close_connection = True
                             return
-                    self._send_json(200, app.live_inbox.get_inbox(since_rev=since_rev, preferred_contact=preferred))
+                    self._send_json(
+                        200,
+                        app.live_inbox.get_inbox(
+                            since_rev=since_rev, preferred_contact=preferred, delta_only=wait_s > 0
+                        ),
+                    )
                     return
 
                 if path == "/v1/warroom/overview":

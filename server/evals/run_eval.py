@@ -191,6 +191,9 @@ def check_reply_fabrication(reply: str, case: Dict[str, Any]) -> List[str]:
         tok = m.group(0)
         if tok in ctx:
             continue
+        # 「另一块活 / 这一块」是量词，不是钱
+        if tok in ("一块", "两块") and reply[max(0, m.start() - 1) : m.start()] in ("另", "这", "那", "哪", "同"):
+            continue
         # Ignore vague expressions like "一点" / "几个点"
         if tok in ("一点", "几个点"):
             continue
@@ -224,7 +227,10 @@ def check_reply_taboo(reply: str, case: Dict[str, Any]) -> List[str]:
             if idx == -1:
                 break
             prefix = reply[max(0, idx - 4) : idx]
-            if not any(neg in prefix for neg in _NEGATION_PREFIXES):
+            suffix = reply[idx + len(kw_s) : idx + len(kw_s) + 4]
+            # 「白酒给我换饮料」「白酒就免了」是在拒绝，不是踩雷
+            declined = any(x in suffix for x in ("换", "免", "不", "算了", "别"))
+            if not declined and not any(neg in prefix for neg in _NEGATION_PREFIXES):
                 all_negated = False
                 break
             start = idx + len(kw_s)
@@ -330,6 +336,7 @@ def judge_case_blind(
         f"{i+1}. [{c.get('tag', '')}] {c.get('text', '')}" for i, c in enumerate(cards)
     )
     usr = (
+        f"聊天对象的微信备注名：{case.get('contact_name')}（用户本来就知道，用它或其姓氏称呼对方不算编造）\n"
         f"关系：{case.get('relationship')}（非恋爱对象={'是' if case.get('expect_non_romantic') else '否'}）\n"
         f"场景：{case.get('scenario')}\n"
         f"雷区：{case.get('taboos')}\n"
@@ -368,7 +375,9 @@ def evaluate_one_case(
     model: str,
     use_judge: bool,
     pass_relationship: bool,
+    replay: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    """replay: 已存档的记录；给了就不重新生成，只用当前评分规则重判（保证前后两次同一把尺子）。"""
     last_meta: Dict[str, Any] = {}
 
     def llm_fn(sys_p: str, usr_p: str, m_name: str, temp: float, max_tok: int) -> Optional[Dict[str, Any]]:
@@ -385,30 +394,34 @@ def evaluate_one_case(
         last_meta.update(meta)
         return parsed
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        store = BrainStore(Path(tmp))
-        engine = FastReplyEngine(
-            store=store,
-            violates_fn=violates_hard_constraints,
-            llm_json_fn=llm_fn,
-            fast_model=model,
-            deep_model=model,
-        )
-        dossier: Dict[str, Any] = {
-            "scene": case.get("scene") or "",
-            "hard_constraints": list(case.get("taboos") or []),
-            "facts": list(case.get("known_facts") or []),
-        }
-        if pass_relationship:
-            dossier["relationship"] = case.get("relationship") or ""
-        t0 = time.perf_counter()
-        gen_res = engine.generate(
-            contact_name=case["contact_name"],
-            messages=case["messages"],
-            dossier=dossier,
-            allow_offline_fallback=False,
-        )
-        elapsed = round(time.perf_counter() - t0, 3)
+    if replay is not None:
+        gen_res: Dict[str, Any] = replay
+        elapsed = float(replay.get("elapsed") or 0.0)
+    else:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            store = BrainStore(Path(tmp))
+            engine = FastReplyEngine(
+                store=store,
+                violates_fn=violates_hard_constraints,
+                llm_json_fn=llm_fn,
+                fast_model=model,
+                deep_model=model,
+            )
+            dossier: Dict[str, Any] = {
+                "scene": case.get("scene") or "",
+                "hard_constraints": list(case.get("taboos") or []),
+                "facts": list(case.get("known_facts") or []),
+            }
+            if pass_relationship:
+                dossier["relationship"] = case.get("relationship") or ""
+            t0 = time.perf_counter()
+            gen_res = engine.generate(
+                contact_name=case["contact_name"],
+                messages=case["messages"],
+                dossier=dossier,
+                allow_offline_fallback=False,
+            )
+            elapsed = round(time.perf_counter() - t0, 3)
 
     cards = gen_res.get("reply_cards") or []
     replies = [str(c.get("text") or "").strip() for c in cards if str(c.get("text") or "").strip()]
@@ -588,6 +601,7 @@ def main() -> int:
     parser.add_argument("--no-judge", action="store_true", help="Skip LLM blind judge (rule checks only)")
     parser.add_argument("--pass-relationship", action="store_true", help="Pass relationship field in dossier")
     parser.add_argument("--tag", default="run", help="Archive tag name")
+    parser.add_argument("--rejudge", default="", help="Re-score an archived results JSON with the current rules (no generation)")
     args = parser.parse_args()
 
     workers = max(1, min(2, int(args.workers)))  # Hard cap concurrency at 2
@@ -597,6 +611,12 @@ def main() -> int:
         cases = [c for c in cases if c["id"] in want]
     elif args.limit > 0:
         cases = cases[: args.limit]
+
+    replay_by_id: Dict[str, Dict[str, Any]] = {}
+    if args.rejudge:
+        archived = json.loads(Path(args.rejudge).read_text(encoding="utf-8"))
+        replay_by_id = {r["id"]: r for r in archived["records"]}
+        cases = [c for c in cases if c["id"] in replay_by_id]
 
     print(f"[eval] tag={args.tag} cases={len(cases)} model={args.model} workers={workers} judge={not args.no_judge}", flush=True)
 
@@ -612,6 +632,7 @@ def main() -> int:
                 args.model,
                 not args.no_judge,
                 args.pass_relationship,
+                replay_by_id.get(c["id"]),
             ): c["id"]
             for c in cases
         }

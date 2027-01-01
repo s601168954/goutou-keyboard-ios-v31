@@ -1645,6 +1645,7 @@ enum GoutouSovereignBrainClient {
         config: GoutouConfig,
         sinceRevision: Int = 0,
         preferredContact: String? = nil,
+        waitSeconds: Int = 0,
         timeoutSeconds: TimeInterval = 6.5
     ) async -> (snapshot: GoutouLiveInboxSnapshot?, statusCode: Int) {
         guard let base = config.resolvedBrainServerBaseURL else { return (nil, 0) }
@@ -1652,6 +1653,9 @@ enum GoutouSovereignBrainClient {
         var items: [URLQueryItem] = [URLQueryItem(name: "since_rev", value: "\(max(0, sinceRevision))")]
         if let pref = preferredContact?.trimmingCharacters(in: .whitespacesAndNewlines), !pref.isEmpty {
             items.append(URLQueryItem(name: "contact", value: pref))
+        }
+        if waitSeconds > 0 {
+            items.append(URLQueryItem(name: "wait", value: "\(waitSeconds)"))
         }
         comps?.queryItems = items
         guard let url = comps?.url,
@@ -1979,6 +1983,8 @@ struct GoutouLiveThreadPayload: Equatable {
     let stage: String
     let stopLossLevel: Int
     let probeQuestion: String
+    /// 电脑端生成状态：ready / generating / no_llm / error / not_needed（旧版电脑端为空）
+    let replyState: String
 
     init(
         contactName: String,
@@ -1992,7 +1998,8 @@ struct GoutouLiveThreadPayload: Equatable {
         intimacyScore: Int? = nil,
         stage: String = "",
         stopLossLevel: Int = 0,
-        probeQuestion: String = ""
+        probeQuestion: String = "",
+        replyState: String = ""
     ) {
         self.contactName = contactName
         self.personID = personID
@@ -2006,6 +2013,7 @@ struct GoutouLiveThreadPayload: Equatable {
         self.stage = stage
         self.stopLossLevel = stopLossLevel
         self.probeQuestion = probeQuestion
+        self.replyState = replyState
     }
 }
 
@@ -2116,7 +2124,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
                 intimacyScore: rawThread["intimacy_score"] as? Int,
                 stage: (rawThread["stage"] as? String) ?? "",
                 stopLossLevel: (rawThread["stop_loss_level"] as? Int) ?? 0,
-                probeQuestion: (rawThread["probe_question"] as? String) ?? ""
+                probeQuestion: (rawThread["probe_question"] as? String) ?? "",
+                replyState: (rawThread["reply_state"] as? String) ?? ""
             )
         }
 

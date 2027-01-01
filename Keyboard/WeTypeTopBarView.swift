@@ -48,6 +48,8 @@ protocol WeTypeTopBarDelegate: AnyObject {
     func weTypeTopBarDidTapClipboardHistory(_ bar: WeTypeTopBarView)
     /// v5.0.21 (3.2)：顶栏「没生成出来 · 点重试」按钮点击回调
     func weTypeTopBarDidTapRetry(_ bar: WeTypeTopBarView)
+    /// v5.0.21 (4.8)：加载条挂满上限仍没结果，必须撤下
+    func weTypeTopBar(_ bar: WeTypeTopBarView, loadingDidTimeOut text: String)
 }
 
 extension WeTypeTopBarDelegate {
@@ -74,9 +76,22 @@ extension WeTypeTopBarDelegate {
     func weTypeTopBarDidDismissContactSwitcher(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapClipboardHistory(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidTapRetry(_ bar: WeTypeTopBarView) {}
+    func weTypeTopBar(_ bar: WeTypeTopBarView, loadingDidTimeOut text: String) {}
 }
 
 final class WeTypeTopBarView: UIView {
+
+    /// v5.0.21 (4.5)：一个胶囊说清状态
+    enum LiveCapsule: Equatable {
+        case contact
+        case generating
+        case noModel
+        case badPassword
+        case offline
+    }
+
+    /// 加载条最多挂这么久
+    static var loadingTimeoutSeconds: TimeInterval = 10
 
     enum DisplayState: Equatable {
         case toolbar(
@@ -85,11 +100,13 @@ final class WeTypeTopBarView: UIView {
             intimacyBadge: String? = nil,
             stopLossLevel: Int = 0,
             directShortcutURL: URL? = nil,
-            isBrainOnline: Bool = false
+            isBrainOnline: Bool = false,
+            capsule: LiveCapsule = .contact,
+            collapsedReplyCount: Int = 0
         )
         case composing(pinyin: String, candidates: [String], expanded: Bool)
         case loading(String)
-        case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil)
+        case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil, hasOtherUnread: Bool = false)
         /// v5.0.17：顶栏内联 1 点快切 PC 微信联系人条（严格同高 38pt 零跳高）
         case contactSwitcher(contacts: [GoutouLiveContactSummary], activeContact: String?)
         case notice(String)
@@ -169,6 +186,20 @@ final class WeTypeTopBarView: UIView {
     private var currentReplies: [String] = []
     private var currentIsRewrite = false
     private var currentState: DisplayState = .toolbar(personName: nil, hasUnreadSmartReply: false)
+    private var loadingTimeoutWorkItem: DispatchWorkItem?
+
+    /// 手指正按在候选条上（4.3：这时绝不能换内容）
+    var isUserTouchingReplies: Bool {
+        guard !smartContainer.isHidden else { return false }
+        return smartScroll.isTracking
+            || smartStack.arrangedSubviews.contains { ($0 as? UIControl)?.isTracking == true }
+    }
+
+    var liveCapsuleTitleForTesting: String? {
+        liveContactPillButton.isHidden ? nil : liveContactPillButton.title(for: .normal)
+    }
+    var isShortcutCapsuleVisibleForTesting: Bool { !toolbarContainer.isHidden && !nextSwiftUILink.isHidden }
+    var currentStateForTesting: DisplayState { currentState }
     private var lastCandidateSignature = ""
     private var wasStreamingReplies = false
 
@@ -555,11 +586,13 @@ final class WeTypeTopBarView: UIView {
         }()
         wasStreamingReplies = prevWasStreaming
         currentState = state
+        loadingTimeoutWorkItem?.cancel()
+        loadingTimeoutWorkItem = nil
         if !privateInputBar.isHidden { privateInputBar.isHidden = true }
         if smartScroll.isHidden { smartScroll.isHidden = false }
 
         switch state {
-        case .toolbar(let personName, let hasUnread, let intimacyBadge, let stopLossLevel, let directShortcutURL, let isBrainOnline):
+        case .toolbar(let personName, let hasUnread, let intimacyBadge, let stopLossLevel, let directShortcutURL, let isBrainOnline, let capsule, let collapsedReplyCount):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = false
             composingContainer.isHidden = true
@@ -580,22 +613,28 @@ final class WeTypeTopBarView: UIView {
             }
 
             if isBrainOnline {
-                // 常驻游戏模式：主胶囊直接显示 [📡 对象名 / 分数]，一点快切联系人或重显候选
+                // 4.5：主胶囊只说一件事——现在是谁 / 在生成 / 差什么；分数看「局势」
                 liveContactPillButton.isHidden = false
                 nextIconButton.isHidden = true
                 nextSwiftUILink.isHidden = true
+                let shortName = String((personName ?? "").prefix(6))
                 let pillTitle: String
-                if let b = intimacyBadge, !b.isEmpty {
-                    let prefix = stopLossLevel >= 2 ? "⚠️" : "📡"
-                    if let pName = personName, !pName.isEmpty {
-                        pillTitle = "\(prefix) \(String(pName.prefix(5))) · \(b)"
+                switch capsule {
+                case .badPassword:
+                    pillTitle = "电脑密码不对"
+                case .noModel:
+                    pillTitle = "电脑没配模型"
+                case .generating:
+                    pillTitle = shortName.isEmpty ? "生成中…" : "\(shortName) 生成中…"
+                case .contact, .offline:
+                    if collapsedReplyCount > 0 {
+                        pillTitle = "💬 \(collapsedReplyCount)条回复"
+                    } else if stopLossLevel >= 2 {
+                        let badge = intimacyBadge ?? ""
+                        pillTitle = "⚠️ " + (shortName.isEmpty ? badge : shortName) + " ▾"
                     } else {
-                        pillTitle = "\(prefix) \(b)"
+                        pillTitle = shortName.isEmpty ? "选聊天 ▾" : "\(shortName) ▾"
                     }
-                } else if let pName = personName, !pName.isEmpty {
-                    pillTitle = "📡 \(String(pName.prefix(6))) ▾"
-                } else {
-                    pillTitle = "📡 PC实聊 ▾"
                 }
                 UIView.performWithoutAnimation {
                     if liveContactPillButton.title(for: .normal) != pillTitle {
@@ -615,7 +654,7 @@ final class WeTypeTopBarView: UIView {
                 let tintColor = Color(GoutouTheme.brand)
                 nextSwiftUILink.configure(
                     url: shortcutURL,
-                    signature: "bolt_pill_\(GoutouTheme.activeSkin.rawValue)",
+                    signature: "bolt_pill_\(GoutouTheme.activeSkin.rawValue)_\(capsule == .offline)",
                     onTap: { [weak self] in
                         guard let self else { return }
                         self.delegate?.weTypeTopBarDidTriggerDirectShortcut(self)
@@ -624,7 +663,7 @@ final class WeTypeTopBarView: UIView {
                     HStack(spacing: 4) {
                         Image(systemName: "bolt.circle.fill")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("识屏")
+                        Text(capsule == .offline ? "电脑离线 · 识屏" : "识屏")
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(tintColor)
@@ -754,7 +793,14 @@ final class WeTypeTopBarView: UIView {
             label.textColor = GoutouTheme.secondary
             smartStack.addArrangedSubview(label)
 
-        case .smartReplies(let personName, let items, let isRewrite, let intimacyScore):
+            let expire = DispatchWorkItem { [weak self] in
+                guard let self, case .loading(text) = self.currentState else { return }
+                self.delegate?.weTypeTopBar(self, loadingDidTimeOut: text)
+            }
+            loadingTimeoutWorkItem = expire
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.loadingTimeoutSeconds, execute: expire)
+
+        case .smartReplies(let personName, let items, let isRewrite, let intimacyScore, let hasOtherUnread):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
@@ -775,8 +821,8 @@ final class WeTypeTopBarView: UIView {
                 } else {
                     title = "切换 ▾"
                 }
-                let switcher = makePill(title: title, accent: false, action: #selector(didTapLiveContactPill))
-                switcher.accessibilityLabel = "切换聊天对象"
+                let switcher = makePill(title: hasOtherUnread ? "● \(title)" : title, accent: false, action: #selector(didTapLiveContactPill))
+                switcher.accessibilityLabel = hasOtherUnread ? "切换聊天对象，有其他人的新消息" : "切换聊天对象"
                 smartStack.addArrangedSubview(switcher)
             } else {
                 let badge = UILabel()

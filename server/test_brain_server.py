@@ -1998,6 +1998,13 @@ Write-Output ("OK:" + ($results -join ","))
         d = json.loads(self._req("GET", f"/v1/live/inbox?since_rev={rev}&wait=0.6&passive=1")[2])
         self.assertTrue(d["unchanged"])
         self.assertGreaterEqual(_time.monotonic() - t0, 0.55)
+        # 锁定某人时同样能挂起（带 contact 也要返回 unchanged，否则手机会空转）
+        name = urllib.parse.quote("林知夏")
+        d = json.loads(self._req("GET", f"/v1/live/inbox?since_rev={rev}&wait=0.3&passive=1&contact={name}")[2])
+        self.assertTrue(d["unchanged"])
+        # 手机手里的版本比电脑还新（电脑数据重置过）：必须给全量，不能永远 unchanged
+        d = json.loads(self._req("GET", f"/v1/live/inbox?since_rev={rev + 50}&wait=3&passive=1")[2])
+        self.assertFalse(d["unchanged"])
 
         # 2. 等待期间来了新消息：立刻返回，不等满
         timer = threading.Timer(0.4, push, args=("周六有空吗",))

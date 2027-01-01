@@ -571,7 +571,9 @@ struct GoutouTypingInterruptionGuard {
     /// 仲裁 PC 微信无感伴侣回传快照：
     /// - 错文档 / 旧修订直接丢弃；
     /// - 正在拼字、选词或编辑草稿时仅暂存（同一明确联系人遇明确停联红线仍保留停联保护）；
-    /// - 空闲时仅同一明确联系人或用户主动切人可立即展示，其他联系人仅被动留存列表，绝不抢切当前对象！
+    /// - 空闲且未锁定任何人：直接展示（调用方随即锁定此人）；
+    /// - 已锁定 A：只有 A 或用户主动切人可立即展示，其他联系人仅被动留存列表，绝不抢切当前对象！
+    /// - `isFullResync`：长轮询重新要的全量（换输入框 / 换人 / 电脑端重置后），同版本或更低版本也要接受。
     mutating func evaluateLiveInbox(
         _ snap: GoutouLiveInboxSnapshot,
         capturedDocumentID: UUID,
@@ -579,10 +581,15 @@ struct GoutouTypingInterruptionGuard {
         isBusy: Bool,
         isSameExplicitContact: Bool,
         isExplicitStop: Bool,
+        canAutoBind: Bool = false,
+        isFullResync: Bool = false,
         now: Date = Date()
     ) -> GoutouLiveInboxDeliveryDecision {
         guard capturedDocumentID == documentID else { return .dropWrongDocument }
         guard !snap.unchanged else { return .dropUnchanged }
+        if isFullResync {
+            lastAppliedLiveInboxRevision = min(lastAppliedLiveInboxRevision, max(0, snap.revision - 1))
+        }
         if !userInitiatedSwitch && snap.revision <= lastAppliedLiveInboxRevision {
             return .dropStaleRevision
         }
@@ -612,7 +619,7 @@ struct GoutouTypingInterruptionGuard {
         }
 
         // 空闲态：绝不把 PC 侧其他联系人的最新来信擅自切换为 iOS 当前聊天对象
-        if !isSameExplicitContact {
+        if !isSameExplicitContact && !canAutoBind {
             lastAppliedLiveInboxRevision = max(lastAppliedLiveInboxRevision, snap.revision)
             return .retainOtherContactPassive
         }
@@ -656,6 +663,12 @@ struct GoutouTypingInterruptionGuard {
             )
         }
         return .deferUntilIdle
+    }
+
+    /// 消息已经发出去：打字期间压下的旧候选回答的是上一轮，直接丢弃。
+    mutating func discardDeferredUpdates() {
+        deferredLiveInbox = nil
+        deferredBridge = nil
     }
 
     /// 空闲安全释放暂存的桥接包（单次弹出，过期或错文档直接丢弃，绝不重复应用）。
