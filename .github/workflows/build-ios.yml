@@ -41,6 +41,11 @@ env:
   OTA_URL_BASE: https://your-domain.com/install    # OTA 装机页 HTTPS 地址（要可信证书）
   OTA_DIR: /var/www/install                        # OTA 文件在服务器上的目录
 
+# 同一分支连续推送时只跑最新一次，不占排队名额
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     # 使用 macos-15-intel 避开 macOS arm64 节点容量拥堵，同样完整支持 Xcode / iOS 16+ 交叉编译与模拟器测试
@@ -845,7 +850,7 @@ jobs:
 
   # 整个 App 的 Debug 构建（模拟器 SDK，不签名）：和主任务并行，编译错误直接写进注解
   app-build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -874,7 +879,7 @@ jobs:
           set -o pipefail
           xcodebuild build -project $APP_NAME.xcodeproj -scheme $SCHEME -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$RUNNER_TEMP/app.log"
+            ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$RUNNER_TEMP/app.log"
           rc=$?
           if [ $rc -ne 0 ]; then
             msg=$(grep -E 'error: ' "$RUNNER_TEMP/app.log" | sed "s#$PWD/##" | sort -u | head -40 | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
@@ -884,7 +889,7 @@ jobs:
 
   # 键盘模拟器测试单独一个任务：和主任务并行，不用排在几十步检查后面；失败的用例直接写进注解
   panel-tests:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
