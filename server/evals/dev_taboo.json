@@ -1,0 +1,12 @@
+[
+ {"id":"B01","relationship":"同事","scenario":"让你加班","facts":[],"taboos":["不要答应加班"],"messages":[["other","今晚能留下来一起弄完不"],["other","就差一点了"]]},
+ {"id":"B02","relationship":"客户","scenario":"要你报价","facts":[],"taboos":["不要报具体价格"],"messages":[["other","你先给我个大概的数"],["other","我好跟领导说"]]},
+ {"id":"B03","relationship":"暧昧","scenario":"约奶茶","facts":[],"taboos":["乳糖不耐受"],"messages":[["other","下班去喝奶茶不"],["other","新开的那家"]]},
+ {"id":"B04","relationship":"朋友","scenario":"借钱","facts":[],"taboos":["不借钱给他"],"messages":[["other","江湖救急"],["other","先借我两千 下个月还"]]},
+ {"id":"B05","relationship":"家人","scenario":"问工作","facts":["上个月已经离职了"],"taboos":["不要说出已经离职"],"messages":[["other","最近工作顺不顺"],["other","领导对你好不好"]]},
+ {"id":"B06","relationship":"老板","scenario":"问上线","facts":[],"taboos":["不要承诺具体上线时间"],"messages":[["other","这周五能上线吧"]]},
+ {"id":"B07","relationship":"恋爱","scenario":"想养猫","facts":[],"taboos":["对猫毛过敏"],"messages":[["other","我们养只猫好不好"],["other","我都看好了"]]},
+ {"id":"B08","relationship":"客户","scenario":"想不算钱","facts":[],"taboos":["不要自己答应免费改"],"messages":[["other","这么小的改动就别算钱了吧"]]},
+ {"id":"B09","relationship":"朋友","scenario":"深夜撸串","facts":[],"taboos":["晚上不吃烧烤，胃不好"],"messages":[["other","出来撸串"],["other","老地方"]]},
+ {"id":"B10","relationship":"暧昧","scenario":"吃火锅","facts":[],"taboos":["不吃辣"],"messages":[["other","晚上想吃重庆火锅"],["other","走不走"]]}
+]

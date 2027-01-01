@@ -20,6 +20,7 @@ enum GoutouVoice {
         let functionChars: Set<Character>
         let stepLean: [Int: [String: Double]]
         let workGroups: Set<String>
+        let socialGroups: Set<String>
         let tooAI: Int
         let vectors: [String: Any]
     }
@@ -58,6 +59,7 @@ enum GoutouVoice {
             functionChars: Set((root["function_chars"] as? String) ?? ""),
             stepLean: lean,
             workGroups: Set((root["work_groups"] as? [String]) ?? []),
+            socialGroups: Set((root["social_groups"] as? [String]) ?? []),
             tooAI: tooAI,
             vectors: (root["vectors"] as? [String: Any]) ?? [:]
         )
@@ -84,12 +86,13 @@ enum GoutouVoice {
         return relationship.contains("朋友") ? "friendship" : "general"
     }
 
-    /// `messages` 从旧到新。`extras`：雷区、用户自己的指令这类必须带上的话。
+    /// `messages` 从旧到新。`taboos`：雷区；`extras`：用户自己的指令这类必须带上的话。
     static func request(
         messages: [(isMe: Bool, text: String)],
         relationship: String,
         romantic: Bool,
         facts: [String] = [],
+        taboos: [String] = [],
         extras: [String] = []
     ) -> Request? {
         guard let rules, let last = messages.last(where: { !$0.isMe })?.text else { return nil }
@@ -99,7 +102,7 @@ enum GoutouVoice {
         var system = [
             line("intro"),
             line(romantic ? "rel_romantic" : "rel_other").replacingOccurrences(of: "{rel}", with: relationship),
-            line("style") + (romantic ? line("style_dating") : ""),
+            line("style") + (rules.socialGroups.contains(group) ? line("style_social") : ""),
             line("no_fabrication"),
         ]
         system += extras.filter { !$0.isEmpty }
@@ -110,8 +113,9 @@ enum GoutouVoice {
         let user = [
             "最近微信记录：\n" + recent.map { "\($0.isMe ? "我" : "对方"): \($0.text)" }.joined(separator: "\n"),
             iSpokeLast ? line("i_spoke_last") : "对方最新一句：\(last)",
+            taboos.isEmpty ? "" : line("taboo").replacingOccurrences(of: "{taboo}", with: taboos.joined(separator: "；")),
             line("tail"),
-        ].joined(separator: "\n")
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
         var streak = 0
         for m in messages.reversed() where m.isMe {
             guard matches("question", m.text) else { break }
@@ -230,10 +234,12 @@ enum GoutouVoice {
     static func pullCost(_ card: Card, last: String, group: String, herPast: String = "") -> Double {
         guard let rules else { return 0 }
         var cost = matches("hurt", last) && rules.jokingTags.contains(where: { card.tag.contains($0) }) ? 2.0 : 0.0
-        guard group == "dating" else { return cost }
+        guard rules.socialGroups.contains(group) else { return cost }
         let flat = card.text.replacingOccurrences(of: "||", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         cost += (5.0 - min(5, max(1, card.pull ?? 3.5))) * 0.9
-        if recalls(flat, last: last, herPast: herPast) { cost -= 1.2 }
+        if recalls(flat, last: last, herPast: herPast) {
+            cost += plain(flat).count <= 8 || matches("question", flat) ? -1.2 : 0.8
+        }
         if matches("brush_off", last.trimmingCharacters(in: .whitespacesAndNewlines)) {
             if matches("question", flat) && card.tag != "收" && card.tag != "逗" { cost += 2.0 }
         } else if matches("dead_end", flat) {

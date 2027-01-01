@@ -34,7 +34,9 @@ TOGETHER = 6
 
 _ASK_TAIL_RE = re.compile(r"[?？]\s*$|(?:吗|呢|没|不)[~～。.!！ ]*$|干嘛|咋|怎么|什么|啥|几点|哪|谁|多久|多少")
 _GAP_SECONDS = 4 * 3600
-REFRESH_MIN_MESSAGES = 6
+OPEN_AGAIN_HOURS = 6.0  # 我说完 TA 没回，隔这么久再换个话头才不算追
+REFRESH_MIN_MESSAGES = 4
+REFRESH_STALE_SECONDS = 20 * 3600.0  # 隔了大半天，只多一句也重看，免得建议还停在昨天
 REFRESH_PAUSE_SECONDS = 120.0
 REFRESH_MIN_INTERVAL = 20 * 60.0
 
@@ -43,6 +45,16 @@ REFRESH_MIN_INTERVAL = 20 * 60.0
 _CLAIMS_DONE_RE = re.compile(r"(?:买|订|约|定|弄|搞|做|发|寄|修|送|到|来|去|看|吃|考|写)(?:好|完|到|过)?了(?![吗没么])")
 _VAGUE_HOOK_RE = re.compile(r"^(?:TA|她|他)?(?:上班|工作|吃饭|睡觉|周末|天气|最近|今天)(?:的事|的情况)?$")
 _HOOK_TAIL_RE = re.compile(r"(?:的)?(?:检查)?(?:结果|情况|怎么样|如何|进展|的事)$")
+
+
+def _content(text: str) -> set:
+    return {c for c in re.sub(r"\W", "", str(text or "")) if c not in voice._FUNCTION_CHARS and not c.isdigit()}
+
+
+def _same_thing(a: str, b: str) -> bool:
+    """「想养猫但租房不让」和「她想养猫，但租房不让」是一件事。"""
+    x, y = _content(a), _content(b)
+    return bool(x and y) and len(x & y) >= 0.7 * min(len(x), len(y))
 
 
 def _hook_ok(text: str, transcript: str, name: str) -> bool:
@@ -63,7 +75,8 @@ def signals(messages: Sequence[Dict[str, Any]], now: Optional[float] = None) -> 
     now = time.time() if now is None else now
     rows = [m for m in messages if str(m.get("text") or "").strip()]
     week = [m for m in rows if now - _ts(m.get("created_at")) <= 7 * 86400]
-    out = {"total": len(rows), "hers": 0, "mine": 0, "she_started": 0, "i_started": 0, "my_ask_streak": 0, "unanswered": 0, "she_short": 0}
+    quiet = (now - _ts(rows[-1].get("created_at"))) / 3600 if rows else 0.0
+    out = {"total": len(rows), "quiet_hours": int(max(0.0, quiet)), "hers": 0, "mine": 0, "she_started": 0, "i_started": 0, "my_ask_streak": 0, "unanswered": 0, "she_short": 0}
     prev = 0.0
     for m in week:
         at, me = _ts(m.get("created_at")), m.get("role") == "me"
@@ -119,10 +132,10 @@ def build_prompt(name: str, transcript: str, facts: Sequence[str], sig: Dict[str
         "不许出这类主意：忽冷忽热、故意不回、让对方吃醋或内疚、试探底线、撒谎。\n"
         "都用大白话，越短越好：\n"
         "why 依据，15 字内；next 下一步具体做什么，要用上对方提过的事，20 字内；avoid 现在先别做什么，12 字内；\n"
-        "opener 没话说时可以直接发的一句，像随手打的，8 字内；\n"
+        "openers 他想主动找对方时可以直接发的 3 句，各问一件对方提过的事，像随手打的，8 字内；别编他自己的近况；\n"
         "hooks 对方提过、值得之后问一嘴的事（考试、面试、出门、生病、想去想吃的），最多 4 件，due 写该问的日子，没有日子写空；\n"
         "jokes 你俩之间才懂的梗，最多 3 个，没有就空着。\n"
-        '只输出 JSON：{"step":1,"why":"","next":"","avoid":"","opener":"","stop":false,"hooks":[{"text":"","due":""}],"jokes":[]}'
+        '只输出 JSON：{"step":1,"why":"","next":"","avoid":"","openers":["","",""],"stop":false,"hooks":[{"text":"","due":""}],"jokes":[]}'
     )
     week = "一二三四五六日"[today.weekday()]
     lines = [f"今天 {today.isoformat()}（周{week}）", f"对方：{name}"]
@@ -157,7 +170,7 @@ def clean(raw: Any, transcript: str, name: str, previous: Optional[Dict[str, Any
     hooks: List[Dict[str, str]] = []
     for h in raw.get("hooks") if isinstance(raw.get("hooks"), list) else []:
         text = str((h or {}).get("text") or "").strip(" 。，；")[:24] if isinstance(h, dict) else ""
-        if not _hook_ok(text, transcript, name) or any(x["text"] == text for x in hooks):
+        if not _hook_ok(text, transcript, name) or any(_same_thing(x["text"], text) for x in hooks):
             continue
         due = ""
         try:
@@ -168,27 +181,32 @@ def clean(raw: Any, transcript: str, name: str, previous: Optional[Dict[str, Any
         except ValueError:
             pass
         hooks.append({"text": text, "due": due})
-    jokes = [
-        j for j in (str(x or "").strip(" 。，；")[:12] for x in (raw.get("jokes") if isinstance(raw.get("jokes"), list) else []))
-        if len(j) >= 2 and _is_grounded(j, transcript, name)
-    ]
-    opener = voice.polish(short("opener", 20))
-    if voice.smell(opener)[0] >= voice.TOO_AI or _CLAIMS_DONE_RE.search(opener):
-        opener = ""
+    jokes: List[str] = []
+    for x in raw.get("jokes") if isinstance(raw.get("jokes"), list) else []:
+        joke = str(x or "").strip(" 。，；")[:12]
+        if len(joke) >= 2 and _is_grounded(joke, transcript, name) and not any(_same_thing(joke, j) for j in jokes):
+            jokes.append(joke)
+    # 开场白只能问 TA 的事：说自己近况的（猫刚踩我键盘、票买好了）都是替用户编的
+    openers: List[str] = []
+    for x in raw.get("openers") if isinstance(raw.get("openers"), list) else []:
+        line = voice.polish(str(x or "").strip()[:20])
+        made_up = _CLAIMS_DONE_RE.search(line) or "刚" in line or not voice._has("question", line)
+        if line and not made_up and voice.smell(line)[0] < voice.TOO_AI and not any(_same_thing(line, o) for o in openers):
+            openers.append(line)
     return {
         "step": step,
         "why": short("why", 24),
         "next": short("next", 30),
         "avoid": short("avoid", 20),
-        "opener": opener,
+        "openers": openers[:3],
         "stop": raw.get("stop") is True,
         "hooks": hooks[:4],
-        "jokes": list(dict.fromkeys(jokes))[:3],
+        "jokes": jokes[:3],
     }
 
 
 def _asked_since(text: str, mine_after: Sequence[str]) -> bool:
-    chars = {c for c in re.sub(r"\W", "", text) if c not in voice._FUNCTION_CHARS and not c.isdigit()}
+    chars = _content(text)
     return any(len(chars & set(m)) >= min(2, max(1, len(chars))) for m in mine_after)
 
 
@@ -215,20 +233,24 @@ def things_to_bring_up(plan: Optional[Dict[str, Any]], messages: Sequence[Dict[s
 def card(plan: Optional[Dict[str, Any]], sig: Dict[str, int], messages: Sequence[Dict[str, Any]], together: bool) -> Dict[str, Any]:
     """给手机看的三行：现在、下一步、先别做。没让模型看过时，用这一步的通用做法。"""
     if plan and plan.get("stop"):
-        return {"step": 0, "name": "到此为止", "now": "对方说得很清楚了", "next": "不再主动联系", "avoid": "别解释，别挽留", "opener": ""}
+        return {"step": 0, "name": "到此为止", "now": "对方说得很清楚了", "next": "不再主动联系", "avoid": "别解释，别挽留", "opener": "", "openers": []}
     step = TOGETHER if together else int((plan or {}).get("step") or 1)
     name, goal, how, dont = STEPS[step]
-    fresh = things_to_bring_up(plan, messages)
     warn = hint(sig)
+    openers: List[str] = []
+    # 刚说完 TA 还没回，就别再递话头；隔了大半天换个话题可以
+    if plan and (not sig["unanswered"] or (sig["unanswered"] == 1 and sig["quiet_hours"] >= OPEN_AGAIN_HOURS)):
+        since = _ts(plan.get("at"))
+        later = [str(m.get("text") or "") for m in messages if _ts(m.get("created_at")) > since]
+        openers = [o for o in plan.get("openers") or [] if not _asked_since(o, later)]  # 之后聊过的就不再提
     return {
         "step": step,
         "name": name,
         "now": (plan or {}).get("why") or evidence(sig) or goal,
         "next": (plan or {}).get("next") or how,
         "avoid": warn or (plan or {}).get("avoid") or dont,
-        # TA 还没回你，就别再递话头了
-        "opener": "" if sig["unanswered"] else str((plan or {}).get("opener") or ""),
-        "bring_up": fresh[:2],
+        "opener": openers[0] if openers else "",
+        "openers": openers,
     }
 
 
@@ -286,7 +308,9 @@ class RapportKeeper:
         messages = self.store.list_recent_messages(name, limit=60)
         previous = self.store.get_rapport(name)
         since = _ts((previous or {}).get("at"))
-        if sum(_ts(m.get("created_at")) > since for m in messages) < REFRESH_MIN_MESSAGES:
+        fresh = sum(_ts(m.get("created_at")) > since for m in messages)
+        stale = previous is not None and time.time() - since >= REFRESH_STALE_SECONDS
+        if fresh < (1 if stale else REFRESH_MIN_MESSAGES):
             return None
         try:
             from server.reply_engine import render_context
@@ -298,14 +322,13 @@ class RapportKeeper:
         plan = clean(self.llm(system, user), transcript + "\n" + "\n".join(facts), name, previous, together, day)
         if plan is None:
             return None
-        # 上次记下、这次没提、也还没问过的事接着留着
-        kept = {h["text"] for h in plan["hooks"]}
-        mine = [str(m.get("text") or "") for m in messages if m.get("role") == "me" and _ts(m.get("created_at")) > since]
+        # 还没到日子的事，这次没提也接着记；别的以这次看到的为准
         for h in (previous or {}).get("hooks") or []:
-            stale = h.get("due") and (day - _dt.date.fromisoformat(h["due"])).days > 3
-            if h["text"] not in kept and not stale and not _asked_since(h["text"], mine) and len(plan["hooks"]) < 6:
+            if h.get("due", "") >= day.isoformat() and not any(_same_thing(h["text"], x["text"]) for x in plan["hooks"]):
                 plan["hooks"].append(h)
-        plan["jokes"] = list(dict.fromkeys([*plan["jokes"], *((previous or {}).get("jokes") or [])]))[:4]
+        for j in (previous or {}).get("jokes") or []:
+            if len(plan["jokes"]) < 4 and not any(_same_thing(j, x) for x in plan["jokes"]):
+                plan["jokes"].append(j)
         plan["at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
         self.store.save_rapport(name, plan)
         return plan

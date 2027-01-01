@@ -759,7 +759,6 @@ final class KeyboardViewController: UIInputViewController {
         }
         let persona = keyboardPrefs.activeMicroPersona
         var extras = [
-            GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints()),
             activeStrategicIntentInstruction ?? "",
             buildAbstractGoalSteeringDirective(),
             tasteMemory.promptBlock(),
@@ -773,6 +772,7 @@ final class KeyboardViewController: UIInputViewController {
             relationship: currentPersonRelationship,
             romantic: isCurrentPersonRomantic,
             facts: Array(currentMemories.prefix(8)),
+            taboos: activeMergedHardConstraints().filter(\.isHard).map(\.label),
             extras: extras
         )
     }

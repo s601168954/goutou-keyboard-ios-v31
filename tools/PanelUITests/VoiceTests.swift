@@ -23,7 +23,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertGreaterThan(cards.count, 3)
         for row in try XCTUnwrap(rules.vectors["picks"] as? [[String: Any]]) {
             let picked = GoutouVoice.choose(
-                cards, last: row["last"] as? String ?? "", group: "dating",
+                cards, last: row["last"] as? String ?? "", group: row["group"] as? String ?? "",
                 herPast: row["past"] as? String ?? "", step: row["step"] as? Int ?? 0, askStreak: row["ask_streak"] as? Int ?? 0
             )
             XCTAssertEqual(picked.map(\.text), row["expect"] as? [String], "对方说：\(row["last"] ?? "")")
@@ -33,11 +33,12 @@ final class VoiceTests: XCTestCase {
     func testRequestUsesExamplesOfTheRightRelationship() throws {
         let rules = try XCTUnwrap(GoutouVoice.rules)
         let work = try XCTUnwrap(GoutouVoice.request(
-            messages: [(isMe: false, text: "会议改到下午了")], relationship: "同事", romantic: false, facts: ["一个组的"], extras: ["别碰：加班", ""]
+            messages: [(isMe: false, text: "会议改到下午了")], relationship: "同事", romantic: false, facts: ["一个组的"], taboos: ["不加班"], extras: ["语气干脆", ""]
         ))
         XCTAssertEqual(work.group, "workplace")
         XCTAssertEqual(work.shots.map(\.user), rules.shots["workplace"]?.map(\.user))
-        XCTAssertTrue(work.system.contains("不是恋爱关系") && work.system.contains("一个组的") && work.system.contains("别碰：加班"))
+        XCTAssertTrue(work.system.contains("不是恋爱关系") && work.system.contains("一个组的") && work.system.contains("语气干脆"))
+        XCTAssertTrue(work.user.contains("不加班") && work.user.contains("雷区"), "雷区要紧挨着这次的聊天")
         XCTAssertTrue(work.user.contains("对方最新一句：会议改到下午了"))
 
         let love = try XCTUnwrap(GoutouVoice.request(

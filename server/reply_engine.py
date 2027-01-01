@@ -46,7 +46,7 @@ _AI_CLICHE_BANLIST = (
     "听起来你今天经历了很多",
 )
 
-# 首轮超过这个耗时就不再补跑第二次（6s + 单次上限 20s < 手机端等待 28s）
+# 首轮超过这个耗时就不再补跑第二次（6s + 单次上限 22s = 手机端等待 28s）
 RETRY_BUDGET_SECONDS = 6.0
 
 _NON_ROMANTIC_RELATIONSHIPS = ("同事", "老板", "客户", "朋友", "家人", "其他", "普通熟人", "未知")
@@ -706,7 +706,8 @@ class FastReplyEngine:
             if hasattr(self.store, "get_rapport"):
                 plan = self.store.get_rapport(cname)
                 if plan:
-                    extra = rapport.things_to_bring_up(plan, self.store.list_recent_messages(cname, limit=60))
+                    # 一次最多带三件：带多了模型想半天，回得也像在背档案
+                    extra = rapport.things_to_bring_up(plan, self.store.list_recent_messages(cname, limit=60))[:3]
                     if plan.get("jokes"):
                         extra.append("你俩的梗：" + "、".join(plan["jokes"]))
                     facts = [*extra, *facts][:10]
@@ -757,7 +758,6 @@ class FastReplyEngine:
             scene=scene,
             relationship=relationship,
             romantic_ok=romantic_ok,
-            hard_constraints=hard_constraints,
             facts=facts,
             routed_skills=routed_skills,
             style_rules=style_rules,
@@ -766,7 +766,7 @@ class FastReplyEngine:
             tone_hint=tone_hint,
             own_phrases=own_phrases,
             wants_answer=bool(user_query.strip()),
-            habit=voice.habit_line(self._own_messages(cname)),
+            habit=self._habit(cname),
         )
         usr_prompt = self._build_user_prompt(
             cname=cname,
@@ -776,6 +776,7 @@ class FastReplyEngine:
             user_query=user_query,
             exclude_replies=excluded,
             my_turn_done=my_turn_done,
+            hard_constraints=hard_constraints,
         )
 
         def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -811,7 +812,7 @@ class FastReplyEngine:
             sys_prompt, usr_prompt, model, 0.55, 4096, on_text=on_text if on_first_card else None
         )
         parsed = vet(raw)
-        # 手机端最多等 28s、单次模型调用上限 20s：首轮太慢就不再重出，否则手机先超时、结果白跑
+        # 手机端最多等 28s、单次模型调用上限 22s：首轮太慢就不再重出，否则手机先超时、结果白跑
         can_retry = time.monotonic() - started <= RETRY_BUDGET_SECONDS
 
         # 首轮格式坏了或全军覆没（不是密钥/额度/网络问题）时补跑一次
@@ -926,21 +927,20 @@ class FastReplyEngine:
                 break
         return out
 
-    def _own_messages(self, cname: str) -> List[str]:
-        """用户本人打过的字，先看对这个人的，不够再看对所有人的；军师写的不算。"""
+    def _habit(self, cname: str) -> str:
+        """用户怎么打字：先看对这个人的，不够再看对所有人的（那时只看长相）；军师写的不算。"""
         if not hasattr(self.store, "list_own_phrases"):
-            return []
-        mine = self.store.list_own_phrases(cname, limit=60)
-        if len(mine) >= 15 or not hasattr(self.store, "list_own_messages_anyone"):
-            return mine
-        return self.store.list_own_messages_anyone()
+            return ""
+        line = voice.habit_line(self.store.list_own_phrases(cname, limit=120))
+        if line or not hasattr(self.store, "list_own_messages_anyone"):
+            return line
+        return voice.habit_line(self.store.list_own_messages_anyone(), same_person=False)
 
     def _build_system_prompt(
         self,
         scene: str,
         relationship: str,
         romantic_ok: bool,
-        hard_constraints: List[str],
         facts: List[str],
         routed_skills: List[Dict[str, str]],
         style_rules: List[str],
@@ -953,11 +953,6 @@ class FastReplyEngine:
     ) -> str:
         group = voice.scene_group(scene, romantic_ok)
         parts = [voice.INTRO, voice.relation_rule(relationship, romantic_ok), voice.voice_rules(group), voice.NO_FABRICATION]
-        if hard_constraints:
-            parts.append(
-                f"【绝对雷区，每一条都不许碰】：{'；'.join(hard_constraints)}。"
-                "对方这句话本身就碰到雷区时（约去吃忌口的、劝酒），每条都要说明情况、婉拒或换个方案，不能直接答应，也不能说「没忌口」「都行」"
-            )
         if facts:
             parts.append(f"对方已知事实：{'；'.join(facts[:8])}")
         if isinstance(self_profile, dict):
@@ -1000,6 +995,7 @@ class FastReplyEngine:
         user_query: str,
         exclude_replies: Optional[List[str]] = None,
         my_turn_done: bool = False,
+        hard_constraints: Sequence[str] = (),
     ) -> str:
         lines = [f"聊天对象：{cname}"]
         if context_text:
@@ -1014,6 +1010,8 @@ class FastReplyEngine:
             lines.append(f"用户私密诉求：{user_query.strip()}")
         if exclude_replies:
             lines.append("禁止重复以下旧候选（请换全新角度与表达）：" + " / ".join(exclude_replies[:6]))
+        if hard_constraints:  # 放在最后面：隔着一长串范例，写在开头容易被忘
+            lines.append(voice.TABOO.replace("{taboo}", "；".join(hard_constraints)))
         lines.append(voice.TAIL)
         return "\n".join(lines)
 
@@ -1087,7 +1085,8 @@ class FastReplyEngine:
             "stop_loss_level": stop_loss,
             "analysis": str(raw.get("analysis") or "").strip()[:80],
             "probe_question": str(raw.get("probe_question") or "").strip()[:60],
-            "answer": str(raw.get("answer") or raw.get("analysis") or "").strip()[:600],
+            # 回复里用 || 分气泡，写给用户看的长回答里不该出现
+            "answer": re.sub(r"\s*\|\|\s*", "\n", str(raw.get("answer") or raw.get("analysis") or "")).strip()[:600],
         }
 
     @staticmethod

@@ -191,7 +191,7 @@ def _call_openai_json_detailed(
     user_prompt: str,
     temperature: float = 0.45,
     max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
-    timeout: float = 20.0,
+    timeout: float = 22.0,
     on_text: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str, str]:
     """模型名可以写成「首选,备用1,备用2」：前一个掉登录、没额度或报错时自动用下一个，1 分钟后再试首选。"""

@@ -2539,7 +2539,27 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(voice.habit_line(["好"] * 10), "")
         line = voice.habit_line(["哈哈好的", "来了", "几点", "行吧哈哈"] * 5)
         self.assertIn("爱用「哈哈」", line)
-        self.assertNotIn("几点", line)
+        self.assertIn("几点", line)  # 短口头禅可以带，长句的内容不带
+        self.assertNotIn("大修厂", voice.habit_line(["昨天去了城西那个大修厂"] * 16))
+        # 对对象说的「老婆」绝不能带进给别人的回复
+        store = self.server.store
+        store.append_chat_messages("测试对象", [{"role": "me", "text": t} for t in [f"今天第{i}件小事" for i in range(14)]])
+        with store._lock, store._connect() as conn:
+            conn.executemany("INSERT INTO chat_messages (contact_name, role, text, text_hash, source, created_at) VALUES ('测试对象','me','老婆','x','t','2027')", [()] * 6)
+        prompts = []
+
+        def fake(system, user, *_a, **_k):
+            prompts.append(system + user)
+            return {"replies": [{"tag": "答应", "text": "好"}, {"tag": "问", "text": "几点"}, {"tag": "逗", "text": "又来"}]}
+
+        engine = self.server.reply_engine.__class__(store, lambda *_: None, llm_json_fn=fake, fast_model="m")
+        engine.generate("测试别人", [{"role": "other", "text": "在吗"}], dossier={"relationship": "朋友"})
+        engine.generate("测试对象", [{"role": "other", "text": "在吗"}], dossier={"relationship": "恋爱"})
+        self.assertIn("用户平时", prompts[0])
+        self.assertNotIn("老婆", prompts[0])
+        self.assertIn("老婆", prompts[1])
+        engine.llm_json_fn = lambda *_a, **_k: {"replies": [{"tag": "答应", "text": "好"}], "answer": "先答应 || 再问几点"}
+        self.assertEqual(engine.generate("测试别人", [{"role": "other", "text": "在吗"}], user_query="咋回")["answer"], "先答应\n再问几点")
 
     def test_57_examples_are_sent_as_chat_turns(self) -> None:
         import http.server
@@ -2610,7 +2630,7 @@ Write-Output ("OK:" + ($results -join ","))
 
         text = "\n".join(m["text"] for m in chat)
         raw = {
-            "step": 5, "why": "跟你说委屈了", "next": "考完约她吃面", "avoid": "别讲道理", "opener": "票买好了", "stop": False,
+            "step": 5, "why": "跟你说委屈了", "next": "考完约她吃面", "avoid": "别讲道理", "openers": ["票买好了", "腊肠吃了没", "腊肠吃完没"], "stop": False,
             "hooks": [{"text": "周三考科目二", "due": "2027-01-06"}, {"text": "她妈寄的腊肠", "due": ""}, {"text": "想去冰岛看极光", "due": ""},
                       {"text": "上班的事", "due": ""}, {"text": "考科目二老压线", "due": "2026-12-20"}, "坏数据"],
             "jokes": ["你跟线有仇", "火星基地"],
@@ -2619,9 +2639,17 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(plan["step"], 3)  # 一次最多走一步
         self.assertEqual([h["text"] for h in plan["hooks"]], ["周三考科目二", "她妈寄的腊肠"])  # 没依据的、早过期的不要
         self.assertEqual(plan["jokes"], ["你跟线有仇"])
-        self.assertEqual(plan["opener"], "")  # 不替你说没做过的事
+        self.assertEqual(plan["openers"], ["腊肠吃了没"])  # 不替你说没做过的事；问同一件事的只留一句
         self.assertEqual(rapport.clean(raw, text, "测试甲", None, True, today)["step"], rapport.TOGETHER)
         self.assertIsNone(rapport.clean("乱码", text, "测试甲", None, False, today))
+
+        def cleaned(**kw):
+            return rapport.clean({**raw, **kw}, text, "测试甲", None, False, today)
+
+        for made_up in ("发财刚踩我键盘", "猫今天挺乖", "我到楼下了"):
+            self.assertEqual(cleaned(openers=[made_up])["openers"], [], made_up)
+        same = [{"text": "考科目二老压线", "due": ""}, {"text": "她考科目二，老压线", "due": ""}]
+        self.assertEqual(len(cleaned(hooks=same)["hooks"]), 1)  # 一件事只记一次
 
         plan["at"] = (now - _dt.timedelta(hours=1)).isoformat()
         self.assertEqual(len(rapport.things_to_bring_up(plan, chat, today)), 2)
@@ -2633,7 +2661,14 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual((shown["step"], shown["name"], shown["next"]), (3, "懂 TA", "考完约她吃面"))
         self.assertIn("还没回", rapport.card(plan, pushy, chat, False)["avoid"])  # 眼前的事压过长期建议
         stopped = rapport.card({"stop": True, "step": 1}, sig, chat, False)
-        self.assertEqual((stopped["step"], stopped["opener"]), (0, ""))
+        self.assertEqual((stopped["step"], stopped["openers"]), (0, []))
+        # 开场白：刚说完没回就别递话头，隔了大半天可以；之后聊过的不再提
+        self.assertEqual(shown["opener"], "腊肠吃了没")
+        later = chat + [{"role": "me", "text": "早点睡", "created_at": now.isoformat()}]
+        offer = lambda hours, rows: rapport.card(plan, rapport.signals(rows, now.timestamp() + hours * 3600), rows, False)["openers"]
+        self.assertEqual(offer(1, later), [])
+        self.assertEqual(offer(10, later), ["腊肠吃了没"])
+        self.assertEqual(offer(10, later[:-1] + [{"role": "me", "text": "腊肠真香", "created_at": now.isoformat()}]), [])
         self.assertEqual(rapport.card(None, sig, chat, False)["name"], "破冰")  # 模型还没看过也有话说
 
         # 聊天停下来才看；消息不够、不是追求关系的不看；20 分钟内不重看
@@ -2659,6 +2694,13 @@ Write-Output ("OK:" + ($results -join ","))
             live.ingest_snapshot({"auto_generate_replies": False, "sessions": [{"contact_name": who, "latest_preview": "在吗", "latest_role": "other", "unread_count": 1}]})
         self.assertEqual(live.get_inbox(preferred_contact="测试甲")["active_thread"]["plan"]["name"], "确认")
         self.assertNotIn("plan", live.get_inbox(preferred_contact="测试同事")["active_thread"])
+        # 没有要回的消息、你又明确选了 TA：给开场白；没选的时候不冒出来
+        with live._lock:
+            live._threads["测试甲"]["messages"][-1]["role"] = live._threads["测试甲"]["latest_role"] = "me"
+            live._active_contact = "测试甲"
+        chosen = live.get_inbox(preferred_contact="测试甲")["active_thread"]
+        self.assertEqual((chosen["replies"], chosen["reply_state"], chosen["reply_options"][0]["tag"]), (["腊肠吃了没"], "ready", "开场"))
+        self.assertEqual(live.get_inbox()["active_thread"]["replies"], [])
         store.forget_contact("测试甲")
         self.assertIsNone(store.get_rapport("测试甲"))
 

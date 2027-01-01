@@ -1108,7 +1108,8 @@ class LiveInboxManager:
 
         return self.get_inbox(since_rev=0, preferred_contact=matched)
 
-    def _serialize_thread_locked(self, cname: str, thread: Dict[str, Any]) -> Dict[str, Any]:
+    def _serialize_thread_locked(self, cname: str, thread: Dict[str, Any], chosen: bool = False) -> Dict[str, Any]:
+        """`chosen`：你明确选了 TA。没有要回的消息时，顺手给几句开场白。"""
         out = dict(thread)
         msgs = out.get("messages") or []
         cur_fp = compute_thread_fingerprint(cname, msgs) if msgs else ""
@@ -1125,6 +1126,12 @@ class LiveInboxManager:
         if plan:
             out["plan"] = plan
             out["stage"] = plan["name"]
+            if chosen and r_state == "not_needed" and not out["replies"] and plan.get("openers"):
+                lines = plan["openers"]
+                out["replies"] = list(lines)
+                out["reply_options"] = [{"id": "", "tag": "开场", "text": t, "expected_reaction": ""} for t in lines]
+                out["replies_fingerprint"] = "open:" + hashlib.sha1("|".join(lines).encode("utf-8")).hexdigest()[:12]
+                out["reply_state"] = "ready"
         return out
 
     def forget(self, contact_name: str, everyone: bool = False) -> str:
@@ -1204,7 +1211,7 @@ class LiveInboxManager:
             if not selected_name and ordered:
                 selected_name = ordered[0]["contact_name"]
             active_thread = (
-                self._serialize_thread_locked(selected_name, self._threads[selected_name])
+                self._serialize_thread_locked(selected_name, self._threads[selected_name], chosen=bool(pref) and selected_name == pref)
                 if (selected_name and selected_name in self._threads)
                 else None
             )
