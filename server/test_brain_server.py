@@ -140,6 +140,11 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(violates_hard_constraints("请你喝芝士奶茶呀", ["乳糖不耐受"]), "乳糖不耐受")
         self.assertIsNone(violates_hard_constraints("我点杯无乳糖燕麦奶给你", ["乳糖不耐受"]))
         self.assertEqual(violates_hard_constraints("请你吃花生酱吐司", ["对花生过敏"]), "对花生过敏")
+        # 提到雷区是为了推掉：不算踩雷
+        for text, rule in (("火锅我吃不了 换一家", "不吃辣"), ("奶茶喝不了", "乳糖不耐受"), ("花生我过敏", "对花生过敏"), ("酒吧就算了", "不喝酒"), ("别点生蚝", "海鲜过敏")):
+            self.assertIsNone(violates_hard_constraints(text, [rule]), text)
+        for text, rule in (("火锅走起", "不吃辣"), ("奶茶 走", "乳糖不耐受"), ("生蚝安排上", "海鲜过敏"), ("酒吧见", "不喝酒")):
+            self.assertEqual(violates_hard_constraints(text, [rule]), rule, text)
 
         # One safe line + one line that trips a hard constraint: the firewall must drop only the latter
         self._use_fake_debate_llm("那就换一家不用排队的，你想吃清淡点的吗", "那去吃麻辣火锅吧")
@@ -2622,6 +2627,63 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(captured[0].shots, voice.shot_turns("workplace"))
         engine.generate("测试甲", [{"role": "other", "text": "在干嘛"}], dossier={"relationship": "暧昧"})
         self.assertEqual(captured[1].shots, voice.shot_turns("dating"))
+
+    def test_62_slow_thinking_gets_a_quick_backup(self) -> None:
+        import threading
+        import time as _time
+        from unittest import mock
+        from server import reply_engine as re_mod
+
+        store = self.server.store
+        good = lambda who: {"replies": [{"tag": t, "text": x} for t, x in (("逗", f"{who}在"), ("问", "几点"), ("约", "走"))]}
+        calls = []
+
+        def build(main_wait, backup_wait=0.05, main_result=None):
+            def stream(_s, _u, model, _t, _mt, on_text, timeout=None):
+                slow = model.endswith(":max")
+                calls.append((model, timeout))
+                _time.sleep(main_wait if slow else backup_wait)
+                out = (main_result if slow and main_result is not None else (good("主" if slow else "备"), "", ""))
+                if out[0]:
+                    on_text(json.dumps(out[0], ensure_ascii=False))
+                return out
+
+            return re_mod.FastReplyEngine(store, lambda *_: None, llm_stream_fn=stream, llm_detailed_fn=lambda *a, **k: stream(*a, lambda _t: None, **k), fast_model="m:max,n:max")
+
+        def go(engine, streaming=True):
+            calls.clear()
+            first = []
+            out = engine.generate("测试甲", [{"role": "other", "text": "在吗"}], dossier={"relationship": "同事"}, on_first_card=first.append if streaming else None)
+            return out, first
+
+        with mock.patch.object(re_mod, "BACKUP_AFTER_SECONDS", 0.2):
+            out, first = go(build(0.02))  # 主力够快：不多花一次调用
+            self.assertEqual((out["replies"][0], len(calls), len(first)), ("主在", 1, 1))
+            out, first = go(build(0.8))  # 主力想太久：备用的先出来，主力迟到的那份不再插队
+            self.assertEqual(out["replies"][0], "备在")
+            self.assertEqual([c[0] for c in calls], ["m:max,n:max", "m:low,n:low"])
+            self.assertEqual(calls[1][1], re_mod.BACKUP_TIMEOUT_SECONDS)
+            self.assertEqual([c["replies"] for c in first], [["备在"]])
+            self.assertEqual(go(build(0.8), streaming=False)[0]["replies"][0], "备在")  # 换一批、问军师同样有兜底
+            out, _ = go(build(0.3, 0.6, main_result=(None, "timeout", "超时")))  # 主力超时：等备用的
+            self.assertEqual(out["replies"][0], "备在")
+            out, _ = go(build(0.02, main_result=(None, "account_signed_out", "模型账号掉登录")))  # 立刻报错：原样说清楚，不瞎等
+            self.assertEqual((out["ok"], out["reason"], len(calls)), (False, "account_signed_out", 1))
+
+            def boom(*_a, **_k):
+                raise RuntimeError("额度没了")
+
+            engine = re_mod.FastReplyEngine(store, lambda *_: None, llm_stream_fn=boom, llm_detailed_fn=boom, fast_model="m:max")
+            with self.assertRaises(RuntimeError):
+                go(engine)
+        # 没写强度的模型：老样子，一次调用
+        plain = build(0.3)
+        plain.fast_model = "m"
+        go(plain)
+        self.assertEqual(len(calls), 1)
+        for t in threading.enumerate():
+            if t.name.startswith("goutou-llm"):
+                t.join(2)
 
     def test_58_rapport_reads_the_room(self) -> None:
         import datetime as _dt

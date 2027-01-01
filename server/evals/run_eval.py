@@ -67,7 +67,12 @@ def _call_gateway_json(
         "temperature": temperature,
         "max_tokens": max(4096, int(max_tokens)),
         "messages": [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": str(system_prompt)},
+            *(
+                {"role": role, "content": text}
+                for said, answer in getattr(system_prompt, "shots", ())
+                for role, text in (("user", said), ("assistant", answer))
+            ),
             {"role": "user", "content": user_prompt},
         ],
     }
@@ -404,10 +409,10 @@ def evaluate_one_case(
         last_meta.update(meta)
         return parsed
 
-    def stream_fn(sys_p: str, usr_p: str, m_name: str, temp: float, max_tok: int, on_text: Any) -> Any:
+    def stream_fn(sys_p: str, usr_p: str, m_name: str, temp: float, max_tok: int, on_text: Any, timeout: float = 22.0) -> Any:
         """Same streaming path the phone uses, so the first-card latency measured here is the real one."""
         out = _call_openai_json_detailed(
-            base_url, API_KEY, m_name, sys_p, usr_p, temperature=temp, max_tokens=max_tok, on_text=on_text
+            base_url, API_KEY, m_name, sys_p, usr_p, temperature=temp, max_tokens=max_tok, on_text=on_text, timeout=timeout
         )
         last_meta.clear()
         last_meta.update({"error": out[2], "finish_reason": out[1]})

@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -48,6 +49,10 @@ _AI_CLICHE_BANLIST = (
 
 # 首轮超过这个耗时就不再补跑第二次（6s + 单次上限 22s = 手机端等待 28s）
 RETRY_BUDGET_SECONDS = 6.0
+
+# 最高思考强度偶尔会想过头。到点还没动静，就再派一路低强度的，谁先出来用谁（11s + 16s < 手机端等待 28s）
+BACKUP_AFTER_SECONDS = 11.0
+BACKUP_TIMEOUT_SECONDS = 16.0
 
 _NON_ROMANTIC_RELATIONSHIPS = ("同事", "老板", "客户", "朋友", "家人", "其他", "普通熟人", "未知")
 _ROMANTIC_RELATIONSHIPS = ("恋爱", "暧昧", "对象", "女友", "男友", "恋人", "伴侣", "dating", "crush", "partner")
@@ -651,16 +656,83 @@ class FastReplyEngine:
         max_tokens: int,
         on_text: Optional[Callable[[str], None]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], str, str]:
+        lighter = re.sub(r"([:#])max\b", r"\1low", model)
         if on_text is not None and self.llm_stream_fn is not None:
-            return self.llm_stream_fn(sys_prompt, usr_prompt, model, temp, max_tokens, on_text)
+            stream = self.llm_stream_fn
+            if lighter != model:
+                return self._race(
+                    lambda relay: stream(sys_prompt, usr_prompt, model, temp, max_tokens, relay),
+                    lambda relay: stream(sys_prompt, usr_prompt, lighter, temp, max_tokens, relay, timeout=BACKUP_TIMEOUT_SECONDS),
+                    on_text,
+                )
+            return stream(sys_prompt, usr_prompt, model, temp, max_tokens, on_text)
         if self.llm_detailed_fn is not None:
-            return self.llm_detailed_fn(sys_prompt, usr_prompt, model, temp, max_tokens)
+            ask = self.llm_detailed_fn
+            if lighter != model:
+                return self._race(
+                    lambda _relay: ask(sys_prompt, usr_prompt, model, temp, max_tokens),
+                    lambda _relay: ask(sys_prompt, usr_prompt, lighter, temp, max_tokens, timeout=BACKUP_TIMEOUT_SECONDS),
+                    lambda _text: None,
+                )
+            return ask(sys_prompt, usr_prompt, model, temp, max_tokens)
         if self.llm_json_fn is not None:
             raw = self.llm_json_fn(sys_prompt, usr_prompt, model, temp, max_tokens)
             if raw is None:
                 return None, "llm_call_failed", "超时或返回异常"
             return raw, "", ""
         return None, "no_llm", "没配模型"
+
+    @staticmethod
+    def _race(
+        main: Callable[[Callable[[str], None]], Tuple[Optional[Dict[str, Any]], str, str]],
+        backup: Callable[[Callable[[str], None]], Tuple[Optional[Dict[str, Any]], str, str]],
+        on_text: Callable[[str], None],
+    ) -> Tuple[Optional[Dict[str, Any]], str, str]:
+        """主力先跑；到点还一个字没出，备用的也跑，谁先动笔听谁的。先动笔的写坏了，再看另一路。"""
+        changed = threading.Condition()
+        writing: List[str] = []  # 先动笔的那一路
+        results: Dict[str, Any] = {}
+
+        def run(name: str, call: Callable[[Callable[[str], None]], Any]) -> None:
+            def relay(text: str) -> None:
+                with changed:
+                    if not writing:
+                        writing.append(name)
+                        changed.notify_all()
+                    mine = writing[0] == name
+                if mine:
+                    on_text(text)
+
+            try:
+                out: Any = call(relay)
+            except BaseException as exc:  # 交给外面原样抛出
+                out = exc
+            with changed:
+                results[name] = out
+                changed.notify_all()
+
+        def good(name: str) -> bool:
+            return isinstance(results.get(name), tuple) and results[name][0] is not None
+
+        def settled(running: int) -> bool:
+            if writing:
+                return writing[0] in results and (good(writing[0]) or len(results) >= running)
+            return good("main") or good("backup") or len(results) >= running
+
+        threading.Thread(target=run, args=("main", main), name="goutou-llm", daemon=True).start()
+        with changed:
+            changed.wait_for(lambda: bool(writing) or "main" in results, timeout=BACKUP_AFTER_SECONDS)
+            need_backup = not writing and "main" not in results
+        if need_backup:
+            threading.Thread(target=run, args=("backup", backup), name="goutou-llm-backup", daemon=True).start()
+        running = 2 if need_backup else 1
+        with changed:
+            changed.wait_for(lambda: settled(running))
+            order = [*writing, "main", "backup"]
+            best = next((results[n] for n in order if good(n)), None) or next(results[n] for n in order if n in results)
+        if isinstance(best, BaseException):
+            raise best
+        return best
 
     @staticmethod
     def _pick_distinct_cards(cards: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:

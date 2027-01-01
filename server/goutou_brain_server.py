@@ -107,10 +107,17 @@ HARD_CONSTRAINT_TRIGGERS: List[Tuple[str, List[str], List[str]]] = [
 ]
 
 
+# 「海鲜我碰不了」「火锅算了 换一家」提到了雷区，但说的是推掉
+_DECLINES_RE = re.compile(
+    r"(?:吃|喝|碰|沾|去|来|受)不(?:了|得|成|起)|不(?:能|吃|喝|碰|沾|敢|去|行|可以|太行)|过敏|忌口|戒了|算了|免了|没法|放过我|"
+    r"换(?:个|成|一|家|别|点|吧)|别(?:点|放|加|来|吃|喝|去|选)"
+)
+
+
 def violates_hard_constraints(draft: str, hard_constraints: List[str]) -> Optional[str]:
-    """Deterministic unbypassable hard-constraint check (returns violated label or None)."""
+    """Deterministic hard-constraint check (returns violated label or None). Declining the thing is not a violation."""
     clean = draft.strip()
-    if not clean or not hard_constraints:
+    if not clean or not hard_constraints or _DECLINES_RE.search(clean):
         return None
     for constraint in hard_constraints:
         c = str(constraint).strip()
@@ -143,6 +150,7 @@ def _strip_reasoning_blocks(text: str) -> str:
 
 # Reasoning models spend output tokens on thinking first; a small cap silently truncates the JSON.
 LLM_MAX_OUTPUT_TOKENS = 4096
+LLM_TIMEOUT_SECONDS = 22.0
 
 
 def _read_sse_as_completion(resp: Any, on_text: Callable[[str], None], deadline: float) -> Dict[str, Any]:
@@ -191,7 +199,7 @@ def _call_openai_json_detailed(
     user_prompt: str,
     temperature: float = 0.45,
     max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
-    timeout: float = 22.0,
+    timeout: float = LLM_TIMEOUT_SECONDS,
     on_text: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str, str]:
     """模型名可以写成「首选,备用1,备用2」：前一个掉登录、没额度或报错时自动用下一个，1 分钟后再试首选。"""
@@ -1457,13 +1465,14 @@ class GoutouBrainServer:
             else None
         )
         llm_det_fn = (
-            (lambda s, u, m, t, mt: _call_openai_json_detailed(llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt))
+            (lambda s, u, m, t, mt, timeout=LLM_TIMEOUT_SECONDS: _call_openai_json_detailed(
+                llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt, timeout=timeout))
             if llm_base_url
             else None
         )
         llm_stream_fn = (
-            (lambda s, u, m, t, mt, on_text: _call_openai_json_detailed(
-                llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt, on_text=on_text))
+            (lambda s, u, m, t, mt, on_text, timeout=LLM_TIMEOUT_SECONDS: _call_openai_json_detailed(
+                llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt, on_text=on_text, timeout=timeout))
             if llm_base_url
             else None
         )
@@ -1601,7 +1610,9 @@ class GoutouBrainServer:
         self.orchestrator.vision_model = v_model
 
         llm_fn = lambda s, u, m, t, mt: _call_openai_json(base, key, m, s, u, temperature=t, max_tokens=mt)
-        llm_det_fn = lambda s, u, m, t, mt: _call_openai_json_detailed(base, key, m, s, u, temperature=t, max_tokens=mt)
+        llm_det_fn = lambda s, u, m, t, mt, timeout=LLM_TIMEOUT_SECONDS: _call_openai_json_detailed(
+            base, key, m, s, u, temperature=t, max_tokens=mt, timeout=timeout
+        )
         self._llm_json_fn = llm_fn
         self.swarm.llm_json_fn = llm_fn
         self.swarm.fast_model = f_model
@@ -1611,8 +1622,8 @@ class GoutouBrainServer:
             fast_model=f_model,
             deep_model=d_model,
             llm_detailed_fn=llm_det_fn,
-            llm_stream_fn=lambda s, u, m, t, mt, on_text: _call_openai_json_detailed(
-                base, key, m, s, u, temperature=t, max_tokens=mt, on_text=on_text
+            llm_stream_fn=lambda s, u, m, t, mt, on_text, timeout=LLM_TIMEOUT_SECONDS: _call_openai_json_detailed(
+                base, key, m, s, u, temperature=t, max_tokens=mt, on_text=on_text, timeout=timeout
             ),
         )
         self.live_inbox.reply_generator = self.reply_engine.generate_for_inbox
