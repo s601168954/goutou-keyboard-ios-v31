@@ -1626,6 +1626,12 @@ def probe_windows_wechat_uia(
     return convert_raw_uia_probe(data)
 
 
+def _repeated_names(sessions: List[Dict[str, Any]]) -> List[str]:
+    """同一屏里出现两次的名字：光看名字分不出是谁，宁可不认也不能混成一个人。"""
+    names = [str(s.get("contact_name") or "") for s in sessions]
+    return sorted({n for n in names if n and names.count(n) > 1})
+
+
 def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
     """Convert raw UIA / RapidOCR / Native-OCR JSON output into normalized `LiveInboxManager.ingest_snapshot` payload."""
     status = str(data.get("status", "idle"))
@@ -1721,6 +1727,8 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
                 }
             )
 
+    duplicate_names: set = set()
+
     # Parse WeChat 4.2+ Raw PNG windows using Python Dual-Zone RapidOCR (when installed)
     used_rapidocr = False
     ocr_attempted = 0
@@ -1755,6 +1763,7 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
             )
             continue
         ocr_accepted += 1
+        duplicate_names.update(_repeated_names(parsed_ocr.get("sessions") or []))
         for s_item in parsed_ocr.get("sessions") or []:
             if not any(x["contact_name"] == s_item["contact_name"] for x in parsed_sessions):
                 parsed_sessions.append(s_item)
@@ -1777,6 +1786,7 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
             )
             continue
         ocr_accepted += 1
+        duplicate_names.update(_repeated_names(parsed_ocr.get("sessions") or []))
         for s_item in parsed_ocr.get("sessions") or []:
             if not any(x["contact_name"] == s_item["contact_name"] for x in parsed_sessions):
                 parsed_sessions.append(s_item)
@@ -1791,7 +1801,10 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
         engine_tag = "RapidOCR" if used_rapidocr else "WinRT/UIA"
         detail = f"PC 微信 {ver} 常驻无感直读在线（{engine_tag} · {len(parsed_sessions)} 会话 / {len(parsed_open_chats)} 窗口）"
 
+    if duplicate_names:
+        detail = f"有两个人都叫「{'」「'.join(sorted(duplicate_names)[:2])}」，在微信里改个备注才分得清"
     return {
+        "duplicate_names": sorted(duplicate_names),
         "companion_status": {
             "running": True,
             "state": status,

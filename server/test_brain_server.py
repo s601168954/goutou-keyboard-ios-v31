@@ -72,7 +72,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.22")
+        self.assertEqual(data["version"], "5.0.23")
         self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
@@ -2420,6 +2420,98 @@ Write-Output ("OK:" + ($results -join ","))
         with live._lock:
             live._threads["测试甲"]["latest_role"] = "me"
         self.assertEqual(inbox()["suggested_contacts"], [])
+
+    def test_53_learns_who_from_what_actually_happened(self) -> None:
+        import time as _time
+
+        live = self.server.live_inbox
+        for name in ("测试甲", "测试乙"):
+            self.server.store.upsert_dossier({"person_id": name, "name": name})
+
+        def push(a, b):
+            """每项是 (预览, 未读数)"""
+            self._req("POST", "/v1/live/ingest", {"auto_generate_replies": False, "companion_status": {"state": "ok"}, "sessions": [
+                {"contact_name": n, "latest_preview": t, "latest_role": "other", "unread_count": u}
+                for n, (t, u) in (("测试甲", a), ("测试乙", b))
+            ]})
+
+        inbox = lambda: json.loads(self._req("GET", "/v1/live/inbox?since_rev=0&passive=1")[2])
+        row = lambda name: next(c for c in inbox()["active_contacts"] if c["contact_name"] == name)
+
+        push(("在吗", 1), ("报表呢", 1))
+        d = inbox()
+        self.assertFalse(d["contact_certain"])
+        self.assertEqual([t["contact_name"] for t in d["suggested_threads"]], d["suggested_contacts"])
+
+        # 手机在本地认出「乙最新那句是我发的」：只传名字和版本号，没有原文
+        push(("在吗", 1), ("马上发你", 0))
+        self.assertEqual(row("测试乙")["latest_role"], "other")  # 列表里分不清是谁说的
+        self._req("POST", "/v1/live/answered", {"contact_name": "测试乙", "revision": row("测试乙")["revision"]})
+        self.assertEqual(row("测试乙")["latest_role"], "me")
+        self.assertEqual(live._threads["测试乙"]["messages"][-1]["role"], "me")
+        self.assertEqual(self.server.store.list_recent_messages("测试乙", role="me")[-1]["text"], "马上发你")
+        # 乙已经回过，只剩甲在等；版本对不上时绝不乱改
+        self.assertEqual(live._threads["测试甲"]["messages"][-1]["role"], "other")
+        self._req("POST", "/v1/live/answered", {"contact_name": "测试甲", "revision": 9999})
+        self.assertEqual(live._threads["测试甲"]["messages"][-1]["role"], "other")
+
+        # 采用候选发出去的：电脑列表里出现时直接认成你说的
+        self._req("POST", "/v1/live/sent-feedback", {
+            "contact_name": "测试甲", "final_sent_text": "周六可以呀", "original_candidate": "周六可以", "candidate_id": "c1",
+        })
+        push(("周六可以呀", 0), ("马上发你", 0))
+        self.assertEqual(row("测试甲")["latest_role"], "me")
+
+        # 红点信号：没验证过不采用；对上 3 次才采用；错多了自动停用
+        live._read_on_phone = None
+        live._read_signal_score = {"hit": 0, "miss": 0}
+        for i in range(3):
+            self.assertFalse(live._is_read_signal_trusted())
+            push((f"第{i}件事", 1), (f"第{i}个表", 1))
+            push((f"第{i}件事", 0), (f"第{i}个表", 1))
+            self.assertEqual(live._read_on_phone[0], "测试甲")
+            d = inbox()
+            self.assertFalse(d["contact_certain"])
+            self.assertEqual(d["suggested_contacts"][0], "测试甲")  # 先排第一，不擅自认定
+            live.set_focus("测试甲")
+            live._pinned_contact = None
+        push(("最后一件事", 1), ("最后一个表", 1))
+        self.assertFalse(inbox()["contact_certain"])
+        push(("最后一件事", 1), ("最后一个表", 0))
+        d = inbox()
+        self.assertTrue(d["contact_certain"])
+        self.assertEqual((d["active_contact"], d["active_thread"]["contact_name"]), ("测试乙", "测试乙"))
+        self.assertEqual(self.server.store.get_meta("read_signal_v1"), {"hit": 3, "miss": 0})
+        live._read_signal_score = {"hit": 3, "miss": 1}
+        self.assertFalse(live._is_read_signal_trusted())
+        # 两个人的红点同时没了，或者刚从托盘里展开：说明不了是谁
+        live._read_on_phone = None
+        push(("又来一件", 1), ("又来一个", 1))
+        push(("又来一件", 0), ("又来一个", 0))
+        self.assertIsNone(live._read_on_phone)
+        push(("再来一件", 1), ("又来一个", 0))
+        live._last_watch_ts = _time.time() - 60
+        push(("再来一件", 0), ("又来一个", 0))
+        self.assertIsNone(live._read_on_phone)
+
+    def test_54_same_name_people_are_never_mixed(self) -> None:
+        from server.wechat_companion import convert_raw_uia_probe
+
+        lines = []
+        for i, (name, text) in enumerate((("测试丙", "在吗"), ("测试丙", "还钱"), ("测试丁", "你好"))):
+            y = 100 + i * 64
+            lines += [
+                {"text": name, "x": 110, "y": y, "w": 60, "h": 16},
+                {"text": f"10:0{i}", "x": 290, "y": y, "w": 34, "h": 12},
+                {"text": text, "x": 110, "y": y + 24, "w": 40, "h": 14},
+            ]
+        snap = convert_raw_uia_probe({"status": "ok", "ocr_windows": [
+            {"width": 1000, "height": 800, "div_x": 340, "input_y": 600, "lines": lines}
+        ]})
+        self.assertEqual(snap["duplicate_names"], ["测试丙"])
+        self.assertIn("改个备注", snap["companion_status"]["detail"])
+        self.server.live_inbox.ingest_snapshot({**snap, "auto_generate_replies": False})
+        self.assertEqual(list(self.server.live_inbox._threads), ["测试丁"])
 
     def test_52_plain_talk_becomes_memories(self) -> None:
         import datetime as _dt

@@ -44,6 +44,8 @@ protocol WeTypeTopBarDelegate: AnyObject {
     /// v5.0.17：极简 5 槽与常驻游戏模式回调
     func weTypeTopBarDidTapLiveContactPill(_ bar: WeTypeTopBarView)
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectLiveContact contactName: String)
+    /// 拿不准在跟谁聊时，直接点了某人的那句候选
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didPickReply reply: String, forContact contactName: String)
     func weTypeTopBarDidTapRefreshLiveContacts(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidDismissContactSwitcher(_ bar: WeTypeTopBarView)
     func weTypeTopBarDidTapClipboardHistory(_ bar: WeTypeTopBarView)
@@ -54,6 +56,7 @@ protocol WeTypeTopBarDelegate: AnyObject {
 }
 
 extension WeTypeTopBarDelegate {
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didPickReply reply: String, forContact contactName: String) {}
     func weTypeTopBarDidTapWhisperAction(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidDismissWhisper(_ bar: WeTypeTopBarView) {}
     func weTypeTopBarDidSubmitPrivateAgentQuery(_ bar: WeTypeTopBarView) {}
@@ -94,6 +97,11 @@ final class WeTypeTopBarView: UIView {
     /// 加载条最多挂这么久
     static var loadingTimeoutSeconds: TimeInterval = 10
 
+    struct WhoItem: Equatable {
+        let name: String
+        let reply: String?
+    }
+
     enum DisplayState: Equatable {
         case toolbar(
             personName: String?,
@@ -109,6 +117,8 @@ final class WeTypeTopBarView: UIView {
         case loading(String)
         case smartReplies(personName: String?, items: [String], isRewrite: Bool, intimacyScore: Int? = nil, hasOtherUnread: Bool = false)
         /// v5.0.17：顶栏内联 1 点快切 PC 微信联系人条（严格同高 38pt 零跳高）
+        /// 拿不准在跟谁聊：每个人的名字后面跟着给 TA 的候选
+        case whoPicker(items: [WhoItem])
         case contactSwitcher(contacts: [GoutouLiveContactSummary], activeContact: String?, question: String? = nil)
         case notice(String)
         /// v5.0.21 (3.2)：诚实失败 + 可点击重试（附具体原因：没配模型/密钥错/超时/额度不足/截断/网关没开）
@@ -730,6 +740,39 @@ final class WeTypeTopBarView: UIView {
             }
             CATransaction.commit()
 
+        case .whoPicker(let items):
+            if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
+            toolbarContainer.isHidden = true
+            composingContainer.isHidden = true
+            smartContainer.isHidden = false
+            setSmartMentorVisible(false)
+            clearSmartStack()
+
+            let closeBtn = makePill(title: "✕", accent: false, action: #selector(didTapDismissContactSwitcher))
+            closeBtn.accessibilityLabel = "都不是，收起"
+            smartStack.addArrangedSubview(closeBtn)
+            for item in items.prefix(3) {
+                let nameBtn = makePill(title: "\(item.name.prefix(5)) ▾", accent: false, action: #selector(didTapLiveContactChip(_:)))
+                nameBtn.payload = item.name
+                nameBtn.accessibilityLabel = "在跟 \(item.name) 聊"
+                smartStack.addArrangedSubview(nameBtn)
+                guard let reply = item.reply else { continue }
+                let shown = reply.replacingOccurrences(of: "||", with: " · ").replacingOccurrences(of: "\n", with: " ")
+                let replyBtn = NineKeyButton(type: .custom)
+                replyBtn.setTitle(shown.count > 18 ? "\(shown.prefix(17))…" : shown, for: .normal)
+                replyBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+                replyBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+                replyBtn.applyStyle(background: GoutouTheme.candidatePrimary, cornerRadius: 12, foreground: GoutouTheme.candidatePrimaryText)
+                replyBtn.payload = item.name
+                replyBtn.accessibilityLabel = "回 \(item.name)：\(shown)"
+                replyBtn.addTarget(self, action: #selector(didTapWhoReply(_:)), for: .touchUpInside)
+                smartStack.addArrangedSubview(replyBtn)
+            }
+            let othersBtn = makePill(title: "其他人", accent: false, action: #selector(didTapRefreshLiveContacts))
+            othersBtn.accessibilityLabel = "显示全部聊天对象"
+            smartStack.addArrangedSubview(othersBtn)
+            smartScroll.setContentOffset(.zero, animated: false)
+
         case .contactSwitcher(let contacts, let activeContact, let question):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
@@ -779,9 +822,8 @@ final class WeTypeTopBarView: UIView {
                 }
             }
 
-            let isAsking = question != nil && contacts.count <= 3
-            let refreshBtn = makePill(title: isAsking ? "其他人" : "↻", accent: false, action: #selector(didTapRefreshLiveContacts))
-            refreshBtn.accessibilityLabel = isAsking ? "显示全部聊天对象" : "刷新PC微信会话"
+            let refreshBtn = makePill(title: "↻", accent: false, action: #selector(didTapRefreshLiveContacts))
+            refreshBtn.accessibilityLabel = "刷新PC微信会话"
             smartStack.addArrangedSubview(refreshBtn)
             smartScroll.setContentOffset(.zero, animated: false)
 
@@ -1435,6 +1477,13 @@ final class WeTypeTopBarView: UIView {
         GoutouHaptics.selection()
         guard let name = sender.payload, !name.isEmpty else { return }
         delegate?.weTypeTopBar(self, didSelectLiveContact: name)
+    }
+
+    @objc private func didTapWhoReply(_ sender: NineKeyButton) {
+        guard let name = sender.payload, case .whoPicker(let items) = currentState,
+              let reply = items.first(where: { $0.name == name })?.reply else { return }
+        GoutouHaptics.medium()
+        delegate?.weTypeTopBar(self, didPickReply: reply, forContact: name)
     }
 
     @objc private func didTapRefreshLiveContacts() {

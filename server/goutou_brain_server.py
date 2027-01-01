@@ -78,7 +78,7 @@ def _project_version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "5.0.22"
+    return "5.0.23"
 
 
 VERSION = _project_version()
@@ -766,6 +766,16 @@ class BrainStore:
                 recent_hashes.add(h)
                 inserted += 1
         return inserted
+
+    def relabel_as_mine(self, contact_name: str, text: str) -> None:
+        """列表里存成「对方说的」，后来确认是你自己发的：改过来，免得军师学错。"""
+        txt = str(text or "").strip()[:400]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE chat_messages SET role = 'me', text_hash = ? WHERE id = (SELECT id FROM chat_messages "
+                "WHERE contact_name = ? AND role = 'other' AND text = ? ORDER BY id DESC LIMIT 1)",
+                (f"me:{txt}", str(contact_name or "").strip(), txt),
+            )
 
     def list_recent_messages(
         self,
@@ -1882,6 +1892,14 @@ class GoutouBrainServer:
                     self._send_json(200 if res.get("ok") else 404, res)
                     return
 
+                if path == "/v1/live/answered":
+                    try:
+                        rev = int(body.get("revision") or 0)
+                    except (TypeError, ValueError):
+                        rev = 0
+                    self._send_json(200, app.live_inbox.mark_answered(str(body.get("contact_name") or ""), revision=rev))
+                    return
+
                 if path == "/v1/config/llm":
                     base_url = str(body.get("llm_base_url") or body.get("base_url") or "").strip()
                     api_key = str(body.get("llm_api_key") or body.get("api_key") or "").strip()
@@ -1984,6 +2002,8 @@ class GoutouBrainServer:
                         original_candidate=orig,
                         trigger_source=trigger,
                     )
+                    if res.get("ok") and cname:
+                        app.live_inbox.mark_answered(cname, sent_text=final_text)
                     self._send_json(200 if res.get("ok") else 400, res)
                     return
 

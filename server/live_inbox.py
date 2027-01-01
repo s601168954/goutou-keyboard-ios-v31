@@ -255,6 +255,12 @@ class LiveInboxManager:
             "tracked_contacts": 0,
         }
         self._unread_cleared_log: List[Dict[str, Any]] = []
+        # 手机刚读过谁（电脑上 TA 的红点自己消失了）：(名字, 时刻)。准不准由后台自己对答案，见 `_confirm_contact_locked`
+        self._read_on_phone: Optional[Tuple[str, float]] = None
+        self._read_signal_score: Dict[str, int] = {"hit": 0, "miss": 0}
+        self._last_watch_ts: float = 0.0
+        self._expect_mine: Dict[str, Tuple[str, float]] = {}
+        self._duplicate_names: Dict[str, float] = {}
         self._restore_from_store()
 
     def _restore_from_store(self) -> None:
@@ -262,6 +268,9 @@ class LiveInboxManager:
             log = self.store.get_meta("unread_cleared_log_v1")
             if isinstance(log, list):
                 self._unread_cleared_log = [x for x in log if isinstance(x, dict)][-200:]
+            score = self.store.get_meta(self._READ_SIGNAL_KEY)
+            if isinstance(score, dict):
+                self._read_signal_score = {k: int(score.get(k) or 0) for k in ("hit", "miss")}
         except Exception:
             pass
         try:
@@ -349,7 +358,7 @@ class LiveInboxManager:
         return None
 
     def _note_unread_cleared_locked(self, cname: str, prev_unread: int, opened_on_pc: bool) -> None:
-        """4.6 observation only: does reading a chat on the phone clear the PC badge? No names or text are kept."""
+        """Log of badges that went away on their own (usually: read on the phone). No names or text are kept."""
         self._unread_cleared_log.append(
             {
                 "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
@@ -476,6 +485,7 @@ class LiveInboxManager:
                 }
 
         jobs_to_generate: List[Tuple[str, str, Dict[str, Any]]] = []
+        cleared_by_phone: List[str] = []
         changed_contacts: List[str] = []
         newly_observed_me: List[Tuple[str, str]] = []
         newly_persisted_msgs: List[Tuple[str, List[Dict[str, str]], str]] = []
@@ -485,6 +495,15 @@ class LiveInboxManager:
         open_chat_contacts: set = set()
 
         with self._lock:
+            # 一直盯着窗口时红点消失才算数；缩在托盘里过了半天再看，红点没了说明不了什么
+            was_watching = now_ts - self._last_watch_ts <= 10.0
+            if comp_state not in ("wechat_not_running", "wechat_minimized_to_tray", "probe_error"):
+                self._last_watch_ts = now_ts
+            for dup in payload.get("duplicate_names") or []:
+                name = normalize_contact_name(str(dup))
+                if name:
+                    self._duplicate_names[name] = now_ts
+
             # 1. Process all open chat windows
             open_list: List[Dict[str, Any]] = []
             if isinstance(payload.get("open_chat"), dict):
@@ -496,7 +515,7 @@ class LiveInboxManager:
                 raw_name = str(oc.get("raw_contact_name") or oc.get("contact_name") or "")
                 cname = self._resolve_contact_name_locked(raw_name)
                 msgs = oc.get("messages") if isinstance(oc.get("messages"), list) else []
-                if not cname:
+                if not cname or self._is_duplicate_name_locked(cname):
                     continue
                 open_chat_contacts.add(cname)
                 dossier = self._find_matching_dossier(cname)
@@ -563,8 +582,11 @@ class LiveInboxManager:
                 role = "me" if str(item.get("latest_role", "other")).lower() == "me" else "other"
                 unread = max(0, int(item.get("unread_count", 0) or 0))
                 cname = self._resolve_contact_name_locked(raw_name)
-                if not cname:
+                if not cname or self._is_duplicate_name_locked(cname):
                     continue
+                # 列表预览不写是谁说的；手机刚告诉过我们你发了什么，对得上就是你自己那句
+                if role == "other" and self._is_expected_mine_locked(cname, preview, now_ts):
+                    role = "me"
 
                 dossier = self._find_matching_dossier(cname)
                 in_kind = str(item.get("kind") or "").strip().lower() or classify_contact_kind(raw_name, preview)
@@ -580,6 +602,8 @@ class LiveInboxManager:
                 thread["unread_count"] = unread
                 if prev_unread > 0 and unread == 0:
                     self._note_unread_cleared_locked(cname, prev_unread, opened_on_pc=cname in open_chat_contacts)
+                    if cname not in open_chat_contacts:
+                        cleared_by_phone.append(cname)
 
                 # If this contact's full open chat window was already processed in this same snapshot,
                 # left pane ONLY updates unread_count and kind (never appends/overwrites with truncated preview).
@@ -631,6 +655,10 @@ class LiveInboxManager:
                         followed_incoming_contact = cname
 
                 self._threads[cname] = thread
+
+            if was_watching and len(cleared_by_phone) == 1:
+                self._read_on_phone = (cleared_by_phone[0], now_ts)
+                self._revision += 1  # 叫醒正在等的键盘
 
             # 3. Strict Focus Priority (v5.0.20 1.5):
             #    User Pin > Followed Person New Message > Desktop Foreground Open Chat
@@ -1006,6 +1034,7 @@ class LiveInboxManager:
             )
             if not matched:
                 return {"ok": False, "error": f"未找到活跃联系人「{normalize_contact_name(contact_name)}」"}
+            self._confirm_contact_locked(matched)
             self._active_contact = matched
             self._pinned_contact = matched
             self._pinned_until = time.time() + max(10.0, pin_seconds)
@@ -1125,7 +1154,8 @@ class LiveInboxManager:
                 key=lambda t: float(t.get("last_activity_ts", 0.0)),
                 reverse=True,
             )
-            selected_name = pref if (pref and pref in self._threads) else self._active_contact
+            read_now = None if pref else self._trusted_read_contact_locked()
+            selected_name = pref if (pref and pref in self._threads) else (read_now or self._active_contact)
             if not selected_name and ordered:
                 selected_name = ordered[0]["contact_name"]
             active_thread = (
@@ -1134,7 +1164,8 @@ class LiveInboxManager:
                 else None
             )
 
-            certain = bool(pref and selected_name == pref) or self._is_contact_certain_locked(selected_name)
+            certain = bool(pref and selected_name == pref) or bool(read_now) or self._is_contact_certain_locked(selected_name)
+            suggested = [] if certain else self._suggested_contacts_locked()
             active_contacts = []
             for t in ordered[:8]:
                 t_name = t["contact_name"]
@@ -1163,7 +1194,8 @@ class LiveInboxManager:
                 "revision": self._revision,
                 "active_contact": selected_name,
                 "contact_certain": certain,
-                "suggested_contacts": [] if certain else self._suggested_contacts_locked(),
+                "suggested_contacts": suggested,
+                "suggested_threads": [self._serialize_thread_locked(n, self._threads[n]) for n in suggested],
                 "llm_configured": self.reply_generator is not None,
                 "reply_state": active_thread["reply_state"] if active_thread else "not_needed",
                 "reply_error": active_thread["reply_error"] if active_thread else "",
@@ -1177,8 +1209,85 @@ class LiveInboxManager:
         """TA 说了话我还没回：有未读的算 12 小时，没未读的只算 `quiet_seconds`。"""
         if thread.get("kind", "unknown") in ("group", "service") or thread.get("latest_role") != "other":
             return False
-        age = now - float(thread.get("last_activity_ts", 0.0) or 0.0)
+        last = float(thread.get("last_activity_ts", 0.0) or 0.0)
+        if float(thread.get("answered_ts", 0.0) or 0.0) >= last:
+            return False
+        age = now - last
         return age <= (12 * 3600 if int(thread.get("unread_count", 0) or 0) > 0 else quiet_seconds)
+
+    _READ_SIGNAL_KEY = "read_signal_v1"
+
+    def _is_read_signal_trusted(self) -> bool:
+        hit, miss = self._read_signal_score["hit"], self._read_signal_score["miss"]
+        return hit >= 3 and hit >= 4 * miss
+
+    def _trusted_read_contact_locked(self) -> Optional[str]:
+        """手机刚点开的那个人；信号没被验证过就不用。"""
+        if not self._read_on_phone or not self._is_read_signal_trusted():
+            return None
+        name, at = self._read_on_phone
+        now = time.time()
+        thread = self._threads.get(name)
+        return name if thread and now - at <= 60 and self._is_waiting_for_me(thread, now, 12 * 3600) else None
+
+    def _confirm_contact_locked(self, cname: str) -> None:
+        """你点了 TA、或发出去的话出现在 TA 的聊天里 = 标准答案。拿它给红点信号打分。"""
+        if not self._read_on_phone:
+            return
+        name, at = self._read_on_phone
+        self._read_on_phone = None
+        if time.time() - at > 120:
+            return
+        score = self._read_signal_score
+        score["hit" if name == cname else "miss"] += 1
+        if score["hit"] + score["miss"] > 40:  # 只看近况，微信改版后能自己变回不信任
+            score["hit"], score["miss"] = score["hit"] // 2, (score["miss"] + 1) // 2
+        try:
+            self.store.set_meta(self._READ_SIGNAL_KEY, dict(score))
+        except Exception:
+            pass
+
+    def _is_duplicate_name_locked(self, cname: str) -> bool:
+        return time.time() - self._duplicate_names.get(cname, 0.0) < 86400
+
+    def _is_expected_mine_locked(self, cname: str, preview: str, now: float) -> bool:
+        text, at = self._expect_mine.get(cname, ("", 0.0))
+        got = _normalize_msg_text(preview)
+        return bool(text and got and now - at <= 90 and (got == text or (len(got) >= 4 and text.startswith(got))))
+
+    def mark_answered(self, contact_name: str, sent_text: str = "", revision: int = 0) -> Dict[str, Any]:
+        """手机确认刚给 TA 回过话。
+
+        `sent_text`：采用候选时手机本来就会上报的那句，用来认出列表里哪句是你说的。
+        `revision`：手机在本地比对出「TA 最新那句就是我发的」时带上，不带原文。
+        """
+        with self._lock:
+            cname = self._resolve_contact_name_locked(contact_name)
+            th = self._threads.get(cname)
+            if not th:
+                return {"ok": False, "error": "没有这个会话"}
+            now = time.time()
+            self._confirm_contact_locked(cname)
+            th["answered_ts"] = now
+            if sent_text:
+                self._expect_mine[cname] = (_normalize_msg_text(sent_text), now)
+            mine = ""
+            last = th["messages"][-1] if th.get("messages") else None
+            is_mine = bool(last) and (
+                (revision > 0 and int(th.get("revision", 0) or 0) == revision)
+                or self._is_expected_mine_locked(cname, str(last.get("text") or ""), now)
+            )
+            if is_mine and last.get("role") == "other":
+                last["role"] = "me"
+                mine = str(last.get("text") or "")
+                th.update(latest_role="me", replies=[], reply_options=[], replies_fingerprint="", last_reply_error="", last_reply_error_fp="")
+            self._active_contact = cname
+            self._revision += 1
+            th["revision"] = self._revision
+            self._persist_locked()
+        if mine and hasattr(self.store, "relabel_as_mine"):
+            self.store.relabel_as_mine(cname, mine)
+        return {"ok": True, "relabelled": bool(mine)}
 
     def _is_contact_certain_locked(self, name: Optional[str]) -> bool:
         """手机上打开的是谁，没人告诉我们。只有「就这一个人在等回复」才敢直接认定。"""
@@ -1186,6 +1295,9 @@ class LiveInboxManager:
         if not thread:
             return True
         now = time.time()
+        # 已经验证过「手机点开，红点就消失」：TA 的红点还在，说明你没打开 TA
+        if self._is_read_signal_trusted() and int(thread.get("unread_count", 0) or 0) > 0:
+            return False
         if any(t is not thread and self._is_waiting_for_me(t, now, 600) for t in self._threads.values()):
             return False
         pinned = self._pinned_contact == name and now < self._pinned_until
@@ -1198,8 +1310,9 @@ class LiveInboxManager:
         waiting = {id(t) for t in people if self._is_waiting_for_me(t, now, 12 * 3600)}
         if not waiting:
             return []
+        just_read = self._read_on_phone[0] if self._read_on_phone and now - self._read_on_phone[1] <= 60 else ""
         people.sort(
-            key=lambda t: (id(t) in waiting, int(t.get("unread_count", 0) or 0) > 0, float(t.get("last_activity_ts", 0.0) or 0.0)),
+            key=lambda t: (t["contact_name"] == just_read and id(t) in waiting, id(t) in waiting, int(t.get("unread_count", 0) or 0) > 0, float(t.get("last_activity_ts", 0.0) or 0.0)),
             reverse=True,
         )
         return [t["contact_name"] for t in people[:3]]

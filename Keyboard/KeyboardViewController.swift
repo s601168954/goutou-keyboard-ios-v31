@@ -86,7 +86,12 @@ final class KeyboardViewController: UIInputViewController {
     /// 选人条为什么出现：你自己点开 / 电脑拿不准在跟谁聊 / 「记一条」前先选人
     enum ContactPickerMode { case manual, unsure, forNote }
     var contactPickerMode: ContactPickerMode = .manual
-    var suggestedLiveContacts: [GoutouLiveContactSummary] = []
+    var suggestedWho: [WeTypeTopBarView.WhoItem] = []
+    var suggestedThreads: [GoutouLiveThreadPayload] = []
+    /// 刚发出去、还没看到落在谁聊天里的那句；只在内存里
+    var pendingSentMessage: PendingSentMessage?
+    var onContactConfirmedForTesting: ((String) -> Void)?
+    var sentMatchEnabledForTesting = false
     /// 这个输入框已经问过「在跟谁聊」，不再问第二遍
     var didAskWho = false
     var activeLiveCandidateIDs: [String] = []
@@ -272,7 +277,7 @@ final class KeyboardViewController: UIInputViewController {
     var lastAutoCandidateSwapAt: TimeInterval = -.infinity
     /// 当前这串拼音里已经一段段选出来的部分
     private var composedRun: [(text: String, syllables: [String])] = []
-    private static let autoCandidateTapShieldSeconds: TimeInterval = 0.6
+    static let autoCandidateTapShieldSeconds: TimeInterval = 0.6
     var isReleasingDeferredUpdates = false
     enum BrainReachability { case unknown, online, badPassword, offline }
     var brainReachability: BrainReachability = .unknown
@@ -475,6 +480,9 @@ final class KeyboardViewController: UIInputViewController {
         hasUnreadSmartReply = false
         isShowingLiveContactSwitcher = false
         didAskWho = false
+        suggestedWho = []
+        suggestedThreads = []
+        pendingSentMessage = nil
         activeAdoptedDraft = nil
         lastObservedHostDraftBefore = ""
         lastObservedHostDraftDocID = docID
@@ -1853,6 +1861,7 @@ final class KeyboardViewController: UIInputViewController {
                    UIPasteboard.general.changeCount != pasteboardCountAtDraftObservation {
                     activeAdoptedDraft = nil
                 } else {
+                    noteMessageSent(sentSnapshot)
                     flushSentFeedbackIfEligible(finalText: sentSnapshot, triggerSource: "host_send_detected")
                     discardSuggestionsForAnsweredTurn()
                 }
@@ -3289,11 +3298,15 @@ extension KeyboardViewController {
         if isShowingLiveContactSwitcher {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeIdleHeight)
-            let isUnsure = contactPickerMode == .unsure
+            if contactPickerMode == .unsure {
+                weTypeTopBar?.render(.whoPicker(items: suggestedWho))
+                return
+            }
+            let isForNote = contactPickerMode == .forNote
             weTypeTopBar?.render(.contactSwitcher(
-                contacts: isUnsure ? suggestedLiveContacts : activeLiveContacts,
-                activeContact: contactPickerMode == .manual ? (activeSmartPersonName ?? activeLiveContacts.first?.contactName) : nil,
-                question: isUnsure ? "在跟谁聊？" : (contactPickerMode == .forNote ? "记谁的？" : nil)
+                contacts: activeLiveContacts,
+                activeContact: isForNote ? nil : (activeSmartPersonName ?? activeLiveContacts.first?.contactName),
+                question: isForNote ? "记谁的？" : nil
             ))
             return
         }
@@ -7408,7 +7421,12 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         }
     }
 
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didPickReply reply: String, forContact contactName: String) {
+        adoptSuggestion(reply, for: contactName)
+    }
+
     func weTypeTopBar(_ bar: WeTypeTopBarView, didSelectLiveContact contactName: String) {
+        if contactPickerMode == .unsure && bindFromSuggestion(contactName) { return }
         let isForNote = contactPickerMode == .forNote
         isShowingLiveContactSwitcher = false
         didAskWho = true

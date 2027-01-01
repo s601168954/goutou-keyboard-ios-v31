@@ -127,6 +127,7 @@ extension KeyboardViewController {
             activeLiveContacts = snap.activeContacts
         }
         lastLiveInboxRevision = max(lastLiveInboxRevision, snap.revision)
+        if !userInitiatedSwitch && confirmContactFromSentMessage(now: now) { return }
 
         guard let thread = snap.activeThread else {
             if activeOverlay == .deluxeHub { refreshDeluxeHub() }
@@ -334,7 +335,7 @@ extension KeyboardViewController {
     }
 
     /// 同一个人：档案 ID 一致；或至少一边没有 ID 时名字一致。两边都有 ID 却不同，一定是两个人。
-    private func isSameLiveContact(name: String, personID: UUID?) -> Bool {
+    func isSameLiveContact(name: String, personID: UUID?) -> Bool {
         let boundID = currentExplicitContactID
         if let personID, let boundID { return personID == boundID }
         let boundName = GoutouContactNameSanitizer.clean(activeSmartPersonName ?? (boundID == nil ? "" : currentPersonName)).lowercased()

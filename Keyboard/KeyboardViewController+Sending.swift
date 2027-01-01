@@ -50,6 +50,7 @@ extension KeyboardViewController {
         // 回车是「换行」的输入框里，按回车不等于发出去；真发送由「输入框瞬间清空」识别
         if textDocumentProxy.returnKeyType == .send, !raw.isEmpty {
             lastObservedHostDraftBefore = ""
+            noteMessageSent(raw)
             flushSentFeedbackIfEligible(finalText: raw, triggerSource: "keyboard_return")
             discardSuggestionsForAnsweredTurn()
         }

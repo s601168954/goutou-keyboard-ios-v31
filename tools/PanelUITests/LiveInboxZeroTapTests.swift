@@ -317,11 +317,13 @@ final class LiveInboxZeroTapTests: XCTestCase {
         return GoutouLiveInboxSnapshot(
             unchanged: false, revision: revision, activeContact: base.activeContact, activeContacts: base.activeContacts,
             activeThread: base.activeThread, companionState: "ok", companionDetail: "", llmConfigured: true,
-            contactCertain: false, suggestedContacts: names
+            contactCertain: false, suggestedContacts: names,
+            suggestedThreads: [base.activeThread].compactMap { $0 }
         )
     }
 
     private func picker(_ vc: KeyboardViewController) -> (names: [String], question: String?)? {
+        if case .whoPicker(let items)? = vc.topBarForTesting?.currentStateForTesting { return (items.map(\.name), nil) }
         if case .contactSwitcher(let contacts, _, let question)? = vc.topBarForTesting?.currentStateForTesting {
             return (contacts.map(\.contactName), question)
         }
@@ -336,7 +338,6 @@ final class LiveInboxZeroTapTests: XCTestCase {
         XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty, "没确定是谁之前不能显示任何人的候选")
         XCTAssertFalse(vc.isLiveContactLockedForTesting)
         XCTAssertEqual(picker(vc)?.names, ["小雨", "老王"])
-        XCTAssertEqual(picker(vc)?.question, "在跟谁聊？")
 
         let bar = try XCTUnwrap(vc.topBarForTesting)
         vc.weTypeTopBarDidDismissContactSwitcher(bar)
@@ -431,5 +432,67 @@ final class LiveInboxZeroTapTests: XCTestCase {
         XCTAssertFalse(delta.isEmpty)
         let back = try JSONDecoder().decode(GoutouKeyboardSyncDelta.self, from: JSONEncoder().encode(delta))
         XCTAssertEqual(back.memoryNotes, notes)
+    }
+
+    /// 拿不准时名字和候选并排：点那句 = 选了这个人 + 采用，一步完成。
+    func testPickingAReplyAlsoPicksThePerson() throws {
+        let (vc, window) = makeController()
+        defer { window.isHidden = true }
+        var clock = CACurrentMediaTime()
+        vc.nowProviderForTesting = { clock }
+        vc.applyLiveInboxSnapshotForTesting(unsureSnapshot(3, ["小雨", "老王"]))
+        let bar = try XCTUnwrap(vc.topBarForTesting)
+        guard case .whoPicker(let items) = bar.currentStateForTesting else { return XCTFail("应并排显示") }
+        XCTAssertEqual(items.map(\.reply), ["第一个人的候选", nil])
+        XCTAssertFalse(vc.isLiveContactLockedForTesting)
+
+        vc.weTypeTopBar(bar, didPickReply: "第一个人的候选", forContact: "小雨")
+        XCTAssertNil(vc.currentAdoptedDraftForTesting, "刚摆出来 0.6 秒内的点击不算数")
+        clock += 0.7
+        vc.weTypeTopBar(bar, didPickReply: "第一个人的候选", forContact: "小雨")
+        XCTAssertEqual(vc.currentAdoptedDraftForTesting?.contactName, "小雨")
+        XCTAssertEqual(vc.currentAdoptedDraftForTesting?.candidateID, "cand_3_0")
+        XCTAssertEqual(vc.currentPersonNameForTesting, "小雨")
+        XCTAssertTrue(vc.isLiveContactLockedForTesting)
+        XCTAssertNil(picker(vc))
+    }
+
+    private func contact(_ name: String, _ preview: String, _ revision: Int = 1) -> GoutouLiveContactSummary {
+        GoutouLiveContactSummary(contactName: name, personID: "", unreadCount: 0, latestPreview: preview, latestRole: "other", hasReplies: false, revision: revision)
+    }
+
+    /// 认错了人：你发出的那句出现在老王的聊天里，当场改成老王，且不显示「回答你自己」的候选。
+    func testSentMessageCorrectsAWrongGuess() {
+        let (vc, window) = makeController()
+        defer { window.isHidden = true }
+        vc.sentMatchEnabledForTesting = true
+        var confirmed: [String] = []
+        vc.onContactConfirmedForTesting = { confirmed.append($0) }
+        vc.applyLiveInboxSnapshotForTesting(snapshot(3, "小雨", replies: ["有空呀"], others: [contact("老王", "报表呢")]))
+        XCTAssertEqual(vc.currentPersonNameForTesting, "小雨")
+
+        vc.hostDraftOverrideForTesting = "报表马上发你"
+        vc.textDidChange(nil)
+        vc.triggerHostSendClearForTesting()
+        vc.applyLiveInboxSnapshotForTesting(snapshot(4, "小雨", replies: ["有空呀"], others: [contact("老王", "报表呢")]))
+        XCTAssertTrue(confirmed.isEmpty, "还没看到落在谁那里，不下结论")
+        vc.applyLiveInboxSnapshotForTesting(snapshot(5, "老王", incoming: "报表马上发你", replies: ["好的收到"]))
+        XCTAssertEqual(confirmed, ["老王"])
+        XCTAssertEqual(vc.currentPersonNameForTesting, "老王")
+        XCTAssertTrue(vc.isLiveContactLockedForTesting)
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty, "那是在回答你自己发的话")
+    }
+
+    func testSentMessageMatcherOnlyTrustsOneClearHit() {
+        let before = ["甲": "在吗", "乙": "好的"]
+        func match(_ sent: String, _ contacts: [GoutouLiveContactSummary]) -> String? {
+            GoutouSentMessageMatcher.match(sent: sent, contacts: contacts, before: before)?.contactName
+        }
+        XCTAssertEqual(match("嗯", [contact("甲", "嗯"), contact("乙", "好的")]), "甲")
+        XCTAssertEqual(match("周六下午三点老地方见，别迟到啊", [contact("甲", "周六下午三点老地…")]), "甲")
+        XCTAssertNil(match("好的", [contact("甲", "在吗"), contact("乙", "好的")]), "TA 本来就是这句，不算")
+        XCTAssertNil(match("收到", [contact("甲", "收到"), contact("乙", "收到")]), "两个人都对得上就不认")
+        XCTAssertNil(match("好的没问题", [contact("甲", "好的没问题那我周六过来接你")]))
+        XCTAssertNil(match("[笑]😂", [contact("甲", "😂")].map { _ in contact("甲", "") }))
     }
 }

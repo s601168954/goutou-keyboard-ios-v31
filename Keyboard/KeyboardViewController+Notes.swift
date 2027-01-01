@@ -142,21 +142,4 @@ extension KeyboardViewController {
         ))
         return constraints
     }
-
-    // MARK: 拿不准在跟谁聊
-
-    /// 电脑不敢认定是谁：列出几个人让你点，绝不猜。每个输入框只问一次。
-    func askWhoIfNeeded(_ snap: GoutouLiveInboxSnapshot) -> Bool {
-        guard !didAskWho, !snap.suggestedContacts.isEmpty, activeOverlay == .none, !isPanelVisible,
-              !isTypingOrEditingDraft, !isPrivateAgentInputActive else { return false }
-        guard !isShowingLiveContactSwitcher || contactPickerMode == .unsure else { return true }
-        suggestedLiveContacts = snap.suggestedContacts.compactMap { name in
-            activeLiveContacts.first { $0.contactName == name }
-        }
-        guard !suggestedLiveContacts.isEmpty else { return false }
-        isShowingLiveContactSwitcher = true
-        contactPickerMode = .unsure
-        refreshTopBarAndComposing()
-        return true
-    }
 }

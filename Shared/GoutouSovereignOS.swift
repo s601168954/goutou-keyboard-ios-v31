@@ -2097,6 +2097,31 @@ struct GoutouLiveContactSummary: Codable, Equatable, Identifiable {
     let revision: Int
 }
 
+/// 你发出去的那句，出现在了谁的聊天里。只在手机本地比对。
+enum GoutouSentMessageMatcher {
+    static func match(sent: String, contacts: [GoutouLiveContactSummary], before: [String: String]) -> GoutouLiveContactSummary? {
+        let mine = normalize(sent)
+        guard !mine.isEmpty else { return nil }
+        let hits = contacts.filter { c in
+            guard c.latestPreview != before[c.contactName] else { return false }
+            return isSame(preview: normalize(c.latestPreview), sent: mine)
+        }
+        return hits.count == 1 ? hits[0] : nil
+    }
+
+    private static func normalize(_ text: String) -> [Character] {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    /// 列表里长句会被截断，识字也可能错一两个，所以允许「开头八成一样」
+    private static func isSame(preview: [Character], sent: [Character]) -> Bool {
+        if preview == sent { return true }
+        guard preview.count >= 5, preview.count <= sent.count + 1 else { return false }
+        let agree = zip(preview, sent).filter { $0 == $1 }.count
+        return Double(agree) >= 0.8 * Double(preview.count)
+    }
+}
+
 struct GoutouLiveThreadPayload: Equatable {
     let contactName: String
     let personID: String
@@ -2161,6 +2186,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
     let contactCertain: Bool
     /// 不敢认定时给你选的几个人
     let suggestedContacts: [String]
+    /// 这几个人各自的消息和候选，点了立刻能用
+    let suggestedThreads: [GoutouLiveThreadPayload]
 
     init(
         unchanged: Bool,
@@ -2172,7 +2199,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
         companionDetail: String,
         llmConfigured: Bool = false,
         contactCertain: Bool = true,
-        suggestedContacts: [String] = []
+        suggestedContacts: [String] = [],
+        suggestedThreads: [GoutouLiveThreadPayload] = []
     ) {
         self.unchanged = unchanged
         self.revision = revision
@@ -2184,6 +2212,7 @@ struct GoutouLiveInboxSnapshot: Equatable {
         self.llmConfigured = llmConfigured
         self.contactCertain = contactCertain
         self.suggestedContacts = suggestedContacts
+        self.suggestedThreads = suggestedThreads
     }
 
     static func parse(from dict: [String: Any]) -> GoutouLiveInboxSnapshot? {
@@ -2225,50 +2254,7 @@ struct GoutouLiveInboxSnapshot: Equatable {
             )
         }
 
-        var thread: GoutouLiveThreadPayload? = nil
-        if let rawThread = dict["active_thread"] as? [String: Any],
-           let cname = (rawThread["contact_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !cname.isEmpty {
-            let rawMsgs = (rawThread["messages"] as? [[String: Any]]) ?? []
-            let msgs: [GoutouChatClipboardMessage] = rawMsgs.compactMap { m in
-                guard let txt = (m["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !txt.isEmpty else {
-                    return nil
-                }
-                let roleStr = ((m["role"] as? String) ?? "other").lowercased()
-                return GoutouChatClipboardMessage(role: roleStr == "me" ? .me : .other, text: txt)
-            }
-            let replies = ((rawThread["replies"] as? [String]) ?? [])
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            let rawOpts = (rawThread["reply_options"] as? [[String: Any]]) ?? []
-            var candIDs: [String] = []
-            let opts: [GoutouAgentReplyOption] = rawOpts.compactMap { o in
-                guard let t = (o["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
-                candIDs.append((o["id"] as? String) ?? "")
-                return GoutouAgentReplyOption(
-                    tag: (o["tag"] as? String) ?? "PC伴侣精选",
-                    text: t,
-                    expectedReaction: (o["expected_reaction"] as? String) ?? ""
-                )
-            }
-            thread = GoutouLiveThreadPayload(
-                contactName: cname,
-                personID: (rawThread["person_id"] as? String) ?? "",
-                messages: msgs,
-                replies: replies,
-                replyOptions: opts,
-                analysis: (rawThread["analysis"] as? String) ?? "",
-                repliesFingerprint: (rawThread["replies_fingerprint"] as? String) ?? "",
-                candidateIDs: candIDs,
-                intimacyScore: rawThread["intimacy_score"] as? Int,
-                stage: (rawThread["stage"] as? String) ?? "",
-                stopLossLevel: (rawThread["stop_loss_level"] as? Int) ?? 0,
-                probeQuestion: (rawThread["probe_question"] as? String) ?? "",
-                replyState: (rawThread["reply_state"] as? String) ?? "",
-                answer: (rawThread["answer"] as? String) ?? ""
-            )
-        }
-
+        let thread = (dict["active_thread"] as? [String: Any]).flatMap(parseThread)
         return GoutouLiveInboxSnapshot(
             unchanged: false,
             revision: revision,
@@ -2279,7 +2265,51 @@ struct GoutouLiveInboxSnapshot: Equatable {
             companionDetail: compDetail,
             llmConfigured: llmConfigured,
             contactCertain: (dict["contact_certain"] as? Bool) ?? true,
-            suggestedContacts: (dict["suggested_contacts"] as? [String]) ?? []
+            suggestedContacts: (dict["suggested_contacts"] as? [String]) ?? [],
+            suggestedThreads: ((dict["suggested_threads"] as? [[String: Any]]) ?? []).compactMap(parseThread)
+        )
+    }
+
+    private static func parseThread(_ rawThread: [String: Any]) -> GoutouLiveThreadPayload? {
+        guard let cname = (rawThread["contact_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cname.isEmpty else { return nil }
+        let rawMsgs = (rawThread["messages"] as? [[String: Any]]) ?? []
+        let msgs: [GoutouChatClipboardMessage] = rawMsgs.compactMap { m in
+            guard let txt = (m["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !txt.isEmpty else {
+                return nil
+            }
+            let roleStr = ((m["role"] as? String) ?? "other").lowercased()
+            return GoutouChatClipboardMessage(role: roleStr == "me" ? .me : .other, text: txt)
+        }
+        let replies = ((rawThread["replies"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let rawOpts = (rawThread["reply_options"] as? [[String: Any]]) ?? []
+        var candIDs: [String] = []
+        let opts: [GoutouAgentReplyOption] = rawOpts.compactMap { o in
+            guard let t = (o["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            candIDs.append((o["id"] as? String) ?? "")
+            return GoutouAgentReplyOption(
+                tag: (o["tag"] as? String) ?? "PC伴侣精选",
+                text: t,
+                expectedReaction: (o["expected_reaction"] as? String) ?? ""
+            )
+        }
+        return GoutouLiveThreadPayload(
+            contactName: cname,
+            personID: (rawThread["person_id"] as? String) ?? "",
+            messages: msgs,
+            replies: replies,
+            replyOptions: opts,
+            analysis: (rawThread["analysis"] as? String) ?? "",
+            repliesFingerprint: (rawThread["replies_fingerprint"] as? String) ?? "",
+            candidateIDs: candIDs,
+            intimacyScore: rawThread["intimacy_score"] as? Int,
+            stage: (rawThread["stage"] as? String) ?? "",
+            stopLossLevel: (rawThread["stop_loss_level"] as? Int) ?? 0,
+            probeQuestion: (rawThread["probe_question"] as? String) ?? "",
+            replyState: (rawThread["reply_state"] as? String) ?? "",
+            answer: (rawThread["answer"] as? String) ?? ""
         )
     }
 }
