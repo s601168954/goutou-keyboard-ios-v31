@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 try:
     from server.code_sandbox import run_python_sandbox
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
-    from server.live_inbox import LiveInboxManager
+    from server.live_inbox import DEFAULT_RELATIONS, LiveInboxManager
     from server import rapport
     from server.memory_notes import parse_notes
     from server.mcp_bridge import MCPToolRegistry
@@ -60,7 +60,7 @@ try:
 except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
-    from live_inbox import LiveInboxManager
+    from live_inbox import DEFAULT_RELATIONS, LiveInboxManager
     import rapport
     from memory_notes import parse_notes
     from mcp_bridge import MCPToolRegistry
@@ -746,6 +746,7 @@ class BrainStore:
             if safe.strip("._"):
                 shutil.rmtree(self.workspace_dir / "CONTACTS" / safe, ignore_errors=True)
         self.drop_phone_notes(cname)
+        self.set_phone_relation(cname, "")
         return deleted
 
     def forget_all_chats(self) -> int:
@@ -962,6 +963,21 @@ class BrainStore:
                 (max(1, int(limit)),),
             ).fetchall()
         return [str(r["text"]) for r in rows]
+
+    _RELATIONS_KEY = "phone_relations_v1"
+
+    def set_phone_relation(self, contact_name: str, relation: str) -> None:
+        """键盘里标的「TA 是你的谁」。App 推来明确的关系后以 App 为准。"""
+        marks = self.get_meta(self._RELATIONS_KEY) or {}
+        cname, rel = str(contact_name or "").strip(), str(relation or "").strip()[:12]
+        if rel:
+            marks[cname] = rel
+        else:
+            marks.pop(cname, None)
+        self.set_meta(self._RELATIONS_KEY, marks)
+
+    def get_phone_relation(self, contact_name: str) -> str:
+        return str((self.get_meta(self._RELATIONS_KEY) or {}).get(str(contact_name or "").strip()) or "")
 
     _NOTES_KEY = "phone_notes_v1"
 
@@ -1963,6 +1979,15 @@ class GoutouBrainServer:
                     self._send_json(200 if res.get("ok") else 404, res)
                     return
 
+                if path == "/v1/live/relation":
+                    res = app.live_inbox.set_relation(
+                        str(body.get("contact_name") or ""),
+                        str(body.get("relation") or ""),
+                        wait_for_replies=bool(body.get("wait_for_replies", False)),
+                    )
+                    self._send_json(200 if res.get("ok") else 404, res)
+                    return
+
                 if path == "/v1/live/answered":
                     try:
                         rev = int(body.get("revision") or 0)
@@ -2103,7 +2128,10 @@ class GoutouBrainServer:
                         if isinstance(d, dict):
                             app.store.upsert_dossier(d)
                             if str(d.get("name") or "").strip():
-                                app.store.drop_phone_notes(app.live_inbox.resolve_contact_name(str(d["name"])))
+                                who = app.live_inbox.resolve_contact_name(str(d["name"]))
+                                app.store.drop_phone_notes(who)
+                                if str(d.get("relationship") or d.get("relationship_label") or "").strip() not in DEFAULT_RELATIONS:
+                                    app.store.set_phone_relation(who, "")
                             synced_dossiers += 1
                     if isinstance(body.get("open_loops"), list):
                         app.store.upsert_open_loops(body["open_loops"])

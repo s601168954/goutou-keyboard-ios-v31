@@ -193,6 +193,8 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
     let confirmedTasteRules: [String]
     /// 「记一条」拆好的记忆（带分类和到期日）；有它时 App 以它为准，不再看 `addedMemories`
     let memoryNotes: [GoutouMemoryNote]?
+    /// 键盘里标的「TA 是你的谁」
+    let relationship: String?
 
     init(
         id: UUID = UUID(),
@@ -202,7 +204,8 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
         addedMemories: [String] = [],
         addedConstraints: [GTPlanConstraintSummary] = [],
         confirmedTasteRules: [String] = [],
-        memoryNotes: [GoutouMemoryNote]? = nil
+        memoryNotes: [GoutouMemoryNote]? = nil,
+        relationship: String? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -212,10 +215,11 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
         self.addedConstraints = addedConstraints
         self.confirmedTasteRules = confirmedTasteRules
         self.memoryNotes = memoryNotes
+        self.relationship = relationship
     }
 
     var isEmpty: Bool {
-        (memoryNotes ?? []).isEmpty && addedMemories.isEmpty && addedConstraints.isEmpty && confirmedTasteRules.isEmpty
+        relationship == nil && (memoryNotes ?? []).isEmpty && addedMemories.isEmpty && addedConstraints.isEmpty && confirmedTasteRules.isEmpty
     }
 
     func sanitized(now: Date = Date()) -> GoutouKeyboardSyncDelta {
@@ -275,7 +279,8 @@ struct GoutouKeyboardSyncDelta: Codable, Equatable, Identifiable {
                         GoutouMemoryNote(content: $0, isAboutMe: note.isAboutMe, category: note.category, expiresAt: note.expiresAt)
                     }
                 }
-            }
+            },
+            relationship: relationship.flatMap { clean($0, limit: 8) }
         )
     }
 }

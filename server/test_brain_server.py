@@ -905,6 +905,21 @@ class GoutouBrainServerTests(unittest.TestCase):
         # 2-char distinct names MUST NOT false-merge
         self.assertEqual(canonicalize_contact_name("林秋", known), "林秋")
         self.assertEqual(canonicalize_contact_name("林冬", known), "林冬")
+        # 只差一个字的两个真名：绝不能当成识字误差合并
+        self.assertEqual(canonicalize_contact_name("李小红", ["李小明", "林知夏"]), "李小红")
+        self.assertEqual(canonicalize_contact_name("计算机学院2班通知", ["计算机学院1班通知"]), "计算机学院2班通知")
+        self.assertEqual(canonicalize_contact_name("计算机学院一班通知", ["计算机学院二班通知"]), "计算机学院一班通知")
+        # 长名字抖一个标点：还是同一个；但两个同时出现在屏幕上就一定是两个
+        long_a, long_b = "周末一起爬山·小分队", "周末一起爬山.小分队"
+        self.assertEqual(canonicalize_contact_name(long_b, [long_a]), long_a)
+        self.assertEqual(canonicalize_contact_name(long_b, [long_a], on_screen=[long_a, long_b]), long_b)
+        self.assertEqual(canonicalize_contact_name("林知复", known, {"林知复": "林知夏"}, on_screen=["林知复", "林知夏"]), "林知复")
+        live = self.server.live_inbox
+        live.ingest_snapshot({"auto_generate_replies": False, "sessions": [
+            {"contact_name": n, "latest_preview": t, "latest_role": "other", "unread_count": 1}
+            for n, t in (("李小明", "报表呢"), ("李小红", "晚上见"), ("林知夏", "在吗"), ("林知复", "你好"))
+        ]})
+        self.assertEqual(set(live._threads), {"李小明", "李小红", "林知夏", "林知复"})
 
     def test_19_sent_feedback_and_pc_me_reconciliation_style_learning(self) -> None:
         # 1. Keyboard reports user edited candidate #1 before sending (shorter + no trailing period + no 哈哈)
@@ -2703,6 +2718,55 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(live.get_inbox()["active_thread"]["replies"], [])
         store.forget_contact("测试甲")
         self.assertIsNone(store.get_rapport("测试甲"))
+
+    def test_61_one_tap_tells_who_they_are(self) -> None:
+        import threading
+
+        live, store = self.server.live_inbox, self.server.store
+        asked, gate = [], threading.Event()
+
+        def writer(req):
+            asked.append(req["relationship"])
+            if req["relationship"] == "普通熟人":
+                gate.wait(5)  # 旧关系那一批写得慢，改完关系才写完
+            return {"reply_cards": [{"id": "1", "tag": "逗", "text": f"按{req['relationship']}写的"}]}
+
+        live.reply_generator = writer
+        live.ingest_snapshot({"auto_generate_replies": False, "sessions": [
+            {"contact_name": "测试甲", "latest_preview": "在吗", "latest_role": "other", "unread_count": 1},
+            {"contact_name": "测试群(9)", "latest_preview": "哈哈", "latest_role": "other", "unread_count": 3},
+        ]})
+        row = lambda: next(c for c in live.get_inbox()["active_contacts"] if c["contact_name"] == "测试甲")
+        self.assertTrue(row()["needs_relation"])
+        self.assertFalse(next(c for c in live.get_inbox()["active_contacts"] if c["kind"] == "group")["needs_relation"])
+
+        live.set_focus("测试甲")  # 先按普通熟人开写
+        d = json.loads(self._req("POST", "/v1/live/relation", {"contact_name": "测试甲", "relation": "暧昧", "wait_for_replies": True})[2])
+        self.assertEqual(d["active_thread"]["replies"], ["按暧昧写的"])
+        self.assertIn("plan", d["active_thread"])  # 标了暧昧，马上有「走到哪一步」
+        self.assertFalse(row()["needs_relation"])
+        gate.set()
+        for t in threading.enumerate():
+            if t.name.startswith("goutou-live-focus"):
+                t.join(5)
+        self.assertEqual(live.get_inbox(preferred_contact="测试甲")["active_thread"]["replies"], ["按暧昧写的"])  # 迟到的旧批次不能盖掉
+        self.assertEqual(asked[:2], ["普通熟人", "暧昧"])
+
+        # App 推来默认关系：不盖掉你刚标的；推来明确关系：以 App 为准
+        push = lambda rel: self._req("POST", "/v1/sync/push", {"dossiers": [{"person_id": "p1", "name": "测试甲", "relationship": rel}]})
+        push("普通熟人")
+        self.assertEqual(live.dossier_of("测试甲")["relationship"], "暧昧")
+        push("恋爱")
+        self.assertEqual((live.dossier_of("测试甲")["relationship"], store.get_phone_relation("测试甲")), ("恋爱", ""))
+        # 不想说也行：说过一次就不再问
+        live.ingest_snapshot({"auto_generate_replies": False, "sessions": [{"contact_name": "测试乙", "latest_preview": "你好", "latest_role": "other", "unread_count": 1}]})
+        before = list(asked)
+        live.set_relation("测试乙", "普通熟人")
+        self.assertEqual(asked, before)  # 跳过不算改关系，不用重写一遍
+        self.assertFalse(next(c for c in live.get_inbox()["active_contacts"] if c["contact_name"] == "测试乙")["needs_relation"])
+        store.forget_contact("测试乙")
+        self.assertEqual(store.get_phone_relation("测试乙"), "")
+        self.assertFalse(live.set_relation("没这个人", "暧昧")["ok"])
 
     def test_59_phone_reads_the_same_voice_rules(self) -> None:
         from server import voice

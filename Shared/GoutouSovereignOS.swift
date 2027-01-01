@@ -1762,6 +1762,16 @@ enum GoutouSovereignBrainClient {
         return GoutouLiveInboxSnapshot.parse(from: dict)
     }
 
+    /// 告诉电脑 TA 是你的谁，按新关系重写候选
+    @available(iOS 15.0, macOS 12.0, *)
+    static func setLiveRelation(
+        config: GoutouConfig, contactName: String, relation: String, waitForReplies: Bool, timeoutSeconds: TimeInterval = 28
+    ) async -> GoutouLiveInboxSnapshot? {
+        let body: [String: Any] = ["contact_name": contactName, "relation": relation, "wait_for_replies": waitForReplies]
+        return await postJSON(config: config, path: "v1/live/relation", body: body, timeout: timeoutSeconds)
+            .flatMap(GoutouLiveInboxSnapshot.parse)
+    }
+
     /// v5.0.16：主 App 一键下发已配好的 LLM 接口给 PC 私有大脑后端（热激活常驻后台候选预生成，零环境变量配置）。
     @available(iOS 15.0, macOS 12.0, *)
     static func syncLLMConfigToBrainServer(
@@ -2095,6 +2105,8 @@ struct GoutouLiveContactSummary: Codable, Equatable, Identifiable {
     let latestRole: String
     let hasReplies: Bool
     let revision: Int
+    /// 还不知道 TA 是你的谁
+    var needsRelation: Bool? = nil
 }
 
 /// 你发出去的那句，出现在了谁的聊天里。只在手机本地比对。
@@ -2253,7 +2265,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
                 latestPreview: (item["latest_preview"] as? String) ?? "",
                 latestRole: (item["latest_role"] as? String) ?? "other",
                 hasReplies: (item["has_replies"] as? Bool) ?? false,
-                revision: (item["revision"] as? Int) ?? 0
+                revision: (item["revision"] as? Int) ?? 0,
+                needsRelation: item["needs_relation"] as? Bool
             )
         }
 

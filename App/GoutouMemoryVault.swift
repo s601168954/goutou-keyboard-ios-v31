@@ -1445,12 +1445,19 @@ final class GoutouMemoryVault: ObservableObject {
             return nil
         }()
 
-        // 键盘里主动「记一条」的人还没建档：顺手建上，不然这条记忆没地方放
-        if targetIdx == nil, !notes.isEmpty, let name = delta.personName, !name.isEmpty {
+        let relation = delta.relationship.flatMap(RelationshipTag.init(rawValue:))
+        // 键盘里主动「记一条」或标了关系的人还没建档：顺手建上，不然没地方放
+        if targetIdx == nil, !notes.isEmpty || relation != nil, let name = delta.personName, !name.isEmpty {
             let previousActive = activePersonID
             let created = addPerson(name: name)
             activePersonID = previousActive ?? created.id
             targetIdx = people.firstIndex { $0.id == created.id }
+        }
+
+        if let idx = targetIdx, let relation, people[idx].relationship != relation {
+            people[idx].relationship = relation
+            people[idx].updatedAt = Date()
+            applied += 1
         }
 
         if let idx = targetIdx, !notes.isEmpty || !delta.addedMemories.isEmpty {

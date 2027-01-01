@@ -139,4 +139,79 @@ final class VoiceTests: XCTestCase {
         vc.switchSmartContact(name: "老王", id: nil)
         XCTAssertNil(vc.activeLivePlan, "换了人，上一个人的进度绝不能留着")
     }
+
+    // MARK: - TA 是你的谁
+
+    /// 第一次切到这个人时问一句；标过或跳过都不再问，关系立刻生效，也会带给主 App
+    func testAsksWhoTheyAreOnceAndRemembers() throws {
+        let vc = KeyboardViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
+        vc.simulateDocumentSwitchForTesting(UUID())
+        vc.hostDraftOverrideForTesting = ""
+        let crush = "阿\(UUID().uuidString.prefix(4))", other = "老\(UUID().uuidString.prefix(4))"
+        vc.activeLiveContacts = [crush, other].map {
+            GoutouLiveContactSummary(contactName: $0, personID: "", unreadCount: 1, latestPreview: "在吗", latestRole: "other", hasReplies: false, revision: 1, needsRelation: true)
+        }
+        let bar = try XCTUnwrap(vc.topBarForTesting)
+
+        // 候选已经摆着时不挡路，只在末尾多个小按钮，点了才问
+        vc.switchSmartContact(name: crush, id: nil)
+        vc.refreshTopBarForTesting()
+        bar.render(.smartReplies(personName: crush, items: ["在啊"], isRewrite: false))
+        func buttons(_ v: UIView) -> [UIButton] { ((v as? UIButton).map { [$0] } ?? []) + v.subviews.flatMap(buttons) }
+        let who = { buttons(bar).first { $0.title(for: .normal) == "TA 是你的？" } }
+        try XCTUnwrap(who()).sendActions(for: .touchUpInside)
+        XCTAssertEqual(vc.relationPickerName, crush)
+        XCTAssertEqual(bar.currentStateForTesting, .relationPicker(name: crush))
+        vc.weTypeTopBar(bar, didPickRelation: "暧昧", forContact: crush)
+        XCTAssertNil(vc.relationPickerName)
+        XCTAssertFalse(vc.askRelationIfNeeded(for: crush), "标过就不再问")
+        bar.render(.smartReplies(personName: crush, items: ["在啊"], isRewrite: false))
+        XCTAssertNil(who(), "标过了，小按钮也收起来")
+        vc.switchSmartContact(name: crush, id: nil)
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "暧昧")
+
+        XCTAssertTrue(vc.askRelationIfNeeded(for: other))
+        vc.weTypeTopBar(bar, didPickRelation: KeyboardViewController.skippedRelation, forContact: other)
+        XCTAssertFalse(vc.askRelationIfNeeded(for: other), "跳过也算答过")
+        vc.switchSmartContact(name: other, id: nil)
+        XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人", "上一个人的关系绝不能带过来")
+
+        // 开始打字就不再挡着
+        vc.activeLiveContacts = [GoutouLiveContactSummary(contactName: "新人\(UUID().uuidString.prefix(4))", personID: "", unreadCount: 1, latestPreview: "", latestRole: "other", hasReplies: false, revision: 1, needsRelation: true)]
+        XCTAssertTrue(vc.askRelationIfNeeded(for: vc.activeLiveContacts[0].contactName))
+        vc.hostDraftOverrideForTesting = "在"
+        vc.refreshTopBarForTesting()
+        XCTAssertNil(vc.relationPickerName)
+
+        let delta = GoutouKeyboardSyncDelta(personName: crush, relationship: "暧昧").sanitized()
+        XCTAssertFalse(delta.isEmpty)
+        XCTAssertEqual(try JSONDecoder().decode(GoutouKeyboardSyncDelta.self, from: JSONEncoder().encode(delta)).relationship, "暧昧")
+        XCTAssertTrue(GoutouKeyboardSyncDelta(personName: crush).isEmpty)
+    }
+
+    /// 以后想改：你俩现在怎样 → 改关系
+    func testRelationCanBeChangedFromTheStatusPage() throws {
+        let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
+        var picked: [String] = []
+        menu.onAction = { if case .setRelation(let relation) = $0 { picked.append(relation) } }
+        menu.render(activeModeTag: 0, skinName: "", contactName: "林知夏", relationship: "朋友")
+        func walk(_ v: UIView) -> [UIView] { [v] + v.subviews.flatMap(walk) }
+        let more = { walk(menu).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "更多功能" } }
+        XCTAssertEqual(more()?.title(for: .normal), "更多 ›")
+        menu.switchSubPageForTesting(.statusCard)
+        XCTAssertEqual(more()?.title(for: .normal), "改关系")
+        XCTAssertEqual(more()?.isHidden, false)
+        more()?.sendActions(for: .touchUpInside)
+        menu.layoutIfNeeded()
+        let tiles = walk(menu).compactMap { $0 as? UIControl }.filter { !($0 is UIButton) }
+        XCTAssertEqual(tiles.count, 8)
+        let crush = try XCTUnwrap(tiles.first { tile in walk(tile).contains { ($0 as? UILabel)?.text == "暧昧" } })
+        crush.sendActions(for: .touchUpInside)
+        XCTAssertEqual(picked, ["暧昧"])
+    }
 }

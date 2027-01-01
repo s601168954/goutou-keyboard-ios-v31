@@ -177,18 +177,42 @@ def _strip_contact_decorations(raw_name: str) -> Tuple[str, bool]:
     return text[:40], was_truncated
 
 
+# 识字时真的会看混的字。李小明和李小红只差一个字，但绝不是看错
+_LOOKALIKE_CHARS = (
+    "夏复", "末未", "土士", "日曰", "己已巳", "人入", "天夭", "干千于", "晴睛", "倩情", "佳住", "鸣呜", "免兔", "昊吴", "宇字",
+    "贝见", "怡恰", "彤形", "侯候", "莹萤", "雯霎", "陈阵", "崔催", "吕吊", "0Oo", "1lI", "5Ss",
+)
+_NUMERALS = set("0123456789一二三四五六七八九十")
+
+
+def _misread_of(a: str, b: str) -> bool:
+    """同样长、只差一个字：是识字抖动，还是本来就是两个名字？"""
+    diff = [(x, y) for x, y in zip(a, b) if x != y]
+    if len(a) != len(b) or len(a) < 3 or len(diff) != 1:
+        return False
+    x, y = diff[0]
+    if x in _NUMERALS and y in _NUMERALS:
+        return False  # 1 班和 2 班
+    return len(a) >= 6 or any(x in group and y in group for group in _LOOKALIKE_CHARS)
+
+
 def canonicalize_contact_name(
     raw_name: str,
     known_names: Sequence[str],
     alias_map: Optional[Dict[str, str]] = None,
+    on_screen: Sequence[str] = (),
 ) -> str:
-    """Resolve truncated prefixes (only when unique) and 1-char OCR jitter on 3+ char names."""
+    """把截断的、识字抖动的名字对回已知的人。认错人比多出一个名字严重得多，拿不准就不合并。
+
+    `on_screen`：同一屏里同时出现的名字。两个名字能一起出现，就一定是两个人。
+    """
     clean, was_truncated = _strip_contact_decorations(raw_name)
     if not clean:
         return ""
 
     norm = clean.lower()
-    if alias_map and norm in alias_map:
+    together = {str(n).strip().lower() for n in on_screen} if norm in {str(n).strip().lower() for n in on_screen} else set()
+    if alias_map and norm in alias_map and alias_map[norm].lower() not in together:
         return alias_map[norm]
 
     known_clean: List[str] = []
@@ -223,23 +247,11 @@ def canonicalize_contact_name(
         if len(prefix_matches) > 1:
             return clean
 
-    # Only fuzzy-correct 3+ character names with edit distance == 1 and identical length
-    # to avoid merging distinct 2-char names like 林夏 vs 林冬.
-    if len(compact) >= 3:
-        best_match: Optional[str] = None
-        best_shared = 0
-        for k in known_clean:
-            k_compact = re.sub(r"\s+", "", k)
-            if len(k_compact) != len(compact):
-                continue
-            dist = _edit_distance(compact.lower(), k_compact.lower())
-            if dist == 1:
-                shared = sum(1 for x, y in zip(compact.lower(), k_compact.lower()) if x == y)
-                if shared >= 2 and shared > best_shared:
-                    best_shared = shared
-                    best_match = k
-        if best_match:
-            return best_match
+    matches = [
+        k for k in known_clean if k.lower() not in together and _misread_of(compact.lower(), re.sub(r"\s+", "", k).lower())
+    ]
+    if len(matches) == 1:
+        return matches[0]
 
     return clean
 

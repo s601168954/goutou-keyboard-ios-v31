@@ -800,6 +800,7 @@ enum WeTypeQuickMenuAction {
     case regenerateWithTone(String)
     case openPrivateAsk
     case openNote
+    case setRelation(String)
     case triggerShortcutScanFallback
     case insertProbeQuestion(String)
     case cycleInputMode
@@ -811,6 +812,8 @@ final class WeTypeQuickMenuView: UIView {
         case tonePicker
         case statusCard
         case moreTools
+        /// TA 是你的谁
+        case relation
     }
 
     var onAction: ((WeTypeQuickMenuAction) -> Void)?
@@ -836,6 +839,7 @@ final class WeTypeQuickMenuView: UIView {
     private var lastProbeQuestion: String = ""
     private var lastHardConstraints: [String] = []
     private var lastPlan: GoutouRapportPlan?
+    private var lastRelationship = ""
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -939,6 +943,7 @@ final class WeTypeQuickMenuView: UIView {
         probeQuestion: String = "",
         hardConstraints: [String] = [],
         plan: GoutouRapportPlan? = nil,
+        relationship: String = "",
         resetToMain: Bool = true
     ) {
         lastActiveModeTag = activeModeTag
@@ -953,6 +958,7 @@ final class WeTypeQuickMenuView: UIView {
         lastProbeQuestion = probeQuestion
         lastHardConstraints = hardConstraints
         lastPlan = plan
+        lastRelationship = relationship
         if resetToMain && !staysOnPage {
             currentSubPage = .main
         }
@@ -974,7 +980,8 @@ final class WeTypeQuickMenuView: UIView {
 
         let isSub = (currentSubPage != .main)
         backButton.isHidden = !isSub
-        moreButton.isHidden = isSub
+        moreButton.isHidden = isSub && currentSubPage != .statusCard
+        moreButton.setTitle(currentSubPage == .statusCard ? "改关系" : "更多 ›", for: .normal)
         titleLabel.transform = isSub ? CGAffineTransform(translationX: 32, y: 0) : .identity
 
         switch currentSubPage {
@@ -1007,6 +1014,20 @@ final class WeTypeQuickMenuView: UIView {
             ]
             contentStack.addArrangedSubview(makeClosureRow(row1))
             contentStack.addArrangedSubview(makeClosureRow(row2))
+
+        case .relation:
+            contentStack.distribution = .fillEqually
+            let name = (lastContactName?.isEmpty == false) ? lastContactName! : "TA"
+            titleLabel.text = "\(name.prefix(6)) 是你的？回法会跟着变"
+            let choices: [(String, String)] = [
+                ("sparkles", "暧昧"), ("heart.fill", "恋爱"), ("person.2.fill", "朋友"), ("briefcase.fill", "同事"),
+                ("crown.fill", "老板"), ("doc.text.fill", "客户"), ("house.fill", "家人"), ("person.fill", "普通熟人"),
+            ]
+            for half in [choices.prefix(4), choices.suffix(4)] {
+                contentStack.addArrangedSubview(makeClosureRow(half.map { symbol, title in
+                    (symbol, title, { [weak self] in self?.onAction?(.setRelation(title)) }, title == lastRelationship)
+                }))
+            }
 
         case .statusCard where lastPlan != nil:
             contentStack.distribution = .fill
@@ -1148,14 +1169,18 @@ final class WeTypeQuickMenuView: UIView {
 
     @objc private func didTapMore() {
         GoutouHaptics.light()
-        currentSubPage = .moreTools
+        currentSubPage = currentSubPage == .statusCard ? .relation : .moreTools
         rebuildCurrentPage()
     }
 
     @objc private func didTapBack() {
         GoutouHaptics.light()
         // 「你俩现在怎样」是从「更多」进去的，退回「更多」
-        currentSubPage = currentSubPage == .statusCard ? .moreTools : .main
+        switch currentSubPage {
+        case .relation: currentSubPage = .statusCard
+        case .statusCard: currentSubPage = .moreTools
+        default: currentSubPage = .main
+        }
         rebuildCurrentPage()
     }
 

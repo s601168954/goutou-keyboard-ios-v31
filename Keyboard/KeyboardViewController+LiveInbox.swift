@@ -85,9 +85,13 @@ extension KeyboardViewController {
         deluxeBanner = "📡 正在切换到「\(contactName)」…"
         if activeOverlay == .deluxeHub {
             refreshDeluxeHub()
+        } else if askRelationIfNeeded(for: contactName) {
+            refreshTopBarAndComposing()  // 反正要等几秒，顺便问一句 TA 是你的谁
         } else {
             weTypeTopBar?.render(.loading("正在切换到 \(String(contactName.prefix(6)))…"))
         }
+        liveSwitchGeneration += 1
+        let generation = liveSwitchGeneration
         Task { [weak self] in
             guard let snap = await GoutouSovereignBrainClient.setLiveFocus(
                 config: cfg,
@@ -96,6 +100,7 @@ extension KeyboardViewController {
                 timeoutSeconds: 28.0
             ) else {
                 await MainActor.run {
+                    guard self?.liveSwitchGeneration == generation else { return }
                     self?.isLiveReplyGenerating = false
                     self?.deluxeBanner = "⚠️ 切换「\(contactName)」超时，请确认电脑端私有大脑在线后重试"
                     self?.refreshDeluxeHub()
@@ -104,7 +109,9 @@ extension KeyboardViewController {
                 return
             }
             await MainActor.run {
-                self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
+                guard let self, self.liveSwitchGeneration == generation else { return }
+                self.relationPickerName = nil  // 候选先到了，问句让位；下次切到 TA 再问
+                self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
             }
         }
     }

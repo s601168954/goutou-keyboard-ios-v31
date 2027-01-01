@@ -94,6 +94,10 @@ final class KeyboardViewController: UIInputViewController {
     var sentMatchEnabledForTesting = false
     /// 这个输入框已经问过「在跟谁聊」，不再问第二遍
     var didAskWho = false
+    /// 正在问「TA 是你的谁」的那个人
+    var relationPickerName: String?
+    /// 每次切人或改关系加一：迟到的旧结果不能盖掉新的
+    var liveSwitchGeneration = 0
     var activeLiveCandidateIDs: [String] = []
     var activeLiveIntimacyScore: Int?
     var activeLiveStage: String = ""
@@ -155,7 +159,7 @@ final class KeyboardViewController: UIInputViewController {
     var activeReplyOptions: [GoutouAgentReplyOption] = []
     var activeSmartPersonName: String?
     /// v5.0.21 (3.3)：当前联系人关系标签（缺省为 nil -> 默认「普通熟人」，绝不推断为恋爱）
-    private var activeSmartPersonRelationship: String?
+    var activeSmartPersonRelationship: String?
     /// v5.0.21 (3.2/3.7)：保留最近一次选中的语气和可重试动作，失败时草稿与语气不丢失
     private var lastSelectedToneHint: String?
     private enum LastFailedGenerationAction {
@@ -484,6 +488,7 @@ final class KeyboardViewController: UIInputViewController {
         didAskWho = false
         suggestedWho = []
         suggestedThreads = []
+        relationPickerName = nil
         pendingSentMessage = nil
         activeAdoptedDraft = nil
         lastObservedHostDraftBefore = ""
@@ -533,11 +538,9 @@ final class KeyboardViewController: UIInputViewController {
         if let pid = currentEffectivePersonID {
             let d = workspaceForAgent.loadDossier(personID: pid, fallbackName: currentPersonName)
             let label = d.relationshipLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !label.isEmpty && label != "熟悉中" {
-                return label == "其他" ? "普通熟人" : label
-            }
+            if !["", "熟悉中", "其他", "普通熟人"].contains(label) { return label }
         }
-        return "普通熟人"
+        return savedRelation(for: currentPersonName) ?? "普通熟人"
     }
 
     private var isCurrentPersonRomantic: Bool {
@@ -3330,6 +3333,17 @@ extension KeyboardViewController {
             isShowingLiveContactSwitcher = false
             didAskWho = true
         }
+        weTypeTopBar?.offersRelation = activeSmartPersonName.map(needsRelation) ?? false
+        if let name = relationPickerName {
+            if isTypingOrEditingDraft {
+                relationPickerName = nil
+            } else {
+                draftAdvisor.interrupted()
+                updateKeyboardHeight(for: weTypeIdleHeight)
+                weTypeTopBar?.render(.relationPicker(name: name))
+                return
+            }
+        }
         if isShowingLiveContactSwitcher {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeIdleHeight)
@@ -3641,7 +3655,8 @@ extension KeyboardViewController {
                 analysis: effAnalysis,
                 probeQuestion: effProbe,
                 hardConstraints: activeMergedHardConstraints().map(\.label),
-                plan: activeLivePlan
+                plan: activeLivePlan,
+                relationship: currentPersonRelationship
             )
         case .deluxeHub:
             refreshDeluxeHub()
@@ -4483,6 +4498,13 @@ extension KeyboardViewController {
         case .openNote:
             setOverlay(.none)
             openNoteInput()
+        case .setRelation(let relation):
+            setOverlay(.none)
+            if let name = activeSmartPersonName ?? activeLiveContacts.first?.contactName {
+                setRelation(relation, for: name)
+            } else {
+                weTypeTopBar?.render(.notice("先点「切对象」选人，再标关系"))
+            }
         case .openContactSwitcher:
             setOverlay(.none)
             isShowingLiveContactSwitcher = true
@@ -7485,6 +7507,15 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
         if isShowingLiveContactSwitcher {
             syncLiveInboxFromBrainServer(force: true, userRequested: false)
         }
+    }
+
+    func weTypeTopBarDidTapAskRelation(_ bar: WeTypeTopBarView) {
+        guard let name = activeSmartPersonName, askRelationIfNeeded(for: name) else { return }
+        refreshTopBarAndComposing()
+    }
+
+    func weTypeTopBar(_ bar: WeTypeTopBarView, didPickRelation relation: String, forContact contactName: String) {
+        setRelation(relation, for: contactName)
     }
 
     func weTypeTopBar(_ bar: WeTypeTopBarView, didPickReply reply: String, forContact contactName: String) {

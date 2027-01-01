@@ -68,6 +68,73 @@ extension KeyboardViewController {
         weTypeTopBar(bar, didSelectSmartReply: reply, isRewrite: false)
     }
 
+    // MARK: TA 是你的谁
+
+    private static let relationsKey = "goutou.keyboard.relations.v1"
+    static let skippedRelation = "普通熟人"
+
+    private func relationKey(_ name: String) -> String {
+        GoutouContactNameSanitizer.clean(name).lowercased()
+    }
+
+    func savedRelation(for name: String) -> String? {
+        (goalDefaults.dictionary(forKey: Self.relationsKey) as? [String: String])?[relationKey(name)]
+    }
+
+    /// 关系没标过才问；问过（包括跳过）就不再问
+    func askRelationIfNeeded(for contactName: String) -> Bool {
+        guard needsRelation(contactName) else { return false }
+        relationPickerName = contactName
+        return true
+    }
+
+    func needsRelation(_ contactName: String) -> Bool {
+        let key = relationKey(contactName)
+        return activeLiveContacts.first { relationKey($0.contactName) == key }?.needsRelation == true && savedRelation(for: contactName) == nil
+    }
+
+    /// 标一次，键盘、电脑、主 App 都跟着变
+    func setRelation(_ relation: String, for contactName: String) {
+        relationPickerName = nil
+        let name = GoutouContactNameSanitizer.clean(contactName)
+        var saved = (goalDefaults.dictionary(forKey: Self.relationsKey) as? [String: String]) ?? [:]
+        saved[relationKey(name)] = relation
+        goalDefaults.set(saved, forKey: Self.relationsKey)
+        let skipped = relation == Self.skippedRelation
+        let personID = activeLiveContacts.first { $0.contactName == contactName }.flatMap { UUID(uuidString: $0.personID) }
+        if isSameLiveContact(name: name, personID: personID) {
+            activeSmartPersonRelationship = skipped ? nil : relation
+            activeLivePlan = nil
+        }
+        if !skipped {
+            _ = GoutouAppGroupDeltaBridge.appendDelta(GoutouKeyboardSyncDelta(personID: personID, personName: name, relationship: relation))
+        }
+        guard hasFullAccess, let cfg = config, cfg.hasBrainServer, isBrainReachable else {
+            refreshTopBarAndComposing()
+            return
+        }
+        if skipped {
+            refreshTopBarAndComposing()
+            Task { _ = await GoutouSovereignBrainClient.setLiveRelation(config: cfg, contactName: contactName, relation: relation, waitForReplies: false, timeoutSeconds: 8) }
+            return
+        }
+        let document = typingSessionGuard.documentID
+        liveSwitchGeneration += 1
+        let generation = liveSwitchGeneration
+        weTypeTopBar?.render(.loading("按「\(relation)」想几句…"))
+        Task { [weak self] in
+            let snapshot = await GoutouSovereignBrainClient.setLiveRelation(config: cfg, contactName: contactName, relation: relation, waitForReplies: true)
+            await MainActor.run {
+                guard let self, self.liveSwitchGeneration == generation else { return }
+                if let snapshot {
+                    self.applyLiveInboxSnapshot(snapshot, userInitiatedSwitch: true, capturedDocumentID: document)
+                } else {
+                    self.refreshTopBarAndComposing()
+                }
+            }
+        }
+    }
+
     // MARK: 发出去以后：看这句落在谁那里
 
     func noteMessageSent(_ text: String) {

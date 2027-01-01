@@ -16,7 +16,7 @@ import hashlib
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     from server.rapport import card as rapport_card, signals as rapport_signals
@@ -30,6 +30,14 @@ except ImportError:
 
 _MSG_NORM_RE = re.compile(r"[\s，。！？、；：,.!?;:'\"“”‘’（）()\[\]【】~～…·\-—]+")
 _PREVIEW_ELLIPSIS_RE = re.compile(r"(?:\.{2,}|…+|⋯+|·\.{1,}|。\.{1,})\s*$")
+
+
+DEFAULT_RELATIONS = ("", "普通熟人", "其他", "未知", "熟悉中")
+
+
+def _plain_relation(dossier: Optional[Dict[str, Any]]) -> str:
+    rel = str((dossier or {}).get("relationship") or "").strip()
+    return "" if rel in DEFAULT_RELATIONS else rel
 
 
 def normalize_contact_name(raw: str) -> str:
@@ -333,7 +341,7 @@ class LiveInboxManager:
         except Exception:
             pass
 
-    def _resolve_contact_name_locked(self, raw: str) -> str:
+    def _resolve_contact_name_locked(self, raw: str, on_screen: Sequence[str] = ()) -> str:
         raw_str = str(raw or "").strip()
         base = normalize_contact_name(raw_str)
         if not base:
@@ -354,7 +362,7 @@ class LiveInboxManager:
         except Exception:
             pass
         # Pass raw_str so trailing ellipsis truncation can merge onto a unique full known name
-        resolved = canonicalize_contact_name(raw_str, known_names, alias_map=alias_map)
+        resolved = canonicalize_contact_name(raw_str, known_names, alias_map=alias_map, on_screen=on_screen)
         if resolved and resolved.lower() != base.lower() and hasattr(self.store, "upsert_contact_alias"):
             try:
                 self.store.upsert_contact_alias(base, resolved)
@@ -366,13 +374,47 @@ class LiveInboxManager:
         norm = normalize_contact_name(contact_name).lower()
         if not norm:
             return None
+        found: Optional[Dict[str, Any]] = None
+        marked = ""
         try:
-            for d in self.store.list_dossiers():
-                if normalize_contact_name(d.get("name", "")).lower() == norm:
-                    return d
+            found = next((d for d in self.store.list_dossiers() if normalize_contact_name(d.get("name", "")).lower() == norm), None)
+            marked = self.store.get_phone_relation(contact_name) if hasattr(self.store, "get_phone_relation") else ""
         except Exception:
             pass
-        return None
+        if marked:  # 键盘里刚标的关系，App 还没同步过来之前以它为准
+            found = {**(found or {"name": contact_name, "facts": [], "hard_constraints": []}), "relationship": marked, "scene": ""}
+        return found
+
+    def _needs_relation_locked(self, cname: str, thread: Dict[str, Any]) -> bool:
+        """还不知道 TA 是你的谁：同事和暧昧对象的回法差很多，值得问一次。"""
+        if thread.get("kind", "unknown") in ("group", "service"):
+            return False
+        dossier = self._find_matching_dossier(cname)
+        return dossier is None or (
+            str(dossier.get("relationship") or "") in DEFAULT_RELATIONS and not self.store.get_phone_relation(cname)
+        )
+
+    def set_relation(self, contact_name: str, relation: str, wait_for_replies: bool = False) -> Dict[str, Any]:
+        """你在键盘里标了 TA 是谁：记下来，并按新关系重写这一轮候选。"""
+        with self._lock:
+            cname = self._resolve_contact_name_locked(contact_name)
+            thread = self._threads.get(cname)
+            if not thread:
+                return {"ok": False, "error": f"未找到活跃联系人「{normalize_contact_name(contact_name)}」"}
+            before = _plain_relation(self._find_matching_dossier(cname))
+            self.store.set_phone_relation(cname, relation)
+            if _plain_relation(self._find_matching_dossier(cname)) == before:
+                self._revision += 1
+                changed = False
+            else:
+                changed = True
+        if not changed:  # 点了「跳过」：只是记下别再问，正在写的候选照用
+            return self.get_inbox(since_rev=0, preferred_contact=cname)
+        with self._lock:
+            thread.update(replies=[], reply_options=[], replies_fingerprint="", last_reply_error="", last_reply_error_fp="")
+            # 按旧关系正在写的那一批不等了，写完会因为关系对不上被丢掉
+            self._in_flight_reply_fps.discard(compute_thread_fingerprint(cname, thread.get("messages") or []))
+        return self.set_focus(cname, wait_for_replies=wait_for_replies)
 
     def dossier_of(self, contact_name: str) -> Optional[Dict[str, Any]]:
         return self._find_matching_dossier(contact_name)
@@ -537,6 +579,12 @@ class LiveInboxManager:
                 if name:
                     self._duplicate_names[name] = now_ts
 
+            on_screen = [
+                normalize_contact_name(str(s.get("raw_contact_name") or s.get("contact_name") or ""))
+                for s in (payload.get("sessions") if isinstance(payload.get("sessions"), list) else [])
+                if isinstance(s, dict)
+            ]
+
             # 1. Process all open chat windows
             open_list: List[Dict[str, Any]] = []
             if isinstance(payload.get("open_chat"), dict):
@@ -546,7 +594,7 @@ class LiveInboxManager:
 
             for oc in open_list:
                 raw_name = str(oc.get("raw_contact_name") or oc.get("contact_name") or "")
-                cname = self._resolve_contact_name_locked(raw_name)
+                cname = self._resolve_contact_name_locked(raw_name, on_screen)
                 msgs = oc.get("messages") if isinstance(oc.get("messages"), list) else []
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
@@ -614,7 +662,7 @@ class LiveInboxManager:
                 preview = str(item.get("latest_preview", "")).strip()
                 role = "me" if str(item.get("latest_role", "other")).lower() == "me" else "other"
                 unread = max(0, int(item.get("unread_count", 0) or 0))
-                cname = self._resolve_contact_name_locked(raw_name)
+                cname = self._resolve_contact_name_locked(raw_name, on_screen)
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
                 # 列表预览不写是谁说的；手机刚告诉过我们你发了什么，对得上就是你自己那句
@@ -847,6 +895,9 @@ class LiveInboxManager:
                 th = self._new_thread(cname, now_ts, now_iso)
                 self._threads[cname] = th
             cur_fp = compute_thread_fingerprint(cname, th.get("messages") or []) if th.get("messages") else ""
+            # 写到一半你改了 TA 的关系：按旧关系写的不能用
+            if _plain_relation(self._find_matching_dossier(cname)) != _plain_relation(dossier):
+                return None
             # Strict fingerprint check (v5.0.20 1.6): discard stale generation if messages changed!
             if cur_fp and fp != cur_fp:
                 return {"stale": True, "current_fp": cur_fp}
@@ -1230,6 +1281,7 @@ class LiveInboxManager:
                         "unread_count": int(t.get("unread_count", 0) or 0),
                         "latest_preview": str(t.get("latest_preview", ""))[:60],
                         "latest_role": str(t.get("latest_role", "other")),
+                        "needs_relation": self._needs_relation_locked(t_name, t),
                         "updated_at": str(t.get("updated_at", "")),
                         "has_replies": t_state == "ready",
                         "reply_state": t_state,
