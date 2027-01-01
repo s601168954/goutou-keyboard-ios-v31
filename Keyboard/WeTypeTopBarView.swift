@@ -142,7 +142,7 @@ final class WeTypeTopBarView: UIView {
     private let pinyinDivider = UIView()
     private var pinyinHeightConstraint: NSLayoutConstraint?
     private var pinyinDividerHeightConstraint: NSLayoutConstraint?
-    private let candidateScroll = UIScrollView()
+    private let candidateScroll = GoutouScrollView()
     private let candidateStack = UIStackView()
     private let expandButton = NineKeyButton(type: .custom)
     /// 候选栏控件复用池 + 状态脏标记缓存：快速连打零销毁、零隐式动画、零闪烁
@@ -154,7 +154,7 @@ final class WeTypeTopBarView: UIView {
     private var lastExpandSymbolName = ""
 
     // Smart reply / contact switcher / loading / notice controls
-    private let smartScroll = UIScrollView()
+    private let smartScroll = GoutouScrollView()
     private let smartStack = UIStackView()
     private let smartMentorButton = NineKeyButton(type: .custom)
     private var smartScrollTrailingWithMentor: NSLayoutConstraint?
@@ -444,6 +444,7 @@ final class WeTypeTopBarView: UIView {
         smartScroll.showsHorizontalScrollIndicator = false
         smartScroll.alwaysBounceHorizontal = true
         smartScroll.delaysContentTouches = false
+        smartScroll.canCancelContentTouches = true
         smartScroll.translatesAutoresizingMaskIntoConstraints = false
 
         smartStack.axis = .horizontal

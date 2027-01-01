@@ -98,6 +98,13 @@ final class KeyboardViewController: UIInputViewController {
     private var activeComposingSnapshot: GoutouComposingSnapshot?
     private var composingSnapshotCacheKey: String = ""
     private var lastEnglishSpaceTime: CFTimeInterval = 0
+    /// v5.0.21：2.3 回车/换行防误发冷却守卫 + 2.6 外部变动基线追踪
+    private var returnKeyGuard = GoutouReturnKeyGuard()
+    private var lastNineKeyComposingFlag = false
+    private var ownProxyMutationSuppressUntil: CFTimeInterval = 0
+    private var composingBaseBefore: String = ""
+    private var composingBaseAfter: String = ""
+    private var hasRecordedComposingBase = false
 
     private let bridgeWatcher = GoutouSmartBridgeWatcher()
 
@@ -175,11 +182,16 @@ final class KeyboardViewController: UIInputViewController {
     private var stoppedUnboundPersonIDs: Set<UUID> = []
     /// 仅供 UIKit 集成测试观察宿主文本写入、内联标记、词频学习与 v5.0.4/v5.0.12 控制器状态（生产默认 nil，零开销）
     var onHostTextInsertedForTesting: ((String) -> Void)?
+    var onHostNewlineInsertedForTesting: (() -> Void)?
+    var onHostDeleteBackwardForTesting: (() -> Void)?
     var onSetMarkedTextForTesting: ((String, UUID) -> Void)?
     var onUnmarkTextForTesting: ((UUID) -> Void)?
     var onFrequencyRecordForTesting: ((String, String, String?) -> Void)?
     var documentIdentifierOverrideForTesting: UUID?
     var hostDraftOverrideForTesting: String?
+    var hostAfterOverrideForTesting: String?
+    var hostSelectedOverrideForTesting: String?
+    var nowProviderForTesting: (() -> TimeInterval)?
     var currentAgentInsightForTesting: GTAgentInsightCapsule? { activeAgentInsight }
     /// v5.0.6：Goutou Code 共享工作区、<5ms Darwin IPC 监听与实时工具流轨迹
     private var workspaceForAgent: GoutouOSWorkspace = .shared
@@ -263,6 +275,67 @@ final class KeyboardViewController: UIInputViewController {
         hostDraftOverrideForTesting ?? (textDocumentProxy.documentContextBeforeInput ?? "")
     }
 
+    private var effectiveHostDraftAfterInput: String {
+        hostAfterOverrideForTesting ?? (textDocumentProxy.documentContextAfterInput ?? "")
+    }
+
+    private var effectiveHostSelectedText: String {
+        hostSelectedOverrideForTesting ?? (textDocumentProxy.selectedText ?? "")
+    }
+
+    private func currentMediaTime() -> TimeInterval {
+        nowProviderForTesting?() ?? CACurrentMediaTime()
+    }
+
+    private var hasActiveComposingPinyin: Bool {
+        (mode == .chineseNineKey && !nineKeyEngine.digits.isEmpty)
+            || (mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty)
+    }
+
+    private func markOwnProxyMutation(window: TimeInterval = 0.08) {
+        let now = currentMediaTime()
+        ownProxyMutationSuppressUntil = max(ownProxyMutationSuppressUntil, now + window)
+        suppressSelectionInvalidationUntil = max(suppressSelectionInvalidationUntil, now + window)
+    }
+
+    private func captureComposingBaseIfNeeded() {
+        guard !hasRecordedComposingBase else { return }
+        hasRecordedComposingBase = true
+        composingBaseBefore = effectiveHostDraftBeforeInput
+        composingBaseAfter = effectiveHostDraftAfterInput
+    }
+
+    private func resetComposingBase() {
+        hasRecordedComposingBase = false
+        composingBaseBefore = ""
+        composingBaseAfter = ""
+    }
+
+    private func resetComposingAfterExternalEvent(clearHostMarkedText: Bool) {
+        let wasComposing = !nineKeyEngine.digits.isEmpty || !fullPinyinEngine.isEmpty || hasMarkedComposingText
+        nineKeyEngine.clear()
+        fullPinyinEngine.clear()
+        activeAssociations = []
+        invalidateComposingSnapshot()
+        resetComposingBase()
+        lastNineKeyComposingFlag = false
+        if clearHostMarkedText && effectiveHostSelectedText.isEmpty {
+            clearInlineMarkedText()
+        } else {
+            typingSessionGuard.markedTextTracker.resetLocally()
+        }
+        if wasComposing {
+            if activeOverlay == .candidates {
+                setOverlay(.none)
+            } else if mode == .chineseNineKey {
+                refreshNineKeyView()
+            } else {
+                refreshTopBarAndComposing()
+            }
+            updateReturnKeyTitle()
+        }
+    }
+
     private var isActivelyComposingOrSelecting: Bool {
         !nineKeyEngine.digits.isEmpty
             || !fullPinyinEngine.isEmpty
@@ -314,20 +387,44 @@ final class KeyboardViewController: UIInputViewController {
         }
         let docID = effectiveDocumentID
         guard typingSessionGuard.switchDocumentIfNeeded(to: docID) else { return }
-        // 切入新输入框：清空旧拼字缓冲与旧文档异步请求，绝不把旧 markedText 写入或误清到新输入框！
+        // 切入新输入框：清空旧拼字缓冲、旧文档异步请求与上一个聊天的 AI 候选/连发队列/私密提问态（2.8 换聊天就清场），绝不把旧 markedText 写入或误清到新输入框！
         nineKeyEngine.clear()
         fullPinyinEngine.clear()
         activeAssociations = []
+        activeSmartReplies = []
+        activeReplyOptions = []
+        activeLiveCandidateIDs = []
+        activeRewriteReplies = []
+        activeRewriteDraft = ""
+        draftLengthBeforeRewrite = 0
+        pendingBurstQueue = []
+        isPrivateAgentInputActive = false
+        isPrivateGoalInputMode = false
+        privateAgentQuery = ""
+        activeWhisperCue = .silent
+        dismissedWhisperDraft = nil
+        dismissedGhostTabDraft = nil
+        hasUnreadSmartReply = false
         isShowingLiveContactSwitcher = false
         activeAdoptedDraft = nil
         lastObservedHostDraftBefore = ""
         lastObservedHostDraftDocID = docID
+        resetComposingBase()
+        returnKeyGuard.reset()
+        lastNineKeyComposingFlag = false
         invalidateComposingSnapshot()
         invalidateInlineTabAndRewriteState()
         backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
         showingBackCorrectionUndo = false
+        stallWorkItem?.cancel()
+        stallSecondPassWorkItem?.cancel()
+        backCorrectionExpireWorkItem?.cancel()
+        shortcutLoadingResetWorkItem?.cancel()
         semanticTabDebounceWorkItem?.cancel()
         semanticTabGeneration &+= 1
+        smartRequestID = UUID()
+        activeHarnessTask?.cancel()
+        activeHarnessTask = nil
         activeStreamHandle?.cancel()
         activeStreamHandle = nil
         isStreamingCandidates = false
@@ -337,9 +434,12 @@ final class KeyboardViewController: UIInputViewController {
         turnContext.draftRev = typingSessionGuard.draftRevision
         if activeOverlay == .candidates {
             setOverlay(.none)
-        } else {
+        } else if mode == .chineseNineKey {
             refreshNineKeyView()
+        } else {
+            refreshTopBarAndComposing()
         }
+        updateReturnKeyTitle()
     }
 
     private var currentPersonName: String {
@@ -1197,6 +1297,7 @@ final class KeyboardViewController: UIInputViewController {
         case .chineseNineKey:
             let kb = NineKeyKeyboardView(showsGlobeKey: needsInputModeSwitchKey)
             kb.delegate = self
+            kb.isComposingProvider = { [weak self] in self?.hasActiveComposingPinyin ?? false }
             kb.translatesAutoresizingMaskIntoConstraints = false
             contentArea.addSubview(kb)
             pinEdges(kb, to: contentArea)
@@ -1204,6 +1305,7 @@ final class KeyboardViewController: UIInputViewController {
         case .chineseFullPinyin:
             let kb = FullPinyinKeyboardView(isChineseMode: true, showsGlobeKey: needsInputModeSwitchKey)
             kb.delegate = self
+            kb.isComposingProvider = { [weak self] in self?.hasActiveComposingPinyin ?? false }
             kb.keyPopupEnabled = keyboardPrefs.keyPopupEnabled
             kb.translatesAutoresizingMaskIntoConstraints = false
             contentArea.addSubview(kb)
@@ -1212,6 +1314,7 @@ final class KeyboardViewController: UIInputViewController {
         case .englishQWERTY:
             let kb = FullPinyinKeyboardView(isChineseMode: false, showsGlobeKey: needsInputModeSwitchKey)
             kb.delegate = self
+            kb.isComposingProvider = { false }
             kb.keyPopupEnabled = keyboardPrefs.keyPopupEnabled
             kb.translatesAutoresizingMaskIntoConstraints = false
             contentArea.addSubview(kb)
@@ -1379,8 +1482,13 @@ final class KeyboardViewController: UIInputViewController {
         refreshPanel()
     }
 
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        [.left, .right, .bottom]
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        GoutouHaptics.prepare()
         if let latestCfg = GoutouConfig.load() {
             config = latestCfg
         }
@@ -1421,9 +1529,26 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        disableSystemEdgeGestureDelays()
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+    }
+
+    /// 2.9 边缘键去掉系统手势延迟，消除 q/a/p/⌫/符/发送 等靠边键的首触滞后。
+    private func disableSystemEdgeGestureDelays() {
+        guard let recognizers = view.window?.gestureRecognizers else { return }
+        for recognizer in recognizers {
+            recognizer.delaysTouchesBegan = false
+        }
+    }
+
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
-        guard CACurrentMediaTime() >= suppressSelectionInvalidationUntil else { return }
+        guard currentMediaTime() >= suppressSelectionInvalidationUntil else { return }
+        if hasActiveComposingPinyin || hasMarkedComposingText {
+            resetComposingAfterExternalEvent(clearHostMarkedText: false)
+        }
         invalidateInlineTabAndRewriteState()
     }
 
@@ -1444,7 +1569,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        clearInlineMarkedText()
+        resetComposingAfterExternalEvent(clearHostMarkedText: true)
         bridgeWatcher.stop()
     }
 
@@ -1494,10 +1619,25 @@ final class KeyboardViewController: UIInputViewController {
         super.textDidChange(textInput)
         syncDocumentContextIfNeeded()
         updateReturnKeyTitle()
-        // 正在拼字或刷新原生 markedText 期间绝不触发多余重绘或 App Group 磁盘读取，保持 120Hz 丝滑
-        guard nineKeyEngine.digits.isEmpty,
-              fullPinyinEngine.isEmpty,
-              !hasMarkedComposingText else { return }
+        // 2.6 正在拼字时区分「自身 setMarkedText 回声」与「宿主清空/点到别处/外部改写」：外部变更时仅本地复位，绝不误删正文
+        if !nineKeyEngine.digits.isEmpty || !fullPinyinEngine.isEmpty || hasMarkedComposingText {
+            let shouldReset = GoutouComposingExternalResetEvaluator.shouldResetComposingLocally(
+                isComposing: true,
+                isSecureField: textDocumentProxy.isSecureTextEntry == true,
+                withinOwnMutationWindow: currentMediaTime() < ownProxyMutationSuppressUntil,
+                baseBeforeComposing: composingBaseBefore,
+                baseAfterComposing: composingBaseAfter,
+                lastMarkedText: typingSessionGuard.markedTextTracker.lastMarkedText,
+                currentBefore: effectiveHostDraftBeforeInput,
+                currentAfter: effectiveHostDraftAfterInput,
+                currentSelected: effectiveHostSelectedText
+            )
+            if shouldReset {
+                resetComposingAfterExternalEvent(clearHostMarkedText: false)
+            } else {
+                return
+            }
+        }
         // v5.0.17：双通道实发捕获——覆盖用户点微信原生绿色「发送」键（未经过键盘 Return，输入框瞬间从非空清空）
         if textDocumentProxy.isSecureTextEntry != true {
             let curBefore = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2044,6 +2184,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func refreshNineKeyView() {
+        let nowNineComposing = (mode == .chineseNineKey && !nineKeyEngine.digits.isEmpty)
+        if lastNineKeyComposingFlag && !nowNineComposing {
+            returnKeyGuard.didTransitionNineKeyContextToNewline(now: currentMediaTime())
+        }
+        lastNineKeyComposingFlag = nowNineComposing
         let snap = (mode == .chineseNineKey) ? currentComposingSnapshot(limit: 28) : nil
         nineKeyView?.render(
             digits: nineKeyEngine.digitsDisplay,
@@ -2066,9 +2211,11 @@ final class KeyboardViewController: UIInputViewController {
         let docID = effectiveDocumentID
         let display = GoutouIMEInvariantGuard.sanitizePinyinPreview(preview)
         if !display.isEmpty {
+            captureComposingBaseIfNeeded()
             guard typingSessionGuard.markedTextTracker.beginSetMarkedText(display, documentID: docID) else {
                 return
             }
+            markOwnProxyMutation()
             textDocumentProxy.setMarkedText(display, selectedRange: NSRange(location: display.utf16.count, length: 0))
             onSetMarkedTextForTesting?(display, docID)
         } else {
@@ -2078,9 +2225,11 @@ final class KeyboardViewController: UIInputViewController {
 
     private func clearInlineMarkedText() {
         let docID = effectiveDocumentID
+        resetComposingBase()
         guard typingSessionGuard.markedTextTracker.beginClearMarkedText(forDocumentID: docID) else {
             return
         }
+        markOwnProxyMutation()
         textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
         textDocumentProxy.unmarkText()
         onUnmarkTextForTesting?(docID)
@@ -2107,8 +2256,15 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func insertHostText(_ text: String) {
+        markOwnProxyMutation()
         textDocumentProxy.insertText(text)
         onHostTextInsertedForTesting?(text)
+    }
+
+    private func insertHostNewline() {
+        markOwnProxyMutation()
+        textDocumentProxy.insertText("\n")
+        onHostNewlineInsertedForTesting?()
     }
 
     /// 统一键盘输出路由器：若正处于「私密问军师 / 交代目标」模式，所有打字只写入私密提问框，绝不泄露进微信输入框！
@@ -2119,6 +2275,7 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             // 苹果 UITextInput 原子规范：带 markedText 时调用 insertText 会一次性把高亮拼音替换为最终汉字并自动 unmark
             typingSessionGuard.markedTextTracker.didCommitTextIntoHost()
+            resetComposingBase()
             insertHostText(text)
             if var draftOverride = hostDraftOverrideForTesting {
                 draftOverride.append(text)
@@ -2148,7 +2305,9 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             clearInlineMarkedText()
             lastBackspaceTimestamp = CACurrentMediaTime()
+            markOwnProxyMutation()
             textDocumentProxy.deleteBackward()
+            onHostDeleteBackwardForTesting?()
             if var draftOverride = hostDraftOverrideForTesting, !draftOverride.isEmpty {
                 draftOverride.removeLast()
                 hostDraftOverrideForTesting = draftOverride
@@ -2365,15 +2524,25 @@ final class KeyboardViewController: UIInputViewController {
 
         case .newline:
             activeAssociations = []
-            flushComposing()
+            if !nineKeyEngine.digits.isEmpty {
+                flushComposing()
+                return
+            }
+            guard returnKeyGuard.shouldAllowContextNewline(now: currentMediaTime()) else { return }
             if isPrivateAgentInputActive {
                 submitPrivateAgentInput()
             } else {
-                textDocumentProxy.insertText("\n")
+                insertHostNewline()
             }
 
         case .returnKey:
-            flushComposing()
+            if !nineKeyEngine.digits.isEmpty {
+                flushComposing()
+                returnKeyGuard.didCommitComposingViaReturn(now: currentMediaTime())
+                updateReturnKeyTitle()
+                return
+            }
+            guard returnKeyGuard.shouldAllowReturn(now: currentMediaTime()) else { return }
             if isPrivateAgentInputActive {
                 submitPrivateAgentInput()
             } else if let rawDraft = textDocumentProxy.documentContextBeforeInput,
@@ -2381,15 +2550,15 @@ final class KeyboardViewController: UIInputViewController {
                 runSuperTerminalCommand(superCmd)
             } else {
                 captureOutgoingSentenceIfEligible()
-                textDocumentProxy.insertText("\n")
+                insertHostNewline()
             }
 
         case .nextKeyboard:
             advanceToNextInputMode()
 
         case .moveCursor(let offset):
-            guard !isPrivateAgentInputActive else { return }
-            flushComposing()
+            guard !isPrivateAgentInputActive, nineKeyEngine.digits.isEmpty else { return }
+            markOwnProxyMutation()
             textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
         }
     }
@@ -2682,15 +2851,20 @@ extension KeyboardViewController {
     private func updateReturnKeyTitle() {
         let title: String
         let emphasized: Bool
-        switch textDocumentProxy.returnKeyType {
-        case .send: title = "发送"; emphasized = true
-        case .search: title = "搜索"; emphasized = true
-        case .go: title = "前往"; emphasized = true
-        case .done: title = "完成"; emphasized = true
-        case .next: title = "下一项"; emphasized = false
-        case .join: title = "加入"; emphasized = true
-        case .route: title = "路线"; emphasized = true
-        default: title = (mode == .englishQWERTY) ? "return" : "换行"; emphasized = false
+        if hasActiveComposingPinyin {
+            title = "确定"
+            emphasized = true
+        } else {
+            switch textDocumentProxy.returnKeyType {
+            case .send: title = "发送"; emphasized = true
+            case .search: title = "搜索"; emphasized = true
+            case .go: title = "前往"; emphasized = true
+            case .done: title = "完成"; emphasized = true
+            case .next: title = "下一项"; emphasized = false
+            case .join: title = "加入"; emphasized = true
+            case .route: title = "路线"; emphasized = true
+            default: title = (mode == .englishQWERTY) ? "return" : "换行"; emphasized = false
+            }
         }
         nineKeyView?.setReturnTitle(title, emphasized: emphasized)
         fullKeyboardView?.setReturnTitle(title, emphasized: emphasized)
@@ -2826,6 +3000,7 @@ extension KeyboardViewController {
     }
 
     private func refreshTopBarAndComposing() {
+        updateReturnKeyTitle()
         if let comp = currentComposingInfo(limit: 28) {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeComposingHeight)
@@ -7831,7 +8006,13 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             view.setShift(shiftOn)
 
         case .returnKey:
-            flushFullPinyin()
+            if mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty {
+                flushFullPinyin()
+                returnKeyGuard.didCommitComposingViaReturn(now: currentMediaTime())
+                updateReturnKeyTitle()
+                return
+            }
+            guard returnKeyGuard.shouldAllowReturn(now: currentMediaTime()) else { return }
             if isPrivateAgentInputActive {
                 submitPrivateAgentInput()
             } else if let rawDraft = textDocumentProxy.documentContextBeforeInput,
@@ -7839,7 +8020,7 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
                 runSuperTerminalCommand(superCmd)
             } else {
                 captureOutgoingSentenceIfEligible()
-                textDocumentProxy.insertText("\n")
+                insertHostNewline()
             }
 
         case .toggleMode:
@@ -7864,8 +8045,8 @@ extension KeyboardViewController: FullPinyinKeyboardViewDelegate {
             advanceToNextInputMode()
 
         case .moveCursor(let offset):
-            guard !isPrivateAgentInputActive else { return }
-            flushFullPinyin()
+            guard !isPrivateAgentInputActive, !(mode == .chineseFullPinyin && !fullPinyinEngine.isEmpty) else { return }
+            markOwnProxyMutation()
             textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
 
         case .clearComposing:
@@ -7925,6 +8106,16 @@ extension KeyboardViewController {
     }
     var currentConfigForTesting: GoutouConfig? { config }
     var isPrivateInputActiveForTesting: Bool { isPrivateAgentInputActive }
+    var currentPrivateAgentQueryForTesting: String { privateAgentQuery }
+    var activeNineKeyViewForTesting: NineKeyKeyboardView? { nineKeyView }
+    var activeFullKeyboardViewForTesting: FullPinyinKeyboardView? { fullKeyboardView }
+    var hasMarkedComposingTextForTesting: Bool { hasMarkedComposingText }
+    func enterPrivateAgentInputForTesting(query: String, isGoalMode: Bool = false) {
+        isPrivateAgentInputActive = true
+        isPrivateGoalInputMode = isGoalMode
+        privateAgentQuery = query
+        refreshTopBarAndComposing()
+    }
     var currentMemoriesForTesting: [String] { currentMemories }
     var currentPersistentConstraintsForTesting: [GTPlanConstraintSummary] { activeMergedHardConstraints() }
     var currentTasteRulesForTesting: [String] { tasteMemory.rules }

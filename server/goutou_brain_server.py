@@ -57,7 +57,7 @@ except ImportError:
     from tool_forge import ToolForgeManager
     from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats
 
-VERSION = "5.0.20"
+VERSION = "5.0.21"
 
 # Hard-constraint deterministic triggers (matches iOS GoutouKeyboardReActEngine firewall)
 HARD_CONSTRAINT_TRIGGERS: List[Tuple[str, List[str], List[str]]] = [

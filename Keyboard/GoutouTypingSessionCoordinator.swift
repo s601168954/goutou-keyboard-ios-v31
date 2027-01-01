@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // MARK: - v5.0.12 统一输入候选快照、可核验跨度构建与防打断会话护栏（纯 Foundation，零 Timer / 零 UIKit）
@@ -219,6 +220,226 @@ struct GoutouMarkedTextTracker: Equatable {
             lastMarkedText = nil
             markedDocumentID = nil
         }
+    }
+
+    /// 外部文本变更/选区变更/宿主清空时仅本地复位标记状态，绝不向宿主发送 `setMarkedText("")` 或删字。
+    mutating func resetLocally() {
+        isMarked = false
+        lastMarkedText = nil
+        markedDocumentID = nil
+    }
+}
+
+// MARK: - v5.0.21 手感止血纯逻辑守卫（2.3 回车防误发 / 2.4 空格光标状态机 / 2.6 外部变动防残留 / 2.7 长按删停）
+
+/// 2.3 回车/换行防误发守卫：
+/// - 有拼音时回车只上屏，上屏后 0.4 秒内再次回车忽略；
+/// - 九键「重输」切回「换行」后 0.4 秒内按换行忽略；
+/// - 普通无拼音状态下的回车/发送与空闲换行零延迟、绝不误吞。
+struct GoutouReturnKeyGuard: Equatable {
+    static let cooldownSeconds: TimeInterval = 0.4
+
+    private(set) var returnBlockedUntil: TimeInterval = 0
+    private(set) var contextNewlineBlockedUntil: TimeInterval = 0
+
+    mutating func didCommitComposingViaReturn(now: TimeInterval) {
+        returnBlockedUntil = now + Self.cooldownSeconds
+    }
+
+    func shouldAllowReturn(now: TimeInterval) -> Bool {
+        now >= returnBlockedUntil
+    }
+
+    mutating func didTransitionNineKeyContextToNewline(now: TimeInterval) {
+        contextNewlineBlockedUntil = now + Self.cooldownSeconds
+    }
+
+    func shouldAllowContextNewline(now: TimeInterval) -> Bool {
+        now >= contextNewlineBlockedUntil
+    }
+
+    mutating func reset() {
+        returnBlockedUntil = 0
+        contextNewlineBlockedUntil = 0
+    }
+}
+
+/// 2.4 空格键纯状态机：
+/// - 抬起且位移 < 18pt 且未进入光标模式 → 一律触发空格，绝不丢键；
+/// - 仅在无拼音时，长按或横向位移 ≥ 18pt 才进入光标移动模式；
+/// - 有拼音时严禁进入光标模式。
+struct GoutouSpacebarStateMachine: Equatable {
+    static let cursorActivationDistance: CGFloat = 18
+    static let cursorStepPoints: CGFloat = 12
+    static let longPressDuration: TimeInterval = 0.35
+
+    private(set) var isTracking: Bool = false
+    private(set) var startedWhileComposing: Bool = false
+    private(set) var isInCursorMode: Bool = false
+    private(set) var didMoveCursor: Bool = false
+    private var startPoint: CGPoint = .zero
+    private var lastPoint: CGPoint = .zero
+    private var maxDistance: CGFloat = 0
+    private var accumX: CGFloat = 0
+
+    mutating func begin(at point: CGPoint, isComposing: Bool) {
+        isTracking = true
+        startedWhileComposing = isComposing
+        isInCursorMode = false
+        didMoveCursor = false
+        startPoint = point
+        lastPoint = point
+        maxDistance = 0
+        accumX = 0
+    }
+
+    /// 返回本次移动应产生的光标偏移量（0 表示未移动）以及是否刚进入光标模式。
+    mutating func move(to point: CGPoint, isComposing: Bool) -> (cursorOffset: Int, enteredCursorMode: Bool) {
+        guard isTracking else { return (0, false) }
+        let dxFromStart = point.x - startPoint.x
+        let dyFromStart = point.y - startPoint.y
+        let dist = hypot(dxFromStart, dyFromStart)
+        if dist > maxDistance { maxDistance = dist }
+
+        if isComposing || startedWhileComposing {
+            lastPoint = point
+            return (0, false)
+        }
+
+        if !isInCursorMode {
+            if abs(dxFromStart) >= Self.cursorActivationDistance {
+                isInCursorMode = true
+                let stepOffset = dxFromStart > 0 ? 1 : -1
+                didMoveCursor = true
+                accumX = 0
+                lastPoint = point
+                return (stepOffset, true)
+            }
+            lastPoint = point
+            return (0, false)
+        }
+
+        accumX += (point.x - lastPoint.x)
+        lastPoint = point
+        if abs(accumX) >= Self.cursorStepPoints {
+            let offset = Int(accumX / Self.cursorStepPoints)
+            accumX -= CGFloat(offset) * Self.cursorStepPoints
+            if offset != 0 {
+                didMoveCursor = true
+            }
+            return (offset, false)
+        }
+        return (0, false)
+    }
+
+    /// 长按计时到期：仅无拼音且尚未大幅移动时进入光标模式。
+    mutating func triggerLongPress(isComposing: Bool) -> Bool {
+        guard isTracking, !isInCursorMode, !isComposing, !startedWhileComposing else { return false }
+        guard maxDistance < Self.cursorActivationDistance else { return false }
+        isInCursorMode = true
+        accumX = 0
+        return true
+    }
+
+    /// 手指抬起：返回是否应当触发空格。
+    mutating func end(at point: CGPoint?) -> Bool {
+        guard isTracking else { return false }
+        let wasCursorMode = isInCursorMode
+        let dist: CGFloat
+        if let pt = point {
+            dist = hypot(pt.x - startPoint.x, pt.y - startPoint.y)
+        } else {
+            dist = maxDistance
+        }
+        reset()
+        guard !wasCursorMode else { return false }
+        return dist < Self.cursorActivationDistance
+    }
+
+    mutating func cancel() {
+        reset()
+    }
+
+    mutating func reset() {
+        isTracking = false
+        startedWhileComposing = false
+        isInCursorMode = false
+        didMoveCursor = false
+        startPoint = .zero
+        lastPoint = .zero
+        maxDistance = 0
+        accumX = 0
+    }
+}
+
+/// 2.7 长按删除守卫：从拼音态开始的长按，删到拼音空即止，绝不侵入正文；须松手重按才删正文。
+struct GoutouDeleteRepeatGuard: Equatable {
+    private(set) var startedWhileComposing: Bool = false
+
+    mutating func beginPress(isComposing: Bool) {
+        startedWhileComposing = isComposing
+    }
+
+    func shouldContinueRepeat(isCurrentlyComposing: Bool) -> Bool {
+        if startedWhileComposing {
+            return isCurrentlyComposing
+        }
+        return true
+    }
+
+    mutating func endPress() {
+        startedWhileComposing = false
+    }
+}
+
+/// 2.6 宿主外部文本变化判定器：区分「键盘自身 setMarkedText 回声」与「宿主清空/点到别处/外部改写」，
+/// 绝不在普通打字时误清拼音，也绝不在外部改动时误删用户已有正文。
+enum GoutouComposingExternalResetEvaluator {
+    static func shouldResetComposingLocally(
+        isComposing: Bool,
+        isSecureField: Bool,
+        withinOwnMutationWindow: Bool,
+        baseBeforeComposing: String,
+        baseAfterComposing: String,
+        lastMarkedText: String?,
+        currentBefore: String,
+        currentAfter: String,
+        currentSelected: String
+    ) -> Bool {
+        guard isComposing, !isSecureField else { return false }
+        // 用户主动框选了已有文本：立刻本地复位拼字，绝不覆盖选区
+        if !currentSelected.isEmpty {
+            return true
+        }
+        // 刚刚由我们自己发出的 setMarkedText/insertText 回声窗口内，除宿主已明显从非空清空外不误判
+        if withinOwnMutationWindow {
+            if !baseBeforeComposing.isEmpty && currentBefore.isEmpty && currentAfter.isEmpty {
+                return true
+            }
+            return false
+        }
+        // 1. 宿主被清空（如微信发送 / 搜索框 × 清空）
+        if currentBefore.isEmpty && currentAfter.isEmpty {
+            return true
+        }
+        // 2. 光标后的正文发生变化（典型：用户点到正文中间别处，afterText 变长或变化）
+        if currentAfter != baseAfterComposing {
+            return true
+        }
+        // 3. 光标前的文本不再与「起拼前文本」或「起拼前文本 + markedText」兼容
+        let marked = lastMarkedText ?? ""
+        if currentBefore == baseBeforeComposing {
+            return false
+        }
+        if !marked.isEmpty {
+            if currentBefore == baseBeforeComposing + marked {
+                return false
+            }
+            if currentBefore.hasSuffix(marked) {
+                return false
+            }
+        }
+        return true
     }
 }
 

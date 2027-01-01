@@ -9,18 +9,27 @@ enum GoutouHaptics {
     private static let selectGen = UISelectionFeedbackGenerator()
     private static var lastImpactTime: CFTimeInterval = 0
 
+    static func prepare() {
+        guard isEnabled else { return }
+        lightGen.prepare()
+        mediumGen.prepare()
+        selectGen.prepare()
+    }
+
     static func light() {
         guard isEnabled else { return }
         let now = CACurrentMediaTime()
         guard now - lastImpactTime >= 0.022 else { return }
         lastImpactTime = now
         lightGen.impactOccurred(intensity: 0.65)
+        lightGen.prepare()
     }
 
     static func medium() {
         guard isEnabled else { return }
         lastImpactTime = CACurrentMediaTime()
         mediumGen.impactOccurred(intensity: 0.85)
+        mediumGen.prepare()
     }
 
     static func selection() {
@@ -29,6 +38,25 @@ enum GoutouHaptics {
         guard now - lastImpactTime >= 0.022 else { return }
         lastImpactTime = now
         selectGen.selectionChanged()
+        selectGen.prepare()
+    }
+}
+
+/// 2.1 滑得动：允许在 UIButton / UIControl 上起手拖拽时直接取消按钮点击并进入平滑滚动。
+final class GoutouScrollView: UIScrollView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delaysContentTouches = false
+        canCancelContentTouches = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        true
     }
 }
 
@@ -198,7 +226,7 @@ extension UIColor {
 
 // MARK: - 键盘与面板通用按钮（支持连续圆角、柔和微投影与浅深色自适应）
 
-final class NineKeyButton: UIButton {
+class NineKeyButton: UIButton {
     var payload: String?
     var swipeUpPayload: String?
     var normalColor: UIColor = .clear
@@ -279,6 +307,117 @@ final class NineKeyButton: UIButton {
     }
 }
 
+/// 2.4 专用空格键控件：不使用会误吞点击的 UIPanGestureRecognizer，直接用 GoutouSpacebarStateMachine 追踪触控：
+/// - 抬起且位移 < 18pt 一律触发空格，绝不丢键；
+/// - 仅无拼音时，长按（0.35s）或横向滑动 ≥ 18pt 才进入光标移动模式；
+/// - 有拼音时严禁进入光标模式。
+final class GoutouSpacebarButton: NineKeyButton {
+    var isComposingProvider: (() -> Bool)?
+    var onTouchDownRollover: (() -> Void)?
+    var onSpaceTap: (() -> Void)?
+    var onCursorMove: ((Int) -> Void)?
+
+    private var stateMachine = GoutouSpacebarStateMachine()
+    private var longPressWorkItem: DispatchWorkItem?
+
+    var isInCursorModeForTesting: Bool { stateMachine.isInCursorMode }
+
+    deinit {
+        longPressWorkItem?.cancel()
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        handleBegin(at: touch.location(in: self))
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        handleMove(to: touch.location(in: self))
+        return true
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        handleEnd(at: touch?.location(in: self))
+    }
+
+    override func cancelTracking(with event: UIEvent?) {
+        cancelLongPress()
+        isHighlighted = false
+        stateMachine.cancel()
+    }
+
+    private func handleBegin(at point: CGPoint) {
+        isHighlighted = true
+        onTouchDownRollover?()
+        let composing = isComposingProvider?() ?? false
+        stateMachine.begin(at: point, isComposing: composing)
+        scheduleLongPressIfNeeded(isComposing: composing)
+    }
+
+    private func handleMove(to point: CGPoint) {
+        let composing = isComposingProvider?() ?? false
+        let res = stateMachine.move(to: point, isComposing: composing)
+        if composing || stateMachine.isInCursorMode {
+            cancelLongPress()
+        }
+        if res.enteredCursorMode {
+            GoutouHaptics.light()
+        }
+        if res.cursorOffset != 0 {
+            GoutouHaptics.selection()
+            onCursorMove?(res.cursorOffset)
+        }
+    }
+
+    private func handleEnd(at point: CGPoint?) {
+        cancelLongPress()
+        isHighlighted = false
+        if stateMachine.end(at: point) {
+            onSpaceTap?()
+        }
+    }
+
+    private func scheduleLongPressIfNeeded(isComposing: Bool) {
+        cancelLongPress()
+        guard !isComposing else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let curComposing = self.isComposingProvider?() ?? false
+            if self.stateMachine.triggerLongPress(isComposing: curComposing) {
+                GoutouHaptics.light()
+            }
+        }
+        longPressWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + GoutouSpacebarStateMachine.longPressDuration, execute: work)
+    }
+
+    private func cancelLongPress() {
+        longPressWorkItem?.cancel()
+        longPressWorkItem = nil
+    }
+
+    // 供 UIKit 自动化测试驱动真实空格状态机
+    func simulateTouchBeginForTesting(at point: CGPoint) {
+        handleBegin(at: point)
+    }
+
+    func simulateTouchMoveForTesting(to point: CGPoint) {
+        handleMove(to: point)
+    }
+
+    func simulateLongPressFireForTesting() {
+        cancelLongPress()
+        let curComposing = isComposingProvider?() ?? false
+        if stateMachine.triggerLongPress(isComposing: curComposing) {
+            GoutouHaptics.light()
+        }
+    }
+
+    func simulateTouchEndForTesting(at point: CGPoint) {
+        handleEnd(at: point)
+    }
+}
+
 // MARK: - 动作定义
 
 enum NineKeyAction {
@@ -320,16 +459,19 @@ protocol NineKeyKeyboardViewDelegate: AnyObject {
 // - 右列：⌫、重输/换行、2 行高主操作键（发送/换行）
 // - 底行：符 | 123 | [🌐] | 空格（左右滑动移光标） | 中/英
 
-final class NineKeyKeyboardView: UIView {
+final class NineKeyKeyboardView: UIView, UIInputViewAudioFeedback {
+
+    var enableInputClicksWhenVisible: Bool { true }
 
     weak var delegate: NineKeyKeyboardViewDelegate?
+    var isComposingProvider: (() -> Bool)?
 
     private let showsGlobeKey: Bool
     private let keySpacing: CGFloat = 4.5
     private let outerPadding: CGFloat = 5
 
-    private let punctuationScroll = UIScrollView()
-    private let syllableScroll = UIScrollView()
+    private let punctuationScroll = GoutouScrollView()
+    private let syllableScroll = GoutouScrollView()
     private let syllableStack = UIStackView()
     private var lastSyllableSignature = ""
     /// 左侧拼音列复用池：快速打字期间零销毁重建视图，保证丝滑流畅
@@ -338,9 +480,10 @@ final class NineKeyKeyboardView: UIView {
 
     private let contextRightButton = NineKeyButton(type: .custom)
     private let returnButton = NineKeyButton(type: .custom)
+    private var spaceButtonRef: GoutouSpacebarButton?
     private var deleteRepeatTimer: Timer?
     private var deleteRepeatTickCount: Int = 0
-    private var spaceTrackAccumX: CGFloat = 0
+    private var deleteRepeatGuard = GoutouDeleteRepeatGuard()
     private var isComposingState = false
     /// 缓存主键盘所有可点击键帽，供零死区最近键路由（O(16) 微秒级几何吸附，彻底消灭键缝漏按）
     private var hitTargetKeys: [UIControl] = []
@@ -764,13 +907,23 @@ final class NineKeyKeyboardView: UIView {
             hitTargetKeys.append(globe)
         }
 
-        let spaceKey = NineKeyButton(type: .system)
+        let spaceKey = GoutouSpacebarButton(type: .custom)
         spaceKey.setTitle("空格", for: .normal)
         spaceKey.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
         spaceKey.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 7.5)
+        spaceKey.isComposingProvider = { [weak self] in
+            guard let self else { return false }
+            return self.isComposingProvider?() ?? self.isComposingState
+        }
+        spaceKey.onSpaceTap = { [weak self] in
+            self?.didTapSpace()
+        }
+        spaceKey.onCursorMove = { [weak self] offset in
+            guard let self else { return }
+            self.delegate?.nineKeyKeyboardView(self, didTrigger: .moveCursor(offset))
+        }
         spaceKey.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
-        let spacePan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacebarPan(_:)))
-        spaceKey.addGestureRecognizer(spacePan)
+        spaceButtonRef = spaceKey
         row.addArrangedSubview(spaceKey)
         hitTargetKeys.append(spaceKey)
         // 带地球键的小键盘优先保留空格的点击和滑动区域。
@@ -803,6 +956,7 @@ final class NineKeyKeyboardView: UIView {
         del.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
         del.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 7.5)
         del.addTarget(self, action: #selector(didTapDelete), for: .touchDown)
+        del.addTarget(self, action: #selector(didEndDeleteTouch), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDeleteLongPress(_:)))
         longPress.minimumPressDuration = 0.35
         del.addGestureRecognizer(longPress)
@@ -891,42 +1045,68 @@ final class NineKeyKeyboardView: UIView {
         delegate?.nineKeyKeyboardView(self, didTrigger: .literal(payload))
     }
 
+    private func currentComposingFlag() -> Bool {
+        isComposingProvider?() ?? isComposingState
+    }
+
     @objc private func didTapDelete() {
+        deleteRepeatGuard.beginPress(isComposing: currentComposingFlag())
         GoutouHaptics.light()
         WeTypeSoundPlayer.shared.play(.delete)
         delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
     }
 
+    @objc private func didEndDeleteTouch() {
+        stopDeleteRepeat()
+        deleteRepeatGuard.endPress()
+    }
+
     @objc private func didSwipeLeftDelete() {
+        stopDeleteRepeat()
+        deleteRepeatGuard.endPress()
         GoutouHaptics.medium()
         WeTypeSoundPlayer.shared.play(.delete)
         delegate?.nineKeyKeyboardView(self, didTrigger: .clear)
     }
 
-    /// 3 阶加速连续退格（前 5 下每 85ms 稳删，第 6 下起自动提速至 45ms，长按轻松删整段）
+    private func stopDeleteRepeat() {
+        deleteRepeatTimer?.invalidate()
+        deleteRepeatTimer = nil
+        deleteRepeatTickCount = 0
+    }
+
+    /// 3 阶加速连续退格（2.7：从拼音开始的长按，删到拼音空即止，须重新按才删正文）
     @objc private func handleDeleteLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
-            deleteRepeatTimer?.invalidate()
-            deleteRepeatTickCount = 0
+            stopDeleteRepeat()
+            guard deleteRepeatGuard.shouldContinueRepeat(isCurrentlyComposing: currentComposingFlag()) else { return }
             startDeleteRepeat(interval: 0.085)
         case .ended, .cancelled, .failed:
-            deleteRepeatTimer?.invalidate()
-            deleteRepeatTimer = nil
-            deleteRepeatTickCount = 0
+            stopDeleteRepeat()
+            deleteRepeatGuard.endPress()
         default:
             break
         }
+    }
+
+    private func performDeleteRepeatTick() -> Bool {
+        guard deleteRepeatGuard.shouldContinueRepeat(isCurrentlyComposing: currentComposingFlag()) else {
+            stopDeleteRepeat()
+            return false
+        }
+        deleteRepeatTickCount += 1
+        GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.delete)
+        delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
+        return true
     }
 
     private func startDeleteRepeat(interval: TimeInterval) {
         deleteRepeatTimer?.invalidate()
         deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.deleteRepeatTickCount += 1
-            GoutouHaptics.light()
-            WeTypeSoundPlayer.shared.play(.delete)
-            self.delegate?.nineKeyKeyboardView(self, didTrigger: .delete)
+            guard self.performDeleteRepeatTick() else { return }
             if self.deleteRepeatTickCount == 6 {
                 self.startDeleteRepeat(interval: 0.045)
             } else if self.deleteRepeatTickCount == 18 {
@@ -951,24 +1131,18 @@ final class NineKeyKeyboardView: UIView {
         delegate?.nineKeyKeyboardView(self, didTrigger: .space)
     }
 
-    @objc private func handleSpacebarPan(_ gesture: UIPanGestureRecognizer) {
-        switch gesture.state {
-        case .began:
-            spaceTrackAccumX = 0
-            GoutouHaptics.light()
-        case .changed:
-            let dx = gesture.translation(in: self).x
-            gesture.setTranslation(.zero, in: self)
-            spaceTrackAccumX += dx
-            let step: CGFloat = 12
-            if abs(spaceTrackAccumX) >= step {
-                let offset = Int(spaceTrackAccumX / step)
-                spaceTrackAccumX -= CGFloat(offset) * step
-                GoutouHaptics.selection()
-                delegate?.nineKeyKeyboardView(self, didTrigger: .moveCursor(offset))
-            }
-        default:
-            spaceTrackAccumX = 0
+    // MARK: - 测试辅助（直连生产状态与真实控件）
+    var spaceButtonForTesting: GoutouSpacebarButton? { spaceButtonRef }
+    var returnButtonTitleForTesting: String? { returnButton.title(for: .normal) }
+    var contextRightButtonTitleForTesting: String? { contextRightButton.title(for: .normal) }
+
+    func simulateDeleteLongPressForTesting(ticks: Int, releaseAfter: Bool = true) {
+        didTapDelete()
+        for _ in 0..<ticks {
+            if !performDeleteRepeatTick() { break }
+        }
+        if releaseAfter {
+            didEndDeleteTouch()
         }
     }
 

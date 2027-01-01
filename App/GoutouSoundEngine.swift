@@ -1,9 +1,11 @@
+import AudioToolbox
 import AVFoundation
 import Foundation
 
-/// 6 套高保真机械键盘按键音效包（App 内可实时试听，键盘端同步偏好）。
+/// 系统按键音 + 6 套高保真机械键盘按键音效包（App 内可实时试听，键盘端同步偏好）。
 enum GoutouSoundPack: String, Codable, CaseIterable, Identifiable {
     case off
+    case system
     case mahjong
     case blueClick = "blue_click"
     case brownTact = "brown_tact"
@@ -16,6 +18,7 @@ enum GoutouSoundPack: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .off: return "静音模式"
+        case .system: return "系统按键音"
         case .mahjong: return "麻将石子音"
         case .blueClick: return "清脆青轴"
         case .brownTact: return "温润茶轴"
@@ -28,6 +31,7 @@ enum GoutouSoundPack: String, Codable, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .off: return "仅保留线性马达触感震动"
+        case .system: return "跟随 iOS 系统原生键盘清脆按键音"
         case .mahjong: return "厚实低频 Hi-Fi 客制化手感"
         case .blueClick: return "干脆利落段落感强"
         case .brownTact: return "柔和段落不刺耳，久打舒适"
@@ -40,6 +44,7 @@ enum GoutouSoundPack: String, Codable, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .off: return "speaker.slash.fill"
+        case .system: return "speaker.wave.2.fill"
         case .mahjong: return "square.grid.2x2.fill"
         case .blueClick: return "bolt.fill"
         case .brownTact: return "leaf.fill"
@@ -62,6 +67,10 @@ final class GoutouSoundEngine {
 
     func playPreview(pack: GoutouSoundPack, kind: String = "key") {
         guard pack != .off else { return }
+        if pack == .system {
+            AudioServicesPlaySystemSound(1104)
+            return
+        }
         let variant: String
         if kind == "key" {
             keyCycle = (keyCycle + 1) % 3

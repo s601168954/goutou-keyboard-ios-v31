@@ -16,6 +16,11 @@ name: Build iOS Keyboard
 
 on:
   workflow_dispatch:
+    inputs:
+      eval_tsv_b64:
+        description: '可选：临时评测集 TSV 的 Base64 编码（3 列：句子\t拼音\t九键数字），留空则跑公开集 tools/TypingBench/eval-open.tsv'
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -140,6 +145,78 @@ jobs:
 
       - name: Brain server & MCP protocol unit tests
         run: python3 -m unittest discover -s server -p "test_*.py" -v
+
+      - name: Typing benchmark & lexicon overlap gate (2.10)
+        shell: bash
+        env:
+          EVAL_TSV_B64: ${{ inputs.eval_tsv_b64 }}
+        run: |
+          set -euo pipefail
+          EVAL_TSV="tools/TypingBench/eval-open.tsv"
+          EVAL_LABEL="eval-open.tsv"
+          if [ -n "${EVAL_TSV_B64:-}" ]; then
+            EVAL_TSV="$RUNNER_TEMP/eval-custom.tsv"
+            EVAL_LABEL="custom(workflow_dispatch)"
+            python3 - "$EVAL_TSV" <<'PY'
+          import base64, os, pathlib, sys
+          raw = os.environ.get("EVAL_TSV_B64", "").strip()
+          data = base64.b64decode(raw, validate=False)
+          pathlib.Path(sys.argv[1]).write_bytes(data)
+          PY
+          fi
+
+          echo "=== 1. Eval lexicon overlap gate (${EVAL_LABEL}) ==="
+          python3 tools/TypingBench/check_overlap.py . "$EVAL_TSV" | tee "$RUNNER_TEMP/bench_overlap.txt"
+
+          echo "=== 2. Compile TypingBench (-O) ==="
+          swiftc -O -swift-version 5 \
+            Shared/SharedConstants.swift \
+            Shared/GoutouLexiconPro.swift \
+            Shared/GoutouIMEProvider.swift \
+            Keyboard/NineKeyMapper.swift \
+            Keyboard/GoutouPinyinTable.swift \
+            tools/TypingBench/main.swift \
+            -o "$RUNNER_TEMP/typingbench"
+
+          echo "=== 3. Accuracy modes (t9 & py in parallel) ==="
+          "$RUNNER_TEMP/typingbench" . "$EVAL_TSV" t9 > "$RUNNER_TEMP/bench_t9.txt" &
+          PID_T9=$!
+          "$RUNNER_TEMP/typingbench" . "$EVAL_TSV" py > "$RUNNER_TEMP/bench_py.txt" &
+          PID_PY=$!
+          wait "$PID_T9"
+          wait "$PID_PY"
+
+          echo "=== 4. Latency modes (latT9 then latPY sequentially to avoid CPU interference) ==="
+          "$RUNNER_TEMP/typingbench" . "$EVAL_TSV" latT9 > "$RUNNER_TEMP/bench_lat_t9.txt"
+          "$RUNNER_TEMP/typingbench" . "$EVAL_TSV" latPY > "$RUNNER_TEMP/bench_lat_py.txt"
+
+          echo "--- T9 Accuracy ---"
+          cat "$RUNNER_TEMP/bench_t9.txt"
+          echo "--- PY Accuracy ---"
+          cat "$RUNNER_TEMP/bench_py.txt"
+          echo "--- T9 Latency ---"
+          cat "$RUNNER_TEMP/bench_lat_t9.txt"
+          echo "--- PY Latency ---"
+          cat "$RUNNER_TEMP/bench_lat_py.txt"
+
+          {
+            echo "## 真实打字评测 (${EVAL_LABEL})"
+            echo ""
+            echo '```text'
+            cat "$RUNNER_TEMP/bench_overlap.txt"
+            grep -h -E '^(T9|PY) ' "$RUNNER_TEMP/bench_t9.txt" "$RUNNER_TEMP/bench_py.txt" || true
+            grep -h -E '^lat ' "$RUNNER_TEMP/bench_lat_t9.txt" "$RUNNER_TEMP/bench_lat_py.txt" || true
+            echo '```'
+            echo ""
+            echo "<details><summary>全部未命中句（点击展开）</summary>"
+            echo ""
+            echo '```text'
+            grep -h -E '^   miss ' "$RUNNER_TEMP/bench_t9.txt" || true
+            grep -h -E '^   miss ' "$RUNNER_TEMP/bench_py.txt" || true
+            echo '```'
+            echo "</details>"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # 剪贴板契约（两端共用）+ 版式解析 + 长图分片几何：纯 Foundation，不用模拟器就能验。
       - name: Smoke test chat clipboard codec and layout parser

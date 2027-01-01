@@ -25,26 +25,35 @@ protocol FullPinyinKeyboardViewDelegate: AnyObject {
     func fullKeyboard(_ view: FullPinyinKeyboardView, didTrigger action: FullKeyboardAction)
 }
 
-final class FullPinyinKeyboardView: UIView {
+final class FullPinyinKeyboardView: UIView, UIInputViewAudioFeedback {
+
+    var enableInputClicksWhenVisible: Bool { true }
 
     weak var delegate: FullPinyinKeyboardViewDelegate?
     var keyPopupEnabled = true
+    var isComposingProvider: (() -> Bool)?
 
     private let isChineseMode: Bool
     private let showsGlobeKey: Bool
     private var shiftOn = false
 
     private let rowsStack = UIStackView()
-    private let returnButton = NineKeyButton(type: .system)
+    private let returnButton = NineKeyButton(type: .custom)
     private let keyPopover = WeTypeKeyPopover()
     private weak var activeTrackingKey: WeTypeSwipeKey?
     private var deleteTimer: Timer?
     private var deleteTickCount: Int = 0
-    private var spaceTrackAccumX: CGFloat = 0
+    private var deleteRepeatGuard = GoutouDeleteRepeatGuard()
+    private var spaceButtonRef: GoutouSpacebarButton?
     /// 缓存全部 26 个字母键与功能键：1) Shift 原地 0ms 刷新绝不销毁重建视图；2) 零死区最近键几何路由！
     private var swipeKeys: [WeTypeSwipeKey] = []
     private var hitTargetKeys: [UIControl] = []
     private weak var shiftButton: NineKeyButton?
+    private weak var symbolButtonRef: NineKeyButton?
+    private weak var numberButtonRef: NineKeyButton?
+    private weak var modeButtonRef: NineKeyButton?
+    private weak var boundaryOrShiftButtonRef: NineKeyButton?
+    private weak var deleteButtonRef: NineKeyButton?
 
     /// 微信输入法经典 26 键双层键帽映射（主字符 + 上滑副字符）
     private let row1: [(String, String)] = [
@@ -84,12 +93,30 @@ final class FullPinyinKeyboardView: UIView {
         deleteTimer?.invalidate()
     }
 
+    /// 2.5 26 键上滑符号防误触门禁：沿用九宫格规则（无拼音、dy >= 44pt 且明显向上）。
+    static func shouldTriggerSwipeUpSymbol(startedWhileComposing: Bool, dy: CGFloat, dx: CGFloat) -> Bool {
+        guard !startedWhileComposing else { return false }
+        return dy >= 44 && abs(dx) <= dy * 0.45
+    }
+
+    /// 2.2 任意键按下时，先把还没抬起的字母键结算掉，杜绝快打倒序/乱序。
+    @objc func flushActiveKeyForRollover() {
+        if let prev = activeTrackingKey {
+            activeTrackingKey = nil
+            prev.commitEarlyForRollover()
+        }
+    }
+
     func setReturnTitle(_ title: String, emphasized: Bool = false) {
-        returnButton.setTitle(title, for: .normal)
-        if emphasized {
-            returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 6.5, foreground: .white)
-        } else {
-            returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5, foreground: GoutouTheme.text)
+        UIView.performWithoutAnimation {
+            if returnButton.title(for: .normal) != title {
+                returnButton.setTitle(title, for: .normal)
+            }
+            if emphasized {
+                returnButton.applyKeycapStyle(background: GoutouTheme.brand, cornerRadius: 6.5, foreground: .white)
+            } else {
+                returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5, foreground: GoutouTheme.text)
+            }
         }
     }
 
@@ -182,10 +209,14 @@ final class FullPinyinKeyboardView: UIView {
         for (main, alt) in specs {
             let displayMain = (!isChineseMode && shiftOn) ? main.uppercased() : main
             let key = WeTypeSwipeKey(mainText: displayMain, subText: alt)
+            key.isComposingProvider = { [weak self] in
+                self?.isComposingProvider?() ?? false
+            }
             key.onTouchDown = { [weak self, weak key] in
                 guard let self, let key else { return }
                 // 双拇指高速连打 rollover：后指按下新键时若前键尚未抬手，立刻先结算前键主字符，杜绝快打丢字或倒序！
                 if let prev = self.activeTrackingKey, prev !== key {
+                    self.activeTrackingKey = nil
                     prev.commitEarlyForRollover()
                 }
                 self.activeTrackingKey = key
@@ -252,6 +283,7 @@ final class FullPinyinKeyboardView: UIView {
             shiftButton = leftKey
         }
         leftKey.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        boundaryOrShiftButtonRef = leftKey
         row.addArrangedSubview(leftKey)
         hitTargetKeys.append(leftKey)
 
@@ -259,6 +291,7 @@ final class FullPinyinKeyboardView: UIView {
 
         let del = makeDeleteKey()
         del.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        deleteButtonRef = del
         row.addArrangedSubview(del)
         hitTargetKeys.append(del)
         return row
@@ -272,11 +305,13 @@ final class FullPinyinKeyboardView: UIView {
 
         let symBtn = makeFuncKey(title: "符", fontSize: 14, action: #selector(didTapShowSymbols))
         symBtn.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        symbolButtonRef = symBtn
         row.addArrangedSubview(symBtn)
         hitTargetKeys.append(symBtn)
 
         let numBtn = makeFuncKey(title: "123", fontSize: 13.5, action: #selector(didTapShowNumbers))
         numBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        numberButtonRef = numBtn
         row.addArrangedSubview(numBtn)
         hitTargetKeys.append(numBtn)
 
@@ -287,13 +322,25 @@ final class FullPinyinKeyboardView: UIView {
             hitTargetKeys.append(globe)
         }
 
-        let space = NineKeyButton(type: .system)
+        let space = GoutouSpacebarButton(type: .custom)
         space.setTitle(isChineseMode ? "空格" : "space", for: .normal)
         space.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
         space.applyKeycapStyle(background: GoutouTheme.key, cornerRadius: 6.5)
+        space.onTouchDownRollover = { [weak self] in
+            self?.flushActiveKeyForRollover()
+        }
+        space.isComposingProvider = { [weak self] in
+            self?.isComposingProvider?() ?? false
+        }
+        space.onSpaceTap = { [weak self] in
+            self?.didTapSpace()
+        }
+        space.onCursorMove = { [weak self] offset in
+            guard let self else { return }
+            self.delegate?.fullKeyboard(self, didTrigger: .moveCursor(offset))
+        }
         space.addTarget(self, action: #selector(didTapSpace), for: .touchUpInside)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacePan(_:)))
-        space.addGestureRecognizer(pan)
+        spaceButtonRef = space
         row.addArrangedSubview(space)
         hitTargetKeys.append(space)
 
@@ -308,8 +355,10 @@ final class FullPinyinKeyboardView: UIView {
             attributes: [.font: UIFont.systemFont(ofSize: 11, weight: .regular), .foregroundColor: GoutouTheme.secondary]
         ))
         modeBtn.setAttributedTitle(attr, for: .normal)
+        modeBtn.addTarget(self, action: #selector(flushActiveKeyForRollover), for: .touchDown)
         modeBtn.addTarget(self, action: #selector(didTapToggleMode), for: .touchUpInside)
         modeBtn.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        modeButtonRef = modeBtn
         row.addArrangedSubview(modeBtn)
         hitTargetKeys.append(modeBtn)
 
@@ -318,6 +367,7 @@ final class FullPinyinKeyboardView: UIView {
         returnButton.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5, foreground: GoutouTheme.text)
         returnButton.widthAnchor.constraint(equalToConstant: 62).isActive = true
         returnButton.removeTarget(nil, action: nil, for: .allEvents)
+        returnButton.addTarget(self, action: #selector(flushActiveKeyForRollover), for: .touchDown)
         returnButton.addTarget(self, action: #selector(didTapReturn), for: .touchUpInside)
         row.addArrangedSubview(returnButton)
         hitTargetKeys.append(returnButton)
@@ -330,6 +380,7 @@ final class FullPinyinKeyboardView: UIView {
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
         btn.applyKeycapStyle(background: background ?? GoutouTheme.function, cornerRadius: 6.5)
+        btn.addTarget(self, action: #selector(flushActiveKeyForRollover), for: .touchDown)
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
@@ -341,6 +392,7 @@ final class FullPinyinKeyboardView: UIView {
         del.applyKeycapStyle(background: GoutouTheme.function, cornerRadius: 6.5)
         // v5.0.9：按下 0ms 即触发一次退格（手感对齐原生 iOS），长按 0.35s 进入三阶加速连删
         del.addTarget(self, action: #selector(didTapDelete), for: .touchDown)
+        del.addTarget(self, action: #selector(didEndDeleteTouch), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDeleteLongPress(_:)))
         longPress.minimumPressDuration = 0.35
         del.addGestureRecognizer(longPress)
@@ -354,51 +406,77 @@ final class FullPinyinKeyboardView: UIView {
     // MARK: - Actions
 
     @objc private func didTapBoundary() {
+        flushActiveKeyForRollover()
         GoutouHaptics.light()
         delegate?.fullKeyboard(self, didTrigger: .boundary)
     }
 
     @objc private func didTapShift() {
+        flushActiveKeyForRollover()
         GoutouHaptics.light()
         delegate?.fullKeyboard(self, didTrigger: .shift)
     }
 
     @objc private func didTapDelete() {
+        flushActiveKeyForRollover()
+        deleteRepeatGuard.beginPress(isComposing: isComposingProvider?() ?? false)
         GoutouHaptics.light()
         WeTypeSoundPlayer.shared.play(.delete)
         delegate?.fullKeyboard(self, didTrigger: .delete)
     }
 
+    @objc private func didEndDeleteTouch() {
+        stopDeleteRepeat()
+        deleteRepeatGuard.endPress()
+    }
+
     @objc private func didSwipeLeftDelete() {
+        flushActiveKeyForRollover()
+        stopDeleteRepeat()
+        deleteRepeatGuard.endPress()
         GoutouHaptics.medium()
         WeTypeSoundPlayer.shared.play(.delete)
         delegate?.fullKeyboard(self, didTrigger: .clearComposing)
     }
 
-    /// 3 阶加速连续退格（前 5 下每 85ms，第 6 下起自动加速至 45ms，长按轻松删整段）
+    private func stopDeleteRepeat() {
+        deleteTimer?.invalidate()
+        deleteTimer = nil
+        deleteTickCount = 0
+    }
+
+    /// 3 阶加速连续退格（2.7：从拼音开始的长按，删到拼音空即止，须重新按才删正文）
     @objc private func handleDeleteLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
-            deleteTimer?.invalidate()
-            deleteTickCount = 0
+            stopDeleteRepeat()
+            guard deleteRepeatGuard.shouldContinueRepeat(isCurrentlyComposing: isComposingProvider?() ?? false) else { return }
             startDeleteRepeat(interval: 0.085)
         case .ended, .cancelled, .failed:
-            deleteTimer?.invalidate()
-            deleteTimer = nil
-            deleteTickCount = 0
+            stopDeleteRepeat()
+            deleteRepeatGuard.endPress()
         default:
             break
         }
+    }
+
+    private func performDeleteRepeatTick() -> Bool {
+        guard deleteRepeatGuard.shouldContinueRepeat(isCurrentlyComposing: isComposingProvider?() ?? false) else {
+            stopDeleteRepeat()
+            return false
+        }
+        deleteTickCount += 1
+        GoutouHaptics.light()
+        WeTypeSoundPlayer.shared.play(.delete)
+        delegate?.fullKeyboard(self, didTrigger: .delete)
+        return true
     }
 
     private func startDeleteRepeat(interval: TimeInterval) {
         deleteTimer?.invalidate()
         deleteTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.deleteTickCount += 1
-            GoutouHaptics.light()
-            WeTypeSoundPlayer.shared.play(.delete)
-            self.delegate?.fullKeyboard(self, didTrigger: .delete)
+            guard self.performDeleteRepeatTick() else { return }
             if self.deleteTickCount == 6 {
                 self.startDeleteRepeat(interval: 0.045)
             } else if self.deleteTickCount == 18 {
@@ -408,55 +486,87 @@ final class FullPinyinKeyboardView: UIView {
     }
 
     @objc private func didTapSpace() {
+        flushActiveKeyForRollover()
         GoutouHaptics.light()
         WeTypeSoundPlayer.shared.play(.space)
         delegate?.fullKeyboard(self, didTrigger: .space)
     }
 
-    @objc private func handleSpacePan(_ gesture: UIPanGestureRecognizer) {
-        switch gesture.state {
-        case .began:
-            spaceTrackAccumX = 0
-            GoutouHaptics.light()
-        case .changed:
-            let dx = gesture.translation(in: self).x
-            gesture.setTranslation(.zero, in: self)
-            spaceTrackAccumX += dx
-            let step: CGFloat = 12
-            if abs(spaceTrackAccumX) >= step {
-                let offset = Int(spaceTrackAccumX / step)
-                spaceTrackAccumX -= CGFloat(offset) * step
-                GoutouHaptics.selection()
-                delegate?.fullKeyboard(self, didTrigger: .moveCursor(offset))
-            }
-        default:
-            spaceTrackAccumX = 0
-        }
-    }
-
     @objc private func didTapReturn() {
+        flushActiveKeyForRollover()
         GoutouHaptics.medium()
         delegate?.fullKeyboard(self, didTrigger: .returnKey)
     }
 
     @objc private func didTapToggleMode() {
+        flushActiveKeyForRollover()
         GoutouHaptics.light()
         delegate?.fullKeyboard(self, didTrigger: .toggleMode)
     }
 
     @objc private func didTapShowSymbols() {
+        flushActiveKeyForRollover()
         GoutouHaptics.light()
         delegate?.fullKeyboard(self, didTrigger: .showSymbols)
     }
 
     @objc private func didTapShowNumbers() {
+        flushActiveKeyForRollover()
         GoutouHaptics.light()
         delegate?.fullKeyboard(self, didTrigger: .showNumbers)
     }
 
     @objc private func didTapGlobe() {
+        flushActiveKeyForRollover()
         GoutouHaptics.light()
         delegate?.fullKeyboard(self, didTrigger: .nextKeyboard)
+    }
+
+    // MARK: - 测试辅助（直连真实键帽与状态机）
+    var spaceButtonForTesting: GoutouSpacebarButton? { spaceButtonRef }
+    var returnButtonTitleForTesting: String? { returnButton.title(for: .normal) }
+
+    func simulateLetterBeginForTesting(_ letter: String, at point: CGPoint = CGPoint(x: 15, y: 20)) -> Bool {
+        guard let key = swipeKeys.first(where: { $0.mainText.lowercased() == letter.lowercased() }) else { return false }
+        key.simulateBeginForTesting(at: point)
+        return true
+    }
+
+    func simulateLetterMoveForTesting(_ letter: String, to point: CGPoint) {
+        swipeKeys.first(where: { $0.mainText.lowercased() == letter.lowercased() })?.simulateMoveForTesting(to: point)
+    }
+
+    func simulateLetterEndForTesting(_ letter: String, at point: CGPoint = CGPoint(x: 15, y: 20)) {
+        swipeKeys.first(where: { $0.mainText.lowercased() == letter.lowercased() })?.simulateEndForTesting(at: point)
+    }
+
+    func simulateLetterCancelForTesting(_ letter: String) {
+        swipeKeys.first(where: { $0.mainText.lowercased() == letter.lowercased() })?.cancelTracking(with: nil)
+    }
+
+    func simulateDeletePressForTesting() {
+        deleteButtonRef?.sendActions(for: .touchDown)
+        deleteButtonRef?.sendActions(for: .touchUpInside)
+    }
+
+    func simulateDeleteLongPressForTesting(ticks: Int, releaseAfter: Bool = true) {
+        didTapDelete()
+        for _ in 0..<ticks {
+            if !performDeleteRepeatTick() { break }
+        }
+        if releaseAfter {
+            didEndDeleteTouch()
+        }
+    }
+
+    func simulateSymbolPressForTesting() {
+        symbolButtonRef?.sendActions(for: .touchDown)
+        symbolButtonRef?.sendActions(for: .touchUpInside)
+    }
+
+    func simulateModePressForTesting() {
+        modeButtonRef?.sendActions(for: .touchDown)
+        modeButtonRef?.sendActions(for: .touchUpInside)
     }
 }
 
@@ -466,13 +576,15 @@ private final class WeTypeSwipeKey: UIControl {
     private(set) var mainText: String
     let subText: String
 
+    var isComposingProvider: (() -> Bool)?
     var onTouchDown: (() -> Void)?
     var onPreview: ((String, UIView) -> Void)?
     var onEndPreview: (() -> Void)?
     var onCommitMain: ((String) -> Void)?
     var onCommitSub: ((String) -> Void)?
 
-    private var touchStartY: CGFloat = 0
+    private var touchStartPoint: CGPoint = .zero
+    private var startedWhileComposing = false
     private var isSwipedUp = false
     private var committedEarly = false
 
@@ -541,22 +653,39 @@ private final class WeTypeSwipeKey: UIControl {
         }
     }
 
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        touchStartY = touch.location(in: self).y
+    func simulateBeginForTesting(at point: CGPoint) {
+        handleBegin(at: point)
+    }
+
+    func simulateMoveForTesting(to point: CGPoint) {
+        _ = handleMove(to: point)
+    }
+
+    func simulateEndForTesting(at point: CGPoint?) {
+        handleEnd(at: point)
+    }
+
+    private func handleBegin(at point: CGPoint) {
+        touchStartPoint = point
         isSwipedUp = false
         committedEarly = false
         onTouchDown?()
+        startedWhileComposing = isComposingProvider?() ?? false
         backgroundColor = GoutouTheme.pressed
         GoutouHaptics.light()
         WeTypeSoundPlayer.shared.play(.key)
         onPreview?(mainText, self)
-        return true
     }
 
-    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    private func handleMove(to point: CGPoint) -> Bool {
         guard !committedEarly else { return false }
-        let dy = touchStartY - touch.location(in: self).y
-        let nowUp = dy >= 20
+        let dy = touchStartPoint.y - point.y
+        let dx = point.x - touchStartPoint.x
+        let nowUp = FullPinyinKeyboardView.shouldTriggerSwipeUpSymbol(
+            startedWhileComposing: startedWhileComposing,
+            dy: dy,
+            dx: dx
+        )
         if nowUp != isSwipedUp {
             isSwipedUp = nowUp
             if nowUp { GoutouHaptics.selection() }
@@ -565,7 +694,7 @@ private final class WeTypeSwipeKey: UIControl {
         return true
     }
 
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    private func handleEnd(at point: CGPoint?) {
         backgroundColor = GoutouTheme.key
         onEndPreview?()
         guard !committedEarly else {
@@ -575,7 +704,7 @@ private final class WeTypeSwipeKey: UIControl {
         committedEarly = true
         if isSwipedUp {
             onCommitSub?(subText)
-        } else if let pt = touch?.location(in: self), !bounds.insetBy(dx: -36, dy: -36).contains(pt) {
+        } else if let pt = point, bounds.width > 0, bounds.height > 0, !bounds.insetBy(dx: -36, dy: -36).contains(pt) {
             // 手指大幅滑出键帽外松手 → 取消误触
             return
         } else {
@@ -583,10 +712,33 @@ private final class WeTypeSwipeKey: UIControl {
         }
     }
 
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        handleBegin(at: touch.location(in: self))
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        handleMove(to: touch.location(in: self))
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        handleEnd(at: touch?.location(in: self))
+    }
+
     override func cancelTracking(with event: UIEvent?) {
         backgroundColor = GoutouTheme.key
-        committedEarly = false
         onEndPreview?()
+        guard !committedEarly else {
+            committedEarly = false
+            return
+        }
+        // 2.5 触摸被系统取消时不丢字：直接结算已按下的主/副字符
+        committedEarly = true
+        if isSwipedUp {
+            onCommitSub?(subText)
+        } else {
+            onCommitMain?(mainText)
+        }
     }
 }
 

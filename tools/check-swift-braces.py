@@ -76,6 +76,7 @@ def main():
     files += sorted(glob.glob(os.path.join(repo, "tools", "Agent*Check", "main.swift")))
     files += sorted(glob.glob(os.path.join(repo, "tools", "PanelUITests", "*.swift")))
     files.append(os.path.join(repo, "tools", "NineKeyCheck", "main.swift"))
+    files.append(os.path.join(repo, "tools", "TypingBench", "main.swift"))
     files.append(os.path.join(repo, "tools", "ChatLayoutCheck", "main.swift"))
     files.append(os.path.join(repo, "tools", "AppGroupProbeCheck", "main.swift"))
     files.append(os.path.join(repo, "tools", "SharedChatStoreCheck", "main.swift"))

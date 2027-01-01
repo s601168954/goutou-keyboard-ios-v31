@@ -1666,7 +1666,7 @@ let yyPrefix = lmProvider.decodeNineKey(
 )
 expect(yyPrefix.candidates.prefix(3).contains("越用"), "9839664 前 3 候选必须包含「越用」（实得 \(yyPrefix.candidates.prefix(5))）")
 
-// 3. 18 条真实高频微信口语 T9 整句金标（含「越X越Y」与「A不A」泛化构式）
+// 3. 16 条 T9 整句回归用例（注意：这 16 条整句均原样存在于内置词库中，仅作防退化回归，不代表真实打字准确率；真实准确率请看 tools/TypingBench）
 let goldenTop1Cases: [(String, String)] = [
     ("983524983426", "越来越好"),
     ("983526983944826", "越看越喜欢"),

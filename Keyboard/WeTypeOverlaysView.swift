@@ -9,7 +9,7 @@ final class WeTypeCandidateGridView: UIView {
     private let filterRow = UIStackView()
     private let allFilterBtn = NineKeyButton(type: .system)
     private let singleCharFilterBtn = NineKeyButton(type: .system)
-    private let scrollView = UIScrollView()
+    private let scrollView = GoutouScrollView()
     private let stack = UIStackView()
 
     private var allCandidates: [String] = []
@@ -230,7 +230,7 @@ final class WeTypeSymbolPanelView: UIView {
     private var selectedCategory = 0
     private let categoryStack = UIStackView()
     private var categoryButtons: [NineKeyButton] = []
-    private let gridScroll = UIScrollView()
+    private let gridScroll = GoutouScrollView()
     private let gridStack = UIStackView()
 
     override init(frame: CGRect) {
@@ -268,6 +268,8 @@ final class WeTypeSymbolPanelView: UIView {
 
         gridScroll.showsVerticalScrollIndicator = false
         gridScroll.alwaysBounceVertical = true
+        gridScroll.delaysContentTouches = false
+        gridScroll.canCancelContentTouches = true
         gridScroll.translatesAutoresizingMaskIntoConstraints = false
 
         gridStack.axis = .vertical
@@ -598,7 +600,7 @@ final class WeTypeClipboardPanelView: UIView {
     var onAnalyzeAsNext: ((String) -> Void)?
     var onClose: (() -> Void)?
 
-    private let scrollView = UIScrollView()
+    private let scrollView = GoutouScrollView()
     private let stack = UIStackView()
     private var items: [String] = []
 

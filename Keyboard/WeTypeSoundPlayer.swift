@@ -50,6 +50,11 @@ final class WeTypeSoundPlayer {
         guard now - lastPlayTime >= 0.020 else { return }
         lastPlayTime = now
 
+        if pack == "system" {
+            UIDevice.current.playInputClick()
+            return
+        }
+
         let cacheKey = "\(pack)_\(kind.rawValue)"
         if let sid = soundIDs[cacheKey] {
             AudioServicesPlaySystemSound(sid)
@@ -67,7 +72,7 @@ final class WeTypeSoundPlayer {
 
     private func preloadCurrentPack() {
         let pack = activePackID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pack.isEmpty, pack != "off" else { return }
+        guard !pack.isEmpty, pack != "off", pack != "system" else { return }
         for kind in [SoundKind.key, .space, .delete] {
             let cacheKey = "\(pack)_\(kind.rawValue)"
             if soundIDs[cacheKey] == nil, let sid = loadSoundID(pack: pack, kind: kind) {

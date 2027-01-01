@@ -846,4 +846,521 @@ final class TypingStabilityTests: XCTestCase {
         probeBtn?.sendActions(for: .touchUpInside)
         XCTAssertEqual(actions, ["probe:你平时下班一般几点能撤"])
     }
+
+    // MARK: - v5.0.21 手感止血回归测试（2.1–2.9）
+
+    /// 2.1 滑得动：候选栏、智能回复条、展开候选网格、符号网格、九键左侧标点与拼音列的滚动视图均支持在按钮上起手滑动。
+    @MainActor
+    func testV5021ScrollViewsCancelButtonTouches() throws {
+        func findScrollViews(_ root: UIView) -> [UIScrollView] {
+            var list: [UIScrollView] = []
+            if let sv = root as? UIScrollView { list.append(sv) }
+            for sub in root.subviews { list.append(contentsOf: findScrollViews(sub)) }
+            return list
+        }
+
+        let probeButton = NineKeyButton(type: .custom)
+
+        let topBar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: WeTypeTopBarView.fixedHeight))
+        let topScrolls = findScrollViews(topBar)
+        XCTAssertEqual(topScrolls.count, 2, "顶栏应包含候选栏与智能回复条 2 个滚动视图")
+        for sv in topScrolls {
+            XCTAssertTrue(sv is GoutouScrollView, "顶栏滚动视图必须使用 GoutouScrollView")
+            XCTAssertFalse(sv.delaysContentTouches)
+            XCTAssertTrue(sv.canCancelContentTouches)
+            XCTAssertTrue(sv.touchesShouldCancel(in: probeButton), "按在候选/智能回复按钮上必须能滑动")
+        }
+
+        let grid = WeTypeCandidateGridView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
+        let gridScrolls = findScrollViews(grid)
+        XCTAssertEqual(gridScrolls.count, 1)
+        XCTAssertTrue(gridScrolls[0].touchesShouldCancel(in: probeButton), "展开候选网格按在按钮上必须能滑动")
+
+        let symPanel = WeTypeSymbolPanelView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))
+        let symScrolls = findScrollViews(symPanel)
+        XCTAssertEqual(symScrolls.count, 1)
+        XCTAssertTrue(symScrolls[0].touchesShouldCancel(in: probeButton), "符号面板按在按钮上必须能滑动")
+
+        let nineKey = NineKeyKeyboardView(showsGlobeKey: false)
+        nineKey.frame = CGRect(x: 0, y: 0, width: 390, height: 198)
+        let nineScrolls = findScrollViews(nineKey)
+        XCTAssertEqual(nineScrolls.count, 2, "九键左列应包含标点与拼音 2 个滚动视图")
+        for sv in nineScrolls {
+            XCTAssertTrue(sv is GoutouScrollView, "九键左列必须使用 GoutouScrollView")
+            XCTAssertTrue(sv.touchesShouldCancel(in: probeButton), "九键左列按在标点/拼音按钮上必须能滑动")
+        }
+    }
+
+    /// 2.2 不乱序：模拟「字母未抬起就按空格」200 次与「字母未抬起就按删除」200 次，以及符号/中英键，错序必须严格为 0。
+    @MainActor
+    func testV5021RapidRollover200SpaceAnd200DeleteZeroReordering() throws {
+        final class ActionRecorder: FullPinyinKeyboardViewDelegate {
+            var events: [String] = []
+            func fullKeyboard(_ view: FullPinyinKeyboardView, didTrigger action: FullKeyboardAction) {
+                switch action {
+                case .letter(let ch): events.append("L:\(ch)")
+                case .space: events.append("SPACE")
+                case .delete: events.append("DEL")
+                case .showSymbols: events.append("SYM")
+                case .toggleMode: events.append("MODE")
+                default: break
+                }
+            }
+        }
+
+        let kb = FullPinyinKeyboardView(isChineseMode: true, showsGlobeKey: false)
+        kb.frame = CGRect(x: 0, y: 0, width: 390, height: 198)
+        kb.layoutIfNeeded()
+        let recorder = ActionRecorder()
+        kb.delegate = recorder
+        let space = try XCTUnwrap(kb.spaceButtonForTesting)
+        let letters = ["a", "s", "d", "f", "g", "h", "j", "k", "l", "w", "o", "n", "i"]
+
+        var spaceOutOfOrder = 0
+        for idx in 0..<200 {
+            let ch = letters[idx % letters.count]
+            recorder.events.removeAll()
+            XCTAssertTrue(kb.simulateLetterBeginForTesting(ch))
+            // 字母手指未抬起，直接按下并抬起空格，随后再抬起字母
+            space.simulateTouchBeginForTesting(at: CGPoint(x: 40, y: 18))
+            space.simulateTouchEndForTesting(at: CGPoint(x: 42, y: 18))
+            kb.simulateLetterEndForTesting(ch)
+            if recorder.events != ["L:\(ch)", "SPACE"] {
+                spaceOutOfOrder += 1
+            }
+        }
+        XCTAssertEqual(spaceOutOfOrder, 0, "字母未抬起就按空格 200 次，错序/重复必须严格为 0")
+
+        var deleteOutOfOrder = 0
+        for idx in 0..<200 {
+            let ch = letters[idx % letters.count]
+            recorder.events.removeAll()
+            XCTAssertTrue(kb.simulateLetterBeginForTesting(ch))
+            // 字母手指未抬起，直接按删除，随后再抬起字母
+            kb.simulateDeletePressForTesting()
+            kb.simulateLetterEndForTesting(ch)
+            if recorder.events != ["L:\(ch)", "DEL"] {
+                deleteOutOfOrder += 1
+            }
+        }
+        XCTAssertEqual(deleteOutOfOrder, 0, "字母未抬起就按删除 200 次，错序/重复必须严格为 0")
+
+        // 符号与中英键同样先结算未抬起字母
+        recorder.events.removeAll()
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("n"))
+        kb.simulateSymbolPressForTesting()
+        kb.simulateLetterEndForTesting("n")
+        XCTAssertEqual(recorder.events, ["L:n", "SYM"], "未抬起字母按符号键必须先结算字母")
+
+        recorder.events.removeAll()
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("i"))
+        kb.simulateModePressForTesting()
+        kb.simulateLetterEndForTesting("i")
+        XCTAssertEqual(recorder.events, ["L:i", "MODE"], "未抬起字母按中英键必须先结算字母")
+    }
+
+    /// 2.3 不误发：有拼音时回车只上屏且标题为「确定」，0.4 秒内再按回车忽略；九键「重输」变「换行」同样 0.4 秒保护；无拼音回车零延迟不误吞。
+    @MainActor
+    func testV5021ReturnKeyConfirmOnlyAndCooldownGuards() throws {
+        let table = makeSyntheticTable()
+        let (vc, window) = makeController(table: table)
+        defer { window.isHidden = true }
+
+        var fakeNow: TimeInterval = 100.0
+        vc.nowProviderForTesting = { fakeNow }
+
+        var inserted: [String] = []
+        var newlineCount = 0
+        vc.onHostTextInsertedForTesting = { inserted.append($0) }
+        vc.onHostNewlineInsertedForTesting = { newlineCount += 1 }
+
+        var prefs = GoutouKeyboardPrefs()
+        prefs.bigramPredictionEnabled = false
+        vc.setTypingPrefsForTesting(prefs)
+
+        // 2.3a 26 键全拼：有拼音时标题为「确定」，回车只上屏不发换行，0.4s 内忽略，0.4s 后正常发送
+        vc.switchTypingModeForTesting(fullPinyin: true)
+        for ch in "nihao" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        XCTAssertEqual(vc.activeFullKeyboardViewForTesting?.returnButtonTitleForTesting, "确定", "26 键有拼音时回车标题必须为「确定」")
+
+        vc.triggerFullKeyboardActionForTesting(.returnKey)
+        XCTAssertEqual(inserted, ["你好"], "有拼音按回车应只把拼音上屏")
+        XCTAssertEqual(newlineCount, 0, "有拼音按回车严禁发送/换行")
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "")
+        XCTAssertNotEqual(vc.activeFullKeyboardViewForTesting?.returnButtonTitleForTesting, "确定", "上屏后回车标题应恢复")
+
+        fakeNow = 100.25
+        vc.triggerFullKeyboardActionForTesting(.returnKey)
+        XCTAssertEqual(newlineCount, 0, "上屏后 0.4 秒内再按回车必须忽略")
+
+        fakeNow = 100.45
+        vc.triggerFullKeyboardActionForTesting(.returnKey)
+        XCTAssertEqual(newlineCount, 1, "超过 0.4 秒后再按回车应正常发送/换行")
+
+        // 2.3b 九宫格：有拼音时标题「确定」+ 0.4s 回车保护 + 「重输」变「换行」0.4s 保护
+        inserted.removeAll()
+        newlineCount = 0
+        fakeNow = 200.0
+        vc.switchTypingModeForTesting(fullPinyin: false)
+        for d in "64426" { vc.triggerNineKeyActionForTesting(.digit(d)) }
+        XCTAssertEqual(vc.activeNineKeyViewForTesting?.returnButtonTitleForTesting, "确定", "九键有拼音时回车标题必须为「确定」")
+        XCTAssertEqual(vc.activeNineKeyViewForTesting?.contextRightButtonTitleForTesting, "重输")
+
+        vc.triggerNineKeyActionForTesting(.returnKey)
+        XCTAssertEqual(inserted, ["你好"])
+        XCTAssertEqual(newlineCount, 0)
+        fakeNow = 200.30
+        vc.triggerNineKeyActionForTesting(.returnKey)
+        XCTAssertEqual(newlineCount, 0, "九键上屏后 0.4 秒内再按回车必须忽略")
+        fakeNow = 200.42
+        vc.triggerNineKeyActionForTesting(.returnKey)
+        XCTAssertEqual(newlineCount, 1)
+
+        // 重输 → 换行 0.4s 保护
+        newlineCount = 0
+        fakeNow = 300.0
+        for d in "96" { vc.triggerNineKeyActionForTesting(.digit(d)) }
+        XCTAssertEqual(vc.activeNineKeyViewForTesting?.contextRightButtonTitleForTesting, "重输")
+        vc.triggerNineKeyActionForTesting(.clear)
+        XCTAssertEqual(vc.activeNineKeyViewForTesting?.contextRightButtonTitleForTesting, "换行")
+
+        fakeNow = 300.25
+        vc.triggerNineKeyActionForTesting(.newline)
+        XCTAssertEqual(newlineCount, 0, "九键「重输」刚变回「换行」0.4 秒内按换行必须忽略")
+
+        fakeNow = 300.45
+        vc.triggerNineKeyActionForTesting(.newline)
+        XCTAssertEqual(newlineCount, 1, "超过 0.4 秒后九键「换行」应正常工作")
+
+        // 2.3c 普通无拼音状态（含空格刚上屏后立刻按发送）：零延迟、绝不误吞
+        inserted.removeAll()
+        newlineCount = 0
+        fakeNow = 400.0
+        vc.switchTypingModeForTesting(fullPinyin: true)
+        for ch in "wo" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        vc.triggerFullKeyboardActionForTesting(.space)
+        XCTAssertEqual(inserted, ["我"])
+        fakeNow = 400.05
+        vc.triggerFullKeyboardActionForTesting(.returnKey)
+        XCTAssertEqual(newlineCount, 1, "空格上屏后无拼音按回车/发送必须立刻生效，不得被 0.4 秒冷却误吞")
+    }
+
+    /// 2.4 空格：抬起且位移 <18pt 一律是空格不丢；无拼音时横移 ≥18pt 或长按进光标模式；有拼音不进光标模式。
+    @MainActor
+    func testV5021SpacebarTapUnder18ptCursorOver18ptAndBlockedWhileComposing() throws {
+        final class NineRecorder: NineKeyKeyboardViewDelegate {
+            var spaceCount = 0
+            var cursorMoves: [Int] = []
+            func nineKeyKeyboardView(_ view: NineKeyKeyboardView, didTrigger action: NineKeyAction) {
+                switch action {
+                case .space: spaceCount += 1
+                case .moveCursor(let off): cursorMoves.append(off)
+                default: break
+                }
+            }
+        }
+
+        let nine = NineKeyKeyboardView(showsGlobeKey: false)
+        nine.frame = CGRect(x: 0, y: 0, width: 390, height: 198)
+        nine.layoutIfNeeded()
+        var composing = false
+        nine.isComposingProvider = { composing }
+        let rec = NineRecorder()
+        nine.delegate = rec
+        let space = try XCTUnwrap(nine.spaceButtonForTesting)
+
+        // 2.4a 微小位移 <18pt（0pt / 10pt / 17pt）一律出空格，绝不丢键
+        for drift: CGFloat in [0, 10, 17] {
+            space.simulateTouchBeginForTesting(at: CGPoint(x: 50, y: 20))
+            space.simulateTouchMoveForTesting(to: CGPoint(x: 50 + drift, y: 20))
+            space.simulateTouchEndForTesting(at: CGPoint(x: 50 + drift, y: 20))
+        }
+        XCTAssertEqual(rec.spaceCount, 3, "位移 <18pt 抬起必须 100% 触发空格，不得丢键")
+        XCTAssertTrue(rec.cursorMoves.isEmpty, "位移 <18pt 不得触发移光标")
+
+        // 2.4b 无拼音横移 >=18pt：进入光标模式，抬起不发空格
+        rec.spaceCount = 0
+        rec.cursorMoves.removeAll()
+        space.simulateTouchBeginForTesting(at: CGPoint(x: 50, y: 20))
+        space.simulateTouchMoveForTesting(to: CGPoint(x: 70, y: 20))
+        XCTAssertTrue(space.isInCursorModeForTesting)
+        space.simulateTouchMoveForTesting(to: CGPoint(x: 84, y: 20))
+        space.simulateTouchEndForTesting(at: CGPoint(x: 84, y: 20))
+        XCTAssertEqual(rec.spaceCount, 0, "进入光标模式后抬起不得插入空格")
+        XCTAssertFalse(rec.cursorMoves.isEmpty, "横移 >=18pt 应触发移光标")
+
+        // 2.4c 无拼音长按：进入光标模式，拖拽移光标，抬起不发空格
+        rec.spaceCount = 0
+        rec.cursorMoves.removeAll()
+        space.simulateTouchBeginForTesting(at: CGPoint(x: 50, y: 20))
+        space.simulateLongPressFireForTesting()
+        XCTAssertTrue(space.isInCursorModeForTesting)
+        space.simulateTouchMoveForTesting(to: CGPoint(x: 64, y: 20))
+        space.simulateTouchEndForTesting(at: CGPoint(x: 64, y: 20))
+        XCTAssertEqual(rec.spaceCount, 0)
+        XCTAssertEqual(rec.cursorMoves, [1])
+
+        // 2.4d 有拼音时：横移 >=18pt 与长按均严禁进入光标模式；位移 <18pt 照常触发空格上屏
+        composing = true
+        rec.spaceCount = 0
+        rec.cursorMoves.removeAll()
+        space.simulateTouchBeginForTesting(at: CGPoint(x: 50, y: 20))
+        space.simulateLongPressFireForTesting()
+        space.simulateTouchMoveForTesting(to: CGPoint(x: 82, y: 20))
+        XCTAssertFalse(space.isInCursorModeForTesting, "有拼音时严禁进入光标模式")
+        space.simulateTouchEndForTesting(at: CGPoint(x: 82, y: 20))
+        XCTAssertTrue(rec.cursorMoves.isEmpty, "有拼音时不得移光标")
+
+        space.simulateTouchBeginForTesting(at: CGPoint(x: 50, y: 20))
+        space.simulateTouchMoveForTesting(to: CGPoint(x: 60, y: 20))
+        space.simulateTouchEndForTesting(at: CGPoint(x: 60, y: 20))
+        XCTAssertEqual(rec.spaceCount, 1, "有拼音时位移 <18pt 抬起必须正常触发空格提交")
+    }
+
+    /// 2.5 26 键上滑符号沿用九宫格规则（>=44pt、明显向上、无拼音），且系统取消触摸时不丢字。
+    @MainActor
+    func testV5021FullPinyinSwipeUpThresholdAndTouchCancelNoDrop() throws {
+        // 门禁纯函数断言
+        XCTAssertFalse(FullPinyinKeyboardView.shouldTriggerSwipeUpSymbol(startedWhileComposing: true, dy: 60, dx: 0))
+        XCTAssertFalse(FullPinyinKeyboardView.shouldTriggerSwipeUpSymbol(startedWhileComposing: false, dy: 24, dx: 0))
+        XCTAssertFalse(FullPinyinKeyboardView.shouldTriggerSwipeUpSymbol(startedWhileComposing: false, dy: 48, dx: 28))
+        XCTAssertTrue(FullPinyinKeyboardView.shouldTriggerSwipeUpSymbol(startedWhileComposing: false, dy: 48, dx: 6))
+
+        final class FullRecorder: FullPinyinKeyboardViewDelegate {
+            var events: [String] = []
+            func fullKeyboard(_ view: FullPinyinKeyboardView, didTrigger action: FullKeyboardAction) {
+                switch action {
+                case .letter(let ch): events.append("L:\(ch)")
+                case .literal(let s): events.append("SUB:\(s)")
+                default: break
+                }
+            }
+        }
+
+        let kb = FullPinyinKeyboardView(isChineseMode: true, showsGlobeKey: false)
+        kb.frame = CGRect(x: 0, y: 0, width: 390, height: 198)
+        kb.layoutIfNeeded()
+        var composing = false
+        kb.isComposingProvider = { composing }
+        let rec = FullRecorder()
+        kb.delegate = rec
+
+        // 2.5a 无拼音小幅上滑 24pt 不触发副符号，仍出主字母 a
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("a", at: CGPoint(x: 15, y: 60)))
+        kb.simulateLetterMoveForTesting("a", to: CGPoint(x: 15, y: 36))
+        kb.simulateLetterEndForTesting("a", at: CGPoint(x: 15, y: 36))
+        XCTAssertEqual(rec.events, ["L:a"])
+
+        // 2.5b 无拼音严格垂直上滑 50pt 出副符号 @
+        rec.events.removeAll()
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("a", at: CGPoint(x: 15, y: 60)))
+        kb.simulateLetterMoveForTesting("a", to: CGPoint(x: 18, y: 10))
+        kb.simulateLetterEndForTesting("a", at: CGPoint(x: 18, y: 10))
+        XCTAssertEqual(rec.events, ["SUB:@"])
+
+        // 2.5c 有拼音时即便上滑 50pt 也不触发副符号
+        composing = true
+        rec.events.removeAll()
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("a", at: CGPoint(x: 15, y: 60)))
+        kb.simulateLetterMoveForTesting("a", to: CGPoint(x: 15, y: 10))
+        kb.simulateLetterEndForTesting("a", at: CGPoint(x: 15, y: 10))
+        XCTAssertEqual(rec.events, ["L:a"])
+
+        // 2.5d 系统取消触摸不丢字，且已被 rollover 提前结算的键不重复出字
+        composing = false
+        rec.events.removeAll()
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("w"))
+        kb.simulateLetterCancelForTesting("w")
+        XCTAssertEqual(rec.events, ["L:w"], "触摸被系统取消时不得丢字")
+
+        rec.events.removeAll()
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("w"))
+        XCTAssertTrue(kb.simulateLetterBeginForTesting("o"))
+        kb.simulateLetterCancelForTesting("w")
+        kb.simulateLetterEndForTesting("o")
+        XCTAssertEqual(rec.events, ["L:w", "L:o"], "已被 rollover 结算的键取消时不得重复出字")
+    }
+
+    /// 2.6 不残留：复现并验证键盘收起、点到别处、宿主清空、宿主自变、切输入框时引擎与 markedText 一起复位，不写两遍拼音且绝不误删正文。
+    @MainActor
+    func testV5021NoComposingResidueOrDuplicatePinyinAndPreserveHostText() throws {
+        let table = makeSyntheticTable()
+        let (vc, window) = makeController(table: table)
+        defer { window.isHidden = true }
+
+        var fakeNow: TimeInterval = 500.0
+        vc.nowProviderForTesting = { fakeNow }
+
+        let doc1 = UUID()
+        vc.simulateDocumentSwitchForTesting(doc1)
+        vc.switchTypingModeForTesting(fullPinyin: true)
+
+        var inserted: [String] = []
+        var deleteBackwardCalls = 0
+        var unmarkCalls = 0
+        vc.onHostTextInsertedForTesting = { inserted.append($0) }
+        vc.onHostDeleteBackwardForTesting = { deleteBackwardCalls += 1 }
+        vc.onUnmarkTextForTesting = { _ in unmarkCalls += 1 }
+
+        // 2.6a 复现场景 1（键盘收起残留/写两遍）：打 wo 后收起键盘，引擎与 markedText 必须一起清空，重新打 ni 绝不携带旧 wo
+        for ch in "wo" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "wo")
+        XCTAssertTrue(vc.hasMarkedComposingTextForTesting)
+
+        vc.viewWillDisappear(false)
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "", "键盘收起必须清空 26 键拼音引擎")
+        XCTAssertFalse(vc.hasMarkedComposingTextForTesting, "键盘收起必须复位 markedText")
+
+        for ch in "ni" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        vc.triggerFullKeyboardActionForTesting(.space)
+        XCTAssertEqual(inserted, ["你"], "收起键盘后再打字不得残留/重复写入上次的 wo")
+
+        // 2.6b 复现场景 2（点到别处）：有正文「今天」并正在拼 wo，用户点到别处触发 selectionDidChange → 复位引擎且 0 误删
+        inserted.removeAll()
+        deleteBackwardCalls = 0
+        unmarkCalls = 0
+        vc.hostDraftOverrideForTesting = "今天"
+        for ch in "wo" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        fakeNow = 501.0
+        vc.selectionDidChange(nil)
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "", "点到别处必须清空拼音引擎防止再按空格写两遍")
+        XCTAssertFalse(vc.hasMarkedComposingTextForTesting)
+        XCTAssertEqual(deleteBackwardCalls, 0, "点到别处严禁误删用户已有正文")
+        XCTAssertEqual(unmarkCalls, 0, "点到别处外部变更仅本地复位，严禁向宿主发清空 markedText")
+
+        // 2.6c 复现场景 3（宿主清空文字）：正在拼 wo，宿主清空触发 textDidChange → 复位引擎且 0 误删
+        vc.hostDraftOverrideForTesting = "今天"
+        for ch in "wo" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        fakeNow = 502.0
+        vc.hostDraftOverrideForTesting = ""
+        vc.textDidChange(nil)
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "", "宿主清空文字后必须立即清空拼音引擎")
+        XCTAssertFalse(vc.hasMarkedComposingTextForTesting)
+        XCTAssertEqual(deleteBackwardCalls, 0)
+
+        // 2.6d 复现场景 4（宿主文本自己变化）：正在拼 wo，宿主变成无关正文 → 本地复位且绝不误删已有正文
+        unmarkCalls = 0
+        vc.hostDraftOverrideForTesting = "今天"
+        for ch in "wo" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        fakeNow = 503.0
+        vc.hostDraftOverrideForTesting = "宿主自己插入的正文"
+        vc.textDidChange(nil)
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "", "宿主文本外部变化时必须清空拼音引擎")
+        XCTAssertFalse(vc.hasMarkedComposingTextForTesting)
+        XCTAssertEqual(deleteBackwardCalls, 0, "宿主文本自己变化时严禁误删用户已有正文")
+        XCTAssertEqual(unmarkCalls, 0, "宿主文本自己变化时严禁发 setMarkedText(\"\") 误清正文")
+
+        // 2.6e 正常拼字回声不得误清：正在拼 wo，宿主回声「今天wo」或「今天」保持拼字态
+        vc.hostDraftOverrideForTesting = "今天"
+        for ch in "wo" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        fakeNow = 504.0
+        vc.hostDraftOverrideForTesting = "今天wo"
+        vc.textDidChange(nil)
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "wo", "正常的 markedText 回声绝不可误清当前拼音")
+    }
+
+    /// 2.7 长按删除：从拼音开始的长按，删到拼音空即停，绝不误删正文；松手重按才删正文（26 键与九键双验）。
+    @MainActor
+    func testV5021LongPressDeleteStopsAtComposingBoundary() throws {
+        let table = makeSyntheticTable()
+        let (vc, window) = makeController(table: table)
+        defer { window.isHidden = true }
+
+        var hostDeletes = 0
+        vc.onHostDeleteBackwardForTesting = { hostDeletes += 1 }
+        vc.hostDraftOverrideForTesting = "已有正文内容"
+
+        // 2.7a 26 键多字母拼音长按连删 10 次：只删掉 wo，正文 0 误删
+        vc.switchTypingModeForTesting(fullPinyin: true)
+        let fullKB = try XCTUnwrap(vc.activeFullKeyboardViewForTesting)
+        for ch in "wo" { vc.triggerFullKeyboardActionForTesting(.letter(ch)) }
+        fullKB.simulateDeleteLongPressForTesting(ticks: 10, releaseAfter: true)
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "")
+        XCTAssertEqual(hostDeletes, 0, "26 键从拼音开始长按删除，删到拼音空必须停，绝不能删正文")
+
+        // 2.7b 26 键单字母拼音起手长按：首击删完 w 后，长按连删不得穿透到正文
+        vc.triggerFullKeyboardActionForTesting(.letter("w"))
+        fullKB.simulateDeleteLongPressForTesting(ticks: 6, releaseAfter: true)
+        XCTAssertEqual(vc.currentFullPinyinLettersForTesting, "")
+        XCTAssertEqual(hostDeletes, 0, "单字母拼音起手长按删除也不得穿透到正文")
+
+        // 2.7c 松手后在无拼音态重新按住删除：正常连删正文（1 次按下 + 3 次连删 = 4）
+        fullKB.simulateDeleteLongPressForTesting(ticks: 3, releaseAfter: true)
+        XCTAssertEqual(hostDeletes, 4, "无拼音态重新按住删除应正常连续删除正文")
+
+        // 2.7d 九宫格同等验证
+        hostDeletes = 0
+        vc.switchTypingModeForTesting(fullPinyin: false)
+        let nineKB = try XCTUnwrap(vc.activeNineKeyViewForTesting)
+        for d in "9694" { vc.triggerNineKeyActionForTesting(.digit(d)) }
+        nineKB.simulateDeleteLongPressForTesting(ticks: 10, releaseAfter: true)
+        XCTAssertEqual(vc.currentNineKeyDigitsForTesting, "")
+        XCTAssertEqual(hostDeletes, 0, "九键从拼音开始长按删除，删到拼音空必须停，绝不能删正文")
+
+        nineKB.simulateDeleteLongPressForTesting(ticks: 2, releaseAfter: true)
+        XCTAssertEqual(hostDeletes, 3, "九键无拼音态重新按住删除应正常连续删除正文")
+    }
+
+    /// 2.8 换聊天就清场：切换输入框时清掉上一个人的 AI 候选、连发队列与私密提问状态。
+    @MainActor
+    func testV5021DocumentSwitchClearsPreviousChatSmartRepliesBurstAndPrivateInput() throws {
+        let table = makeSyntheticTable()
+        let (vc, window) = makeController(table: table)
+        defer { window.isHidden = true }
+
+        let doc1 = UUID()
+        let doc2 = UUID()
+        vc.simulateDocumentSwitchForTesting(doc1)
+        vc.seedPreStopArtifactsForTesting(
+            burstQueue: ["第一段", "第二段"],
+            preview: GoutouTwoStepPreview(
+                candidateText: "测试",
+                herPredictedReply: "",
+                herInnerOS: "",
+                attractionDelta: 0,
+                verdict: "",
+                yourNextMove: "",
+                upgradedCandidate: ""
+            ),
+            capsule: GoutouPendingDraftCapsule(personName: "林夏", text: "草稿", reason: "测试", readyAt: baseNow),
+            replies: ["上个聊天的候选1", "上个聊天的候选2"],
+            privateChat: [],
+            publicSnapshot: ""
+        )
+        vc.enterPrivateAgentInputForTesting(query: "她发句号啥意思")
+        XCTAssertFalse(vc.currentSmartRepliesForTesting.isEmpty)
+        XCTAssertFalse(vc.currentPendingBurstQueueForTesting.isEmpty)
+        XCTAssertTrue(vc.isPrivateInputActiveForTesting)
+        XCTAssertEqual(vc.currentPrivateAgentQueryForTesting, "她发句号啥意思")
+
+        vc.simulateDocumentSwitchForTesting(doc2)
+        XCTAssertTrue(vc.currentSmartRepliesForTesting.isEmpty, "切换输入框必须清掉上一个人的 AI 候选")
+        XCTAssertTrue(vc.currentPendingBurstQueueForTesting.isEmpty, "切换输入框必须清掉上一个人的连发队列")
+        XCTAssertFalse(vc.isPrivateInputActiveForTesting, "切换输入框必须退出私密提问态")
+        XCTAssertEqual(vc.currentPrivateAgentQueryForTesting, "", "切换输入框必须清空私密提问草稿")
+    }
+
+    /// 2.9 触觉与系统按键音 + 边缘系统手势延迟控制。
+    @MainActor
+    func testV5021HapticsSystemSoundAndEdgeGestureConfig() throws {
+        let table = makeSyntheticTable()
+        let (vc, window) = makeController(table: table)
+        defer { window.isHidden = true }
+
+        XCTAssertEqual(vc.preferredScreenEdgesDeferringSystemGestures, [.left, .right, .bottom])
+
+        vc.switchTypingModeForTesting(fullPinyin: false)
+        let nineKB = try XCTUnwrap(vc.activeNineKeyViewForTesting)
+        XCTAssertTrue(nineKB.enableInputClicksWhenVisible, "九键视图应声明支持系统按键音")
+
+        vc.switchTypingModeForTesting(fullPinyin: true)
+        let fullKB = try XCTUnwrap(vc.activeFullKeyboardViewForTesting)
+        XCTAssertTrue(fullKB.enableInputClicksWhenVisible, "26 键视图应声明支持系统按键音")
+
+        let prevPack = WeTypeSoundPlayer.shared.activePackID
+        defer { WeTypeSoundPlayer.shared.activePackID = prevPack }
+        WeTypeSoundPlayer.shared.activePackID = "system"
+        WeTypeSoundPlayer.shared.play(.key)
+        GoutouHaptics.prepare()
+    }
 }
