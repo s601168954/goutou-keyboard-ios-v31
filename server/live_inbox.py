@@ -203,6 +203,20 @@ def merge_incremental_messages(
     return merged, len(clean_in)
 
 
+def parse_list_time(label: Any, now: float) -> float:
+    """会话列表右上角的时间 → 时间戳（只精确到分钟，取那一分钟的末尾）。看不懂就当是刚刚。"""
+    text = re.sub(r"\s+", "", str(label or "")).replace("：", ":")
+    if not text or text == "刚刚":
+        return now
+    m = re.fullmatch(r"(昨天|前天)?(\d{1,2}):(\d{2})", text)
+    if m and int(m.group(2)) < 24 and int(m.group(3)) < 60:
+        day = _dt.datetime.fromtimestamp(now) - _dt.timedelta(days={"昨天": 1, "前天": 2}.get(m.group(1) or "", 0))
+        ts = day.replace(hour=int(m.group(2)), minute=int(m.group(3)), second=59, microsecond=0).timestamp()
+        # 列表上的时间比现在还晚：刚过零点，列表还没刷新
+        return ts if ts <= now + 60 else ts - 86400
+    return now - 2 * 86400 if re.search(r"昨天|前天|星期|周|/|月", text) else now
+
+
 def compute_thread_fingerprint(contact_name: str, messages: List[Dict[str, str]]) -> str:
     payload = contact_name + "\n" + "\n".join(
         f"{m.get('role', 'other')}:{_normalize_msg_text(m.get('text', ''))}" for m in messages[-12:]
@@ -628,7 +642,8 @@ class LiveInboxManager:
                     thread["latest_preview"] = preview[:80]
                     thread["latest_role"] = role
                     thread["updated_at"] = now_iso
-                    thread["last_activity_ts"] = now_ts - idx * 0.001
+                    # 刚从托盘里展开时，几小时前的旧消息也是「第一次看到」，以列表上写的时间为准
+                    thread["last_activity_ts"] = min(now_ts, parse_list_time(item.get("time_label"), now_ts)) - idx * 0.001
                     if new_fp != old_fp:
                         thread["replies"] = []
                         thread["reply_options"] = []
@@ -1156,6 +1171,8 @@ class LiveInboxManager:
             )
             read_now = None if pref else self._trusted_read_contact_locked()
             selected_name = pref if (pref and pref in self._threads) else (read_now or self._active_contact)
+            if selected_name not in self._threads:
+                selected_name = None  # 早就不在名单里的人
             if not selected_name and ordered:
                 selected_name = ordered[0]["contact_name"]
             active_thread = (
@@ -1292,9 +1309,9 @@ class LiveInboxManager:
     def _is_contact_certain_locked(self, name: Optional[str]) -> bool:
         """手机上打开的是谁，没人告诉我们。只有「就这一个人在等回复」才敢直接认定。"""
         thread = self._threads.get(name or "")
-        if not thread:
-            return True
         now = time.time()
+        if not thread:
+            return not any(self._is_waiting_for_me(t, now, 600) for t in self._threads.values())
         # 已经验证过「手机点开，红点就消失」：TA 的红点还在，说明你没打开 TA
         if self._is_read_signal_trusted() and int(thread.get("unread_count", 0) or 0) > 0:
             return False

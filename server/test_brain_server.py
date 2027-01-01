@@ -2494,6 +2494,34 @@ Write-Output ("OK:" + ($results -join ","))
         push(("再来一件", 0), ("又来一个", 0))
         self.assertIsNone(live._read_on_phone)
 
+    def test_55_old_messages_are_not_new_after_reopening(self) -> None:
+        import datetime as _dt
+        import time as _time
+        from server.live_inbox import parse_list_time
+
+        now = _dt.datetime(2027, 1, 2, 10, 30, 20).timestamp()
+        ago = lambda label: round((now - parse_list_time(label, now)) / 60)
+        self.assertEqual([ago(x) for x in ("10:30", "10:00", "8：15", "昨天 22:00", "", "刚刚", "看不懂")], [-1, 29, 134, 749, 0, 0, 0])
+        self.assertEqual([ago(x) for x in ("昨天", "星期三", "12/20", "1月1日")], [2880] * 4)
+        self.assertEqual(ago("23:58"), 631)
+
+        live = self.server.live_inbox
+        for name in ("测试甲", "测试乙"):
+            self.server.store.upsert_dossier({"person_id": name, "name": name})
+        live._active_contact = "早就不在名单里的人"
+        clock = _dt.datetime.now().strftime("%H:%M")
+        live.ingest_snapshot({"auto_generate_replies": False, "sessions": [
+            {"contact_name": "测试甲", "latest_preview": "在吗", "latest_role": "other", "unread_count": 1, "time_label": clock},
+            {"contact_name": "测试乙", "latest_preview": "昨天的话", "latest_role": "other", "unread_count": 0, "time_label": "昨天"},
+        ]})
+        d = live.get_inbox()
+        self.assertEqual((d["active_contact"], d["contact_certain"]), ("测试甲", True))  # 乙那条是旧的，不算在等
+        live._active_contact = "早就不在名单里的人"
+        live._threads["测试乙"].update(last_activity_ts=_time.time(), unread_count=1)
+        d = live.get_inbox()
+        self.assertFalse(d["contact_certain"])
+        self.assertEqual(len(d["suggested_contacts"]), 2)
+
     def test_54_same_name_people_are_never_mixed(self) -> None:
         from server.wechat_companion import convert_raw_uia_probe
 
