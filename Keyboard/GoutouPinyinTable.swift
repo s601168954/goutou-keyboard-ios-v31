@@ -3226,8 +3226,9 @@ final class GoutouPinyinTable {
             var wid = lm.wordId(for: entry.word)
             var penalty = user.bonus(for: entry.word)
             if wid == GoutouLexiconPro.oovWordId {
-                // 词库外的词多半是人名：前后搭配借用「他」的（跟他、给他 远多于 很他），自身频率仍按生僻词算
-                wid = lm.wordId(for: "他")
+                // 词库外的词多半是人名：前后搭配借用「妈妈」的（跟/叫/陪/约 后面常接，很/恨 后面不接），自身频率仍按生僻词算。
+                // 不用「他」：「跟他」在语料里是一个整词，「恨他」反而是高频搭配。
+                wid = lm.wordId(for: "妈妈")
                 penalty += GoutouUserLexicon.unknownWordLogProbQ16
                 if wid != GoutouLexiconPro.oovWordId { penalty -= lm.unigramLogProbQ16(wordId: wid) }
             }

@@ -605,6 +605,10 @@ struct GoutouBrainHealthStatus: Codable, Equatable {
     let version: String
     let mcpToolCount: Int
     let modelsConfigured: [String]
+    /// 最近一次出句：第一条 / 全部用了多少毫秒，以及最近一次失败的原因
+    var lastFirstMs: Int? = nil
+    var lastTotalMs: Int? = nil
+    var lastError: String = ""
 }
 
 enum GoutouBrainServerClient {
@@ -635,7 +639,10 @@ enum GoutouBrainServerClient {
             ok: (dict["ok"] as? Bool) ?? true,
             version: (dict["version"] as? String) ?? "unknown",
             mcpToolCount: (dict["mcp_tool_count"] as? Int) ?? 0,
-            modelsConfigured: (dict["models"] as? [String]) ?? []
+            modelsConfigured: (dict["models"] as? [String]) ?? [],
+            lastFirstMs: (dict["last_timing_ms"] as? [String: Any])?["first"] as? Int,
+            lastTotalMs: (dict["last_timing_ms"] as? [String: Any])?["total"] as? Int,
+            lastError: (dict["last_error"] as? String) ?? ""
         )
     }
 

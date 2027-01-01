@@ -156,6 +156,8 @@ struct GoutouKeyboardPrefs: Codable, Equatable {
     private static let v409AutoScanMigratedKey = "goutou.keyboard.prefs.v409.autoscan.migrated"
 
     private static let updatedAtKey = "goutou.keyboard.prefs.v3.updatedAt"
+    /// 键盘在「完全访问」下弹出时报到用
+    static let fullAccessSeenKey = "goutou.keyboard.fullAccessSeenAt"
 
     /// 主 App 和键盘共用一份：共享区与本进程各存一份，谁新用谁的（没开完全访问时键盘写不进共享区）。
     static func load() -> GoutouKeyboardPrefs {

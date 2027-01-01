@@ -269,6 +269,10 @@ func runSelfCheck() {
     store.recordComposedWord("林知夏", syllables: ["lin", "zhi", "xia"])
     store.recordComposedWord("林知夏", syllables: ["lin", "zhi", "xia"])
     assertCheck(t9First(nameKey).first == nameSent, "learned name must appear inside a whole sentence (got \(t9First(nameKey).prefix(3)))")
+    // wo pei lin zhi xia qu yi yuan / jiao lin zhi xia yi qi lai
+    for (key, want) in [("967345469449427894" + "9826", "我陪林知夏去医院"), ("5426546944942" + "94" + "74" + "524", "叫林知夏一起来")] {
+        assertCheck(t9First(key).prefix(3).contains(want), "learned name must fit other sentences (got \(t9First(key).prefix(3)))")
+    }
     assertCheck(prov.decodeFullPinyin(rawPinyin: "wogenlinzhixiachifan", precedingContext: "", limit: 12).candidates.first == nameSent, "26-key must use the same learned name")
     store.block("林知夏")
     assertCheck(!t9First(nameKey).contains(nameSent), "blocked word must disappear")

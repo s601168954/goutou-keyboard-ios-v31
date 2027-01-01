@@ -596,6 +596,8 @@ class FastReplyEngine:
         llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
         llm_stream_fn: Optional[Callable[..., Tuple[Optional[Dict[str, Any]], str, str]]] = None,
     ) -> None:
+        self.last_timing_ms: Dict[str, int] = {}
+        self.last_error = ""
         self.store = store
         self.violates_fn = violates_fn
         self.llm_json_fn = llm_json_fn
@@ -820,6 +822,7 @@ class FastReplyEngine:
             parsed["replies"] = [c["text"] for c in parsed["reply_cards"]]
             total_ms = int((time.monotonic() - started) * 1000)
             parsed["timing_ms"] = {"first": first_ms[0] if first_ms else total_ms, "total": total_ms}
+            self.last_timing_ms, self.last_error = parsed["timing_ms"], ""
             parsed["used_llm"] = True
             parsed["model"] = model
             parsed["skills_used"] = [s["title"] for s in routed_skills]
@@ -827,6 +830,7 @@ class FastReplyEngine:
 
         reason_code = err_code or "bad_json"
         human_reason = err_human or ("返回格式异常" if raw is None else "结果未通过雷区或格式校验")
+        self.last_error = human_reason
         return {
             "ok": False,
             "used_llm": False,

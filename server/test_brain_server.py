@@ -2267,5 +2267,59 @@ Write-Output ("OK:" + ($results -join ","))
             self.assertNotIn(secret, self.server.llm_config_path.read_text(encoding="utf-8"))
 
 
+    def test_47_pairing_code_is_one_time_and_burns_after_wrong_tries(self) -> None:
+        def claim(code):
+            try:
+                st, _, raw = self._req("POST", "/v1/pair/claim", {"code": code}, auth=False)
+                return st, json.loads(raw)
+            except urllib.error.HTTPError as exc:
+                return exc.code, {}
+
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self._req("POST", "/v1/pair/new", {}, auth=False)  # 隧道进来的请求也显示为本机地址，所以必须带密码
+        self.assertEqual(denied.exception.code, 401)
+
+        def new():
+            return json.loads(self._req("POST", "/v1/pair/new", {})[2])
+
+        code = new()["code"]
+        self.assertEqual(claim("wrong")[0], 403)
+        status, res = claim(code)
+        self.assertEqual((status, res["token"]), (200, self.token))
+        self.assertEqual(claim(code)[0], 403)  # 只能用一次
+
+        code = new()["code"]
+        for _ in range(5):
+            claim("wrong")
+        self.assertEqual(claim(code)[0], 403)  # 错 5 次作废
+
+        code = new()["code"]
+        self.server.pairing._expires = 0
+        self.assertEqual(claim(code)[0], 403)  # 过期
+
+        self.server.remember_public_host("127.0.0.1:8765")
+        self.assertEqual(self.server.public_url(), "")
+        self.server.remember_public_host("demo.example:5000")
+        self.assertEqual(new()["public_url"], "https://demo.example:5000")
+        self.server.remember_public_host("192.168.1.8:8765")
+        self.assertEqual(self.server.public_url(), "http://192.168.1.8:8765")
+
+    def test_48_qr_codes_decode(self) -> None:
+        from server.pairing import qr_matrix, qr_svg, qr_terminal
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest("OpenCV not installed")
+        for size in (12, 60, 110, 200):
+            text = ("goutouinput://pair?u=https%3A%2F%2Fdemo.example%3A5000&c=" + "aZ9_-" * 40)[:size]
+            m = qr_matrix(text)
+            img = np.pad(np.where(np.array(m), 0, 255).astype(np.uint8), 4, constant_values=255)
+            img = cv2.resize(img, None, fx=10, fy=10, interpolation=cv2.INTER_NEAREST)
+            self.assertEqual(cv2.QRCodeDetector().detectAndDecode(img)[0], text)
+            self.assertIn("<svg", qr_svg(m))
+            self.assertGreater(len(qr_terminal(m).splitlines()), 10)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1648,6 +1648,9 @@ final class KeyboardViewController: UIInputViewController {
             config = latestCfg
         }
         adoptSharedSettingsIfChanged()
+        if hasFullAccess {
+            SharedConstants.sharedDefaults?.set(Date().timeIntervalSince1970, forKey: GoutouKeyboardPrefs.fullAccessSeenKey)
+        }
         syncDocumentContextIfNeeded()
         updateReturnKeyTitle()
         if hasFullAccess && !isTypingOrEditingDraft {

@@ -24,6 +24,11 @@ on:
   push:
     branches:
       - main
+    # 只改电脑端或文档时不跑 iOS 打包
+    paths-ignore:
+      - 'server/**'
+      - 'docs/**'
+      - '**.md'
     tags:
       - 'adhoc-v*'
 
@@ -490,18 +495,6 @@ jobs:
           xcodegen generate
           xcodebuild -list -project $APP_NAME.xcodeproj
 
-      # 2.8 第 16 项：Debug 也要能构建（模拟器 SDK，不签名）
-      - name: Debug build check (simulator)
-        run: |
-          xcodebuild build \
-            -project $APP_NAME.xcodeproj \
-            -scheme $SCHEME \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            COMPILER_INDEX_STORE_ENABLE=NO
-
       - name: Gate nine-key result
         if: ${{ steps.ninekey.outcome == 'failure' }}
         run: |
@@ -849,6 +842,45 @@ jobs:
         run: |
           security delete-keychain $RUNNER_TEMP/app-signing.keychain-db 2>/dev/null || true
           rm -rf ~/private_keys
+
+  # 整个 App 的 Debug 构建（模拟器 SDK，不签名）：和主任务并行，编译错误直接写进注解
+  app-build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_PATH=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using Xcode: $XCODE_PATH"
+          sudo xcode-select -s "$XCODE_PATH"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-pkg"
+          (cd "$RUNNER_TEMP/xcodegen-pkg/xcodegen" && ./install.sh)
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Debug build check (simulator)
+        timeout-minutes: 30
+        run: |
+          set +e
+          set -o pipefail
+          xcodebuild build -project $APP_NAME.xcodeproj -scheme $SCHEME -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$RUNNER_TEMP/app.log"
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            msg=$(grep -E 'error: ' "$RUNNER_TEMP/app.log" | sed "s#$PWD/##" | sort -u | head -40 | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
+            echo "::error title=app build::$msg"
+          fi
+          exit $rc
 
   # 键盘模拟器测试单独一个任务：和主任务并行，不用排在几十步检查后面；失败的用例直接写进注解
   panel-tests:

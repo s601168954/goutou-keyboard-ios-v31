@@ -1988,6 +1988,26 @@ enum GoutouSovereignBrainClient {
         return (dict?["ok"] as? Bool) == true
     }
 
+    /// 用二维码里的一次性码换电脑的连接密码。
+    @available(iOS 15.0, macOS 12.0, *)
+    static func claimPairing(_ link: GoutouPairLink, timeoutSeconds: TimeInterval = 8.0) async -> (token: String?, hasModel: Bool, error: String?) {
+        guard let base = URL(string: link.address),
+              let req = makeRequest(
+                url: base.appendingPathComponent("v1/pair/claim"), method: "POST",
+                token: "", body: ["code": link.code], timeout: timeoutSeconds
+              ) else { return (nil, false, "二维码里的地址不对") }
+        let res = await performJSONWithStatus(req, timeout: timeoutSeconds)
+        if let dict = res.json, (dict["ok"] as? Bool) == true, let token = dict["token"] as? String {
+            return (token, (dict["llm_configured"] as? Bool) ?? false, nil)
+        }
+        switch res.statusCode {
+        case 403: return (nil, false, "二维码过期或用过了，请在电脑上重新生成。")
+        case 404, 401: return (nil, false, "电脑端版本太旧，请先更新并重启电脑端。")
+        case 0: return (nil, false, "连不上 \(link.host)，请确认电脑端开着、外网地址没变。")
+        default: return (nil, false, "电脑返回了错误（\(res.statusCode)）")
+        }
+    }
+
     /// 让电脑忘掉一个人（档案 + 聊天记录 + 学到的习惯）；`contactName` 和 `personID` 都空时清空全部聊天记录。
     /// 返回删了几条聊天；nil = 没连上或没成功。
     @available(iOS 15.0, macOS 12.0, *)
@@ -2023,6 +2043,36 @@ enum GoutouSovereignBrainClient {
         let detail = (dict["detail"] as? String) ?? ""
         let tracked = (dict["tracked_contacts"] as? Int) ?? 0
         return (state, detail, tracked)
+    }
+}
+
+/// 配对二维码 `goutouinput://pair?u=<电脑地址>&c=<一次性码>`。公网地址必须是 https，密码不走明文。
+struct GoutouPairLink: Equatable, Identifiable {
+    let address: String
+    let host: String
+    let code: String
+    var id: String { address + code }
+
+    init?(_ url: URL) {
+        guard url.scheme?.lowercased() == "goutouinput", url.host?.lowercased() == "pair",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let raw = items.first(where: { $0.name == "u" })?.value,
+              let code = items.first(where: { $0.name == "c" })?.value, (8...64).contains(code.count),
+              let target = URL(string: raw), let host = target.host, !host.isEmpty,
+              target.user == nil, target.query == nil, target.path.isEmpty || target.path == "/",
+              let scheme = target.scheme?.lowercased(),
+              scheme == "https" || (scheme == "http" && Self.isPrivate(host))
+        else { return nil }
+        let port = target.port.map { ":\($0)" } ?? ""
+        self.address = "\(scheme)://\(host)\(port)"
+        self.host = host + port
+        self.code = code
+    }
+
+    private static func isPrivate(_ host: String) -> Bool {
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, host.split(separator: ".").count == 4 else { return host.hasSuffix(".local") }
+        return parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 172 && (16...31).contains(parts[1]))
     }
 }
 

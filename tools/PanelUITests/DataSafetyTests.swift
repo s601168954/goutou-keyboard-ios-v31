@@ -109,4 +109,23 @@ final class DataSafetyTests: XCTestCase {
         XCTAssertGreaterThan(fresh.lexicon.bonus(for: "林知夏"), 0)
         XCTAssertNil(shared.data(forKey: GoutouUserFrequencyStore.restoreKey), "只恢复一次")
     }
+
+    /// 二维码只认自家格式：公网必须 https，不带账号、路径或参数。
+    func testPairLinkRejectsUnsafeAddresses() throws {
+        func link(_ address: String, code: String = "abcDEF_12-xyz") -> GoutouPairLink? {
+            var c = URLComponents()
+            c.scheme = "goutouinput"; c.host = "pair"
+            c.queryItems = [URLQueryItem(name: "u", value: address), URLQueryItem(name: "c", value: code)]
+            return c.url.flatMap(GoutouPairLink.init)
+        }
+        let ok = try XCTUnwrap(link("https://demo.example:5000"))
+        XCTAssertEqual(ok.address, "https://demo.example:5000")
+        XCTAssertEqual(ok.code, "abcDEF_12-xyz")
+        XCTAssertNotNil(link("http://192.168.1.8:8765"))
+        for bad in ["http://demo.example:5000", "https://a@demo.example", "https://demo.example/x", "https://demo.example?a=1", "ftp://demo.example", ""] {
+            XCTAssertNil(link(bad), bad)
+        }
+        XCTAssertNil(link("https://demo.example", code: "short"))
+        XCTAssertNil(GoutouPairLink(try XCTUnwrap(URL(string: "goutouinput://delta?u=https://demo.example&c=abcdefgh12"))))
+    }
 }

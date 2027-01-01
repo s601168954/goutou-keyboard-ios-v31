@@ -355,7 +355,8 @@ struct APIConfigView: View {
                         let status = await healthTask
                         let live = await liveTask
                         var llmSyncLine = ""
-                        if let status, status.ok, cfg.isReady {
+                        // 电脑自己有模型就不动它的
+                        if let status, status.ok, cfg.isReady, status.modelsConfigured.isEmpty {
                             let syncRes = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: cfg)
                             if syncRes.ok {
                                 llmSyncLine = "\n🤖 已自动同步模型（\(syncRes.models.first ?? cfg.model)）给电脑大脑，常驻自动预生成候选已激活"
@@ -396,22 +397,32 @@ struct APIConfigView: View {
                 Button {
                     persistConfig()
                     let cfg = currentConfig
+                    let stored = GoutouConfig.load()
+                    guard stored?.brainServerURL == cfg.brainServerURL, stored?.brainServerToken == cfg.brainServerToken else {
+                        brainHealthMessage = "⚠️ 没存上，请再点一次"
+                        return
+                    }
                     if cfg.isReady { saved = true }
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    brainHealthMessage = "✅ 已保存私有大脑地址与连接密码至本机与共享容器"
-                    if cfg.isReady && cfg.hasBrainServer {
-                        Task {
-                            let syncRes = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: cfg)
-                            await MainActor.run {
-                                if syncRes.ok {
-                                    brainHealthMessage = "✅ 已保存配置，并同步模型（\(syncRes.models.first ?? cfg.model)）至 PC 私有大脑（常驻自动出候选已开启）"
-                                }
-                            }
-                        }
-                    }
+                    brainHealthMessage = "✅ 地址和密码已保存"
                 } label: {
-                    Label("保存私有大脑配置", systemImage: "checkmark.shield")
+                    Label("保存电脑地址和密码", systemImage: "checkmark.shield")
                         .font(.subheadline)
+                }
+
+                if currentConfig.isReady {
+                    Button {
+                        Task {
+                            let cfg = currentConfig
+                            let res = await GoutouSovereignBrainClient.syncLLMConfigToBrainServer(config: cfg)
+                            brainHealthMessage = res.ok
+                                ? "✅ 电脑现在用：\(res.models.first ?? cfg.model)"
+                                : "⚠️ 电脑没换成：\(res.detail)"
+                        }
+                    } label: {
+                        Label("让电脑改用手机的模型", systemImage: "arrow.up.right.circle")
+                            .font(.subheadline)
+                    }
                 }
             }
 

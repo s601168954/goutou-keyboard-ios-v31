@@ -62,8 +62,7 @@ private struct StatusDashboardView: View {
     }
 
     private var isGoutouKeyboardEnabled: Bool {
-        let active = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") ?? []
-        return active.contains { $0.lowercased().contains("keyboard") || $0.lowercased().contains("goutou") }
+        GoutouKeyboardStatus.isAdded && GoutouKeyboardStatus.fullAccess != false
     }
 
     private var isPCOnline: Bool {
@@ -129,6 +128,9 @@ private struct StatusDashboardView: View {
                 config = GoutouConfig.load() ?? .empty
                 Task { await refreshStatus(autoSyncLLM: true) }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .goutouConfigChanged)) { _ in
+                Task { await refreshStatus(autoSyncLLM: true) }
+            }
         }
     }
 
@@ -162,7 +164,7 @@ private struct StatusDashboardView: View {
                 readinessLightRow(
                     icon: "keyboard.fill",
                     title: "狗头键盘与完全访问",
-                    subtitle: isGoutouKeyboardEnabled ? "已启用 · 切微信输入框即可使用" : "点击前往系统设置开启键盘与完全访问",
+                    subtitle: isGoutouKeyboardEnabled ? "已启用" : (GoutouKeyboardStatus.isAdded ? "还差「允许完全访问」；开过的话切一次狗头键盘就会变绿" : "去系统设置添加狗头键盘，并允许完全访问"),
                     state: isGoutouKeyboardEnabled ? .green : .amber,
                     badge: isGoutouKeyboardEnabled ? "已开启" : "去开启"
                 )
@@ -222,7 +224,11 @@ private struct StatusDashboardView: View {
                         if isPCOnline {
                             let count = liveInbox?.activeContacts.count ?? 0
                             let modelName = brainHealth?.modelsConfigured.first ?? config.model
-                            return "在线 · 已同步 \(count) 位会话 · 预生成模型 \(modelName)"
+                            if let err = brainHealth?.lastError, !err.isEmpty { return "在线 · \(modelName) 刚才出错：\(err)" }
+                            if let first = brainHealth?.lastFirstMs, let total = brainHealth?.lastTotalMs {
+                                return String(format: "在线 · %@ · 第一条 %.1f 秒，全部 %.1f 秒", modelName, Double(first) / 1000, Double(total) / 1000)
+                            }
+                            return "在线 · \(count) 个会话 · \(modelName)"
                         }
                         return pcStatusMessage ?? "暂未连上 PC 后端，请确认电脑已启动伴侣与内网穿透"
                     }()
