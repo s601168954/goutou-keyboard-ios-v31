@@ -64,7 +64,11 @@ jobs:
             Keyboard/FullPinyinInputEngine.swift \
             Shared/GoutouUserFrequencyStore.swift \
             tools/TypingBench/main.swift \
-            -o "$RUNNER_TEMP/typingbench"
+            -o "$RUNNER_TEMP/typingbench" > "$RUNNER_TEMP/tb.log" 2>&1 || {
+              cat "$RUNNER_TEMP/tb.log"
+              echo "::error title=typingbench compile::$(grep error: "$RUNNER_TEMP/tb.log" | sort -u | head -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"
+              exit 1
+            }
 
       - name: Run Engine Self-Check (incremental parity, lv/nv, T9 typo, LRU, threads)
         shell: bash

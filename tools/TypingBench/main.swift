@@ -428,10 +428,14 @@ case "learn":
     func simulate(learning: Bool) -> [Int] {
         let suite = "goutou.bench.learn.\(UUID().uuidString)"
         let store = GoutouUserFrequencyStore(defaults: UserDefaults(suiteName: suite)!)
-        table.externalUserLexicon = learning ? { store.lexicon } : nil
-        table.externalUserBoostLookup = learning ? { store.boostCandidates(forPinyin: $0, candidates: $1) } : nil
+        table.externalUserLexicon = nil
+        table.externalUserBoostLookup = nil
+        if learning {
+            table.externalUserLexicon = { store.lexicon }
+            table.externalUserBoostLookup = { store.boostCandidates(forPinyin: $0, candidates: $1) }
+        }
         table.clearIncrementalDecodeCache()
-        return rows.map { r in
+        return rows.map { (r: [String]) -> Int in
             var syls = r[1].split(separator: " ").map(String.init)
             var rest = r[0]
             let engine = NineKeyInputEngine(table: table)
@@ -461,16 +465,19 @@ case "learn":
                 syls.removeFirst(min(syls.count, pick.item.text.count))
                 rest.removeFirst(pick.item.text.count)
             }
-            if run.count >= 2 { store.recordComposedWord(run.map(\.0).joined(), syllables: run.flatMap(\.1)) }
+            if run.count >= 2 { store.recordComposedWord(run.map { $0.0 }.joined(), syllables: run.flatMap { $0.1 }) }
             return presses
         }
     }
     let on = simulate(learning: true), off = simulate(learning: false)
     let half = rows.count / 2
     func mean(_ a: ArraySlice<Int>) -> Double { Double(a.reduce(0, +)) / Double(max(1, a.count)) }
+    let onFirst: Double = mean(on[..<half]), onLater: Double = mean(on[half...])
+    let offFirst: Double = mean(off[..<half]), offLater: Double = mean(off[half...])
+    let selfGain: Double = (onLater / onFirst - 1) * 100
+    let vsOff: Double = (onLater / offLater - 1) * 100
     print(String(format: "learn first100 %.2f later100 %.2f (%.1f%%) | no-learning first100 %.2f later100 %.2f | later100 on-vs-off %.1f%%",
-                 mean(on[..<half]), mean(on[half...]), (mean(on[half...]) / mean(on[..<half]) - 1) * 100,
-                 mean(off[..<half]), mean(off[half...]), (mean(on[half...]) / mean(off[half...]) - 1) * 100))
+                 onFirst, onLater, selfGain, offFirst, offLater, vsOff))
 default:
     fputs("Unknown mode: \(mode) (expected t9|py|latT9|latPY|selfcheck|learn)\n", stderr)
     exit(2)

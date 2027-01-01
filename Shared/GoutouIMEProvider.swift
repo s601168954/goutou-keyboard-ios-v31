@@ -208,12 +208,12 @@ final class GoutouUserLexicon {
             guard !e.syllables.isEmpty else { continue }
             let joined = e.syllables.joined()
             py[joined, default: []].append(e)
-            dg[Self.digits(of: joined), default: []].append(e)
+            dg[GoutouUserLexicon.digits(of: joined), default: []].append(e)
         }
         byPinyin = py
         byDigits = dg
         bonusByWord = bonus
-        contextGrams = Self.grams(of: contextText)
+        contextGrams = GoutouUserLexicon.grams(of: contextText)
     }
 
     func entries(forPinyin key: String) -> [Entry] { byPinyin[key] ?? [] }
