@@ -88,7 +88,7 @@ def _call_gateway_json(
         except Exception:
             pass
         meta["error"] = f"HTTP {exc.code}: {err_body}"
-        if exc.code == 429 or any(k in err_body.lower() for k in ("quota", "rate_limit", "rate limit", "insufficient")):
+        if exc.code in (401, 403, 429) or any(k in err_body.lower() for k in ("quota", "rate_limit", "rate limit", "insufficient")):
             raise QuotaExceededError(meta["error"])
         return None, meta
     except Exception as exc:
@@ -406,7 +406,7 @@ def evaluate_one_case(
         )
         last_meta.clear()
         last_meta.update({"error": out[2], "finish_reason": out[1]})
-        if out[1] == "quota_exceeded":
+        if out[1] == "quota_exceeded" or "401" in str(out[2]):
             raise QuotaExceededError(out[2])
         return out
 
