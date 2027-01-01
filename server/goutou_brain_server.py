@@ -405,6 +405,12 @@ class BrainStore:
                     verified_at TEXT DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_sent_feedback_contact ON sent_feedback(contact_name, id);
+                CREATE TABLE IF NOT EXISTS refused_replies (
+                    contact_name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (contact_name, text)
+                );
                 CREATE TABLE IF NOT EXISTS style_rules (
                     rule_key TEXT PRIMARY KEY,
                     rule_text TEXT NOT NULL,
@@ -641,6 +647,7 @@ class BrainStore:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM chat_messages WHERE created_at < ?", (cutoff,))
             deleted = int(cur.rowcount or 0)
+            conn.execute("DELETE FROM refused_replies WHERE created_at < ?", (cutoff,))
         self._last_chat_purge_ts = time.time()
         return deleted
 
@@ -660,6 +667,7 @@ class BrainStore:
             if cname:
                 deleted = int(conn.execute("DELETE FROM chat_messages WHERE contact_name = ?", (cname,)).rowcount or 0)
                 conn.execute("DELETE FROM sent_feedback WHERE contact_name = ?", (cname,))
+                conn.execute("DELETE FROM refused_replies WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM contact_aliases WHERE canonical_name = ?", (cname,))
         for p in pids:
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", p)[:64]
@@ -673,6 +681,7 @@ class BrainStore:
             conn.execute("PRAGMA secure_delete = ON")
             deleted = int(conn.execute("DELETE FROM chat_messages").rowcount or 0)
             conn.execute("DELETE FROM sent_feedback")
+            conn.execute("DELETE FROM refused_replies")
             conn.execute("DELETE FROM style_rules")
             conn.execute("DELETE FROM kv_meta WHERE k = 'unread_cleared_log_v1'")
         return deleted
@@ -840,6 +849,24 @@ class BrainStore:
                 ORDER BY id DESC LIMIT ?
                 """,
                 (cname, cname, max(1, int(limit))),
+            ).fetchall()
+        return [str(r["text"]) for r in rows]
+
+    def remember_refused(self, contact_name: str, replies: List[str]) -> None:
+        """「换一批」= 这几句都不要。太短的（好呀、哈哈）不记，下次可能正合适。"""
+        cname = str(contact_name or "").strip()
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        rows = [(cname, str(t).strip()[:200], now) for t in replies[:6] if len(str(t).strip()) >= 6]
+        if not cname or not rows:
+            return
+        with self._lock, self._connect() as conn:
+            conn.executemany("INSERT OR REPLACE INTO refused_replies VALUES (?, ?, ?)", rows)
+
+    def list_refused(self, contact_name: str, limit: int = 60) -> List[str]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT text FROM refused_replies WHERE contact_name = ? ORDER BY created_at DESC LIMIT ?",
+                (str(contact_name or "").strip(), max(1, int(limit))),
             ).fetchall()
         return [str(r["text"]) for r in rows]
 
@@ -1807,6 +1834,9 @@ class GoutouBrainServer:
                     req_id = str(body.get("request_id") or self.headers.get("X-Request-ID") or "").strip()
 
                     def _do_regen():
+                        # 润色时传来的旧候选不是被拒绝的，只有「换一批 / 换语气」才算
+                        if exclude_replies and not draft:
+                            app.store.remember_refused(app.live_inbox.resolve_contact_name(cname), exclude_replies)
                         res = app.live_inbox.regenerate_for_contact(
                             contact_name=cname,
                             tone_hint=tone_hint,

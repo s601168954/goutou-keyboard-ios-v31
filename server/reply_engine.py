@@ -695,6 +695,9 @@ class FastReplyEngine:
         facts = [str(f).strip() for f in ((dossier or {}).get("facts") or []) if str(f).strip()][:10]
         excluded = [str(x).strip() for x in (exclude_replies or []) if str(x).strip()]
 
+        # 对这个人点过「换一批」的句子，只在本地拦掉原句，不塞进提示词
+        refused = self.store.list_refused(cname) if not draft and hasattr(self.store, "list_refused") else []
+
         recent_msgs = [m for m in (messages or []) if str(m.get("text") or "").strip()][-MAX_CONTEXT_MESSAGES:]
         last_other = next((m.get("text", "") for m in reversed(recent_msgs) if m.get("role") == "other"), "")
         my_turn_done = bool(recent_msgs) and recent_msgs[-1].get("role") == "me"
@@ -764,7 +767,7 @@ class FastReplyEngine:
         )
 
         def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-            return self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded, known_text=known_text)
+            return self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text)
 
         # 第一条一写完就先送出去，不等三条齐；送出去的那条在最终结果里永远排第一，屏上不会换来换去
         started = time.monotonic()

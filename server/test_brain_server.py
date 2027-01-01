@@ -2320,6 +2320,25 @@ Write-Output ("OK:" + ($results -join ","))
             self.assertIn("<svg", qr_svg(m))
             self.assertGreater(len(qr_terminal(m).splitlines()), 10)
 
+    def test_49_refused_replies_do_not_come_back(self) -> None:
+        store = self.server.store
+        store.remember_refused("测试甲", ["周末一起去看展吧", "好呀"])
+        self.assertEqual(store.list_refused("测试甲"), ["周末一起去看展吧"])  # 短句不记
+        seen = []
+
+        def fake(system, user, *_a, **_k):
+            seen.append(system + user)
+            return {"replies": [{"text": "周末一起去看展吧"}, {"text": "你定时间，我来订票"}, {"text": "这周有点累，下周行不"}]}
+
+        engine = self.server.reply_engine.__class__(store, lambda *_: None, llm_json_fn=fake, fast_model="m")
+        msgs = [{"role": "other", "text": "周末干嘛"}]
+        texts = lambda who: engine.generate(who, msgs)["replies"]
+        self.assertNotIn("周末一起去看展吧", texts("测试甲"))
+        self.assertNotIn("周末一起去看展吧", seen[0])
+        self.assertIn("周末一起去看展吧", texts("测试乙"))  # 只对这个人生效
+        store.forget_contact("测试甲")
+        self.assertEqual(store.list_refused("测试甲"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

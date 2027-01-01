@@ -949,6 +949,10 @@ class LiveInboxManager:
             ).start()
         return applied
 
+    def resolve_contact_name(self, contact_name: str = "") -> str:
+        with self._lock:
+            return self._resolve_contact_name_locked(contact_name) if contact_name else (self._active_contact or "")
+
     def regenerate_for_contact(
         self,
         contact_name: str = "",
