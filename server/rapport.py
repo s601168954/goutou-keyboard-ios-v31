@@ -63,6 +63,7 @@ _REFUSE_RE = re.compile(
     r"|别(?:再)?.{0,3}(?:追|喜欢|等)我|对不起|抱歉|好人"
 )
 _BUDDY_RE = re.compile(r"哥们|兄弟|姐妹|闺蜜|介绍给|给你介绍|红娘")
+_BREAK_UP_RE = re.compile(r"分手|离婚|到此为止")  # 在一起的人吵架说「别烦我」是气话，说这几个字才当真
 _CUT_OFF_RE = re.compile(r"(?:别|不要|不用|不想|不会|没必要).{0,4}(?:联系|找我|发|聊|打扰|烦)|删(?:了|掉|除)|拉黑|到此为止")
 
 # 还没看过聊天时，先从备注名猜个大概
@@ -280,7 +281,7 @@ def read_signs(raw: Any, messages: Sequence[Dict[str, Any]], previous: Optional[
         hit = find_quote(item.get("q"), messages, SIGNS[kind][0])
         if hit is None:
             continue
-        if kind == "拒绝" and not (_REFUSE_RE.search(str(item["q"])) or _CUT_OFF_RE.search(str(item["q"]))):
+        if kind == "拒绝" and not any(rule.search(str(item["q"])) for rule in (_REFUSE_RE, _CUT_OFF_RE, _BREAK_UP_RE)):
             kind = "当哥们" if _BUDDY_RE.search(str(item["q"])) else "敷衍"
         text, on = str(hit.get("text") or "").strip()[:40], (_day(hit.get("created_at")) or _dt.date.today()).isoformat()
         rows = [r for r in out.get(kind, []) if r["q"] != text]
@@ -302,6 +303,7 @@ def judge(who: str, step: int, signs: Dict[str, List[Dict[str, str]]], sig: Dict
         who, step = "新认识", min(step, 5)
     if who == "恋人":
         step = TOGETHER
+        refused = cut_off = refused and any(_BREAK_UP_RE.search(r["q"]) for r in signs["拒绝"])
     elif who not in PRIVATE:
         step = 0  # 同事、客户、家人：再热情也不往那边想
     else:
@@ -440,10 +442,12 @@ def reasons(plan: Dict[str, Any], sig: Dict[str, int]) -> str:
     return line[:3] + line[3:].replace("TA ", "")  # 只在开头说一次 TA
 
 
-def is_cold(plan: Dict[str, Any], sig: Dict[str, int], messages: Sequence[Dict[str, Any]]) -> str:
-    """TA 在冷下来或一直很淡：返回一句依据，没有就返回空。"""
-    if sig["unanswered"] >= 2 and sig["quiet_hours"] >= 3:
+def is_cold(plan: Dict[str, Any], sig: Dict[str, int], messages: Sequence[Dict[str, Any]], together: bool = False) -> str:
+    """TA 在冷下来或一直很淡：返回一句依据，没有就返回空。过日子的人回「好」「嗯」很正常，不算。"""
+    if sig["unanswered"] >= (3 if together else 2) and sig["quiet_hours"] >= (12 if together else 3):
         return f"你连发了 {sig['unanswered']} 条，TA 还没回"
+    if together:
+        return ""
     hers = [str(m.get("text") or "") for m in messages if m.get("role") != "me"]
     if sig["she_short"] >= 3:
         return "TA 回得越来越短：" + "".join(f"「{t}」" for t in hers[-3:])
@@ -481,7 +485,7 @@ def card(
         at = _ts(plan.get("at"))
         later = [str(m.get("text") or "") for m in messages if _ts(m.get("created_at")) > at]
         openers = [o for o in plan.get("openers") or [] if not _asked_since(o, later)]  # 之后聊过的就不再提
-    out.update(opener=openers[0] if openers else "", openers=openers, next=plan.get("next") or "", avoid=hint(sig) or plan.get("avoid") or "")
+    out.update(opener=openers[0] if openers else "", openers=openers, next=plan.get("next") or "", avoid=(hint(sig) if 0 < now["step"] < TOGETHER else "") or plan.get("avoid") or "")
     if plan.get("refused") and not fixed:
         return {**out, "step": 0, "name": "只做朋友", "now": "TA 说过：" + _said(plan["signs"]["拒绝"][-1]), "next": "当朋友聊，别再提", "avoid": "别追问为什么"}
     if plan.get("taken") and not fixed:
@@ -491,7 +495,7 @@ def card(
     if not now["step"]:
         return {**out, "name": now["relation"], "now": why}
     label, need, how, dont = STEPS[now["step"]]
-    cold = is_cold(plan, sig, messages)
+    cold = is_cold(plan, sig, messages, now["step"] == TOGETHER)
     if cold:
         label = "淡下来了" if plan.get("moved") == "down" or plan.get("peak", 0) > now["step"] else label
         return {**out, "name": label, "trend": "淡了", "now": cold, "need": "TA 重新来找你", "next": out["next"] or "缓两天，换个 TA 感兴趣的话头", "avoid": plan.get("avoid") or "别连着追问"}

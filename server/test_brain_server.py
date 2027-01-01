@@ -2806,6 +2806,16 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual((shown["name"], shown["trend"]), ("淡下来了", "淡了"))
         self.assertIn("「嗯」「哦」「好」", shown["now"])
 
+        # 在一起的人：回「好」「嗯」是日常，吵架说「别烦我」是气话；说分手才当真
+        home = talk((30, "other", "结婚纪念日订饭没"), (6, "me", "晚上吃面行不"), (5, "other", "好"), (4, "me", "几点回"), (3, "other", "嗯"), (2, "me", "葱要不"), (1, "other", "行"))
+        wife = read(home, "恋人", 6, [("在一起", "结婚纪念日订饭没")])
+        shown = rapport.card(wife, rapport.signals(home, now.timestamp()), home, "测试甲")
+        self.assertEqual((shown["name"], shown["trend"], shown["avoid"]), ("在一起", "", "别拿以前的套路试探"))
+        angry = read(home + talk((0.5, "other", "别烦我")), "恋人", 6, [("拒绝", "别烦我")], wife)
+        self.assertEqual((angry["stop"], rapport.view(angry, "测试甲")["relation"]), (False, "恋爱"))
+        over = read(home + talk((0.5, "other", "我们分手吧")), "恋人", 6, [("拒绝", "我们分手吧")], wife)
+        self.assertTrue(over["stop"])
+
         # 昨天是同事今天成了朋友：连着两次都这么看才改口
         work = read(d2, "工作", 0, [])
         once = read(d2, "朋友", 0, [], work)
