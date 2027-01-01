@@ -1,0 +1,1202 @@
+# Goutou LM Dev Set (1200 held-out spoken Chinese utterances from LCCC valid/test [MIT] + CrossWOZ val [Apache-2.0] + KdConv dev/test [Apache-2.0])
+# Strictly excluded from training corpus and lexicon frequency estimation.
+那在这些周边的酒店里	na zai zhe xie zhou bian de jiu dian li	629249439439468242633548342654
+周边有能玩的地方吗	zhou bian you neng wan de di fang ma	9468242696863649263334326462
+颐和园评分高吗	yi he yuan ping fen gao ma	94439826746433642662
+多谢您了	duo xie nin le	38694364653
+玩累了想找个地方吃饭	wan lei le xiang zhao ge di fang chi fan	9265345394264942643343264244326
+就去这个酒店吧	jiu qu zhe ge jiu dian ba	5487894343548342622
+餐馆的周边有哪些酒店啊	can guan de zhou bian you na xie jiu dian a	226482633946824269686294354834262
+那么从这些周边的餐馆里	na me cong zhe xie zhou bian de can guan li	626326649439439468242633226482654
+不知道个景点是否符合要求	bu zhi dao ge jing dian shi fou fu he yao qiu	2894432643546434267443683843926748
+这家酒店的评分是多少呢	zhe jia jiu dian de ping fen shi duo shao ne	9435425483426337464336744386742663
+太谢谢你了	tai xie xie ni le	8249439436453
+地址在哪	di zhi zai na	3494492462
+周边有没有景点	zhou bian you mei you jing dian	9468242696863496854643426
+我要和家人出去游玩	wo yao he jia ren chu qu you wan	969264354273624878968926
+干锅传奇附近的餐馆	gan guo chuan qi fu jin de can guan	426486248267438546332264826
+你真是帮我大忙了呢	ni zhen shi bang wo da mang le ne	6494367442264963262645363
+白家大院周边有哪些酒店	bai jia da yuan zhou bian you na xie jiu dian	22454232982694682426968629435483426
+我俩尝尝美味	wo lia chang chang mei wei	965422426424264634934
+休息完想去游玩	xiu xi wan xiang qu you wan	948949269426478968926
+那它都有什么景点呀	na ta dou you shen me jing dian ya	62823689687436635464342692
+他家有什么特色菜啊	ta jia you shen me te se cai a	8254296874366383732242
+给推荐一家吧	gei tui jian yi jia ba	43488454269454222
+本来想在酒店附近找一个景点	ben lai xiang zai jiu dian fu jin zhao yi ge jing dian	236524942649245483426385469426944354643426
+能吃到馄饨的餐馆呀	neng chi dao hun tun de can guan ya	636424432648688633226482692
+能做虾滑的餐馆可以吗	neng zuo xia hua de can guan ke yi ma	6364986942482332264826539462
+你知道哪里比较适合吗	ni zhi dao na li bi jiao shi he ma	6494432662542454267444362
+谢谢你了	xie xie ni le	9439436453
+我哥非常想喝南瓜粥	wo ge fei chang xiang he nan gua zhou	96433342426494264436264829468
+在这些周边的餐馆里	zai zhe xie zhou bian de can guan li	9249439439468242633226482654
+你知道这个景点的游玩时间吗	ni zhi dao zhe ge jing dian de you wan shi jian ma	64944326943435464342633968926744542662
+溜达完以后	liu da wan yi hou	5483292694468
+天安门广场的地址是什么呀	tian an men guang chang de di zhi shi shen me ya	8426266364826424264333494474474366392
+这个酒店是什么类型的呀	zhe ge jiu dian shi shen me lei xing de ya	94343548342674474366353494643392
+孩子还没尽兴	hai zi hai mei jin xing	424944246345469464
+没关系的	mei guan xi de	63448269433
+那你知道这个酒店的地址吗	na ni zhi dao zhe ge jiu dian de di zhi ma	6264944326943435483426333494462
+它周边有什么酒店吗	ta zhou bian you shen me jiu dian ma	8294682426968743663548342662
+这个时间还是不错的	zhe ge shi jian hai shi bu cuo de	9434374454264247442828633
+地址是哪里	di zhi shi na li	349447446254
+北京明宇丽雅饭店听起来不错	bei jing ming yu li ya fan dian ting qi lai bu cuo	23454646464985492326342684647452428286
+是不是跟德云社有关系呀	shi bu shi gen de yun she you guan xi ya	744287444363398674396848269492
+这个景点的地址是在哪里	zhe ge jing dian de di zhi shi zai na li	943435464342633349447449246254
+我怕我俩找不到	wo pa wo lia zhao bu dao	967296542942628326
+借着机会我想多转一转	jie zhe ji hui wo xiang duo zhuan yi zhuan	543943544849694264386948269494826
+我想找一家舒适型的酒店	wo xiang zhao yi jia shu shi xing de jiu dian	96942649426945427487449464335483426
+请问它周边有什么餐馆	qing wen ta zhou bian you shen me can guan	746493682946824269687436632264826
+那不错呀	na bu cuo ya	622828692
+能帮我推荐一个吗	neng bang wo tui jian yi ge ma	63642264968845426944362
+太遗憾了	tai yi han le	8249442653
+有啥好推荐的吗	you sha hao tui jian de ma	96874242688454263362
+能吃到腰子的餐馆吗	neng chi dao yao zi de can guan ma	63642443269269433226482662
+好的我知道了	hao de wo zhi dao le	426339694432653
+你能查到车型和车牌信息吗	ni neng cha dao che xing he che pai xin xi ma	6463642423262439464432437249469462
+静之湖餐馆的评分是多少	jing zhi hu can guan de ping fen shi duo shao	54649444822648263374643367443867426
+那也无所谓了	na ye wu suo wei le	62939878693453
+这回知道了	zhe hui zhi dao le	94348494432653
+能帮我查一下酒店的地址吗	neng bang wo cha yi xia jiu dian de di zhi ma	6364226496242949425483426333494462
+他家评分是多少	ta jia ping fen shi duo shao	8254274643367443867426
+最后在帮找个酒店住宿吧	zui hou zai bang zhao ge jiu dian zhu su ba	984468924226494264354834269487822
+还挺多呢	hai ting duo ne	424846438663
+请帮我找一个景点	qing bang wo zhao yi ge jing dian	74642264969426944354643426
+谢谢你的帮助	xie xie ni de bang zhu	94394364332264948
+定好酒店我要出去吃饭	ding hao jiu dian wo yao chu qu chi fan	346442654834269692624878244326
+告诉我车型和车牌	gao su wo che xing he che pai	4267896243946443243724
+那也还可以	na ye hai ke yi	62934245394
+评分怎么样啊	ping fen zen me yang a	74643369366392642
+有合适的餐馆吗	you he shi de can guan ma	9684374433226482662
+我太开心了	wo tai kai xin le	9682452494653
+票价多钱了	piao jia duo qian le	7426542386742653
+这个景点的评分是几分	zhe ge jing dian de ping fen shi ji fen	943435464342633746433674454336
+这么多住宿的选择	zhe me duo zhu su de xuan ze	943633869487833982693
+咂摸也行	za mo ye xing	9266939464
+附近有什么好玩的景点么	fu jin you shen me hao wan de jing dian me	38546968743663426926335464342663
+它周边有什么景点吗	ta zhou bian you shen me jing dian ma	82946824269687436635464342662
+在帮我找一家经济型酒店	zai bang wo zhao yi jia jing ji xing jiu dian	92422649694269454254645494645483426
+这不叫事	zhe bu jiao shi	943285426744
+没有问题了	mei you wen ti le	6349689368453
+推荐几个	tui jian ji ge	88454265443
+这么多好玩的地方啊	zhe me duo hao wan de di fang a	94363386426926333432642
+我打算去北京牡丹宾馆	wo da suan qu bei jing mu dan bin guan	96327826782345464683262464826
+就去它家吧	jiu qu ta jia ba	548788254222
+这个酒店周边有没有景点啊	zhe ge jiu dian zhou bian you mei you jing dian a	94343548342694682426968634968546434262
+景点的游玩时间是多久啊	jing dian de you wan shi jian shi duo jiu a	546434263396892674454267443865482
+给我推荐一个吧	gei wo tui jian yi ge ba	434968845426944322
+它家地址在哪里啊	ta jia di zhi zai na li a	825423494492462542
+它家周边都有啥好玩的地方啊	ta jia zhou bian dou you sha hao wan de di fang a	8254294682426368968742426926333432642
+地址给我一下	di zhi gei wo yi xia	349444349694942
+您说的也对	nin shuo de ye dui	64674863393384
+帮我推荐一下	bang wo tui jian yi xia	226496884542694942
+好我记下了	hao wo ji xia le	426965494253
+这家餐馆要有金牌土豆丝哟	zhe jia can guan yao you jin pai tu dou si yo	9435422264826926968546724883687496
+非常感谢	fei chang gan xie	33424264426943
+给推荐一个呗	gei tui jian yi ge bei	43488454269443234
+真的是太谢谢你了	zhen de shi tai xie xie ni le	9436337448249439436453
+有地址吗	you di zhi ma	9683494462
+我朋友想吃松仁玉米和一锅鲜	wo peng you xiang chi song ren yu mi he yi guo xian	967364968942642447664736986443944869426
+酒店的周边有哪些餐馆啊	jiu dian de zhou bian you na xie can guan a	548342633946824269686294322648262
+那么它周边还有别的餐馆吗	na me ta zhou bian hai you bie de can guan ma	6263829468242642496824333226482662
+我感觉北京饭店不错	wo gan jue bei jing fan dian bu cuo	964265832345464326342628286
+珍宝馆地址在哪里	zhen bao guan di zhi zai na li	94362264826349449246254
+不过还是谢谢你呢	bu guo hai shi xie xie ni ne	284864247449439436463
+我想去餐馆吃干煸四季豆	wo xiang qu can guan chi gan bian si ji dou	969426478226482624442624267454368
+平时工作太忙了	ping shi gong zuo tai mang le	74647444664986824626453
+吃完饭我要去景点玩玩	chi wan fan wo yao qu jing dian wan wan	244926326969267854643426926926
+帮我叫下车	bang wo jiao xia che	2264965426942243
+有啥好地方可去的吗	you sha hao di fang ke qu de ma	96874242634326453783362
+他的周边也有餐馆喽	ta de zhou bian ye you can guan lou	823394682426939682264826568
+听起来不错嘛	ting qi lai bu cuo ma	8464745242828662
+周边有酒店吗	zhou bian you jiu dian ma	94682426968548342662
+秀水街门票是多少	xiu shui jie men piao shi duo shao	948748454363674267443867426
+你有这个景点的地址吗	ni you zhe ge jing dian de di zhi ma	649689434354643426333494462
+在这些周边酒店中	zai zhe xie zhou bian jiu dian zhong	92494394394682426548342694664
+在这两个景点里	zai zhe liang ge jing dian li	92494354264435464342654
+周边还有其他选择么	zhou bian hai you qi ta xuan ze me	94682426424968748298269363
+这个酒店的周边有没有餐馆啊	zhe ge jiu dian de zhou bian you mei you can guan a	943435483426339468242696863496822648262
+不好意思	bu hao yi si	284269474
+想找个地方住下了	xiang zhao ge di fang zhu xia le	9426494264334326494894253
+还想带父母去玩一玩	hai xiang dai fu mu qu wan yi wan	4249426432438687892694926
+你能帮我推荐一个能做这个菜	ni neng bang wo tui jian yi ge neng zuo zhe ge cai	64636422649688454269443636498694343224
+那不用愁饿了没地方吃饭了	na bu yong chou e le mei di fang chi fan le	62289664246835363434326424432653
+那就选这家了	na jiu xuan zhe jia le	62548982694354253
+有好地方吗	you hao di fang ma	96842634326462
+吃完饭正好可以游玩一下	chi wan fan zheng hao ke yi you wan yi xia	24492632694364426539496892694942
+知道它周边还有哪些景点吗	zhi dao ta zhou bian hai you na xie jing dian ma	9443268294682426424968629435464342662
+谢谢你的服务	xie xie ni de fu wu	94394364333898
+你能给我一些建议吗	ni neng gei wo yi xie jian yi ma	646364434969494354269462
+能吃到我想吃的菜就行	neng chi dao wo xiang chi de cai jiu xing	63642443269694264244332245489464
+我们想多几个选择的	wo men xiang duo ji ge xuan ze de	9663694264386544398269333
+这个景点我不是很感兴趣	zhe ge jing dian wo bu shi hen gan xing qu	94343546434269628744436426946478
+这个酒店周边都有什么景点呀	zhe ge jiu dian zhou bian dou you shen me jing dian ya	943435483426946824263689687436635464342692
+麻烦你帮我查一下酒店的价格	ma fan ni bang wo cha yi xia jiu dian de jia ge	62326642264962429494254834263354243
+有接机服务吗	you jie ji fu wu ma	96854354389862
+这家酒店的评分是多少	zhe jia jiu dian de ping fen shi duo shao	94354254834263374643367443867426
+吃饱喝足我要找一个景点逛逛	chi bao he zu wo yao zhao yi ge jing dian guang guang	24422643989692694269443546434264826448264
+明天约同学去吃饭	ming tian yue tong xue qu chi fan	64648426983866498378244326
+谢谢你了啊	xie xie ni le a	94394364532
+我特别想吃这个菜	wo te bie xiang chi zhe ge cai	96832439426424494343224
+安排完酒店	an pai wan jiu dian	267249265483426
+你太给力了亲	ni tai gei li le qin	648244345453746
+后末周要带孩子出去玩	hou mo zhou yao dai hai zi chu qu wan	4686694689263244249424878926
+哪个有这道菜	na ge you zhe dao cai	6243968943326224
+不过我还想找一个酒店做备选	bu guo wo hai xiang zhao yi ge jiu dian zuo bei xuan	2848696424942649426944354834269862349826
+那就他家吧	na jiu ta jia ba	625488254222
+酒店价格是	jiu dian jia ge shi	548342654243744
+帮我找个免费的景点	bang wo zhao ge mian fei de jing dian	22649694264364263343354643426
+能把地址告诉我一下不	neng ba di zhi gao su wo yi xia bu	6364223494442678969494228
+老书虫的地址在哪啊	lao shu chong de di zhi zai na a	526748246643334944924622
+就去这家好了	jiu qu zhe jia hao le	5487894354242653
+真是太便宜了	zhen shi tai pian yi le	943674482474269453
+它家周边都有什么酒店呀	ta jia zhou bian dou you shen me jiu dian ya	8254294682426368968743663548342692
+游玩时长你自己找到了吧	you wan shi chang ni zi ji zhao dao le ba	9689267442426464945494263265322
+代表作品有消失的爱人	dai biao zuo pin you xiao shi de ai ren	324242698674696894267443324736
+那此歌是哪年发行的呀	na ci ge shi na nian fa xing de ya	6224437446264263294643392
+她一定拿过奖吧	ta yi ding na guo jiang ba	82943464624865426422
+台湾金曲奖最佳年度歌曲奖	tai wan jin qu jiang zui jia nian du ge qu jiang	8249265467854264984542642638437854264
+也快要六十岁的人了	ye kuai yao liu shi sui de ren le	9358249265487447843373653
+真是个不错的地方	zhen shi ge bu cuo de di fang	9436744432828633343264
+那时他才三十岁	na shi ta cai san shi sui	6274482224726744784
+具体哪年上映的你知道吗	ju ti na nian shang ying de ni zhi dao ma	5884626426742649464336494432662
+挺好玩的	ting hao wan de	846442692633
+是免费开放的	shi mian fei kai fang de	7446426334524326433
+是他的第四张个人专辑	shi ta de di si zhang ge ren zhuan ji	7448233347494264437369482654
+他也挺幸运的	ta ye ting xing yun de	82938464946498633
+大贪官和珅在此居住过	da tan guan he shen zai ci ju zhu guo	3282648264374369242458948486
+他是演员吗	ta shi yan yuan ma	82744926982662
+我把我知道的都说了	wo ba wo zhi dao de dou shuo le	96229694432633368748653
+属于什么风格呢	shu yu shen me feng ge ne	7489874366333644363
+天安门城楼	tian an men cheng lou	84262663624364568
+也是全中国大学的典范	ye shi quan zhong guo da xue de dian fan	9374478269466448632983333426326
+你知道吗	ni zhi dao ma	6494432662
+也比较喜欢这种题村电影	ye bi jiao xi huan zhe zhong ti cun dian ying	93245426944826943946648428634269464
+主演张曼玉	zhu yan zhang man yu	9489269426462698
+看过好几遍	kan guo hao ji bian	526486426542426
+而且夏天湖边非常清凉	er qie xia tian hu bian fei chang qing liang	37743942842648242633424264746454264
+那必须得去看看了	na bi xu de qu kan kan le	622498337852652653
+这个电影我有点印象	zhe ge dian ying wo you dian yin xiang	943433426946496968342694694264
+这家公司都有哪些艺人啊	zhe jia gong si dou you na xie yi ren a	94354246647436896862943947362
+三十年前的歌曲了	san shi nian qian de ge qu le	7267446426742633437853
+很好记吧	hen hao ji ba	4364265422
+已经五十岁了	yi jing wu shi sui le	9454649874478453
+很有才气的	hen you cai qi de	4369682247433
+这家公司哪年成立的	zhe jia gong si na nian cheng li de	943542466474626426243645433
+恭王府我知道	gong wang fu wo zhi dao	466492643896944326
+他出生于日本东京	ta chu sheng yu ri ben dong jing	8224874364987423636645464
+看过训练日	kan guo xun lian ri	526486986542674
+他是一位日本人	ta shi yi wei ri ben ren	827449493474236736
+看了不下十遍	kan le bu xia shi bian	52653289427442426
+那岁数可真不小了	na sui shu ke zhen bu xiao le	6278474853943628942653
+这个我就不清楚了	zhe ge wo jiu bu qing chu le	943439654828746424853
+她的名气与演技上更厉害些	ta de ming qi yu yan ji shang geng li hai xie	8233646474989265474264436454424943
+你去过吗	ni qu guo ma	647848662
+博物馆共七层	bo wu guan gong qi ceng	269848264664742364
+明十三陵你去过吗	ming shi san ling ni qu guo ma	64647447265464647848662
+她今年岁数应该不小了吧	ta jin nian sui shu ying gai bu xiao le ba	82546642678474894644242894265322
+出品了很多优秀的电影	chu pin le hen duo you xiu de dian ying	248746534363869689483334269464
+那可是上过春节联欢晚会呀	na ke shi shang guo chun jie lian huan wan hui ya	62537447426448624865435426482692648492
+收费也没关系的	shou fei ye mei guan xi de	74683349363448269433
+票房多钱我倒是不知道	piao fang duo qian wo dao shi bu zhi dao	7426326438674269632674428944326
+周边景点有黑龙潭风景区	zhou bian jing dian you hei long tan feng jing qu	946824265464342696843456648263364546478
+故宫挺大的	gu gong ting da de	48466484643233
+那剧情你还记得吗	na ju qing ni hai ji de ma	6258746464424543362
+知道谷村美月吗	zhi dao gu cun mei yue ma	9443264828663498362
+这个还真不知道	zhe ge hai zhen bu zhi dao	94343424943628944326
+这个简单	zhe ge jian dan	943435426326
+那票房收入多钱啊	na piao fang shou ru duo qian a	627426326474687838674262
+你知道这个景点的开放时间吗	ni zhi dao zhe ge jing dian de kai fang shi jian ma	649443269434354643426335243264744542662
+悬疑片我很喜欢的	xuan yi pian wo hen xi huan de	98269474269643694482633
+你知道这是在哪里制片的吗	ni zhi dao zhe shi zai na li zhi pian de ma	64944326943744924625494474263362
+是由李泉作词与谱曲	shi you li quan zuo ci yu pu qu	74496854782698624987878
+能告诉我详细地址好吗	neng gao su wo xiang xi di zhi hao ma	6364426789694264943494442662
+这部可是最喜欢的科幻电影	zhe bu ke shi zui xi huan de ke huan dian ying	94328537449849448263353482634269464
+圆明园的兽首等	yuan ming yuan de shou shou deng	98266464982633746874683364
+才刚刚三十岁呀	cai gang gang san shi sui ya	2244264426472674478492
+那它的开放时间是什么时候	na ta de kai fang shi jian shi shen me shi hou	62823352432647445426744743663744468
+词曲创作者	ci qu chuang zuo zhe	2478248264986943
+都啥时候开放呀	dou sha shi hou kai fang ya	368742744468524326492
+一个性格特好的星座	yi ge xing ge te hao de xing zuo	944394644383426339464986
+你知道的它的开放时间吗	ni zhi dao de ta de kai fang shi jian ma	649443263382335243264744542662
+这个我也听过	zhe ge wo ye ting guo	9434396938464486
+是孙燕姿	shi sun yan zi	74478692694
+是北方最大的影视制作基地	shi bei fang zui da de ying shi zhi zuo ji di	7442343264984323394647449449865434
+你对哪个感兴趣啊	ni dui na ge gan xing qu a	6438462434269464782
+个别特展另收费	ge bie te zhan ling shou fei	4324383942654647468334
+卖座相当好了	mai zuo xiang dang hao le	62498694264326442653
+这个系列我都看了	zhe ge xi lie wo dou kan le	94343945439636852653
+看着她的这些奖项	kan zhe ta de zhe xie jiang xiang	52694382339439435426494264
+也是一个传奇	ye shi yi ge chuan qi	9374494432482674
+是很多人必去的景点	shi hen duo ren bi qu de jing dian	74443638673624783354643426
+洞中景物光怪陆离	dong zhong jing wu guang guai lu li	3664946645464984826448245854
+而且很不错	er qie hen bu cuo	3774343628286
+那专辑是闽南语吗	na zhuan ji shi min nan yu ma	6294826547446466269862
+你知道她有哪些作品吗	ni zhi dao ta you na xie zuo pin ma	64944326829686294398674662
+那你有公司的网址吗	na ni you gong si de wang zhi ma	626496846647433926494462
+木村飞影	mu cun fei ying	682863349464
+是澳大利亚演员	shi ao da li ya yan yuan	744263254929269826
+我知道了	wo zhi dao le	9694432653
+都快要七十年的片子	dou kuai yao qi shi nian de pian zi	368582492674744642633742694
+显贵洗浴	xian gui xi yu	94264849498
+两个感觉不一样	liang ge gan jue bu yi yang	542644342658328949264
+体验失重的浪摆滑梯	ti yan shi zhong de lang bai hua ti	849267449466433526422448284
+它是全天开放	ta shi quan tian kai fang	82744782684265243264
+算是不带遗憾离开	suan shi bu dai yi han li kai	7826744283249442654524
+黑暗骑士三部曲	hei an qi shi san bu qu	43426747447262878
+希望再让萱萱爆红一次	xi wang zai rang xuan xuan bao hong yi ci	94926492472649826982622646649424
+今年还不到三十岁	jin nian hai bu dao san shi sui	546642642428326726744784
+她确实也值得喜欢	ta que shi ye zhi de xi huan	827837449394433944826
+那他可真是厉害了	na ta ke zhen shi li hai le	62825394367445442453
+是她的第二张专辑	shi ta de di er zhang zhuan ji	74482333437942649482654
+知道你是天秤座	zhi dao ni shi tian cheng zuo	94432664744842624364986
+英国共同制片的	ying guo gong tong zhi pian de	946448646648664944742633
+我最喜欢他的唯一	wo zui xi huan ta de wei yi	96984944826823393494
+这里可以玩多久啊	zhe li ke yi wan duo jiu a	9435453949263865482
+要看是什么样的奖了	yao kan shi shen me yang de jiang le	9265267447436639264335426453
+当然看过了	dang ran kan guo le	326472652648653
+你知道她有什么成就吗	ni zhi dao ta you shen me cheng jiu ma	64944326829687436632436454862
+北京大学我就一直要去	bei jing da xue wo jiu yi zhi yao qu	234546432983965489494492678
+确实没有多大	que shi mei you duo da	78374463496838632
+这首歌不错	zhe shou ge bu cuo	94374684328286
+而且全片都是在岩手县取景	er qie quan pian dou shi zai yan shou xian qu jing	377437826742636874492492674689426785464
+我也听说了	wo ye ting shuo le	96938464748653
+那游玩大概需要多少时间	na you wan da gai xu yao duo shao shi jian	62968926324249892638674267445426
+杂书馆我听说过	za shu guan wo ting shuo guo	9274848269684647486486
+编剧和制片人	bian ju he zhi pian ren	242658439447426736
+你有时间可以看看的	ni you shi jian ke yi kan kan de	649687445426539452652633
+陈绮贞还是个创作型的艺人	chen qi zhen hai shi ge chuang zuo xing de yi ren	24367494364247444324826498694643394736
+那关于她的歌曲你知道哪些	na guan yu ta de ge qu ni zhi dao na xie	62482698823343786494432662943
+听说过一些	ting shuo guo yi xie	8464748648694943
+今年刚好四十岁	jin nian gang hao si shi sui	5466426426442674744784
+卧虎藏龙	wo hu cang long	964822645664
+摄影师及制片人	she ying shi ji zhi pian ren	7439464744549447426736
+至今被沙宝亮	zhi jin bei sha bao liang	94454623474222654264
+他毕业于关西大学专业部	ta bi ye yu guan xi da xue zhuan ye bu	8224939848269432983948269328
+看来你对他还是很了解呢	kan lai ni dui ta hai shi hen liao jie ne	5265246438482424744436542654363
+有多少员工呢	you duo shao yuan gong ne	96838674269826466463
+有三里屯	you san li tun	96872654886
+电影的票房怎么样啊	dian ying de piao fang zen me yang a	3426946433742632649366392642
+香港演员	xiang gang yan yuan	9426442649269826
+门票要多少钱	men piao yao duo shao qian	636742692638674267426
+它获得过奖项呢	ta huo de guo jiang xiang ne	8248633486542649426463
+你知道出品公司是哪家吗	ni zhi dao chu pin gong si shi na jia ma	649443262487464664747446254262
+开放时间点不错	kai fang shi jian dian bu cuo	52432647445426342628286
+这出品公司也算是下血本了	zhe chu pin gong si ye suan shi xia xue ben le	94324874646647493782674494298323653
+悠长的胡同	you chang de hu tong	9682426433488664
+跟咱们同龄人	gen zan men tong ling ren	43692663686645464736
+作曲也是他自已吧	zuo qu ye shi ta zi yi ba	986789374482949422
+爱丁堡大学荣誉博士	ai ding bao da xue rong yu bo shi	2434642263298376649826744
+从而正式进入演艺圈	cong er zheng shi jin ru yan yi quan	2664379436474454678926947826
+贵不贵啊	gui bu gui a	484284842
+这部影片一上映就反响不错	zhe bu ying pian yi shang ying jiu fan xiang bu cuo	9432894647426947426494645483269426428286
+那还用说	na hai yong shuo	6242496647486
+那关于陈奕迅个人你了解吗	na guan yu chen yi xun ge ren ni liao jie ma	624826982436949864373664542654362
+说都说不过来	shuo dou shuo bu guo lai	7486368748628486524
+这个我知道	zhe ge wo zhi dao	9434396944326
+那这个景点周边有别的景点吗	na zhe ge jing dian zhou bian you bie de jing dian ma	62943435464342694682426968243335464342662
+都说他学识很厉害	dou shuo ta xue shi hen li hai	36874868298374443654424
+比较了解的话	bi jiao liao jie de hua	245426542654333482
+也是他的经典之作	ye shi ta de jing dian zhi zuo	93744823354643426944986
+确实超赞	que shi chao zan	7837442426926
+收入很可观	shou ru hen ke guan	746878436534826
+美国著名男演员	mei guo zhu ming nan yan yuan	63448694864646269269826
+你反应好慢哦	ni fan ying hao man o	6432694644266266
+端午安康	duan wu an kang	382698265264
+哪天有空再烧一次	na tian you kong zai shao yi ci	628426968566492474269424
+不单单是女生	bu dan dan shi nv sheng	283263267446874364
+那不是工作么	na bu shi gong zuo me	6228744466498663
+去帮涛儿妈交话费去吧	qu bang tao er ma jiao hua fei qu ba	782264826376254264823347822
+我地度全部都颠婆黎嘎	wo de du quan bu dou dian po li ga	9633387826283683426765442
+没看见是儿童套餐	mei kan jian shi er tong tao can	6345265426744378664826226
+但是你仍然年轻	dan shi ni reng ran nian qing	32674464736472664267464
+笔芯已收到	bi xin yi shou dao	24946947468326
+也这么强大	ye zhe me qiang da	93943637426432
+周末愉快	zhou mo yu kuai	946866985824
+要过肩估计都要到寒假吧	yao guo jian gu ji dou yao dao han jia ba	9264865426485436892632642654222
+本周要交笔记的哟	ben zhou yao jiao bi ji de yo	2369468926542624543396
+这个房间还嘛	zhe ge fang jian hai ma	943433264542642462
+这衣服你穿起来好漂亮	zhe yi fu ni chuan qi lai hao piao liang	9439438642482674524426742654264
+我也开心能认识你	wo ye kai xin neng ren shi ni	9693524946636473674464
+可以看出个大概啊	ke yi kan chu ge da gai a	539452624843324242
+你朋友真多	ni peng you zhen duo	6473649689436386
+以前我也晕车很厉害的	yi qian wo ye yun che hen li hai de	94742696939862434365442433
+好想把他养的胖胖的	hao xiang ba ta yang de pang pang de	4269426422829264337264726433
+好用酷炫	hao yong ku xuan	4269664589826
+想看啥看啥	xiang kan sha kan sha	94264526742526742
+想你想你想着你	xiang ni xiang ni xiang zhe ni	942646494264649426494364
+你是不是也开始帮别人物色了	ni shi bu shi ye kai shi bang bie ren wu se le	6474428744935247442264243736987353
+我对你一直伪装为喜欢	wo dui ni yi zhi wei zhuang wei xi huan	963846494944934948264934944826
+你知道我没有看吗	ni zhi dao wo mei you kan ma	649443269663496852662
+因为我不喜欢啊	yin wei wo bu xi huan a	94693496289448262
+上个本科芋头	shang ge ben ke yu tou	74264432365398868
+千万别浪	qian wan bie lang	74269262435264
+有阵容半价皮肤没	you zhen rong ban jia pi fu mei	968943676642265427438634
+好可爱啊	hao ke ai a	42653242
+请做好准备	qing zuo hao zhun bei	74649864269486234
+你这手机还没丢	ni zhe shou ji hai mei diu	64943746854424634348
+自私的人螺纹都是反着穿	zi si de ren luo wen dou shi fan zhe chuan	94743373658693636874432694324826
+要去宜昌接驾吗	yao qu yi chang jie jia ma	92678942426454354262
+我麻麻的	wo ma ma de	96626233
+人都挤不下	ren dou ji bu xia	7363685428942
+一直都很关注你们哟	yi zhi dou hen guan zhu ni men yo	9494436843648269486463696
+哈哈哈好呀好呀	ha ha ha hao ya hao ya	4242424269242692
+你看完啊	ni kan wan a	645269262
+华农好饮可否	hua nong hao yin ke fou	482666442694653368
+是要去干嘛	shi yao qu gan ma	7449267842662
+明明是我的	ming ming shi wo de	646464647449633
+别难过了妹纸	bie nan guo le mei zhi	24362648653634944
+恩恩睡觉了	en en shui jiao le	36367484542653
+驼背不好	tuo bei bu hao	88623428426
+你喜欢听什么歌	ni xi huan ting shen me ge	64944826846474366343
+不是逃了吧	bu shi tao le ba	287448265322
+这话不是我说的	zhe hua bu shi wo shuo de	9434822874496748633
+小傻福你要面对现实接着干吧	xiao sha fu ni yao mian dui xian shi jie zhe gan ba	942674238649266426384942674454394342622
+你怎么知道	ni zen me zhi dao	6493663944326
+准备回家过年	zhun bei hui jia guo nian	94862344845424866426
+路过这里	lu guo zhe li	5848694354
+都看到你要流泪的样子了	dou kan dao ni yao liu lei de yang zi le	368526326649265485343392649453
+时不时会送小礼物	shi bu shi hui song xiao li wu	74428744484766494265498
+菩萨都叫他和你聊聊天	pu sa dou jiao ta he ni liao liao tian	78723685426824364542654268426
+我知道这是耳坠	wo zhi dao zhe shi er zhui	96944326943744379484
+因为这种烤肉有各种配菜啊	yin wei zhe zhong kao rou you ge zhong pei cai a	9469349439466452676896843946647342242
+你怎么辣么无聊	ni zen me la me wu liao	64936635263985426
+今年就是特别冷	jin nian jiu shi te bie leng	5466426548744832435364
+宿舍里还是媳妇最好看	su she li hai shi xi fu zui hao kan	78743544247449438984426526
+我这么有骨气的人	wo zhe me you gu qi de ren	9694363968487433736
+本来想自取的	ben lai xiang zi qu de	23652494264947833
+你的样子明明很迷茫	ni de yang zi ming ming hen mi mang	643392649464646464436646264
+等我睡醒晚上一起嗨	deng wo shui xing wan shang yi qi hai	33649674849464926742649474424
+你是牛猪管	ni shi niu zhu guan	647446489484826
+该用键盘的	gai yong jian pan de	4249664542672633
+梅菜扣肉你好	mei cai kou rou ni hao	63422456876864426
+谢谢牛奶姐	xie xie niu nai jie	943943648624543
+我还以为你也在附近上班呢	wo hai yi wei ni ye zai fu jin shang ban ne	96424949346493924385467426422663
+请看清楚	qing kan qing chu	74645267464248
+为什么不回我	wei shen me bu hui wo	9347436632848496
+认真的好同学	ren zhen de hao tong xue	7369436334268664983
+我还以为你猜的到的咧	wo hai yi wei ni cai de dao de lie	9642494934642243332633543
+他第一次说不知道又说四月底	ta di yi ci shuo bu zhi dao you shuo si yue di	8234942474862894432696874867498334
+天天整些事儿来	tian tian zheng xie shi er lai	842684269436494374437524
+但是我没钱去了	dan shi wo mei qian qu le	3267449663474267853
+我那是挺她	wo na shi ting ta	9662744846482
+你不用复习	ni bu yong fu xi	642896643894
+一路平安	yi lu ping an	9458746426
+一个闪现	yi ge shan xian	944374269426
+你身上有没有疤	ni shen shang you mei you ba	6474367426496863496822
+互相体谅嘛	hu xiang ti liang ma	4894264845426462
+健康和快乐最重要	jian kang he kuai le zui zhong yao	542652644358245398494664926
+为了我的报名费必须得去	wei le wo de bao ming fei bi xu de qu	934539633226646433424983378
+回家了么	hui jia le me	4845425363
+真心难过	zhen xin nan guo	9436946626486
+我都怀疑自己的牙	wo dou huai yi zi ji de ya	9636848249494543392
+我也能穿羡慕不	wo ye neng chuan xian mu bu	969363642482694266828
+他为什么会死	ta wei shen me hui si	8293474366348474
+一点都不好玩	yi dian dou bu hao wan	94342636828426926
+真心好闲	zhen xin hao xian	94369464269426
+又换岗了	you huan gang le	9684826426453
+老干妈是哪个	lao gan ma shi na ge	526426627446243
+好像流浪狗狗	hao xiang liu lang gou gou	426942645485264468468
+太棒了这个合集	tai bang le zhe ge he ji	824226453943434354
+咦生日快乐	yi sheng ri kuai le	947436474582453
+网上买的	wang shang mai de	92647426462433
+我平时动	wo ping shi dong	9674647443664
+为什么我的眼里常含泪水	wei shen me wo de yan li chang han lei shui	934743663963392654242644265347484
+请问您指的是游戏勿扰模式吗	qing wen nin zhi de shi you xi wu rao mo shi ma	74649366469443374496894987266674462
+那他有去安么	na ta you qu an me	6282968782663
+我来诸暨半点堵都没有	wo lai zhu ji ban dian du dou mei you	9652494854226342638368634968
+界山老鸭汤	jie shan lao ya tang	5437426526928264
+明晚见了哦	ming wan jian le o	64649265426536
+是我压根就没想过回去	shi wo ya gen jiu mei xiang guo hui qu	74496924365486349426448648478
+妈妈是不一样的	ma ma shi bu yi yang de	62627442894926433
+一定会很好的	yi ding hui hen hao de	94346448443642633
+但要考察仔细	dan yao kao cha zi xi	3269265262429494
+这个我也想吃	zhe ge wo ye xiang chi	94343969394264244
+我不太懂这样的眉毛	wo bu tai dong zhe yang de mei mao	96288243664943926433634626
+从你的前任来看的确不一样	cong ni de qian ren lai kan di que bu yi yang	2664643374267365245263478328949264
+也行吧尽量不要吃撑了	ye xing ba jin liang bu yao chi cheng le	9394642254654264289262442436453
+新年快乐	xin nian kuai le	9466426582453
+星星挺好看的	xing xing ting hao kan de	94649464846442652633
+正在经历	zheng zai jing li	94364924546454
+往哪走你又不告诉我	wang na zou ni you bu gao su wo	92646296864968284267896
+双眼睁开太阳当空照	shuang yan zheng kai tai yang dang kong zhao	748264926943645248249264326456649426
+我们爱你	wo men ai ni	966362464
+米线也是看得让人眼馋	mi xian ye shi kan de rang ren yan chan	649426937445263372647369262426
+还要面试	hai yao mian shi	4249266426744
+哪里病了	na li bing le	6254246453
+去了全是人	qu le quan shi ren	78537826744736
+伸到我家阳台了	shen dao wo jia yang tai le	743632696542926482453
+是你看不上我好吧	shi ni kan bu shang wo hao ba	7446452628742649642622
+祝节日快乐	zhu jie ri kuai le	94854374582453
+有什么好吃的推荐不	you shen me hao chi de tui jian bu	96874366342624433884542628
+你太没有原则了	ni tai mei you yuan ze le	6482463496898269353
+咱不结婚吗	zan bu jie hun ma	9262854348662
+你才笨呢	ni cai ben ne	6422423663
+多么痛的领悟	duo me tong de ling wu	38663866433546498
+一路走好	yi lu zou hao	9458968426
+我也想啊	wo ye xiang a	9693942642
+挺可爱的	ting ke ai de	8464532433
+你们真是辛苦	ni men zhen shi xin ku	64636943674494658
+我堆的比这个更阔爱	wo dui de bi zhe ge geng kuo ai	96384332494343436458624
+太开心了	tai kai xin le	82452494653
+啊啊啊她越来越像港剧女主角	a a a ta yue lai yue xiang gang ju nv zhu jue	222829835249839426442645868948583
+去地坛了	qu di tan le	783482653
+生日快乐	sheng ri kuai le	7436474582453
+我们的暖万	wo men de nuan wan	96636336826926
+啥表情包	sha biao qing bao	74224267464226
+加油工作	jia you gong zuo	5429684664986
+快快回来吧	kuai kuai hui lai ba	5824582448452422
+厦门没有	xia men mei you	942636634968
+我毕业大约五月底那里	wo bi ye da yue wu yue di na li	9624933298398983346254
+很明显国外媒体在大肆宣扬	hen ming xian guo wai mei ti zai da si xuan yang	4366464942648692463484924327498269264
+在章丘呢	zai zhang qiu ne	9249426474863
+不要带家长会好点吧	bu yao dai jia zhang hui hao dian ba	2892632454294264484426342622
+现在就是做给家人朋友	xian zai jiu shi zuo gei jia ren peng you	94269245487449864345427367364968
+不是宝龙	bu shi bao long	287442265664
+我有爱国	wo you ai guo	9696824486
+你是想要个孩子吗	ni shi xiang yao ge hai zi ma	6474494264926434249462
+笛子都快落灰了	di zi dou kuai luo hui le	3494368582458648453
+你又去旅行啦	ni you qu lv xing la	649687858946452
+又没让你坐	you mei rang ni zuo	968634726464986
+分配好了	fen pei hao le	33673442653
+你真是一个小机灵鬼	ni zhen shi yi ge xiao ji ling gui	64943674494439426545464484
+那你得等等我缓过来	na ni dei deng deng wo huan guo lai	626433433643364964826486524
+嫁出去的你	jia chu qu de ni	542248783364
+去石岐啊	qu shi qi a	78744742
+等我等我回来安抚你	deng wo deng wo hui lai an fu ni	336496336496484524263864
+不过现在忙好了	bu guo xian zai mang hao le	284869426924626442653
+不可能比我的猫肉乖不可能	bu ke neng bi wo de mao rou guai bu ke neng	28536364249633626768482428536364
+有空回家看看	you kong hui jia kan kan	9685664484542526526
+来一个比门的	lai yi ge bi men de	52494432463633
+首页互拆	shou ye hu chai	746893482424
+回六中了	hui liu zhong le	4845489466453
+可耐蠢萌	ke nai chun meng	5362424866364
+发照片的时候	fa zhao pian de shi hou	329426742633744468
+奔奔更健康	ben ben geng jian kang	236236436454265264
+真的巨好吃	zhen de ju hao chi	94363358426244
+倒数第二个	dao shu di er ge	326748343743
+妖怪是什么	yao guai shi shen me	9264824744743663
+感觉自己好像近视了一样	gan jue zi ji hao xiang jin shi le yi yang	42658394544269426454674453949264
+心情不好	xin qing bu hao	946746428426
+脸盲的不只我一个啊	lian mang de bu zhi wo yi ge a	5426626433289449694432
+学长你会唱小星星吗	xue zhang ni hui chang xiao xing xing ma	98394264644842426494269464946462
+学什么都似模似样	xue shen me dou si mo si yang	9837436633687466749264
+没有出去	mei you chu qu	63496824878
+可怜的紧	ke lian de jin	53542633546
+上次的就是哇	shang ci de jiu shi wa	74264243354874492
+你还没休息哦	ni hai mei xiu xi o	64424634948946
+这颗八卦的心哟	zhe ke ba gua de xin yo	94353224823394696
+有个好重要问题	you ge hao zhong yao wen ti	968434269466492693684
+让他带酒	rang ta dai jiu	726482324548
+做梦不行啊	zuo meng bu xing a	98663642894642
+你怎么看跟我没关系啊	ni zen me kan gen wo mei guan xi a	6493663526436966344826942
+垃圾营销号	la ji ying xiao hao	525494649426426
+就是说我不信	jiu shi shuo wo bu xin	54874474869628946
+只是让你晓得哈	zhi shi rang ni xiao de ha	94474472646494263342
+好像和欢欢	hao xiang he huan huan	426942644348264826
+大佬的第一个规矩	da lao de di yi ge gui ju	325263334944348458
+我们学开得晚	wo men xue kai de wan	9663698352433926
+工作了都要如此艰难么	gong zuo le dou yao ru ci jian nan me	4664986533689267824542662663
+那我睡啦真得	na wo shui la zhen de	6296748452943633
+前几天挤上海地铁强烈对比啊	qian ji tian ji shang hai di tie qiang lie dui bi a	742654842654742644243484374264543384242
+保姆不是有意的	bao mu bu shi you yi de	22668287449689433
+要的是夏天	yao de shi xia tian	926337449428426
+我帮您看下是什么问题	wo bang nin kan xia shi shen me wen ti	96226464652694274474366393684
+却可以播种	que ke yi bo zhong	78353942694664
+怎么升高的	zen me sheng gao de	936637436442633
+明天毕业典礼	ming tian bi ye dian li	646484262493342654
+不然是什么	bu ran shi shen me	28726744743663
+最爱明月	zui ai ming yue	984246464983
+可是你不开心	ke shi ni bu kai xin	537446428524946
+有人宠过吗	you ren chong guo ma	9687362466448662
+所以珍惜时光	suo yi zhen xi shi guang	7869494369474448264
+没你大气	mei ni da qi	634643274
+不需要熟成这样的	bu xu yao shu cheng zhe yang de	289892674824364943926433
+女生这里	nv sheng zhe li	687436494354
+恩您说的对	en nin shuo de dui	36646748633384
+我们这里早上下雨	wo men zhe li zao shang xia yu	96636943549267426494298
+你们的节	ni men de jie	6463633543
+我要吃青的那个	wo yao chi qing de na ge	969262447464336243
+是不是自虐了点	shi bu shi zi nve le dian	7442874494683533426
+过程扎心	guo cheng zha xin	48624364942946
+你们都要健康	ni men dou yao jian kang	6463636892654265264
+你一定会找到的	ni yi ding hui zhao dao de	64943464484942632633
+真不好听	zhen bu hao ting	9436284268464
+他现在不可能有那心思	ta xian zai bu ke neng you na xin si	829426924285363649686294674
+我在广东	wo zai guang dong	96924482643664
+是啊是啊	shi a shi a	74427442
+那就算了	na jiu suan le	62548782653
+你不知道他们有多幸福	ni bu zhi dao ta men you duo xing fu	642894432682636968386946438
+难道蛀的看不出来	nan dao zhu de kan bu chu lai	6263269483352628248524
+去年公司组织去	qu nian gong si zu zhi qu	7864264664749894478
+你不需要我	ni bu xu yao wo	64289892696
+你很早么	ni hen zao me	6443692663
+输赢仙女还不睡	shu ying xian nv hai bu shui	7489464942668424287484
+没说一定文艺片啊	mei shuo yi ding wen yi pian a	63474869434649369474262
+凡是露脸的	fan shi lou lian de	326744568542633
+你们的工作真太好了	ni men de gong zuo zhen tai hao le	64636334664986943682442653
+贵不贵贵不贵	gui bu gui gui bu gui	4842848448428484
+这么喜欢游泳	zhe me xi huan you yong	943639448269689664
+刀疤哥哥太给力了	dao ba ge ge tai gei li le	3262243438244345453
+肯定美满的	ken ding mei man de	536346463462633
+换工作啦	huan gong zuo la	4826466498652
+你不如买了不要看	ni bu ru mai le bu yao kan	6428786245328926526
+我来的晚	wo lai de wan	9652433926
+上门请爬到车顶	shang men qing pa dao che ding	742646367464723262433464
+很大只会飞	hen da zhi hui fei	43632944484334
+那墩儿上的也叫做过国宴	na dun er shang de ye jiao zuo guo guo yan	62386377426433935426986486486926
+你没长手吗	ni mei chang shou ma	6463424264746862
+那个拌饭酱是什么味道的	na ge ban fan jiang shi shen me wei dao de	62432263265426474474366393432633
+我带你去玩和吃	wo dai ni qu wan he chi	96324647892643244
+你过来广州喇	ni guo lai guang zhou la	6448652448264946852
+看完了借给你看吧	kan wan le jie gei ni kan ba	526926535434346452622
+山上的桃花	shan shang de tao hua	74267426433826482
+地板不怕	di ban bu pa	342262872
+我要把这张挂门口辟邪	wo yao ba zhe zhang gua men kou bi xie	96926229439426448263656824943
+我可爱吗	wo ke ai ma	96532462
+请叫我雷锋	qing jiao wo lei feng	74645426965343364
+一起热血起来哈	yi qi re xue qi lai ha	9474739837452442
+留级留级	liu ji liu ji	5485454854
+一觉起来又是一个黑暗的下午	yi jiao qi lai you shi yi ge hei an de xia wu	945426745249687449443434263394298
+挺好听的	ting hao ting de	8464426846433
+上来就要	shang lai jiu yao	74264524548926
+喜闻乐见哈哈	xi wen le jian ha ha	949365354264242
+很多意思	hen duo yi si	4363869474
+只想问一句	zhi xiang wen yi ju	944942649369458
+雅思的留给我吧	ya si de liu gei wo ba	9274335484349622
+剑出人亡	jian chu ren wang	54262487369264
+人要怎样创造自己的价值来	ren yao zen yang chuang zao zi ji de jia zhi lai	7369269369264248264926945433542944524
+给我十万用用	gei wo shi wan yong yong	4349674492696649664
+一生能遇到几次	yi sheng neng yu dao ji ci	94743646364983265424
+红扑扑的小脸	hong pu pu de xiao lian	466478783394265426
+宝贝多多呀么么哒	bao bei duo duo ya me me da	22623438638692636332
+你才见过几次	ni cai jian guo ji ci	6422454264865424
+可别饿着	ke bie e zhe	532433943
+什么大风大浪没见过	shen me da feng da lang mei jian guo	7436633233643252646345426486
+阔以阔以	kuo yi kuo yi	5869458694
+聊不起来了	liao bu qi lai le	5426287452453
+我在等您回复	wo zai deng nin hui fu	96924336464648438
+完了找对象真难了	wan le zhao dui xiang zhen nan le	92653942638494264943662653
+金刚经读好了	jin gang jing du hao le	546426454643842653
+不好意思现在才看到	bu hao yi si xian zai cai kan dao	2842694749426924224526326
+你在家写作业	ni zai jia xie zuo ye	6492454294398693
+先天下之忧	xian tian xia zhi you	94268426942944968
+我也看到骑得高高的	wo ye kan dao qi de gao gao de	9693526326743342642633
+我懂的你都懂	wo dong de ni dou dong	96366433643683664
+你么你一辈子呢富二代咯	ni me ni yi bei zi ne fu er dai lo	646364942349463383732456
+就这还少几口嘞	jiu zhe hai shao ji kou lei	548943424742654568534
+拧巴就是别扭	ning ba jiu shi bie niu	646422548744243648
+男神是什么能吃吗	nan shen shi shen me neng chi ma	6267436744743663636424462
+我们也是狠爱我们的爱豆	wo men ye shi hen ai wo men de ai dou	966369374443624966363324368
+暴瘦可不可以	bao shou ke bu ke yi	226746853285394
+文香食着一般般	wen xiang shi zhe yi ban ban	9369426474494394226226
+静宝宝要去上海啦	jing bao bao yao qu shang hai la	5464226226926787426442452
+真是吐样吐森破啊	zhen shi tu yang tu sen po a	943674488926488736762
+坐飞机不能说一路顺风的	zuo fei ji bu neng shuo yi lu shun feng de	98633454286364748694587486336433
+发烧啊小龙女	fa shao a xiao long nv	32742629426566468
+我就是学设计的	wo jiu shi xue she ji de	965487449837435433
+没有往网站上发	mei you wang wang zhan shang fa	6349689264926494267426432
+说来说去就是不喜欢罢了	shuo lai shuo qu jiu shi bu xi huan ba le	7486524748678548744289448262253
+还在抱着电脑酝酿	hai zai bao zhe dian nao yun niang	424924226943342662698664264
+饼饼不是我么	bing bing bu shi wo me	24642464287449663
+剽悍的人生不需要解释	piao han de ren sheng bu xu yao jie shi	742642633736743642898926543744
+单独买的狗	dan du mai de gou	3263862433468
+先一个德芙	xian yi ge de fu	942694433338
+随机事件	sui ji shi jian	784547445426
+才不是呢	cai bu shi ne	2242874463
+哪个牌子好啊	na ge pai zi hao a	6243724944262
+同病相怜	tong bing xiang lian	86642464942645426
+一起加油	yi qi jia you	9474542968
+谁是电灯泡	shei shi dian deng pao	743474434263364726
+什么时候可以不喂狗粮给我	shen me shi hou ke yi bu wei gou liang gei wo	7436637444685394289344685426443496
+跟奶奶吗	gen nai nai ma	43662462462
+时间规划局还不错	shi jian gui hua ju hai bu cuo	74454264844825842428286
+同款同学录留言	tong kuan tong xue lu liu yan	86645826866498358548926
+上周的假	shang zhou de jia	74264946833542
+新年正好全买新滴	xin nian zheng hao quan mai xin di	946642694364426782662494634
+现在的房子什么时候到期呀	xian zai de fang zi shen me shi hou dao qi ya	9426924333264947436637444683267492
+最美的待遇就是不一样	zui mei de dai yu jiu shi bu yi yang	984634333249854874428949264
+一定后悔让你帮她	yi ding hou hui rang ni bang ta	943464468484726464226482
+还找了个资源	hai zhao le ge zi yuan	42494265343949826
+你下礼拜还来不	ni xia li bai hai lai bu	649425422442452428
+在我见到你之后吗	zai wo jian dao ni zhi hou ma	9249654263266494446862
+我就喝了几顿墨鱼汤	wo jiu he le ji dun mo yu tang	9654843535438666988264
+提前年夜饭呀	ti qian nian ye fan ya	84742664269332692
+哈哈来打我对人不对星座啦	ha ha lai da wo dui ren bu dui xing zuo la	4242524329638473628384946498652
+今天看到这么多朋友替我祝福	jin tian kan dao zhe me duo peng you ti wo zhu fu	5468426526326943633867364968849694838
+不要喜欢他	bu yao xi huan ta	2892694482682
+本来就是隶书	ben lai jiu shi li shu	23652454874454748
+我特意看了下	wo te yi kan le xia	96839452653942
+昨天你又说回家再吃	zuo tian ni you shuo hui jia zai chi	9868426649687486484542924244
+开始想回的	kai shi xiang hui de	5247449426448433
+这个可爱的餐馆	zhe ge ke ai de can guan	943435324332264826
+有的是机会	you de shi ji hui	9683374454484
+骄傲的继续大步向前爱	jiao ao de ji xu da bu xiang qian ai	542626335498322894264742624
+我今晚去了现场看了比赛	wo jin wan qu le xian chang kan le bi sai	9654692678539426242645265324724
+去图书大厦了吗	qu tu shu da sha le ma	7888748327425362
+杨幂会唱歌	yang mi hui chang ge	9264644842426443
+你给你哥介绍一个	ni gei ni ge jie shao yi ge	64434644354374269443
+四川一种味道很香的辣椒	si chuan yi zhong wei dao hen xiang de la jiao	742482694946649343264369426433525426
+方案你能画出来	fang an ni neng hua chu lai	326426646364482248524
+你想表达你恋爱了对吗	ni xiang biao da ni lian ai le dui ma	6494264242632645426245338462
+见了好多蛮	jian le hao duo man	542653426386626
+你是明天的生日嘛	ni shi ming tian de sheng ri ma	647446464842633743647462
+我们聊点别的什么	wo men liao dian bie de shen me	966365426342624333743663
+我女朋友好看吧	wo nv peng you hao kan ba	9668736496842652622
+小猪已经长成大猪	xiao zhu yi jing zhang cheng da zhu	9426948945464942642436432948
+没看懂什么意思	mei kan dong shen me yi si	63452636647436639474
+我不可爱吗我涛不可爱吗	wo bu ke ai ma wo tao bu ke ai ma	96285324629682628532462
+找到房子没有	zhao dao fang zi mei you	9426326326494634968
+关键今年春运的票	guan jian jin nian chun yun de piao	4826542654664262486986337426
+应该可以吧	ying gai ke yi ba	9464424539422
+你留着就好	ni liu zhe jiu hao	64548943548426
+你这算是人品爆棚	ni zhe suan shi ren pin bao peng	6494378267447367462267364
+敢不敢大方点	gan bu gan da fang dian	426284263232643426
+只是你没看到	zhi shi ni mei kan dao	94474464634526326
+感觉你姐姐好伟大的样子	gan jue ni jie jie hao wei da de yang zi	426583645435434269343233926494
+下雪还考什么试啊	xia xue hai kao shen me shi a	9429834245267436637442
+静候秀丽王	jing hou xiu li wang	5464468948549264
+咋会想到养猫子	za hui xiang dao yang mao zi	9248494264326926462694
+总之偷跑是不对的	zong zhi tou pao shi bu dui de	96649448687267442838433
+我也不想可是就是病了	wo ye bu xiang ke shi jiu shi bing le	9693289426453744548744246453
+我现在越来越佩服你了	wo xian zai yue lai yue pei fu ni le	969426924983524983734386453
+你举我照片干嘛	ni ju wo zhao pian gan ma	6458969426742642662
+穿什么衣服啊	chuan shen me yi fu a	2482674366394382
+哈哈哈好害羞哪里老了	ha ha ha hao hai xiu na li lao le	424242426424948625452653
+我正好记清楚啦	wo zheng hao ji qing chu la	969436442654746424852
+嗯你也要注意点抹点药什么的	en ni ye yao zhu yi dian mo dian yao shen me de	36649392694894342666342692674366333
+子虚乌有别造谣了	zi xu wu you bie zao yao le	94989896824392692653
+什么公司啊	shen me gong si a	7436634664742
+生日快乐花花	sheng ri kuai le hua hua	7436474582453482482
+关注挺久了	guan zhu ting jiu le	4826948846454853
+新年快乐比心	xin nian kuai le bi xin	946642658245324946
+为安全着想下雪别去	wei an quan zhuo xiang xia xue bie qu	93426782694869426494298324378
+哇这套真的很仙	wa zhe tao zhen de hen xian	929438269436334369426
+大清早的饭也太硬了	da qing zao de fan ye tai ying le	3274649263332693824946453
+先不说身高了	xian bu shuo shen gao le	9426287486743642653
+姐姐取笑我了哇	jie jie qu xiao wo le wa	543543789426965392
+伦家会心疼	lun jia hui xin teng	5865424849468364
+每个团都有岛	mei ge tuan dou you dao	634438826368968326
+谢谢你最真挚的评价	xie xie ni zui zhen zhi de ping jia	943943649849436944337464542
+嗯啊我晓得啦	ng a wo xiao de la	6429694263352
+我同事都这么说	wo tong shi dou zhe me shuo	968664744368943637486
+我今天没课	wo jin tian mei ke	96546842663453
+红糖水泡脚蹲厕所	hong tang shui pao jiao dun ce suo	466482647484726542638623786
+你才没有这么瘦	ni cai mei you zhe me shou	64224634968943637468
+看来你真是平静了	kan lai ni zhen shi ping jing le	5265246494367447464546453
+看了照片想夸你年轻了	kan le zhao pian xiang kua ni nian qing le	526539426742694264582646426746453
+得自己手输入才行	de zi ji shou shu ru cai xing	3394547468748782249464
+口嚼酒喝吗	kou jue jiu he ma	5685835484362
+你换名字了	ni huan ming zi le	64482664649453
+现在人多了	xian zai ren duo le	942692473638653
+鹌鹑蛋又把我炸出来了	an chun dan you ba wo zha chu lai le	262486326968229694224852453
+姐姐别理这种生物了	jie jie bie li zhe zhong sheng wu le	5435432435494394664743649853
+来看你了小辣椒	lai kan ni le xiao la jiao	52452664539426525426
+想你想你啊	xiang ni xiang ni a	942646494264642
+搞得我都吐了	gao de wo dou tu le	42633963688853
+我的意思是	wo de yi si shi	96339474744
+没关系我有的是时间	mei guan xi wo you de shi shi jian	63448269496968337447445426
+今年的一匹黑马哟	jin nian de yi pi hei ma yo	54664263394744346296
+好好吃嘛真是	hao hao chi ma zhen shi	426426244629436744
+今晚就上阔腿裤吗	jin wan jiu shang kuo tui ku ma	546926548742645868845862
+没理解意思瑟	mei li jie yi si se	63454543947473
+啥事我转告她	sha shi wo zhuan gao ta	742744969482642682
+宝宝生病惹	bao bao sheng bing re	22622674364246473
+多么可悲啊	duo me ke bei a	38663532342
+偶也还没吃饭饿着肚子	ou ye hai mei chi fan e zhe du zi	689342463424432639433894
+怎么假期那么长	zen me jia qi na me chang	9366354274626324264
+没想到这么美	mei xiang dao zhe me mei	6349426432694363634
+零点吃饺子	ling dian chi jiao zi	54643426244542694
+那我变不胖	na wo bian bu pang	62962426287264
+怎绝不会这么从容	zen jue bu hui zhe me cong rong	936583284849436326647664
+我妈刚把我骂死	wo ma gang ba wo ma si	9662426422966274
+几时开学啊	ji shi kai xue a	547445249832
+今晚我自己做饭	jin wan wo zi ji zuo fan	546926969454986326
+我感觉尺码容易买不对哈哈	wo gan jue chi ma rong yi mai bu dui ha ha	9642658324462766494624283844242
+把我自己打包送给大哥	ba wo zi ji da bao song gei da ge	229694543222676644343243
+抓紧时间瘦下去	zhua jin shi jian shou xia qu	94825467445426746894278
+不化妆好看	bu hua zhuang hao kan	28482948264426526
+我也不晓得	wo ye bu xiao de	969328942633
+明天要上班	ming tian yao shang ban	6464842692674264226
+易烊千玺越来越棒	yi yang qian xi yue lai yue bang	9492647426949835249832264
+天台是大家的	tian tai shi da jia de	84268247443254233
+会我真的很想你	hui wo zhen de hen xiang ni	484969436334369426464
+我也才到公司呢	wo ye cai dao gong si ne	969322432646647463
+我只是单纯的有文化	wo zhi shi dan chun de you wen hua	96944744326248633968936482
+我就给你跪了	wo jiu gei ni gui le	965484346448453
+这个诗的题目是什么呀	zhe ge shi de ti mu shi shen me ya	9434374433846874474366392
+没有饲养经验的我	mei you si yang jing yan de wo	63496874926454649263396
+榨汁机你要干啥	zha zhi ji ni yao gan sha	9429445464926426742
+真羡慕那些喜欢你的人	zhen xian mu na xie xi huan ni de ren	9436942668629439448266433736
+大家一样帅	da jia yi yang shuai	3254294926474824
+又要卖车去了	you yao mai che qu le	9689266242437853
+第一期录制我没去	di yi qi lu zhi wo mei qu	349474589449663478
+字都看不清咯你	zi dou kan bu qing lo ni	943685262874645664
+防了防不胜防	fang le fang bu sheng fang	326453326428743643264
+还是有人回复的好吗	hai shi you ren hui fu de hao ma	424744968736484383342662
+卖家恶意不退款	mai jia e yi bu tui kuan	624542394288845826
+所以就这样了	suo yi jiu zhe yang le	78694548943926453
+晓得我就有这个图标包	xiao de wo jiu you zhe ge tu biao bao	9426339654896894343882426226
+后天我生日	hou tian wo sheng ri	4688426967436474
+好熟悉的包包带子啊	hao shu xi de bao bao dai zi a	4267489433226226324942
+老伴儿剪短洋气了	lao ban er jian duan yang qi le	526226375426382692647453
+我愿意一直陪着	wo yuan yi yi zhi pei zhe	9698269494944734943
+唱唱歌啥子了	chang chang ge sha zi le	2426424264437429453
+第一时间给你看	di yi shi jian gei ni kan	3494744542643464526
+除了吐槽我	chu le tu cao wo	248538822696
+顾名思义老人就是小孩	gu ming si yi lao ren jiu shi xiao hai	48646474945267365487449426424
+是说他为你改变啊	shi shuo ta wei ni gai bian a	7447486829346442424262
+实在是觉得屏幕小	shi zai shi jue de ping mu xiao	744924744583337464689426
+前两天下雨	qian liang tian xia yu	742654264842694298
+就是为了和海浪对抗我才弄的	jiu shi wei le he hai lang dui kang wo cai nong de	54874493453434245264384526496224666433
+女孩儿能当快递员吗	nv hai er neng dang kuai di yuan ma	684243763643264582434982662
+是说内部装修	shi shuo nei bu zhuang xiu	744748663428948264948
+在外头吃饭所	zai wai tou chi fan suo	924924868244326786
+你要不要补偿一套房子给马蓉	ni yao bu yao bu chang yi tao fang zi gei ma rong	6492628926282426494826326494434627664
+老铁是情人关系	lao tie shi qing ren guan xi	5268437447464736482694
+你那么成熟懂事	ni na me cheng shu dong shi	646263243647483664744
+这个对啦么	zhe ge dui la me	943433845263
+大年三十开通	da nian san shi kai tong	3264267267445248664
+你是小仙女	ni shi xiao xian nv	647449426942668
+你帮忙看下可以吗	ni bang mang kan xia ke yi ma	6422646264526942539462
+不容易握个爪子	bu rong yi wo ge zhua zi	287664949643948294
+都没有问题	dou mei you wen ti	36863496893684
+可是这个作者只承认借鉴	ke shi zhe ge zuo zhe zhi cheng ren jie jian	5374494343986943944243647365435426
+想家法伺候了	xiang jia fa ci hou le	94264542322446853
+我是你的外卖我马上到	wo shi ni de wai mai wo ma shang dao	967446433924624966274264326
+只有意志坚定的人	zhi you yi zhi jian ding de ren	944968949445426346433736
+拉杂怎么又要考	la za zen me you yao kao	529293663968926526
+头发理过了呀	tou fa li guo le ya	86832544865392
+对植物本身没影响	dui zhi wu ben shen mei ying xiang	384944982367436634946494264
+原来群众的眼睛是雪亮的啊	yuan lai qun zhong de yan jing shi xue liang de a	98265247869466433926546474498354264332
+欢迎来大荷兰来玩	huan ying lai da he lan lai wan	482694645243243526524926
+恁俩真随意	nen lia zhen sui yi	636542943678494
+在哪里的阿	zai na li de a	9246254332
+我还是自嗨吧	wo hai shi zi hai ba	964247449442422
+喊你少喝点	han ni shao he dian	426647426433426
+然后找个女朋友好好谈恋爱	ran hou zhao ge nv peng you hao hao tan lian ai	726468942643687364968426426826542624
+就是你没把我叫起来那天	jiu shi ni mei ba wo jiao qi lai na tian	548744646342296542674524628426
+周末上课的	zhou mo shang ke de	946866742645333
+酒店怎么样	jiu dian zen me yang	5483426936639264
+你不看镜头在看哪个帅哥啊	ni bu kan jing tou zai kan na ge shuai ge a	64285265464868924526624374824432
+你的艺兴不要了	ni de yi xing bu yao le	64339494642892653
+新年快乐阿莲	xin nian kuai le a lian	946642658245325426
+没去混古惑仔可惜了	mei qu hun gu huo zai ke xi le	6347848648486924539453
+你那当然是短袖	ni na dang ran shi duan xiu	646232647267443826948
+你咋还不睡	ni za hai bu shui	6492424287484
+我在等着变甜一点在入手	wo zai deng zhe bian tian yi dian zai ru shou	96924336494324268426943426924787468
+明天我开学	ming tian wo kai xue	6464842696524983
+傻得可爱使了	sha de ke ai shi le	74233532474453
+旅游忧郁症	lv you you yu zheng	589689689894364
+礼物不见不散	li wu bu jian bu san	549828542628726
+你说你倒是来拿啊	ni shuo ni dao shi lai na a	64748664326744524622
+在家多运动不就瘦了吗	zai jia duo yun dong bu jiu shou le ma	92454238698636642854874685362
+等忙过这阵	deng mang guo zhe zhen	336462644869439436
+我自己的原因请你说出来谢谢	wo zi ji de yuan yin qing ni shuo chu lai xie xie	9694543398269467464647486248524943943
+平复后就好	ping fu hou jiu hao	746438468548426
+要进步一下	yao jin bu yi xia	9265462894942
+希望他们的孩子能出人头地	xi wang ta men de hai zi neng chu ren tou di	949264826363342494636424873686834
+那你快死吧	na ni kuai si ba	626458247422
+那肚子饿了又怎么办	na du zi e le you zen me ban	62389435396893663226
+天山童姥献身	tian shan tong lao xian shen	84267426866452694267436
+一张一百万	yi zhang yi bai wan	949426494224926
+把胖薛捯饬的帅点	ba pang xue dao chi de shuai dian	22726498332624433748243426
+在跟女友调情	zai gen nv you tiao qing	9244366896884267464
+请问这电脑玩扫雷卡吗	qing wen zhe dian nao wan sao lei ka ma	746493694334266269267265345262
+这么说话貌似不太好	zhe me shuo hua mao si bu tai hao	9436374864826267428824426
+特别是头发细软塌	te bie shi tou fa xi ruan ta	832437448683294782682
+我啥时候离开过你	wo sha shi hou li kai guo ni	967427444685452448664
+你咋玩手机	ni za wan shou ji	6492926746854
+在等洗衣机洗完衣服呢	zai deng xi yi ji xi wan yi fu ne	924336494945494926943863
+我刚想说闻到春天的气息了	wo gang xiang shuo wen dao chun tian de qi xi le	9642649426474869363262486842633749453
+心情好不需要原因	xin qing hao bu xu yao yuan yin	946746442628989269826946
+医生有没说何时出暖房	yi sheng you mei shuo he shi chu nuan fang	947436496863474864374424868263264
+预祝顺利通过	yu zhu shun li tong guo	989487486548664486
+天天开心呀	tian tian kai xin ya	8426842652494692
+大仙父母确实欠了不少钱好吗	da xian fu mu que shi qian le bu shao qian hao ma	3294263868783744742653287426742642662
+你比较贫穷	ni bi jiao pin qiong	6424542674674664
+或者是像我这种跨专业考的	huo zhe shi xiang wo zhe zhong kua zhuan ye kao de	486943744942649694394664582948269352633
+一斤没瘦啊	yi jin mei shou a	9454663474682
+爷你今天的戏拍完啦	ye ni jin tian de xi pai wan la	93645468426339472492652
+刚开始都不会	gang kai shi dou bu hui	426452474436828484
+我觉得她是刚回学校来	wo jue de ta shi gang hui xue xiao lai	96583338274442644849839426524
+还国内到处游	hai guo nei dao chu you	424486634326248968
+哪里有直播	na li you zhi bo	625496894426
+我好造孽一天都没吃饭	wo hao zao nie yi tian dou mei chi fan	96426926643948426368634244326
+在没有以前的样子了	zai mei you yi qian de yang zi le	9246349689474263392649453
+一样加油哦	yi yang jia you o	9492645429686
+所以才读了几本	suo yi cai du le ji ben	78694224385354236
+你在那干嘛呀	ni zai na gan ma ya	64924624266292
+虽然芒岁很精灵	sui ran mang sui hen jing ling	784726626478443654645464
+看破不说破	kan po bu shuo po	5267628748676
+理想可以有	li xiang ke yi you	54942645394968
+你也在厦门啊	ni ye zai xia men a	64939249426362
+啊啊好羡慕啊啊啊	a a hao xian mu a a a	22426942668222
+你是我最喜爱的歌星	ni shi wo zui xi ai de ge xing	6474496984942433439464
+我是多会散发热量	wo shi duo hui san fa re liang	96744386484726327354264
+所以说搂着喜欢的人睡觉了吗	suo yi shuo lou zhe xi huan de ren shui jiao le ma	78694748656894394482633736748454265362
+并不是不把人当人	bing bu shi bu ba ren dang ren	24642874428227363264736
+哈哈哈我家药药简直太可爱啦	ha ha ha wo jia yao yao jian zhi tai ke ai la	424242965429269265426944824532452
+哥这叫静待有缘人	ge zhe jiao jing dai you yuan ren	43943542654643249689826736
+身材我们很在乎的	shen cai wo men hen zai hu de	7436224966364369244833
+可以哄哄我吗	ke yi hong hong wo ma	5394466446649662
+等毕业了就好啦	deng bi ye le jiu hao la	336424935354842652
+我也没有见过尊敬的范主教	wo ye mei you jian guo zun jing de fan zhu jiao	969363496854264869865464333269485426
+女朋友哇你都不去帮别个	nv peng you wa ni dou bu qu bang bie ge	68736496892643682878226424343
+那还是不见得好	na hai shi bu jian de hao	6242474428542633426
+我也第一次来	wo ye di yi ci lai	9693349424524
+特别是我们女生	te bie shi wo men nv sheng	83243744966366874364
+有就不错了	you jiu bu cuo le	9685482828653
+拜完就病好的也一大堆	bai wan jiu bing hao de ye yi da dui	224926548246442633939432384
+啊啊啊还在纠结	a a a hai zai jiu jie	222424924548543
+你是不是借机会说真话呢	ni shi bu shi jie ji hui shuo zhen hua ne	6474428744543544847486943648263
+遇到不顺心的事儿了	yu dao bu shun xin de shi er le	98326287486946337443753
+真的特别特别帅了	zhen de te bie te bie shuai le	94363383243832437482453
+满满的负能量啊	man man de fu neng liang a	62662633386364542642
+你会觉得看完沧桑了很多	ni hui jue de kan wan cang sang le hen duo	64484583335269262264726453436386
+你们这么快就上课啦	ni men zhe me kuai jiu shang ke la	64636943635824548742645352
+就是不会才吐	jiu shi bu hui cai tu	5487442848422488
+幸福的慢慢增胖	xing fu de man man zeng pang	9464383362662693647264
+还真往心里去啊你	hai zhen wang xin li qu a ni	424943692649465478264
+还蛮好用的	hai man hao yong de	424626426966433
+一定没有辣条味	yi ding mei you la tiao wei	943464634968528426934
+可是不知道该考什么专业	ke shi bu zhi dao gai kao shen me zhuan ye	53744289443264245267436639482693
+我不是来求艳遇的	wo bu shi lai qiu yan yu de	96287445247489269833
+隐形的腹肌	yin xing de fu ji	9469464333854
+我都能想到你是因为什么事	wo dou neng xiang dao ni shi yin wei shen me shi	9636863649426432664744946934743663744
+未来可期一鹿前行	wei lai ke qi yi lu qian xing	9345245374945874269464
+语文第二个是什么	yu wen di er ge shi shen me	98936343743744743663
+撸串是烧烤	lu chuan shi shao kao	58248267447426526
+这属于没事找事干吗	zhe shu yu mei shi zhao shi gan ma	94374898634744942674442662
+教我做松鼠桂鱼	jiao wo zuo song shu gui yu	542696986766474848498
+勇敢的少年啊	yong gan de shao nian a	966442633742664262
+小志保重身体	xiao zhi bao zhong shen ti	942694422694664743684
+仙女真可爱	xian nv zhen ke ai	94266894365324
+谢谢你提点	xie xie ni ti dian	94394364843426
+头发好捞啊	tou fa hao lao a	868324265262
+东西还好吧	dong xi hai hao ba	36649442442622
+给它们做饭	gei ta men zuo fan	43482636986326
+是眼睛太大	shi yan jing tai da	744926546482432
+只想为你撑伞	zhi xiang wei ni cheng san	944942649346424364726
+却又无从说起	que you wu cong shuo qi	783968982664748674
+额这个爱是件好难说的事	e zhe ge ai shi jian hao nan shuo de shi	394343247445426426626748633744
+同样还在玩儿	tong yang hai zai wan er	8664926442492492637
+图中左起侄女	tu zhong zuo qi zhi nv	88946649867494468
+今天声乐考试全部忘词了	jin tian sheng yue kao shi quan bu wang ci le	54684267436498352674478262892642453
+亲女朋友无疑了	qin nv peng you wu yi le	746687364968989453
+我自己会慌乱的	wo zi ji hui huang luan de	96945448448264582633
+漫天大雪里你背着我	man tian da xue li ni bei zhe wo	626842632983546423494396
+干脆直接下周回	gan cui zhi jie xia zhou hui	4262849445439429468484
+都快一岁半了	dou kuai yi sui ban le	36858249478422653
+别咬我老婆	bie yao wo lao po	2439269652676
+我已经长大了	wo yi jing zhang da le	96945464942643253
+那就勉强给你裱个框吧	na jiu mian qiang gei ni biao ge kuang ba	62548642674264434642426435826422
+我们四个月啦你们呢	wo men si ge yue la ni men ne	966367443983526463663
+这个图在哪里看啊	zhe ge tu zai na li kan a	943438892462545262
+昨天一桌麻将	zuo tian yi zhuo ma jiang	98684269494866254264
+我的女人最美	wo de nv ren zui mei	963368736984634
+我一直在遇	wo yi zhi zai yu	969494492498
+我会温柔的看你一眼	wo hui wen rou de kan ni yi yan	96484936768335266494926
+我要换套衣服了	wo yao huan tao yi fu le	969264826826943853
+我找人拖着我下宿舍好了	wo zhao ren tuo zhe wo xia su she hao le	969426736886943969427874342653
+手机没电了晚安	shou ji mei dian le wan an	74685463434265392626
+应该对易晓琴说	ying gai dui yi xiao qin shuo	94644243849494267467486
+我都已经到了	wo dou yi jing dao le	9636894546432653
+他耳朵就是这个颜色的	ta er duo jiu shi zhe ge yan se de	8237386548744943439267333
+又不是闺蜜	you bu shi gui mi	9682874448464
+我匆匆赶来	wo cong cong gan lai	9626642664426524
+你做椅子我坐地	ni zuo yi zi wo zuo de	6498694949698633
+只能被别人批评	zhi neng bei bie ren pi ping	9446364234243736747464
+有肉不吃吗	you rou bu chi ma	9687682824462
+我下学期也要学	wo xia xue qi ye yao xue	969429837493926983
+那小姑娘太漂亮了	na xiao gu niang tai piao liang le	629426486426482474265426453
+据说喜鹊是夫妻一起筑巢	ju shuo xi que shi fu qi yi qi zhu chao	58748694783744387494749482426
+可不可以助我旅途愉快	ke bu ke yi zhu wo lv tu yu kuai	53285394948965888985824
+我说了不给你喝就是不给	wo shuo le bu gei ni he jiu shi bu gei	9674865328434644354874428434
+你真的不会了	ni zhen de bu hui le	649436332848453
+一个突破自己人生壁障的机会	yi ge tu po zi ji ren sheng bi zhang de ji hui	9443887694547367436424942643354484
+松紧带略长	song jin dai lve chang	766454632458324264
+去看看自己是吧	qu kan kan zi ji shi ba	78526526945474422
+活动见过的吧	huo dong jian guo de ba	486366454264863322
+一口一个姐姐叫的亲	yi kou yi ge jie jie jiao de qin	945689443543543542633746
+我明天要特意去做一趟二号线	wo ming tian yao te yi qu zuo yi tang er hao xian	9664648426926839478986948264374269426
+难得见你上张真相	nan de jian ni shang zhang zhen xiang	626335426647426494264943694264
+是上天的安排还是命运的捉弄	shi shang tian de an pai hai shi ming yun de zhuo nong	744742648426332672442474464649863394866664
+你想看什么类型的啊	ni xiang kan shen me lei xing de a	64942645267436635349464332
+那是心里最深刻滴秘密	na shi xin li zui shen ke di mi mi	6274494654984743653346464
+还耗在毕业论文上的我	hai hao zai bi ye lun wen shang de wo	4244269242493586936742643396
+还有剪刀和钉书器可爱瞎了	hai you jian dao he ding shu qi ke ai xia le	424968542632643346474874532494253
+好久没写东西啦	hao jiu mei xie dong xi la	42654863494336649452
+真的还是假的	zhen de hai shi jia de	94363342474454233
+在等一二十年噢	zai deng yi er shi nian o	9243364943774464266
+美团外卖叫起	mei tuan wai mai jiao qi	6348826924624542674
+真是欢乐的一周	zhen shi huan le de yi zhou	943674448265333949468
+我是思念夫君	wo shi si nian fu jun	9674474642638586
+是昨晚没睡	shi zuo wan mei shui	7449869266347484
+偷偷告诉我	tou tou gao su wo	8688684267896
+周六上午来考	zhou liu shang wu lai kao	94685487426498524526
+被你辱骂他还是微笑的呢	bei ni ru ma ta hai shi wei xiao de ne	2346478628242474493494263363
+看了医生说是汗斑	kan le yi sheng shuo shi han ban	5265394743647486744426226
+什么都不用说了	shen me dou bu yong shuo le	743663368289664748653
+那太嗨了你个动车小达人	na tai hai le ni ge dong che xiao da ren	628244245364433664243942632736
+过的肿么样嗨皮不	guo de zhong me yang hai pi bu	48633946646392644247428
+这腿并不能令我玩年	zhe tui bing bu neng ling wo wan nian	94388424642863645464969266426
+嘻嘻忍不住	xi xi ren bu zhu	949473628948
+给第二张第三张点个赞	gei di er zhang di san zhang dian ge zan	4343437942643472694264342643926
+洲洲是什么	zhou zhou shi shen me	94689468744743663
+你把我画下来嘛	ni ba wo hua xia lai ma	64229648294252462
+这个说的好	zhe ge shuo de hao	94343748633426
+哪儿都有你	na er dou you ni	623736896864
+何止每天醒四五次阿	he zhi mei tian xing si wu ci a	43944634842694647498242
+你说的是独家占有吗	ni shuo de shi du jia zhan you ma	6474863374438542942696862
+都想生龙宝宝呗	dou xiang sheng long bao bao bei	36894264743645664226226234
+可是你的脸都盖上了呀	ke shi ni de lian dou gai shang le ya	5374464335426368424742645392
+谢谢社长我被绿了	xie xie she zhang wo bei lv le	94394374394264962345853
+我是千人瑜伽里的一人	wo shi qian ren yu jia li de yi ren	96744742673698542543394736
+有生之年可以去一次就圆满了	you sheng zhi nian ke yi qu yi ci jiu yuan man le	9687436494464265394789424548982662653
+要注意养生	yao zhu yi yang sheng	92694894926474364
+长得好看的人唱歌都好听	zhang de hao kan de ren chang ge dou hao ting	94264334265263373624264433684268464
+头像是因为温州杀医事件换的	tou xiang shi yin wei wen zhou sha yi shi jian huan de	868942647449469349369468742947445426482633
+你这是酸葡萄心理	ni zhe shi suan pu tao xin li	6494374478267882694654
+怎么会紧张	zen me hui jin zhang	9366348454694264
+还没睁开看眼	hai mei zheng kai kan yan	42463494364524526926
+你又说实话	ni you shuo shi hua	649687486744482
+我才是巨蟹姐姐女朋友	wo cai shi ju xie jie jie nv peng you	9622474458943543543687364968
+背多了自然就记得了	bei duo le zi ran jiu ji de le	2343865394726548543353
+新疆伊犁吗	xin jiang yi li ma	94654264945462
+学弟本来想给你点正能量的	xue di ben lai xiang gei ni dian zheng neng liang de	98334236524942644346434269436463645426433
+我喜欢吃蜘蛛哦	wo xi huan chi zhi zhu o	969448262449449486
+不想跟你瞎啰嗦	bu xiang gen ni xia luo suo	289426443664942586786
+结婚后想单身呢	jie hun hou xiang dan shen ne	54348646894264326743663
+医生喊他注意保暖嘛	yi sheng han ta zhu yi bao nuan ma	94743644268294894226682662
+其实都一样	qi shi dou yi yang	74744368949264
+想想就挺美的	xiang xiang jiu ting mei de	9426494264548846463433
+都集了三个五福了	dou ji le san ge wu fu le	368545372643983853
+其实我想知道象拔蚌是什么	qi shi wo xiang zhi dao xiang ba bang shi shen me	74744969426494432694264222264744743663
+人丑要多读书	ren chou yao duo du shu	736246892638638748
+毕竟老汉最爱儿子	bi jing lao han zui ai er zi	245464526426984243794
+知道了记得告诉我	zhi dao le ji de gao su wo	9443265354334267896
+带电饭煲在宿舍	dai dian fan bao zai su she	324342632622692478743
+赶紧看我推荐得韩剧	gan jin kan wo tui jian de han ju	4265465269688454263342658
+蓝色的不好用	lan se de bu hao yong	5267333284269664
+人像模式老是虚化不到	ren xiang mo shi lao shi xu hua bu dao	73694264667445267449848228326
+您就是传说中的东南枝先森	nin jiu shi chuan shuo zhong de dong nan zhi xian sen	646548744248267486946643336646269449426736
+我家兔子就不爱吃胡萝卜	wo jia tu zi jiu bu ai chi hu luo bo	96542889454828242444858626
+又要找工作了	you yao zhao gong zuo le	9689269426466498653
+是不是也是写的吸血鬼	shi bu shi ye shi xie de xi xue gui	74428744937449433394983484
+你上课去吗	ni shang ke qu ma	6474264537862
+可是自己太不争气	ke shi zi ji tai bu zheng qi	537449454824289436474
+是呀你是哪边过来啊	shi ya ni shi na bian guo lai a	74492647446224264865242
+紧致小白瓶	jin zhi xiao bai ping	54694494262247464
+桃李满世界呀	tao li man shi jie ya	8265462674454392
+想想我们你就不难过了	xiang xiang wo men ni jiu bu nan guo le	942649426496636645482862648653
+你是太无聊了吧	ni shi tai wu liao le ba	647448249854265322
+不是早发了	bu shi zao fa le	287449263253
+我快无聊死了	wo kuai wu liao si le	9658249854267453
+我在另一个城市等你	wo zai ling yi ge cheng shi deng ni	969245464944324364744336464
+你不是宛如	ni bu shi wan ru	642874492678
+又在跟谁鬼混	you zai gen shei gui hun	9689244367434484486
+你可不能感冒啊	ni ke bu neng gan mao a	64532863644266262
+想到自己带着睫毛膏睡了	xiang dao zi ji dai zhe jie mao gao shui le	942643269454324943543626426748453
+看你太失落	kan ni tai shi luo	52664824744586
+我自己也好无聊的	wo zi ji ye hao wu liao de	9694549342698542633
+今天我可以在这里值班了	jin tian wo ke yi zai zhe li zhi ban le	54684269653949249435494422653
+我也是回花都	wo ye shi hui hua du	969374448448238
+你可以蹲着呀	ni ke yi dun zhe ya	64539438694392
+我不怕怕拉	wo bu pa pa la	9628727252
+我做了啥让大家完全不理我	wo zuo le sha rang da jia wan quan bu li wo	96986537427264325429267826285496
+话说这里好美啊	hua shuo zhe li hao mei a	4827486943544266342
+我怎么知道	wo zen me zhi dao	9693663944326
+你开心了我也开心了	ni kai xin le wo ye kai xin le	6452494653969352494653
+你们这样说有意思吗	ni men zhe yang shuo you yi si ma	6463694392647486968947462
+只想安安稳稳和你在一起	zhi xiang an an wen wen he ni zai yi qi	94494264262693693643649249474
+正经起来太吓人	zheng jing qi lai tai xia ren	94364546474524824942736
+还不是要放假了开心吧	hai bu shi yao fang jia le kai xin ba	4242874492632645425352494622
+这种事千万千万不能想	zhe zhong shi qian wan qian wan bu neng xiang	943946647447426926742692628636494264
+我的目光锁定你	wo de mu guang suo ding ni	96336848264786346464
+这算中了吗	zhe suan zhong le ma	9437826946645362
+琼崖可以叫我	qiong ya ke yi jiao wo	74664925394542696
+玩会儿手机	wan hui er shou ji	92648437746854
+城市里灯光太亮	cheng shi li deng guang tai liang	243647445433644826482454264
+最喜欢叫我麦大厨	zui xi huan jiao wo mai da chu	98494482654269662432248
+唯一适应不了就是饮食啦	wei yi shi ying bu liao jiu shi yin shi la	93494744946428542654874494674452
+我遮十层都遮不住	wo zhe shi ceng dou zhe bu zhu	96943744236436894328948
+因为这个就不能结婚	yin wei zhe ge jiu bu neng jie hun	94693494343548286364543486
+幼稚滴好啊	you zhi di hao a	968944344262
+救了一个小妖	jiu le yi ge xiao yao	5485394439426926
+一点也不好玩	yi dian ye bu hao wan	9434269328426926
+大麦姐加油啊	da mai jie jia you a	326245435429682
+你们自己找找吧	ni men zi ji zhao zhao ba	6463694549426942622
+真的没啥副作用的	zhen de mei sha fu zuo yong de	94363363474238986966433
+你有本事就来咬	ni you ben shi jiu lai yao	64968236744548524926
+我就没买东西	wo jiu mei mai dong xi	96548634624366494
+可以很乖很粘人	ke yi hen guai hen zhan ren	539443648244369426736
+大长腿美美哒	da chang tui mei mei da	322426488463463432
+正好明天要带狗狗们出门玩了	zheng hao ming tian yao dai gou gou men chu men wan le	943644266464842692632446846863624863692653
+国庆争取灰来相见喔	guo qing zheng qu hui lai xiang jian o	486746494364784845249426454266
+两个女神好腻害	liang ge nv shen hao ni hai	542644368743642664424
+耳朵这么好	er duo zhe me hao	3738694363426
+我记得以前好有在你博里看到	wo ji de yi qian hao you zai ni bo li kan dao	965433947426426968924642654526326
+怎么不胖了啊	zen me bu pang le a	93663287264532
+这其实不是多难得的事	zhe qi shi bu shi duo nan de de shi	94374744287443866263333744
+浓密的长发真羡慕	nong mi de chang fa zhen xian mu	6664643324264329436942668
+我跟阿争还是很单纯的	wo gen a zheng hai shi hen dan chun de	96436294364424744436326248633
+哈哈就好了	ha ha jiu hao le	424254842653
+快快好起来	kuai kuai hao qi lai	5824582442674524
+在家没事做	zai jia mei shi zuo	924542634744986
+现在已经不翻了	xian zai yi jing bu fan le	94269249454642832653
+不要羡慕噢	bu yao xian mu o	289269426686
+有想哭的冲动	you xiang ku de chong dong	968942645833246643664
+口罩上午都了	kou zhao shang wu dou le	5689426742649836853
+居然是看袁腾飞学历史	ju ran shi kan yuan teng fei xue li shi	587267445269826836433498354744
+送礼物会拉低投票效率	song li wu hui la di tou piao xiao lv	7664549848452348687426942658
+搜到了好几个	sou dao le hao ji ge	768326534265443
+天天吃好吃的好幸福	tian tian chi hao chi de hao xing fu	8426842624442624433426946438
+过的可潇洒了呢	guo de ke xiao sa le ne	48633539426725363
+刚买完菜回来	gang mai wan cai hui lai	4264624926224484524
+那还有啥可以吃哒	na hai you sha ke yi chi da	62424968742539424432
+德国妞你要不	de guo niu ni yao bu	334866486492628
+你啥时候这么会适应	ni sha shi hou zhe me hui shi ying	64742744468943634847449464
+小冰我痛苦地捂住了脸	xiao bing wo tong ku de wu zhu le lian	94262464968664583398948535426
+可以呀哈哈哈	ke yi ya ha ha ha	539492424242
+这是什么糖	zhe shi shen me tang	9437447436638264
+自己不多穿点	zi ji bu duo chuan dian	945428386248263426
+不想回来不想我了哇	bu xiang hui lai bu xiang wo le wa	28942644845242894264965392
+请你喝大力	qing ni he da li	746464433254
+无法用言语来表达	wu fa yong yan yu lai biao da	9832966492698524242632
+南方广州求博主推荐好玩的	nan fang guang zhou qiu bo zhu tui jian hao wan de	626326448264946874826948884542642692633
+这么快就有了	zhe me kuai jiu you le	94363582454896853
+我下午出门洗了澡哈哈	wo xia wu chu men xi le zao ha ha	969429824863694539264242
+王者不好上	wang zhe bu hao shang	92649432842674264
+但未来可期	dan wei lai ke qi	3269345245374
+天天都有黑夜	tian tian dou you hei ye	8426842636896843493
+左下那个人叫什么名字	zuo xia na ge ren jiao shen me ming zi	98694262437365426743663646494
+还是因为垃圾电脑带不动	hai shi yin wei la ji dian nao dai bu dong	42474494693452543426626324283664
+孃孃据说你恋爱啦	niang niang ju shuo ni lian ai la	64264642645874866454262452
+我也是有快乐的	wo ye shi you kuai le de	969374496858245333
+要不要和我交往	yao bu yao he wo jiao wang	92628926439654269264
+下面是桌子	xia mian shi zhuo zi	9426426744948694
+被自己美到啦	bei zi ji mei dao la	234945463432652
+能分我点钱	neng fen wo dian qian	63643369634267426
+最近国内雾霾怎么样	zui jin guo nei wu mai zen me yang	98454648663498624936639264
+你还坚持不懈	ni hai jian chi bu xie	64424542624428943
+你可以试一试呀	ni ke yi shi yi shi ya	6453947449474492
+方法总比困难多嘛	fang fa zong bi kun nan duo ma	32643296642458662638662
+来来回来请你吃	lai lai hui lai qing ni chi	524524484524746464244
+哇去多久啊	wa qu duo jiu a	92783865482
+我就默默无闻吧	wo jiu mo mo wu wen ba	9654866669893622
+更是遇到过一个男的	geng shi yu dao guo yi ge nan de	436474498326486944362633
+早知道问你有什么好吃的了	zao zhi dao wen ni you shen me hao chi de le	926944326936649687436634262443353
+这说明什么	zhe shuo ming shen me	94374866464743663
+阿绿这么了解我	a lv zhe me liao jie wo	25894363542654396
+我爱不释手	wo ai bu shi shou	9624287447468
+那就是你择偶眼光不佳哦哈哈	na jiu shi ni ze ou yan guang bu jia o ha ha	62548744649368926482642854264242
+总之是我家蓝胖子	zong zhi shi wo jia lan pang zi	966494474496542526726494
+哪舍得欺负你啊	na she de qi fu ni a	62743337438642
+我不知道啥时候能认证	wo bu zhi dao sha shi hou neng ren zheng	9628944326742744468636473694364
+因为右手拿手机方便	yin wei you shou na shou ji fang bian	94693496874686274685432642426
+我今早起来心咯噔一下	wo jin zao qi lai xin ge deng yi xia	965469267452494643336494942
+你不黑我能死啊	ni bu hei wo neng si a	6428434966364742
+奶睡什么的也不用特别焦虑	nai shui shen me de ye bu yong te bie jiao lv	6247484743663339328966483243542658
+有时间了录一段吧	you shi jian le lu yi duan ba	9687445426535894382622
+暂时觉得没问题啊	zan shi jue de mei wen ti a	92674458333634936842
+你赌得好大	ni du de hao da	64383342632
+我挺喜欢他的	wo ting xi huan ta de	9684649448268233
+网店名叫什么	wang dian ming jiao shen me	9264342664645426743663
+阿文你去哪里了	a wen ni qu na li le	29366478625453
+我原谅你了	wo yuan liang ni le	969826542646453
+给小圆点个赞	gei xiao yuan dian ge zan	43494269826342643926
+可能是自学成才	ke neng shi zi xue cheng cai	5363647449498324364224
+不不不姐姐我青春年华十八岁	bu bu bu jie jie wo qing chun nian hua shi ba sui	2828285435439674642486642648274422784
+开学一起玩	kai xue yi qi wan	5249839474926
+那现在充嘛	na xian zai chong ma	6294269242466462
+为啥子要退出喃	wei sha zi yao tui chu nan	93474294926884248626
+要你不和我一起去鼓浪屿	yao ni bu he wo yi qi qu gu lang yu	9266428439694747848526498
+我还没死呢	wo hai mei si ne	964246347463
+有但舍不得开	you dan she bu de kai	9683267432833524
+一节课多长时间	yi jie ke duo chang shi jian	9454353386242647445426
+今天本来就不上班好不好	jin tian ben lai jiu bu shang ban hao bu hao	5468426236524548287426422642628426
+就总是一但了有新的东西	jiu zong shi yi dan le you xin de dong xi	5489664744943265396894633366494
+不要告诉我孔雀你家的	bu yao gao su wo kong que ni jia de	28926426789656647836454233
+真替你担心	zhen ti ni dan xin	94368464326946
+希望再见无论新疆或是上海	xi wang zai jian wu lun xin jiang huo shi shang hai	9492649245426985869465426448674474264424
+封面的字是毛毛写的	feng mian de zi shi mao mao xie de	33646426339474462662694333
+他们没那么快回家	ta men mei na me kuai hui jia	8263663462635824484542
+我还没怎么看	wo hai mei zen me kan	9642463493663526
+请我吃饭就行	qing wo chi fan jiu xing	7464962443265489464
+注意防暑哦	zhu yi fang shu o	9489432647486
+是那个喜欢华仔的丽娟么	shi na ge xi huan hua zai de li juan me	74462439448264829243354582663
+睡一觉接着干	shui yi jiao jie zhe gan	7484945426543943426
+我自己都没觉得好	wo zi ji dou mei jue de hao	96945436863458333426
+我是一个热爱祖国的人	wo shi yi ge re ai zu guo de ren	96744944373249848633736
+喝一杯睡一觉	he yi bei shui yi jiao	43942347484945426
+知错就是好孩子	zhi cuo jiu shi hao hai zi	94428654874442642494
+爱真的需要勇气	ai zhen de xu yao yong qi	2494363398926966474
+去剪个头发就好了	qu jian ge tou fa jiu hao le	785426438683254842653
+陆机长帅帅哒	lu ji zhang shuai shuai da	585494264748247482432
+我在淡泊湖了	wo zai dan bo hu le	96924326264853
+但是为啥只推送王者荣耀	dan shi wei sha zhi tui song wang zhe rong yao	326744934742944884766492649437664926
+女孩子少熬夜啊	nv hai zi shao ao ye a	6842494742626932
+整天吃喝玩乐	zheng tian chi he wan le	9436484262444392653
+有时候戴口罩是懒得化妆	you shi hou dai kou zhao shi lan de hua zhuang	968744468324568942674452633482948264
+你走你走你走	ni zou ni zou ni zou	649686496864968
+和谐或者爱国	he xie huo zhe ai guo	4394348694324486
+今天好多人	jin tian hao duo ren	5468426426386736
+红色衣服的有意思的灵魂	hong se yi fu de you yi si de ling hun	4664739438339689474335464486
+你都如何回忆我	ni dou ru he hui yi wo	6436878434849496
+另一棵也是桑树	ling yi ke ye shi sang shu	54649453937447264748
+要好好照顾自己啊	yao hao hao zhao gu zi ji a	92642642694264894542
+要对自己有自信	yao dui zi ji you zi xin	926384945496894946
+东大的校招	dong da de xiao zhao	3664323394269426
+希望早点好起来品歌词	xi wang zao dian hao qi lai pin ge ci	9492649263426426745247464324
+所以干脆就去做了	suo yi gan cui jiu qu zuo le	786944262845487898653
+土豪什么意思	tu hao shen me yi si	884267436639474
+但我真的爱你	dan wo zhen de ai ni	326969436332464
+我还在减肥	wo hai zai jian fei	964249245426334
+去雁荡山玩	qu yan dang shan wan	7892632647426926
+玻璃心了吗	bo li xin le ma	26549465362
+你就那么确定我有公狗腰啊	ni jiu na me que ding wo you gong gou yao a	64548626378334649696846644689262
+毛裤不错啊	mao ku bu cuo a	62658282862
+我本不应该迟到	wo ben bu ying gai chi dao	96236289464424244326
+应该也不错	ying gai ye bu cuo	94644249328286
+生命中不可承受之重	sheng ming zhong bu ke cheng shou zhi zhong	74364646494664285324364746894494664
+居然要毕业了	ju ran yao bi ye le	58726926249353
+发现这种游戏不适合我	fa xian zhe zhong you xi bu shi he wo	3294269439466496894287444396
+也许他从收入等方面判断	ye xu ta cong shou ru deng fang mian pan duan	93988226647468783364326464267263826
+就差显卡了	jiu cha xian ka le	54824294265253
+好像真的是这样	hao xiang zhen de shi zhe yang	426942649436337449439264
+你在北京干吗	ni zai bei jing gan ma	64924234546442662
+都是黑色系的	dou shi hei se xi de	368744434739433
+美诗猜对了吧	mei shi cai dui le ba	6347442243845322
+介是怎么了	jie shi zen me le	5437449366353
+很乖的一个妹子	hen guai de yi ge mei zi	436482433944363494
+虽然我不寂寞	sui ran wo bu ji mo	78472696285466
+还是有概率的	hai shi you gai lv de	4247449684245833
+签证好签么	qian zheng hao qian me	742694364426742663
+你说信哪个	ni shuo xin na ge	6474869466243
+需要那么伤感吗	xu yao na me shang gan ma	9892662637426442662
+我们会火星吧	wo men hui huo xing ba	96636484486946422
+这叫差不多	zhe jiao cha bu duo	943542624228386
+东北太君我错了	dong bei tai jun wo cuo le	36642348245869628653
+我要中跟鞋	wo yao zhong gen xie	9692694664436943
+大头配细腿	da tou pei xi tui	3286873494884
+因为高兴那么美	yin wei gao xing na me mei	94693442694646263634
+你结婚我再去吧	ni jie hun wo zai qu ba	64543486969247822
+等你长大先	deng ni zhang da xian	33646494264329426
+总感觉有东西在	zong gan jue you dong xi zai	9664426583968366494924
+驾照也拿到了	jia zhao ye na dao le	5429426936232653
+那你是不考好了	na ni shi bu kao hao le	62647442852642653
+放假回家了	fang jia hui jia le	326454248454253
+我还没坐车	wo hai mei zuo che	96424634986243
+时光造就经典	shi guang zao jiu jing dian	7444826492654854643426
+你要逗她开心	ni yao dou ta kai xin	6492636882524946
+假装高富帅	jia zhuang gao fu shuai	5429482644263874824
+老子睡不着	lao zi shui bu zhao	526947484289426
+爱死天桦了	ai si tian hua le	2474842648253
+你智商有多少	ni zhi shang you duo shao	64944742649683867426
+最近还好不	zui jin hai hao bu	98454642442628
+你家缺保姆吗	ni jia que bao mu ma	645427832266862
+第二季有多少集	di er ji you duo shao ji	343754968386742654
+心意到了就好	xin yi dao le jiu hao	9469432653548426
+怎么会好吃呢	zen me hui hao chi ne	9366348442624463
+生活处处是美景	sheng huo chu chu shi mei jing	743644862482487446345464
+我喜欢你说的	wo xi huan ni shuo de	9694482664748633

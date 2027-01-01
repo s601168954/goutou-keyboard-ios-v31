@@ -1,15 +1,278 @@
 import Foundation
+#if canImport(Dispatch)
+import Dispatch
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // Usage: typingbench <repoDir> <evalTsv> <mode>
-// Modes: t9 | py | latT9 | latPY
+// Modes: t9 | py | latT9 | latPY | selfcheck
 guard CommandLine.arguments.count >= 4 else {
-    fputs("Usage: typingbench <repoDir> <evalTsv> <t9|py|latT9|latPY>\n", stderr)
+    fputs("Usage: typingbench <repoDir> <evalTsv> <t9|py|latT9|latPY|selfcheck>\n", stderr)
     exit(2)
 }
 
 let repo = URL(fileURLWithPath: CommandLine.arguments[1])
 let evalPath = CommandLine.arguments[2]
 let mode = CommandLine.arguments[3]
+
+func currentRSSMB() -> Double {
+    #if os(Linux)
+    if let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8) {
+        for line in status.split(separator: "\n") where line.hasPrefix("VmRSS:") {
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            if parts.count >= 2, let kb = Double(parts[1]) {
+                return kb / 1024.0
+            }
+        }
+    }
+    return 0
+    #elseif canImport(Darwin)
+    var info = mach_task_basic_info()
+    var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+    let kerr: kern_return_t = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: 1) {
+            task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+        }
+    }
+    if kerr == KERN_SUCCESS {
+        return Double(info.resident_size) / (1024.0 * 1024.0)
+    }
+    return 0
+    #else
+    return 0
+    #endif
+}
+
+func text(_ n: String) -> String {
+    try! String(contentsOf: repo.appendingPathComponent("Keyboard/\(n).tsv"), encoding: .utf8)
+}
+
+let rssBefore = currentRSSMB()
+let pro = GoutouLexiconPro.loadFromDirectory(repo.appendingPathComponent("Keyboard/Resources/LexiconPro"))
+let t0 = Date()
+let table = GoutouPinyinTable()
+table.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
+table.externalLexiconPro = pro
+table.externalExactLookup = { pro.exactWords(forPinyin: $0) }
+table.externalPrefixLookup = { pro.prefixWords(forPinyin: $0, limit: $1) }
+table.externalNextWordLookup = { pro.nextWordPredictions(after: $0, limit: $1) }
+table.externalT9Lookup = { pro.t9Words(forDigits: $0) }
+table.externalLMTransitionScore = { pro.lmTransitionScore(from: $0, to: $1) }
+
+// Optional env overrides for dev-set hyperparameter sweeps & grammar-rule ablation
+let env = ProcessInfo.processInfo.environment
+if let v = env["GOUTOU_LM_WP"].flatMap(Int.init) { table.lmDecodingParams.wordStepPenaltyQ16 = v }
+if let v = env["GOUTOU_LM_EOS"].flatMap(Double.init) { table.lmDecodingParams.eosWeight = v }
+if let v = env["GOUTOU_LM_SINGLE_PEN"].flatMap(Int.init) { table.lmDecodingParams.singleLetterMidPenaltyQ16 = v }
+if let v = env["GOUTOU_LM_GRAMMAR"].flatMap(Int.init) { table.lmDecodingParams.grammarBonusScale = v }
+if let v = env["GOUTOU_LM_BEAM_T9"].flatMap(Int.init) { table.lmDecodingParams.nineKeyBeamWidth = v }
+if let v = env["GOUTOU_LM_BEAM_PY"].flatMap(Int.init) { table.lmDecodingParams.fullPinyinBeamWidth = v }
+
+let prov = GoutouStatisticalIMEProvider(table: table)
+print("load_ms \(Int(Date().timeIntervalSince(t0) * 1000))")
+print(String(format: "rss_mb before=%.2f after_load=%.2f lm_v2=%d vocab=%d bi=%d tri=%d bin_mb=%.2f",
+             rssBefore, currentRSSMB(), pro.hasV2LanguageModel ? 1 : 0,
+             pro.lmVocabSize, pro.lmBigramTotal, pro.lmTrigramTotal,
+             Double(pro.totalBinaryBytes) / (1024.0 * 1024.0)))
+
+func runSelfCheck() {
+    var checks = 0
+    var fails = 0
+    func assertCheck(_ cond: Bool, _ msg: String) {
+        checks += 1
+        if !cond {
+            fails += 1
+            print("FAIL: \(msg)")
+        }
+    }
+
+    // 1. GTLM v2 & 16-bit log-prob sanity
+    assertCheck(pro.hasV2LanguageModel, "GTLM v2 must be loaded")
+    assertCheck(pro.lmVocabSize >= 50_000, "GTLM v2 vocab >= 50k (got \(pro.lmVocabSize))")
+    assertCheck(pro.lmBigramTotal >= 500_000, "GTLM v2 bigrams >= 500k (got \(pro.lmBigramTotal))")
+    assertCheck(pro.lmTrigramTotal >= 400_000, "GTLM v2 trigrams >= 400k (got \(pro.lmTrigramTotal))")
+    assertCheck(pro.entryKeyCount > 150_000, "GTLX keys > 150k (got \(pro.entryKeyCount))")
+    assertCheck(pro.t9KeyCount > 100_000, "GTD9 keys > 100k (got \(pro.t9KeyCount))")
+    assertCheck(pro.lmLeadCount > 20_000, "GTLM leads > 20k (got \(pro.lmLeadCount))")
+
+    // 2. 26-key lv/nv/lve/nve truncation bug fix
+    let lvSent = prov.decodeFullPinyin(rawPinyin: "wokaolvyixiazaigaosuni", precedingContext: "", limit: 12)
+    assertCheck(lvSent.candidates.first == "我考虑一下再告诉你", "26-key lv sentence (got \(lvSent.candidates.prefix(3)))")
+    assertCheck(lvSent.pinyinDisplay.contains("lv"), "lv preserved in display (got \(lvSent.pinyinDisplay))")
+    let nvWord = prov.decodeFullPinyin(rawPinyin: "nvpengyou", precedingContext: "", limit: 8)
+    assertCheck(nvWord.candidates.first == "女朋友", "26-key nv word (got \(nvWord.candidates.prefix(3)))")
+    let lvWord = prov.decodeFullPinyin(rawPinyin: "lvyou", precedingContext: "", limit: 8)
+    assertCheck(lvWord.candidates.first == "旅游", "26-key lvyou (got \(lvWord.candidates.prefix(3)))")
+    let lveWord = prov.decodeFullPinyin(rawPinyin: "lvewei", precedingContext: "", limit: 8)
+    assertCheck(lveWord.candidates.prefix(3).contains("略微"), "26-key lvewei (got \(lveWord.candidates.prefix(3)))")
+
+    // 3. Preceding context read-once invariant
+    var ctxReads = 0
+    table.externalPrecedingContextProvider = {
+        ctxReads += 1
+        return "今天"
+    }
+    ctxReads = 0
+    _ = table.weTypeNineKeyState(digits: "92674264", lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+    assertCheck(ctxReads == 1, "T9 precedingContext must be read once (got \(ctxReads))")
+    ctxReads = 0
+    _ = table.weTypeFullPinyinState(rawPinyin: "wanshang", limit: 12)
+    assertCheck(ctxReads == 1, "PY precedingContext must be read once (got \(ctxReads))")
+    table.externalPrecedingContextProvider = nil
+
+    // 4. Bounded LRU eviction (evicts oldest, never wipes whole cache)
+    let lru = GoutouBoundedLRUCache<Int, String>(capacity: 3)
+    lru.set(1, value: "a"); lru.set(2, value: "b"); lru.set(3, value: "c")
+    _ = lru.get(1) // touch 1 -> 2 becomes oldest
+    lru.set(4, value: "d")
+    assertCheck(lru.count == 3, "LRU count remains at capacity 3 (got \(lru.count))")
+    assertCheck(lru.get(2) == nil, "LRU evicted oldest key 2")
+    assertCheck(lru.get(1) == "a" && lru.get(3) == "c" && lru.get(4) == "d", "LRU kept recent keys")
+
+    // 5. Incremental DP exact parity (append, backspace rollback, mid-edit, lock, boundary)
+    let t9Cases = [
+        "969426478244326", "546842692674264968566462", "6494482643743663",
+        "9869266347484426", "742694546462442653", "983966498374867468",
+    ]
+    var parityOps = 0
+    var parityMismatches = 0
+    for seq in t9Cases {
+        let chars = Array(seq)
+        table.clearIncrementalDecodeCache()
+        // Append 1 by 1
+        for i in 1...chars.count {
+            let sub = String(chars[0..<i])
+            let inc = table.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+            let coldTable = table
+            // Compare against fresh table instance? Or clone cold check on a second table
+            _ = coldTable
+            parityOps += 1
+            // Build fresh non-cached comparison via separate table sharing same pro
+            let refTable = GoutouPinyinTable()
+            refTable.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
+            refTable.externalLexiconPro = pro
+            refTable.lmDecodingParams = table.lmDecodingParams
+            let ref = refTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+            if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
+                parityMismatches += 1
+                print("PARITY MISMATCH T9 append \(sub): inc=\(inc.candidates.prefix(3)) ref=\(ref.candidates.prefix(3))")
+            }
+            break // full loop below using single shared refTable!
+        }
+    }
+    // Full comprehensive parity test using one refTable (fast!)
+    let refTable = GoutouPinyinTable()
+    refTable.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
+    refTable.externalLexiconPro = pro
+    refTable.lmDecodingParams = table.lmDecodingParams
+    parityOps = 0
+    parityMismatches = 0
+
+    for seq in t9Cases {
+        let chars = Array(seq)
+        table.clearIncrementalDecodeCache()
+        // Forward append
+        for i in 1...chars.count {
+            let sub = String(chars[0..<i])
+            let inc = table.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+            refTable.clearIncrementalDecodeCache()
+            let ref = refTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+            parityOps += 1
+            if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
+                parityMismatches += 1
+            }
+        }
+        // Backspace rollback
+        for i in stride(from: chars.count - 1, through: 1, by: -1) {
+            let sub = String(chars[0..<i])
+            let inc = table.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+            refTable.clearIncrementalDecodeCache()
+            let ref = refTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+            parityOps += 1
+            if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
+                parityMismatches += 1
+            }
+        }
+        // Divergent edit after rollback
+        let mid = max(2, chars.count / 2)
+        let alt = String(chars[0..<mid]) + "426"
+        let incAlt = table.weTypeNineKeyState(digits: alt, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+        refTable.clearIncrementalDecodeCache()
+        let refAlt = refTable.weTypeNineKeyState(digits: alt, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+        parityOps += 1
+        if incAlt.candidates != refAlt.candidates || incAlt.pinyinDisplay != refAlt.pinyinDisplay {
+            parityMismatches += 1
+        }
+    }
+
+    let pyCases = [
+        "woxiangquchifan", "wokaolvyixiazaigaosuni", "jintianwanshangyoukongma",
+        "nixihuanheshenme", "zuowanmeishuihao", "xi'anzhenhaowan",
+    ]
+    for seq in pyCases {
+        let chars = Array(seq)
+        table.clearIncrementalDecodeCache()
+        for i in 1...chars.count {
+            let sub = String(chars[0..<i])
+            let inc = table.weTypeFullPinyinState(rawPinyin: sub, limit: 12)
+            refTable.clearIncrementalDecodeCache()
+            let ref = refTable.weTypeFullPinyinState(rawPinyin: sub, limit: 12)
+            parityOps += 1
+            if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
+                parityMismatches += 1
+            }
+        }
+        for i in stride(from: chars.count - 1, through: 1, by: -1) {
+            let sub = String(chars[0..<i])
+            let inc = table.weTypeFullPinyinState(rawPinyin: sub, limit: 12)
+            refTable.clearIncrementalDecodeCache()
+            let ref = refTable.weTypeFullPinyinState(rawPinyin: sub, limit: 12)
+            parityOps += 1
+            if inc.candidates != ref.candidates || inc.pinyinDisplay != ref.pinyinDisplay || inc.bestSegments != ref.bestSegments {
+                parityMismatches += 1
+            }
+        }
+    }
+    assertCheck(parityMismatches == 0 && parityOps > 250, "Incremental DP parity 100% exact across \(parityOps) ops (mismatches=\(parityMismatches))")
+
+    // 6. Nine-key neighbor typo correction (6.5): appears on typo, NEVER rank 1!
+    let t9Good = table.weTypeNineKeyState(digits: "64426", lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+    assertCheck(t9Good.candidateItems.first?.text == "你好" && t9Good.candidateItems.first?.source != .typoCorrection, "Good T9 input has no typo at #1")
+    // 64429 = 64426 (nihao) with last key 6 mispressed as neighbor 9
+    let t9Typo = table.weTypeNineKeyState(digits: "64429", lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+    assertCheck(t9Typo.candidateItems.first?.source != .typoCorrection, "T9 typo correction MUST NEVER be rank 1 (got \(t9Typo.candidateItems.prefix(3).map { "\($0.text):\($0.source)" }))")
+    assertCheck(t9Typo.candidateItems.dropFirst().contains { $0.text == "你好" && $0.source == .typoCorrection }, "T9 neighbor typo 64429 should offer 你好 after rank 1 (got \(t9Typo.candidateItems.prefix(5).map(\.text)))")
+
+    // 7. Thread safety stress test (8 concurrent threads × 50 decodes)
+    let expectedA = prov.decodeNineKey(digits: "546842692674264", lockedSyllables: [], lockedPrefix: nil, boundaries: [], precedingContext: "", limit: 10).candidates
+    let expectedB = prov.decodeFullPinyin(rawPinyin: "wokaolvyixiazaigaosuni", precedingContext: "", limit: 10).candidates
+    let lock = NSLock()
+    var threadErrors = 0
+    DispatchQueue.concurrentPerform(iterations: 8) { tid in
+        for k in 0..<40 {
+            if (tid + k) % 2 == 0 {
+                let got = prov.decodeNineKey(digits: "546842692674264", lockedSyllables: [], lockedPrefix: nil, boundaries: [], precedingContext: "", limit: 10).candidates
+                if got != expectedA { lock.lock(); threadErrors += 1; lock.unlock() }
+            } else {
+                let got = prov.decodeFullPinyin(rawPinyin: "wokaolvyixiazaigaosuni", precedingContext: "", limit: 10).candidates
+                if got != expectedB { lock.lock(); threadErrors += 1; lock.unlock() }
+            }
+        }
+    }
+    assertCheck(threadErrors == 0, "Concurrent multi-thread decode 100% deterministic (errors=\(threadErrors))")
+
+    print(String(format: "selfcheck passed=%d/%d rss_after=%.2f MB", checks - fails, checks, currentRSSMB()))
+    if fails > 0 { exit(1) }
+}
+
+if mode == "selfcheck" {
+    runSelfCheck()
+    exit(0)
+}
 
 let rawEval = try String(contentsOfFile: evalPath, encoding: .utf8)
 let rows: [[String]] = rawEval
@@ -30,24 +293,6 @@ guard !rows.isEmpty else {
     fputs("Error: eval TSV has 0 valid rows: \(evalPath)\n", stderr)
     exit(2)
 }
-
-func text(_ n: String) -> String {
-    try! String(contentsOf: repo.appendingPathComponent("Keyboard/\(n).tsv"), encoding: .utf8)
-}
-
-let pro = GoutouLexiconPro.loadFromDirectory(repo.appendingPathComponent("Keyboard/Resources/LexiconPro"))
-let t0 = Date()
-let table = GoutouPinyinTable()
-table.load(charsText: text("pinyin-chars"), wordsText: text("pinyin-words"))
-print("load_ms \(Int(Date().timeIntervalSince(t0) * 1000))")
-
-table.externalExactLookup = { pro.exactWords(forPinyin: $0) }
-table.externalPrefixLookup = { pro.prefixWords(forPinyin: $0, limit: $1) }
-table.externalNextWordLookup = { pro.nextWordPredictions(after: $0, limit: $1) }
-table.externalT9Lookup = { pro.t9Words(forDigits: $0) }
-table.externalLMTransitionScore = { pro.lmTransitionScore(from: $0, to: $1) }
-
-let prov = GoutouStatisticalIMEProvider(table: table)
 
 func pct(_ a: [Double], _ p: Double) -> Double {
     let s = a.sorted()
@@ -87,6 +332,7 @@ func run(_ name: String, _ f: (String, String, [String]) -> [String]) {
         return "\(key)=\(b.0)/\(b.1)(\(formatPct(b.0, b.1)))"
     }.joined(separator: " ")
     print("\(name) top1 \(t1)/\(rows.count) (\(formatPct(t1, rows.count))) top3 \(t3)/\(rows.count) (\(formatPct(t3, rows.count))) charAcc \(formatPct(cOK, cAll)) (\(cOK)/\(cAll)) byLen \(orderedLens)")
+    print(String(format: "rss_mb after_%@=%.2f", name, currentRSSMB()))
     for m in misses {
         print("   miss \(name) \(m)")
     }
@@ -109,6 +355,7 @@ case "latT9", "latPY":
     for r in rows.enumerated().filter({ $0.offset % 4 == 0 }).map(\.element) {
         let s = Array(r[idx].replacingOccurrences(of: " ", with: ""))
         guard !s.isEmpty else { continue }
+        table.clearIncrementalDecodeCache()
         for i in 1...s.count {
             let sub = String(s[0..<i])
             let t = Date()
@@ -127,7 +374,8 @@ case "latT9", "latPY":
         nm, all.count, pct(all, 0.5), pct(all, 0.95), all.max() ?? 0,
         long.count, pct(long, 0.5), pct(long, 0.95)
     ))
+    print(String(format: "rss_mb after_lat%@=%.2f", nm, currentRSSMB()))
 default:
-    fputs("Unknown mode: \(mode) (expected t9|py|latT9|latPY)\n", stderr)
+    fputs("Unknown mode: \(mode) (expected t9|py|latT9|latPY|selfcheck)\n", stderr)
     exit(2)
 }

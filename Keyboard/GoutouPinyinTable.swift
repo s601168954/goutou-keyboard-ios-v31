@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Dispatch)
+import Dispatch
+#endif
 
 /// 九键拼音词库：两份打进 bundle 的 TSV（见 `tools/fetch-pinyin-data.py`）。
 ///
@@ -70,8 +73,87 @@ struct GoutouCandidateItem: Equatable {
 
 final class GoutouPinyinTable {
 
-    /// 键盘里用的那一份（0ms 零阻塞初始化，后台队列异步预热，首击无卡顿）。
-    static let shared = GoutouPinyinTable()
+    /// 键盘里用的那一份（0ms 零阻塞初始化，后台队列异步预热，首击无卡顿；自动挂载 GoutouLexiconPro.shared）。
+    static let shared: GoutouPinyinTable = {
+        let t = GoutouPinyinTable()
+        t.externalLexiconPro = .shared
+        return t
+    }()
+
+    /// v5.0.21：统一对数概率解码超参数（全部通过独立开发集校准，严禁针对公开集调参）。
+    struct LMDecodingParams: Equatable {
+        /// 每增加一个词（词边界）的对数概率微惩罚（Q16 刻度，2000 = 1.0 log10 单位）
+        var wordStepPenaltyQ16: Int = -220
+        /// 非句首单字母音节（a/e/o 等）防误切微惩罚（Q16 刻度）
+        var singleLetterMidPenaltyQ16: Int = -1100
+        /// 句尾 `</s>` 转移权重（仅在最终提取完整句时叠加，绝不污染增量 DP 状态）
+        var eosWeight: Double = 0.55
+        /// 前文语境首词衔接权重（0.0...1.0）
+        var precedingContextWeight: Double = 0.45
+        /// 26 键音节级模糊音对数概率惩罚（Q16 刻度）
+        var fuzzyPenaltyQ16: Int = -2400
+        /// 九键/26 键 Viterbi Beam 宽度
+        var nineKeyBeamWidth: Int = 18
+        var fullPinyinBeamWidth: Int = 14
+        /// 单音节展开最大单字数
+        var nineKeyMaxCharsPerSpan: Int = 18
+        var fullPinyinMaxCharsPerSpan: Int = 12
+        /// 多字词每跨度最大展开词数
+        var nineKeyMaxWordsPerSpan: Int = 10
+        var fullPinyinMaxWordsPerSpan: Int = 8
+        /// 是否启用 GoutouChineseGrammarScorer（供开发集消融实验与最终配置）
+        var grammarBonusScale: Int = 0
+    }
+
+    var lmDecodingParams = LMDecodingParams()
+
+    /// v5.0.21：直连零拷贝 2/3-gram 量化对数概率语言模型与 16 位词频表（纯 Foundation，无需改动控制器）。
+    var externalLexiconPro: GoutouLexiconPro? {
+        didSet {
+            lmRuntimeLock.lock()
+            v2PreparedLMIdentity = nil
+            v2SpokenCharsBySyllable = [:]
+            v2TopCharsByDigits = [:]
+            incrementalDPCache.removeAll()
+            lmRuntimeLock.unlock()
+        }
+    }
+
+    private let lmRuntimeLock = NSLock()
+    private var v2PreparedLMIdentity: ObjectIdentifier?
+    private var v2SpokenCharsBySyllable: [String: [(ch: Character, wordId: UInt32, uniLogP: Int)]] = [:]
+    private var v2TopCharsByDigits: [String: [(ch: Character, syllable: String, wordId: UInt32, uniLogP: Int)]] = [:]
+
+    /// 线程安全有界增量 DP 缓存（满容淘汰最旧会话，绝不整表清空；支持追加 O(1) 与删除 O(1) 回退复用）。
+    private struct IncrementalDPKey: Hashable {
+        let isNineKey: Bool
+        let lockedSyllables: [String]
+        let lockedPrefix: String?
+        let precedingContext: String
+        let beamWidth: Int
+        let allowFuzzy: Bool
+        let useV2LM: Bool
+        let wordStepPenaltyQ16: Int
+        let singleLetterMidPenaltyQ16: Int
+        let precedingContextWeightBits: UInt64
+        let fuzzyPenaltyQ16: Int
+        let maxCharsPerSpan: Int
+        let maxWordsPerSpan: Int
+        let grammarBonusScale: Int
+    }
+
+    private struct IncrementalDPSession {
+        let chars: [Character]
+        let cuts: [Int]
+        let dp: [[LatticeHypothesis]]
+    }
+
+    private let incrementalDPCache = GoutouBoundedLRUCache<IncrementalDPKey, IncrementalDPSession>(capacity: 8)
+
+    /// 清空增量解码缓存（供随机对拍测试对比「增量解码 vs 从头全量解码」的严格一致性）。
+    func clearIncrementalDecodeCache() {
+        incrementalDPCache.removeAll()
+    }
 
     /// 微秒级状态发布锁：仅保护 `_isLoaded` 读取与最终原子发布，严禁在解析 TSV / 建网格索引期间持有！
     private let stateLock = NSLock()
@@ -224,6 +306,21 @@ final class GoutouPinyinTable {
                 if let digits = GoutouPinyinTable.digits(of: syllable) {
                     localSyllablesByDigits[digits, default: []].append(syllable)
                 }
+            }
+        }
+
+        // 补齐 ü -> v 规范音节（lv/nv/lve/nve），修复 26 键在 lv/nv 处截断的问题；
+        // 不修改 localSyllablesByDigits（九键 58/68/583/683 已有 lu/nu/lue/nue），严格保持 syllablesByDigits 原语义。
+        let supplementalVChars: [(String, String)] = [
+            ("lv", "虑绿旅率律吕履滤驴铝侣缕氯屡榈闾捋褛"),
+            ("nv", "女钕衄恧"),
+            ("lve", "略掠锊"),
+            ("nve", "虐疟"),
+        ]
+        for (syl, chars) in supplementalVChars {
+            localSyllableSet.insert(syl)
+            if localCharsTextBySyllable[syl]?.isEmpty ?? true {
+                localCharsTextBySyllable[syl] = chars
             }
         }
 
@@ -1078,7 +1175,7 @@ final class GoutouPinyinTable {
         "yi": "一以已意衣医", "zi": "子自字紫仔", "li": "里理力立离礼", "di": "地第底低弟",
         "kai": "开凯慨", "yong": "用永拥泳勇", "zhong": "中种重终钟", "chu": "出除初处厨",
         "chuan": "穿传船串喘", "bei": "杯被北备倍背",
-        "lv": "绿旅率律滤驴", "nv": "女暖", "lve": "略掠", "nve": "虐",
+        "lv": "虑绿旅率律吕履滤驴铝侣缕", "nv": "女", "lve": "略掠", "nve": "虐",
         "yue": "越月约乐悦阅", "xue": "学雪血靴穴", "shun": "顺瞬吮",
     ]
 
@@ -1103,6 +1200,18 @@ final class GoutouPinyinTable {
         "j": ["h", "u", "i", "k", "m", "n"], "k": ["j", "i", "o", "l", "m"], "l": ["k", "o", "p"],
         "z": ["a", "s", "x"], "x": ["z", "s", "d", "c"], "c": ["x", "d", "f", "v"], "v": ["c", "f", "g", "b"],
         "b": ["v", "g", "h", "n"], "n": ["b", "h", "j", "m"], "m": ["n", "j", "k"],
+    ]
+
+    /// 九键物理 3×3 键盘正交邻键表（6.5 九键邻键纠错：仅在原串无好结果时触发，永不排第一，受控预算不拖慢）。
+    private static let t9Neighbors: [Character: [Character]] = [
+        "2": ["3", "5"],
+        "3": ["2", "6"],
+        "4": ["5", "7"],
+        "5": ["2", "4", "6", "8"],
+        "6": ["3", "5", "9"],
+        "7": ["4", "8"],
+        "8": ["5", "7", "9"],
+        "9": ["6", "8"],
     ]
 
     /// 日常微信口语单字全局排名（用于九宫格同数字多音节混排：例如 926 优先「要玩晚早」、5426 优先「见叫聊连」、9426 优先「小先笑找现」、43 优先「个和喝」）。
@@ -1334,7 +1443,8 @@ final class GoutouPinyinTable {
         lockedSyllables: [String],
         lockedPrefix: String? = nil,
         boundaries: Set<Int> = [],
-        limit: Int = 28
+        limit: Int = 28,
+        precedingContextOverride: String? = nil
     ) -> WeTypeNineKeyResult {
         loadIfNeeded()
         guard isLoaded, !digits.isEmpty else {
@@ -1502,14 +1612,17 @@ final class GoutouPinyinTable {
             )
         }
 
-        // 2. 多音节 / 多段锁定 / 未打完前缀快路径：一次 O(N) 联合非重叠 Viterbi + 原生 T9 词表 + 2-gram 统计语言模型解码
-        let precedingContext = GoutouIMEInvariantGuard.extractPrecedingChineseContext(from: externalPrecedingContextProvider?())
+        // 2. 多音节 / 多段锁定 / 未打完前缀快路径：一次 O(N) 联合非重叠 Viterbi + 2/3-gram 量化对数概率模型 + 增量 DP 复用
+        // 前文语境每轮解码只读取一次
+        let rawPrecedingContext = precedingContextOverride ?? externalPrecedingContextProvider?()
+        let precedingContext = GoutouIMEInvariantGuard.extractPrecedingChineseContext(from: rawPrecedingContext)
+        let useV2LM = externalLexiconPro?.hasV2LanguageModel == true
         let lattice = decodeNineKeyLattice(
             digits: chars,
             lockedSyllables: validLocked,
             lockedPrefix: activePrefix,
             boundaries: boundaries,
-            beamWidth: 20,
+            beamWidth: useV2LM ? lmDecodingParams.nineKeyBeamWidth : 20,
             precedingContext: precedingContext
         )
 
@@ -1580,7 +1693,7 @@ final class GoutouPinyinTable {
 
         let fullDigKey = "d:\(digits)"
 
-        // 2a. 若整串完整命中（无残尾数字）：融合口语核心词 + 联合 Viterbi 整句 + 30万 Pro 词库精确整词
+        // 2a. 若整串完整命中（无残尾数字）：v2 模式下以统一 2/3-gram 对数概率整句居首，再补充精确整词与前缀词
         if tailDigits.isEmpty && bestCompleteSegs.count >= 2 {
             var topPaths: [[String]] = []
             var pathSeen = Set<String>()
@@ -1591,19 +1704,21 @@ final class GoutouPinyinTable {
                     topPaths.append(h.segments)
                 }
             }
-            for path in topPaths.prefix(2) {
-                let joined = path.joined()
-                if let spoken = Self.spokenHighFreqWords[joined] {
-                    addWords(
-                        spoken.filter { $0.count == path.count },
-                        consumedInputCount: n,
-                        consumedSegments: path,
-                        source: .exactWord,
-                        consumesAllInput: true,
-                        allowsFrequencyLearning: true,
-                        learnPinyinKey: joined,
-                        learnDigitKey: fullDigKey
-                    )
+            if !useV2LM {
+                for path in topPaths.prefix(2) {
+                    let joined = path.joined()
+                    if let spoken = Self.spokenHighFreqWords[joined] {
+                        addWords(
+                            spoken.filter { $0.count == path.count },
+                            consumedInputCount: n,
+                            consumedSegments: path,
+                            source: .exactWord,
+                            consumesAllInput: true,
+                            allowsFrequencyLearning: true,
+                            learnPinyinKey: joined,
+                            learnDigitKey: fullDigKey
+                        )
+                    }
                 }
             }
             for h in lattice.hypotheses.prefix(6) {
@@ -1618,6 +1733,23 @@ final class GoutouPinyinTable {
                     learnPinyinKey: h.segments.joined(),
                     learnDigitKey: hDigits >= n ? fullDigKey : "d:\(String(chars[0..<min(hDigits, n)]))"
                 ))
+            }
+            if useV2LM {
+                for path in topPaths.prefix(2) {
+                    let joined = path.joined()
+                    if let spoken = Self.spokenHighFreqWords[joined] {
+                        addWords(
+                            spoken.filter { $0.count == path.count },
+                            consumedInputCount: n,
+                            consumedSegments: path,
+                            source: .exactWord,
+                            consumesAllInput: true,
+                            allowsFrequencyLearning: true,
+                            learnPinyinKey: joined,
+                            learnDigitKey: fullDigKey
+                        )
+                    }
+                }
             }
 
             for path in topPaths.prefix(2) where path.count <= 6 {
@@ -1856,6 +1988,54 @@ final class GoutouPinyinTable {
             }
         }
 
+        // 2e-2. 九键邻键纠错（6.5）：仅在原串无好结果（未完整切分或置信度极低）时触发，永不排第 1，预算受控不拖慢。
+        if validLocked.isEmpty && activePrefix == nil && boundaries.isEmpty && n >= 4 && n <= 16 && !resultItems.isEmpty {
+            let needsTypoHelp: Bool
+            if !tailDigits.isEmpty {
+                needsTypoHelp = true
+            } else if useV2LM, let top = bestHyp {
+                let avgPerSeg = top.score / max(1, bestCompleteSegs.count)
+                let hasExactWord = (externalLexiconPro?.t9WordsWithLogProb(forDigits: digits).first?.logProbQ16 ?? -30000) >= -11000
+                needsTypoHelp = !hasExactWord && avgPerSeg < -9200
+            } else if !useV2LM, let top = bestHyp {
+                needsTypoHelp = top.score < -145 * max(1, bestCompleteSegs.count)
+            } else {
+                needsTypoHelp = true
+            }
+            if needsTypoHelp {
+                let typoHits = resolveNineKeyTypoCorrection(
+                    digits: chars,
+                    failPos: bestPos < n ? bestPos : max(0, n - 2),
+                    precedingContext: precedingContext
+                )
+                if !typoHits.isEmpty {
+                    // 严格插入第 1 位之后（绝不排第 1），不污染习惯词频
+                    var insertIdx = min(1, resultItems.count)
+                    for word in typoHits.prefix(2) where !seen.contains(word) {
+                        seen.insert(word)
+                        let typoItem = GoutouCandidateItem(
+                            text: word,
+                            consumedInputCount: n,
+                            consumedSegments: [],
+                            source: .typoCorrection,
+                            consumesAllInput: true,
+                            allowsFrequencyLearning: false,
+                            learnPinyinKey: "",
+                            learnDigitKey: nil
+                        )
+                        if resultItems.count < limit {
+                            resultItems.insert(typoItem, at: insertIdx)
+                            insertIdx += 1
+                        } else if insertIdx < limit {
+                            resultItems.insert(typoItem, at: insertIdx)
+                            resultItems.removeLast()
+                            insertIdx += 1
+                        }
+                    }
+                }
+            }
+        }
+
         let pyKey = pinyinDisplay.replacingOccurrences(of: "'", with: "")
         let finalItems = Array(applyHabitBoost(
             digits: digits,
@@ -1993,7 +2173,11 @@ final class GoutouPinyinTable {
 
     /// 微信输入法 26 键全拼统一实时计算（v4.0.13 联合非重叠 Viterbi 网格引擎）：
     /// 支持人工 `'` 分词（`xi'an` → 西安，`xian` → 先）、整句连打（`woxiangqu` → 我想去）、前缀联想与简拼，0.1ms 极速响应！
-    func weTypeFullPinyinState(rawPinyin: String, limit: Int = 28) -> WeTypeFullPinyinResult {
+    func weTypeFullPinyinState(
+        rawPinyin: String,
+        limit: Int = 28,
+        precedingContextOverride: String? = nil
+    ) -> WeTypeFullPinyinResult {
         loadIfNeeded()
         let cleaned = rawPinyin.lowercased().filter { ($0 >= "a" && $0 <= "z") || $0 == "'" }
         guard isLoaded, !cleaned.isEmpty else {
@@ -2144,12 +2328,15 @@ final class GoutouPinyinTable {
             )
         }
 
-        // 2. 多音节 / 带人工分词 / 未打完前缀：联合非重叠 Viterbi + 2-gram 统计语言模型网格解码
-        let precedingContext = GoutouIMEInvariantGuard.extractPrecedingChineseContext(from: externalPrecedingContextProvider?())
+        // 2. 多音节 / 带人工分词 / 未打完前缀：联合非重叠 Viterbi + 2/3-gram 量化对数概率模型 + 增量 DP 复用
+        // 前文语境每轮解码只读取一次
+        let rawPrecedingContext = precedingContextOverride ?? externalPrecedingContextProvider?()
+        let precedingContext = GoutouIMEInvariantGuard.extractPrecedingChineseContext(from: rawPrecedingContext)
+        let useV2LM = externalLexiconPro?.hasV2LanguageModel == true
         let lattice = decodeFullPinyinLattice(
             letters: lettersArr,
             boundaries: letterBoundaries,
-            beamWidth: 14,
+            beamWidth: useV2LM ? lmDecodingParams.fullPinyinBeamWidth : 14,
             precedingContext: precedingContext
         )
 
@@ -2170,12 +2357,22 @@ final class GoutouPinyinTable {
         if tailStr.isEmpty && bestCompleteSegs.count >= 2 {
             let hasExactHighWord = (Self.spokenHighFreqWords[joinedLetters] != nil)
                 || (latticeWordsByPinyin[joinedLetters]?.first.map { $0.bucket >= 4 } ?? false)
-            // v5.0.9：低置信度伪切分保护（例如 xihuna 误切 xi+hu+na、haoode 误切 hao+o+de）：先跑毫秒级纠错提权！
+            // v5.0.21：修复跨音节合法双字母（如 zhongguo 的 gg、diannao 的 nn）误触发纠错与 Q16 刻度适配
             if !hasExactHighWord && letterBoundaries.isEmpty && n >= 4 && n <= 18 {
-                let hasAdjacentDup = (0..<(n - 1)).contains { lettersArr[$0] == lettersArr[$0 + 1] }
+                let hasIntraSyllableDup = bestCompleteSegs.contains { seg in
+                    let arr = Array(seg)
+                    guard arr.count >= 2 else { return false }
+                    return (0..<(arr.count - 1)).contains { arr[$0] == arr[$0 + 1] }
+                }
                 let hasSingleLetterInnerSeg = bestCompleteSegs.dropFirst().contains { $0.count == 1 }
-                let lowAvgScore = bestHyp.map { $0.score < -135 * max(1, bestCompleteSegs.count) } ?? false
-                if hasAdjacentDup || hasSingleLetterInnerSeg || lowAvgScore {
+                let lowAvgScore: Bool = {
+                    guard let h = bestHyp else { return false }
+                    if useV2LM {
+                        return h.score < -9200 * max(1, bestCompleteSegs.count)
+                    }
+                    return h.score < -135 * max(1, bestCompleteSegs.count)
+                }()
+                if hasIntraSyllableDup || hasSingleLetterInnerSeg || lowAvgScore {
                     let typoHits = resolveFullPinyinTypoCorrection(letters: lettersArr, failPos: max(0, n - 3))
                     if !typoHits.isEmpty {
                         addWords(
@@ -2190,8 +2387,7 @@ final class GoutouPinyinTable {
                     }
                 }
             }
-            // 口语核心整词直接置最前
-            if let spoken = Self.spokenHighFreqWords[joinedLetters] {
+            if !useV2LM, let spoken = Self.spokenHighFreqWords[joinedLetters] {
                 addWords(
                     spoken.filter { $0.count == bestCompleteSegs.count },
                     consumedInputCount: n,
@@ -2215,6 +2411,17 @@ final class GoutouPinyinTable {
                     learnPinyinKey: h.segments.joined(),
                     learnDigitKey: nil
                 ))
+            }
+            if useV2LM, let spoken = Self.spokenHighFreqWords[joinedLetters] {
+                addWords(
+                    spoken.filter { $0.count == bestCompleteSegs.count },
+                    consumedInputCount: n,
+                    consumedSegments: bestCompleteSegs,
+                    source: .exactWord,
+                    consumesAllInput: true,
+                    allowsFrequencyLearning: true,
+                    learnPinyinKey: joinedLetters
+                )
             }
 
             // 30 万 Pro 词库精确整词 + 模糊音补齐
@@ -2756,17 +2963,138 @@ final class GoutouPinyinTable {
         return ([], String(letters))
     }
 
-    // MARK: - v4.0.13 联合非重叠单调对数概率 Viterbi 网格解码引擎（九宫格 + 26 键统一核心）
+    // MARK: - v5.0.21 统一 2/3-Gram 量化对数概率 Pull-Style 增量 Viterbi 网格解码引擎（九宫格 + 26 键）
 
     private struct LatticeHypothesis {
         let score: Int
         let text: String
         let lastWord: String
+        let lastWordId: UInt32
+        let bgIdx: Int32
+        let bgBowQ16: Int
         let segments: [String]
     }
 
-    /// 严格单调对数概率词分：每多一个汉字必然更贵（总分恒为负），确保 6 字伪切分绝不击败 5 字真实句；
-    /// 同时高频口语词显著优于零散单字，而低频生僻词（bucket 1~2）绝不盖过高频口语单字组合！
+    private struct V2SpanWord {
+        let word: String
+        let wordId: UInt32
+        let uniLogP: Int
+        let syllables: [String]
+        let penalty: Int
+    }
+
+    /// 懒加载并按真实口语 16 位一元对数概率预排单音节单字表与九键数字单字表（每个 lm 实例仅执行一次，线程安全）。
+    private func ensureV2SingleCharIndex(lm: GoutouLexiconPro) -> (
+        spokenBySyl: [String: [(ch: Character, wordId: UInt32, uniLogP: Int)]],
+        topByDigits: [String: [(ch: Character, syllable: String, wordId: UInt32, uniLogP: Int)]]
+    ) {
+        let lmID = ObjectIdentifier(lm)
+        lmRuntimeLock.lock()
+        if v2PreparedLMIdentity == lmID && !v2SpokenCharsBySyllable.isEmpty {
+            let s = v2SpokenCharsBySyllable
+            let d = v2TopCharsByDigits
+            lmRuntimeLock.unlock()
+            return (s, d)
+        }
+        lmRuntimeLock.unlock()
+
+        var localBySyl: [String: [(ch: Character, wordId: UInt32, uniLogP: Int)]] = [:]
+        localBySyl.reserveCapacity(syllableSet.count)
+        for syl in syllableSet {
+            let chars = spokenPrimaryChars(forSyllable: syl)
+            var list: [(ch: Character, wordId: UInt32, uniLogP: Int)] = []
+            list.reserveCapacity(chars.count)
+            for ch in chars {
+                let wid = lm.wordId(for: String(ch))
+                let lp: Int
+                if wid != GoutouLexiconPro.oovWordId {
+                    lp = lm.unigramLogProbQ16(wordId: wid)
+                } else {
+                    lp = -15000 - min(effectiveSpokenCharRank(ch), 9000)
+                }
+                list.append((ch, wid, lp))
+            }
+            list.sort {
+                if $0.uniLogP != $1.uniLogP { return $0.uniLogP > $1.uniLogP }
+                return effectiveSpokenCharRank($0.ch) < effectiveSpokenCharRank($1.ch)
+            }
+            localBySyl[syl] = list
+        }
+
+        // 九键数字串 -> 保证每个合法音节至少保留前 3 个最高口语概率字，总容量 22 字，彻底消灭多音节碰撞漏字
+        var localByDigits: [String: [(ch: Character, syllable: String, wordId: UInt32, uniLogP: Int)]] = [:]
+        localByDigits.reserveCapacity(syllablesByDigits.count)
+        for (dig, syls) in syllablesByDigits {
+            let valid = syls.filter { !Self.nonCompositionalSyllables.contains($0) }
+            guard !valid.isEmpty else { continue }
+            var chosen: [(ch: Character, syllable: String, wordId: UInt32, uniLogP: Int)] = []
+            var seen = Set<Character>()
+            for depth in 0..<3 {
+                for syl in valid {
+                    guard let arr = localBySyl[syl], depth < arr.count else { continue }
+                    let item = arr[depth]
+                    if seen.insert(item.ch).inserted {
+                        chosen.append((item.ch, syl, item.wordId, item.uniLogP))
+                    }
+                }
+            }
+            var extra: [(ch: Character, syllable: String, wordId: UInt32, uniLogP: Int)] = []
+            for syl in valid {
+                guard let arr = localBySyl[syl] else { continue }
+                for item in arr.prefix(8) where !seen.contains(item.ch) {
+                    extra.append((item.ch, syl, item.wordId, item.uniLogP))
+                }
+            }
+            extra.sort {
+                if $0.uniLogP != $1.uniLogP { return $0.uniLogP > $1.uniLogP }
+                return effectiveSpokenCharRank($0.ch) < effectiveSpokenCharRank($1.ch)
+            }
+            for item in extra where chosen.count < 22 {
+                if seen.insert(item.ch).inserted {
+                    chosen.append(item)
+                }
+            }
+            chosen.sort {
+                if $0.uniLogP != $1.uniLogP { return $0.uniLogP > $1.uniLogP }
+                return effectiveSpokenCharRank($0.ch) < effectiveSpokenCharRank($1.ch)
+            }
+            if chosen.count > 22 {
+                chosen = Array(chosen.prefix(22))
+            }
+            localByDigits[dig] = chosen
+        }
+
+        lmRuntimeLock.lock()
+        v2SpokenCharsBySyllable = localBySyl
+        v2TopCharsByDigits = localByDigits
+        v2PreparedLMIdentity = lmID
+        lmRuntimeLock.unlock()
+        return (localBySyl, localByDigits)
+    }
+
+    /// 计算增量 DP 可安全复用的最长前缀长度（考虑字符前缀与人工分词边界变更，保证与从头算 100% 等价）。
+    private static func computeReusablePrefixLength(
+        cachedChars: [Character],
+        cachedCuts: [Int],
+        newChars: [Character],
+        newCuts: [Int]
+    ) -> Int {
+        let minLen = min(cachedChars.count, newChars.count)
+        var lcp = 0
+        while lcp < minLen && cachedChars[lcp] == newChars[lcp] {
+            lcp += 1
+        }
+        if cachedCuts != newCuts {
+            let setA = Set(cachedCuts)
+            let setB = Set(newCuts)
+            if let firstDiff = setA.symmetricDifference(setB).min() {
+                lcp = min(lcp, firstDiff)
+            }
+        }
+        return lcp
+    }
+
+    /// 严格单调对数概率词分（仅在未挂载 v2 语言模型时的兼容兜底路径使用）。
     private static func latticeWordScore(wordLen: Int, bucket: Int) -> Int {
         let perCharCost: Int
         if bucket >= 10 {
@@ -2817,39 +3145,155 @@ final class GoutouPinyinTable {
     }
 
     private static func pruneLatticeBucket(_ bucket: inout [LatticeHypothesis], beamWidth: Int) {
-        guard bucket.count > beamWidth * 2 else { return }
-        bucket.sort { $0.score > $1.score }
+        guard !bucket.isEmpty else { return }
+        bucket.sort {
+            if $0.score != $1.score { return $0.score > $1.score }
+            if $0.text != $1.text { return $0.text < $1.text }
+            return $0.segments.count < $1.segments.count
+        }
         var pruned: [LatticeHypothesis] = []
-        pruned.reserveCapacity(beamWidth)
+        pruned.reserveCapacity(min(bucket.count, beamWidth))
         var seenText = Set<String>()
-        for h in bucket where !seenText.contains(h.text) {
-            seenText.insert(h.text)
+        for h in bucket where seenText.insert(h.text).inserted {
             pruned.append(h)
             if pruned.count >= beamWidth { break }
         }
         bucket = pruned
     }
 
-    /// 九宫格联合非重叠 Viterbi + 统计 2-gram 语言模型网格解码（v5.0.15：原生 T9 2..5 字 O(log N) 查词 + 真实语料 2-gram 转移概率 + 中文构式语法 + 前文语境衔接）。
+    private static func resolveContextStartWordId(precedingContext: String, lm: GoutouLexiconPro) -> UInt32 {
+        guard !precedingContext.isEmpty else { return GoutouLexiconPro.oovWordId }
+        if precedingContext.count >= 2 {
+            let w2 = lm.wordId(for: String(precedingContext.suffix(2)))
+            if w2 != GoutouLexiconPro.oovWordId { return w2 }
+        }
+        if let lastCh = precedingContext.last {
+            return lm.wordId(for: String(lastCh))
+        }
+        return GoutouLexiconPro.oovWordId
+    }
+
+    /// 统一 2/3-gram 量化对数概率转移（支持 BOS、前文语境混合、3-gram -> 2-gram -> 1-gram ARPA 回退与可选语法规则）。
+    @inline(__always)
+    private static func v2ScoreTransition(
+        lm: GoutouLexiconPro,
+        params: LMDecodingParams,
+        prev: LatticeHypothesis,
+        nextWord: String,
+        nextWordId: UInt32,
+        fallbackUniLogP: Int,
+        ctxStartWordId: UInt32,
+        precedingContext: String,
+        extraPenalty: Int
+    ) -> (score: Int, nextBgIdx: Int32, nextBgBowQ16: Int) {
+        let stepLP: Int
+        let nextBgIdx: Int32
+        let nextBgBow: Int
+        if prev.text.isEmpty {
+            let bosStep = lm.bigramStep(
+                from: GoutouLexiconPro.bosWordId,
+                to: nextWordId,
+                fallbackUniLogProb: fallbackUniLogP
+            )
+            if ctxStartWordId != GoutouLexiconPro.oovWordId && params.precedingContextWeight > 0 {
+                let ctxStep = lm.bigramStep(
+                    from: ctxStartWordId,
+                    to: nextWordId,
+                    fallbackUniLogProb: fallbackUniLogP
+                )
+                let w = params.precedingContextWeight
+                stepLP = Int(Double(ctxStep.logProbQ16) * w + Double(bosStep.logProbQ16) * (1.0 - w))
+            } else {
+                stepLP = bosStep.logProbQ16
+            }
+            nextBgIdx = bosStep.bgIdx
+            nextBgBow = bosStep.bgBowQ16
+        } else {
+            let tri = lm.trigramStep(
+                prevBgIdx: prev.bgIdx,
+                prevBgBowQ16: prev.bgBowQ16,
+                prevWordId: prev.lastWordId,
+                nextWordId: nextWordId,
+                fallbackUniLogProb: fallbackUniLogP
+            )
+            stepLP = tri.logProbQ16
+            nextBgIdx = tri.nextBgIdx
+            nextBgBow = tri.nextBgBowQ16
+        }
+
+        var nextScore = prev.score + stepLP + params.wordStepPenaltyQ16 + extraPenalty
+        if params.grammarBonusScale > 0 {
+            nextScore += GoutouChineseGrammarScorer.patternBonus(
+                prefixText: prev.text,
+                nextToken: nextWord,
+                precedingContext: precedingContext
+            ) * params.grammarBonusScale
+        }
+        return (nextScore, nextBgIdx, nextBgBow)
+    }
+
+    private static func extractFinalHypotheses(
+        dp: [[LatticeHypothesis]],
+        n: Int,
+        lm: GoutouLexiconPro?,
+        params: LMDecodingParams
+    ) -> (hypotheses: [LatticeHypothesis], bestPos: Int) {
+        var bestPos = n
+        while bestPos > 0 && dp[bestPos].isEmpty {
+            bestPos -= 1
+        }
+        guard bestPos > 0 else { return ([], 0) }
+        var ranked: [(finalScore: Int, hyp: LatticeHypothesis)] = dp[bestPos].map { h in
+            var fs = h.score
+            if let lm, bestPos == n, params.eosWeight > 0 {
+                let eosLP = lm.eosLogProbQ16(
+                    prevBgIdx: h.bgIdx,
+                    prevBgBowQ16: h.bgBowQ16,
+                    prevWordId: h.lastWordId
+                )
+                fs += Int(Double(eosLP) * params.eosWeight)
+            }
+            return (fs, h)
+        }
+        ranked.sort {
+            if $0.finalScore != $1.finalScore { return $0.finalScore > $1.finalScore }
+            if $0.hyp.text != $1.hyp.text { return $0.hyp.text < $1.hyp.text }
+            return $0.hyp.segments.count < $1.hyp.segments.count
+        }
+        var out: [LatticeHypothesis] = []
+        var seenText = Set<String>()
+        for item in ranked where !item.hyp.text.isEmpty && seenText.insert(item.hyp.text).inserted {
+            out.append(item.hyp)
+            if out.count >= 8 { break }
+        }
+        return (out, bestPos)
+    }
+
+    /// 九宫格联合非重叠 Pull-Style 增量 Viterbi + 2/3-gram 量化对数概率网格解码。
+    /// 多打 1 键只算新增末位，删除回退直接复用已算 DP，与从头全量解码 100% 严格等价。
     private func decodeNineKeyLattice(
         digits: [Character],
         lockedSyllables: [String],
         lockedPrefix: String?,
         boundaries: Set<Int>,
         beamWidth: Int,
-        precedingContext: String = ""
+        precedingContext: String = "",
+        useCache: Bool = true
     ) -> (hypotheses: [LatticeHypothesis], bestPos: Int) {
         let n = min(digits.count, 36)
         guard n > 0 else { return ([], 0) }
+        let clippedDigits = n == digits.count ? digits : Array(digits.prefix(n))
+        let params = lmDecodingParams
+        let activeV2LM: GoutouLexiconPro? = (externalLexiconPro?.hasV2LanguageModel == true) ? externalLexiconPro : nil
 
-        // 构建已锁定音节的精确边界映射（offset → (syllable, endOffset)）
+        // 构建已锁定音节的精确边界映射
         var lockedBoundarySet = Set<Int>()
         var lockedIndexByStart: [Int: Int] = [:]
         var lockCursor = 0
         for (idx, syl) in lockedSyllables.enumerated() {
             lockedIndexByStart[lockCursor] = idx
             lockCursor += syl.count
-            if lockCursor > 0 && lockCursor < n {
+            if lockCursor > 0 {
                 lockedBoundarySet.insert(lockCursor)
             }
         }
@@ -2872,468 +3316,898 @@ final class GoutouPinyinTable {
             return true
         }
 
-        let initialContextWord: String = {
-            if precedingContext.count >= 2 { return String(precedingContext.suffix(2)) }
-            return precedingContext
-        }()
+        let cacheKey = IncrementalDPKey(
+            isNineKey: true,
+            lockedSyllables: lockedSyllables,
+            lockedPrefix: lockedPrefix,
+            precedingContext: precedingContext,
+            beamWidth: beamWidth,
+            allowFuzzy: false,
+            useV2LM: activeV2LM != nil,
+            wordStepPenaltyQ16: params.wordStepPenaltyQ16,
+            singleLetterMidPenaltyQ16: params.singleLetterMidPenaltyQ16,
+            precedingContextWeightBits: params.precedingContextWeight.bitPattern,
+            fuzzyPenaltyQ16: params.fuzzyPenaltyQ16,
+            maxCharsPerSpan: params.nineKeyMaxCharsPerSpan,
+            maxWordsPerSpan: params.nineKeyMaxWordsPerSpan,
+            grammarBonusScale: params.grammarBonusScale
+        )
+
         var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
-        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: initialContextWord, segments: [])]
-        var bgCache: [String: Set<String>] = [:]
+        var reuseLen = 0
+        var cachedSessionForKeep: IncrementalDPSession?
 
-        func bigramSet(after word: String) -> Set<String> {
-            if let hit = bgCache[word] { return hit }
-            let preds = Set(externalNextWordLookup?(word, 12) ?? [])
-            bgCache[word] = preds
-            return preds
-        }
-
-        func transitionBonus(prevLastWord: String, prevText: String, nextToken: String, isMultiCharWord: Bool) -> Int {
-            var total = 0
-            if !prevLastWord.isEmpty {
-                if let lmScore = externalLMTransitionScore?(prevLastWord, nextToken), lmScore > 0 {
-                    // 真实统计 2-gram 对数概率转移（首词接前文语境时加权减半防止强覆写新意）
-                    total += prevText.isEmpty ? (lmScore / 2) : lmScore
-                } else {
-                    let bg = bigramSet(after: prevLastWord)
-                    if bg.contains(nextToken) {
-                        total += isMultiCharWord ? 55 : 45
-                    }
-                }
-            }
-            total += GoutouChineseGrammarScorer.patternBonus(
-                prefixText: prevText,
-                nextToken: nextToken,
-                precedingContext: precedingContext
+        if useCache, let cached = incrementalDPCache.get(cacheKey) {
+            let lcp = Self.computeReusablePrefixLength(
+                cachedChars: cached.chars,
+                cachedCuts: cached.cuts,
+                newChars: clippedDigits,
+                newCuts: cuts
             )
-            return total
+            reuseLen = min(lcp, n)
+            if reuseLen > 0 && reuseLen < cached.dp.count {
+                for pos in 0...reuseLen {
+                    dp[pos] = cached.dp[pos]
+                }
+                if reuseLen == n && cached.chars.count >= n && cached.cuts.filter({ $0 < n }) == cuts {
+                    cachedSessionForKeep = cached
+                }
+            } else {
+                reuseLen = 0
+            }
         }
 
-        // 轻量按需查 30 万 Pro 词库（若已挂载 GTD9 原生 T9 索引则优先走 O(log N) 全长度直查；无 GTD9 时回退旧 2 字切分缓存）
-        var proSpanCache: [String: [LatticeWordEntry]] = [:]
-        func proWordsForNineKeySpan(_ subDigits: String, start: Int, end: Int) -> [LatticeWordEntry] {
-            if let t9Lookup = externalT9Lookup {
-                let m = subDigits.count
-                guard m >= 4 && m <= 24 else { return [] }
-                let cachedAll: [LatticeWordEntry]
-                if let hit = proSpanCache[subDigits] {
-                    cachedAll = hit
-                } else {
-                    let rawHits = t9Lookup(subDigits)
-                    let mapped = rawHits.map { LatticeWordEntry(bucket: $0.bucket, word: $0.word, syllables: $0.syllables) }
-                    proSpanCache[subDigits] = mapped
-                    cachedAll = mapped
-                }
-                guard !cachedAll.isEmpty else { return [] }
-                return cachedAll.filter { entry in
-                    guard matchesLocks(syllables: entry.syllables, start: start) else { return false }
-                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: start, end: end, cuts: cuts) {
-                        return false
+        if reuseLen == 0 {
+            let initialContextWord: String = {
+                if precedingContext.count >= 2 { return String(precedingContext.suffix(2)) }
+                return precedingContext
+            }()
+            dp[0] = [LatticeHypothesis(
+                score: 0,
+                text: "",
+                lastWord: initialContextWord,
+                lastWordId: GoutouLexiconPro.bosWordId,
+                bgIdx: -1,
+                bgBowQ16: 0,
+                segments: []
+            )]
+        }
+
+        if reuseLen < n {
+            if let lm = activeV2LM {
+                let v2Idx = ensureV2SingleCharIndex(lm: lm)
+                let ctxStartWordId = Self.resolveContextStartWordId(precedingContext: precedingContext, lm: lm)
+                let maxChars = params.nineKeyMaxCharsPerSpan
+                let maxWords = params.nineKeyMaxWordsPerSpan
+
+                for end in (reuseLen + 1)...n {
+                    var bucket: [LatticeHypothesis] = []
+
+                    // 1. 单音节汉字转移（长度 1..6，不得跨越人工/已锁边界）
+                    let minSingleStart = max(0, end - 6)
+                    for start in minSingleStart..<end {
+                        let states = dp[start]
+                        guard !states.isEmpty else { continue }
+                        if start < lockedDigitCount && lockedIndexByStart[start] == nil { continue }
+                        if cuts.contains(where: { $0 > start && $0 < end }) { continue }
+
+                        let sub = String(clippedDigits[start..<end])
+                        let opts: [(ch: Character, syllable: String, wordId: UInt32, uniLogP: Int)]
+                        if let lockIdx = lockedIndexByStart[start] {
+                            let lockedSyl = lockedSyllables[lockIdx]
+                            guard end == start + lockedSyl.count else { continue }
+                            opts = (v2Idx.spokenBySyl[lockedSyl] ?? []).prefix(8).map {
+                                ($0.ch, lockedSyl, $0.wordId, $0.uniLogP)
+                            }
+                        } else {
+                            guard let rawOpts = v2Idx.topByDigits[sub], !rawOpts.isEmpty else { continue }
+                            if start == lockedDigitCount, let p = lockedPrefix, !p.isEmpty {
+                                opts = rawOpts.filter { $0.syllable.hasPrefix(p) }
+                            } else {
+                                opts = rawOpts
+                            }
+                        }
+                        guard !opts.isEmpty else { continue }
+                        let singleLetterPen = (end - start == 1 && start > 0) ? params.singleLetterMidPenaltyQ16 : 0
+                        for opt in opts.prefix(maxChars) {
+                            let s = String(opt.ch)
+                            for prev in states {
+                                let res = Self.v2ScoreTransition(
+                                    lm: lm,
+                                    params: params,
+                                    prev: prev,
+                                    nextWord: s,
+                                    nextWordId: opt.wordId,
+                                    fallbackUniLogP: opt.uniLogP,
+                                    ctxStartWordId: ctxStartWordId,
+                                    precedingContext: precedingContext,
+                                    extraPenalty: singleLetterPen
+                                )
+                                bucket.append(LatticeHypothesis(
+                                    score: res.score,
+                                    text: prev.text + s,
+                                    lastWord: s,
+                                    lastWordId: opt.wordId,
+                                    bgIdx: res.nextBgIdx,
+                                    bgBowQ16: res.nextBgBowQ16,
+                                    segments: prev.segments + [opt.syllable]
+                                ))
+                            }
+                        }
                     }
-                    return true
+
+                    // 2. 多音节词组转移（融合 GTD9 v2 16 位量化词库 + 内置高频词，统一对数概率打分）
+                    let minWordStart = max(0, end - 24)
+                    if end >= 2 {
+                        for start in minWordStart...(end - 2) {
+                            let states = dp[start]
+                            guard !states.isEmpty else { continue }
+                            if start < lockedDigitCount && lockedIndexByStart[start] == nil { continue }
+
+                            let sub = String(clippedDigits[start..<end])
+                            var merged: [V2SpanWord] = []
+                            var seenW = Set<String>()
+
+                            if sub.count >= 4 {
+                                for hit in lm.t9WordsWithLogProb(forDigits: sub) {
+                                    guard matchesLocks(syllables: hit.syllables, start: start) else { continue }
+                                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: hit.syllables, start: start, end: end, cuts: cuts) {
+                                        continue
+                                    }
+                                    if seenW.insert(hit.word).inserted {
+                                        let wid = lm.wordId(for: hit.word)
+                                        let lp = (wid != GoutouLexiconPro.oovWordId) ? lm.unigramLogProbQ16(wordId: wid) : hit.logProbQ16
+                                        merged.append(V2SpanWord(word: hit.word, wordId: wid, uniLogP: lp, syllables: hit.syllables, penalty: 0))
+                                    }
+                                }
+                            }
+                            if let rawWords = latticeWordsByDigits[sub] {
+                                for entry in rawWords {
+                                    guard matchesLocks(syllables: entry.syllables, start: start) else { continue }
+                                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: start, end: end, cuts: cuts) {
+                                        continue
+                                    }
+                                    if seenW.insert(entry.word).inserted {
+                                        let wid = lm.wordId(for: entry.word)
+                                        let lp = (wid != GoutouLexiconPro.oovWordId)
+                                            ? lm.unigramLogProbQ16(wordId: wid)
+                                            : GoutouLexiconPro.bucketToLogProbQ16(entry.bucket)
+                                        merged.append(V2SpanWord(word: entry.word, wordId: wid, uniLogP: lp, syllables: entry.syllables, penalty: 0))
+                                    }
+                                }
+                            }
+                            guard !merged.isEmpty else { continue }
+                            if merged.count > maxWords {
+                                merged.sort { $0.uniLogP > $1.uniLogP }
+                                merged = Array(merged.prefix(maxWords))
+                            }
+
+                            for entry in merged {
+                                for prev in states {
+                                    let res = Self.v2ScoreTransition(
+                                        lm: lm,
+                                        params: params,
+                                        prev: prev,
+                                        nextWord: entry.word,
+                                        nextWordId: entry.wordId,
+                                        fallbackUniLogP: entry.uniLogP,
+                                        ctxStartWordId: ctxStartWordId,
+                                        precedingContext: precedingContext,
+                                        extraPenalty: 0
+                                    )
+                                    bucket.append(LatticeHypothesis(
+                                        score: res.score,
+                                        text: prev.text + entry.word,
+                                        lastWord: entry.word,
+                                        lastWordId: entry.wordId,
+                                        bgIdx: res.nextBgIdx,
+                                        bgBowQ16: res.nextBgBowQ16,
+                                        segments: prev.segments + entry.syllables
+                                    ))
+                                }
+                            }
+                        }
+                    }
+
+                    Self.pruneLatticeBucket(&bucket, beamWidth: beamWidth)
+                    dp[end] = bucket
                 }
-            }
-            guard externalExactLookup != nil else { return [] }
-            let m = subDigits.count
-            guard m >= 4 && m <= 10 else { return [] }
-            let cachedAll: [LatticeWordEntry]
-            if let hit = proSpanCache[subDigits] {
-                cachedAll = hit
             } else {
-                let arr = Array(subDigits)
-                var found: [LatticeWordEntry] = []
-                var seenWord = Set<String>()
-                for splitAt in 2...(m - 2) {
-                    let leftDig = String(arr[0..<splitAt])
-                    let rightDig = String(arr[splitAt..<m])
-                    guard let leftSyls = syllablesByDigits[leftDig],
-                          let rightSyls = syllablesByDigits[rightDig] else { continue }
-                    let topLeft = leftSyls.filter { !Self.nonCompositionalSyllables.contains($0) }
-                        .sorted { effectiveSyllableRank($0) < effectiveSyllableRank($1) }
-                        .prefix(4)
-                    let topRight = rightSyls.filter { !Self.nonCompositionalSyllables.contains($0) }
-                        .sorted { effectiveSyllableRank($0) < effectiveSyllableRank($1) }
-                        .prefix(4)
-                    for ls in topLeft {
-                        for rs in topRight {
-                            if let ext = externalExactLookup?(ls + rs) {
-                                for item in ext where item.word.count == 2 && item.bucket >= 3 && !seenWord.contains(item.word) {
-                                    seenWord.insert(item.word)
-                                    found.append(LatticeWordEntry(bucket: item.bucket, word: item.word, syllables: [ls, rs]))
+                // 兼容路径（无 GTLM v2，例如单元测试合成词表）：同样采用 Pull-Style 增量 DP，保证 100% 增量等价
+                var bgCache: [String: Set<String>] = [:]
+                func bigramSet(after word: String) -> Set<String> {
+                    if let hit = bgCache[word] { return hit }
+                    let preds = Set(externalNextWordLookup?(word, 12) ?? [])
+                    bgCache[word] = preds
+                    return preds
+                }
+                func legacyTransitionBonus(prevLastWord: String, prevText: String, nextToken: String, isMultiCharWord: Bool) -> Int {
+                    var total = 0
+                    if !prevLastWord.isEmpty {
+                        if let lmScore = externalLMTransitionScore?(prevLastWord, nextToken), lmScore > 0 {
+                            total += prevText.isEmpty ? (lmScore / 2) : lmScore
+                        } else if bigramSet(after: prevLastWord).contains(nextToken) {
+                            total += isMultiCharWord ? 55 : 45
+                        }
+                    }
+                    total += GoutouChineseGrammarScorer.patternBonus(
+                        prefixText: prevText,
+                        nextToken: nextToken,
+                        precedingContext: precedingContext
+                    )
+                    return total
+                }
+
+                var proSpanCache: [String: [LatticeWordEntry]] = [:]
+                func legacyProWords(_ subDigits: String, start: Int, end: Int) -> [LatticeWordEntry] {
+                    if let t9Lookup = externalT9Lookup {
+                        let m = subDigits.count
+                        guard m >= 4 && m <= 24 else { return [] }
+                        let cachedAll: [LatticeWordEntry]
+                        if let hit = proSpanCache[subDigits] {
+                            cachedAll = hit
+                        } else {
+                            let mapped = t9Lookup(subDigits).map { LatticeWordEntry(bucket: $0.bucket, word: $0.word, syllables: $0.syllables) }
+                            proSpanCache[subDigits] = mapped
+                            cachedAll = mapped
+                        }
+                        return cachedAll.filter {
+                            matchesLocks(syllables: $0.syllables, start: start)
+                                && (cuts.isEmpty || Self.wordRespectsBoundaries(syllables: $0.syllables, start: start, end: end, cuts: cuts))
+                        }
+                    }
+                    guard externalExactLookup != nil else { return [] }
+                    let m = subDigits.count
+                    guard m >= 4 && m <= 10 else { return [] }
+                    let cachedAll: [LatticeWordEntry]
+                    if let hit = proSpanCache[subDigits] {
+                        cachedAll = hit
+                    } else {
+                        let arr = Array(subDigits)
+                        var found: [LatticeWordEntry] = []
+                        var seenWord = Set<String>()
+                        for splitAt in 2...(m - 2) {
+                            let leftDig = String(arr[0..<splitAt])
+                            let rightDig = String(arr[splitAt..<m])
+                            guard let leftSyls = syllablesByDigits[leftDig],
+                                  let rightSyls = syllablesByDigits[rightDig] else { continue }
+                            let topLeft = leftSyls.filter { !Self.nonCompositionalSyllables.contains($0) }
+                                .sorted { effectiveSyllableRank($0) < effectiveSyllableRank($1) }.prefix(4)
+                            let topRight = rightSyls.filter { !Self.nonCompositionalSyllables.contains($0) }
+                                .sorted { effectiveSyllableRank($0) < effectiveSyllableRank($1) }.prefix(4)
+                            for ls in topLeft {
+                                for rs in topRight {
+                                    if let ext = externalExactLookup?(ls + rs) {
+                                        for item in ext where item.word.count == 2 && item.bucket >= 3 && seenWord.insert(item.word).inserted {
+                                            found.append(LatticeWordEntry(bucket: item.bucket, word: item.word, syllables: [ls, rs]))
+                                            if found.count >= 4 { break }
+                                        }
+                                    }
                                     if found.count >= 4 { break }
                                 }
+                                if found.count >= 4 { break }
                             }
                             if found.count >= 4 { break }
                         }
-                        if found.count >= 4 { break }
+                        proSpanCache[subDigits] = found
+                        cachedAll = found
                     }
-                    if found.count >= 4 { break }
+                    return cachedAll.filter {
+                        matchesLocks(syllables: $0.syllables, start: start)
+                            && (cuts.isEmpty || Self.wordRespectsBoundaries(syllables: $0.syllables, start: start, end: end, cuts: cuts))
+                    }
                 }
-                proSpanCache[subDigits] = found
-                cachedAll = found
-            }
-            guard !cachedAll.isEmpty else { return [] }
-            return cachedAll.filter { entry in
-                guard matchesLocks(syllables: entry.syllables, start: start) else { return false }
-                if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: start, end: end, cuts: cuts) {
-                    return false
-                }
-                return true
-            }
-        }
 
-        for i in 0..<n {
-            let states = dp[i]
-            guard !states.isEmpty else { continue }
-            if i < lockedDigitCount && lockedIndexByStart[i] == nil { continue }
-            let nextCut = cuts.first(where: { $0 > i }) ?? n
-
-            // 1. 单音节汉字转移（长度 1..6，不得跨越人工/已锁边界）
-            let maxSingleEnd = min(n, nextCut, i + 6)
-            if maxSingleEnd > i {
-                var sub = ""
-                for end in (i + 1)...maxSingleEnd {
-                    sub.append(digits[end - 1])
-                    let opts: [(ch: Character, syllable: String)]
-                    if let lockIdx = lockedIndexByStart[i] {
-                        let lockedSyl = lockedSyllables[lockIdx]
-                        guard end == i + lockedSyl.count else { continue }
-                        opts = spokenPrimaryChars(forSyllable: lockedSyl).prefix(6).map { ($0, lockedSyl) }
-                    } else {
-                        guard let rawOpts = topCharsByDigits[sub], !rawOpts.isEmpty else { continue }
-                        if i == lockedDigitCount, let p = lockedPrefix, !p.isEmpty {
-                            opts = rawOpts.filter { $0.syllable.hasPrefix(p) }
+                let maxWordSpan = externalT9Lookup != nil ? 24 : 18
+                for end in (reuseLen + 1)...n {
+                    var bucket: [LatticeHypothesis] = []
+                    let minSingleStart = max(0, end - 6)
+                    for start in minSingleStart..<end {
+                        let states = dp[start]
+                        guard !states.isEmpty else { continue }
+                        if start < lockedDigitCount && lockedIndexByStart[start] == nil { continue }
+                        if cuts.contains(where: { $0 > start && $0 < end }) { continue }
+                        let sub = String(clippedDigits[start..<end])
+                        let opts: [(ch: Character, syllable: String)]
+                        if let lockIdx = lockedIndexByStart[start] {
+                            let lockedSyl = lockedSyllables[lockIdx]
+                            guard end == start + lockedSyl.count else { continue }
+                            opts = spokenPrimaryChars(forSyllable: lockedSyl).prefix(6).map { ($0, lockedSyl) }
                         } else {
-                            opts = rawOpts
-                        }
-                    }
-                    guard !opts.isEmpty else { continue }
-                    for prev in states {
-                        for (idx, opt) in opts.prefix(10).enumerated() {
-                            let s = String(opt.ch)
-                            let lmBonus = transitionBonus(
-                                prevLastWord: prev.lastWord,
-                                prevText: prev.text,
-                                nextToken: s,
-                                isMultiCharWord: false
-                            )
-                            let nextScore = prev.score
-                                + latticeCharScore(ch: opt.ch, syllableLen: opt.syllable.count, atStart: i == 0)
-                                - idx * 4
-                                + lmBonus
-                            dp[end].append(LatticeHypothesis(
-                                score: nextScore,
-                                text: prev.text + s,
-                                lastWord: s,
-                                segments: prev.segments + [opt.syllable]
-                            ))
-                        }
-                    }
-                }
-            }
-
-            // 2. 多音节词组转移（优先融合 GTD9 原生 T9 现代词库 + 内置高频口语词，全覆盖 2..5 字整词！）
-            let maxWordEnd = min(n, i + (externalT9Lookup != nil ? 24 : 18))
-            if maxWordEnd >= i + 2 {
-                var sub = String(digits[i])
-                for end in (i + 2)...maxWordEnd {
-                    sub.append(digits[end - 1])
-                    var matchedWords: [LatticeWordEntry] = []
-                    if let rawWords = latticeWordsByDigits[sub] {
-                        for entry in rawWords {
-                            guard matchesLocks(syllables: entry.syllables, start: i) else { continue }
-                            if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: i, end: end, cuts: cuts) {
-                                continue
-                            }
-                            matchedWords.append(entry)
-                            if matchedWords.count >= 4 { break }
-                        }
-                    }
-                    // 始终融合原生 GTD9 现代词库（按校准词频排序，让如「越用(7)」自然击败旧词表「学用(3)」！）
-                    if externalT9Lookup != nil || (!matchedWords.contains(where: { $0.bucket >= 5 }) && matchedWords.count < 3) {
-                        let proHits = proWordsForNineKeySpan(sub, start: i, end: end)
-                        for hit in proHits {
-                            if let existIdx = matchedWords.firstIndex(where: { $0.word == hit.word }) {
-                                if hit.bucket > matchedWords[existIdx].bucket {
-                                    matchedWords[existIdx] = hit
-                                }
+                            guard let rawOpts = topCharsByDigits[sub], !rawOpts.isEmpty else { continue }
+                            if start == lockedDigitCount, let p = lockedPrefix, !p.isEmpty {
+                                opts = rawOpts.filter { $0.syllable.hasPrefix(p) }
                             } else {
-                                matchedWords.append(hit)
+                                opts = rawOpts
                             }
                         }
-                        if matchedWords.count > 1 {
-                            matchedWords.sort { $0.bucket > $1.bucket }
-                        }
-                        if matchedWords.count > 6 {
-                            matchedWords = Array(matchedWords.prefix(6))
-                        }
-                    }
-                    guard !matchedWords.isEmpty else { continue }
-                    for prev in states {
-                        for (idx, entry) in matchedWords.enumerated() {
-                            let lmBonus = transitionBonus(
-                                prevLastWord: prev.lastWord,
-                                prevText: prev.text,
-                                nextToken: entry.word,
-                                isMultiCharWord: true
-                            )
-                            let nextScore = prev.score
-                                + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
-                                - idx * 6
-                                + lmBonus
-                            dp[end].append(LatticeHypothesis(
-                                score: nextScore,
-                                text: prev.text + entry.word,
-                                lastWord: entry.word,
-                                segments: prev.segments + entry.syllables
-                            ))
+                        guard !opts.isEmpty else { continue }
+                        for prev in states {
+                            for (idx, opt) in opts.prefix(10).enumerated() {
+                                let s = String(opt.ch)
+                                let lmBonus = legacyTransitionBonus(prevLastWord: prev.lastWord, prevText: prev.text, nextToken: s, isMultiCharWord: false)
+                                let nextScore = prev.score
+                                    + latticeCharScore(ch: opt.ch, syllableLen: opt.syllable.count, atStart: start == 0)
+                                    - idx * 4
+                                    + lmBonus
+                                bucket.append(LatticeHypothesis(
+                                    score: nextScore,
+                                    text: prev.text + s,
+                                    lastWord: s,
+                                    lastWordId: GoutouLexiconPro.oovWordId,
+                                    bgIdx: -1,
+                                    bgBowQ16: 0,
+                                    segments: prev.segments + [opt.syllable]
+                                ))
+                            }
                         }
                     }
+
+                    let minWordStart = max(0, end - maxWordSpan)
+                    if end >= 2 {
+                        for start in minWordStart...(end - 2) {
+                            let states = dp[start]
+                            guard !states.isEmpty else { continue }
+                            if start < lockedDigitCount && lockedIndexByStart[start] == nil { continue }
+                            let sub = String(clippedDigits[start..<end])
+                            var matchedWords: [LatticeWordEntry] = []
+                            if let rawWords = latticeWordsByDigits[sub] {
+                                for entry in rawWords {
+                                    guard matchesLocks(syllables: entry.syllables, start: start) else { continue }
+                                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: start, end: end, cuts: cuts) {
+                                        continue
+                                    }
+                                    matchedWords.append(entry)
+                                    if matchedWords.count >= 4 { break }
+                                }
+                            }
+                            if externalT9Lookup != nil || (!matchedWords.contains(where: { $0.bucket >= 5 }) && matchedWords.count < 3) {
+                                for hit in legacyProWords(sub, start: start, end: end) {
+                                    if let existIdx = matchedWords.firstIndex(where: { $0.word == hit.word }) {
+                                        if hit.bucket > matchedWords[existIdx].bucket { matchedWords[existIdx] = hit }
+                                    } else {
+                                        matchedWords.append(hit)
+                                    }
+                                }
+                                if matchedWords.count > 1 { matchedWords.sort { $0.bucket > $1.bucket } }
+                                if matchedWords.count > 6 { matchedWords = Array(matchedWords.prefix(6)) }
+                            }
+                            guard !matchedWords.isEmpty else { continue }
+                            for prev in states {
+                                for (idx, entry) in matchedWords.enumerated() {
+                                    let lmBonus = legacyTransitionBonus(prevLastWord: prev.lastWord, prevText: prev.text, nextToken: entry.word, isMultiCharWord: true)
+                                    let nextScore = prev.score
+                                        + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
+                                        - idx * 6
+                                        + lmBonus
+                                    bucket.append(LatticeHypothesis(
+                                        score: nextScore,
+                                        text: prev.text + entry.word,
+                                        lastWord: entry.word,
+                                        lastWordId: GoutouLexiconPro.oovWordId,
+                                        bgIdx: -1,
+                                        bgBowQ16: 0,
+                                        segments: prev.segments + entry.syllables
+                                    ))
+                                }
+                            }
+                        }
+                    }
+
+                    Self.pruneLatticeBucket(&bucket, beamWidth: beamWidth)
+                    dp[end] = bucket
                 }
             }
 
-            let pruneEnd = max(maxSingleEnd, maxWordEnd)
-            if pruneEnd > i {
-                for end in (i + 1)...pruneEnd {
-                    Self.pruneLatticeBucket(&dp[end], beamWidth: beamWidth)
-                }
+            if useCache {
+                incrementalDPCache.set(cacheKey, value: IncrementalDPSession(chars: clippedDigits, cuts: cuts, dp: dp))
             }
+        } else if useCache, let keep = cachedSessionForKeep {
+            incrementalDPCache.set(cacheKey, value: keep)
         }
 
-        var bestPos = n
-        while bestPos > 0 && dp[bestPos].isEmpty {
-            bestPos -= 1
-        }
-        guard bestPos > 0 else { return ([], 0) }
-        let sorted = dp[bestPos].sorted { $0.score > $1.score }
-        var out: [LatticeHypothesis] = []
-        var seenText = Set<String>()
-        for h in sorted where !h.text.isEmpty && !seenText.contains(h.text) {
-            seenText.insert(h.text)
-            out.append(h)
-            if out.count >= 8 { break }
-        }
-        return (out, bestPos)
+        return Self.extractFinalHypotheses(dp: dp, n: n, lm: activeV2LM, params: params)
     }
 
-    /// 26 键全拼联合非重叠 Viterbi + 2-gram 统计语言模型网格解码（v5.0.15：音节级模糊音 + 现代 20万 Pro 词库 + 真实语料 2-gram 转移概率 + 构式语法）。
+    /// 26 键全拼联合非重叠 Pull-Style 增量 Viterbi + 2/3-gram 量化对数概率网格解码。
     private func decodeFullPinyinLattice(
         letters: [Character],
         boundaries: Set<Int>,
         beamWidth: Int,
         allowFuzzy: Bool? = nil,
-        precedingContext: String = ""
+        precedingContext: String = "",
+        useCache: Bool = true
     ) -> (hypotheses: [LatticeHypothesis], bestPos: Int) {
         let useFuzzy = allowFuzzy ?? fuzzyPinyinEnabled
         let n = min(letters.count, 48)
         guard n > 0 else { return ([], 0) }
+        let clippedLetters = n == letters.count ? letters : Array(letters.prefix(n))
         let cuts = boundaries.filter { $0 > 0 && $0 < n }.sorted()
+        let params = lmDecodingParams
+        let activeV2LM: GoutouLexiconPro? = (externalLexiconPro?.hasV2LanguageModel == true) ? externalLexiconPro : nil
 
-        let initialContextWord: String = {
-            if precedingContext.count >= 2 { return String(precedingContext.suffix(2)) }
-            return precedingContext
-        }()
+        let cacheKey = IncrementalDPKey(
+            isNineKey: false,
+            lockedSyllables: [],
+            lockedPrefix: nil,
+            precedingContext: precedingContext,
+            beamWidth: beamWidth,
+            allowFuzzy: useFuzzy,
+            useV2LM: activeV2LM != nil,
+            wordStepPenaltyQ16: params.wordStepPenaltyQ16,
+            singleLetterMidPenaltyQ16: params.singleLetterMidPenaltyQ16,
+            precedingContextWeightBits: params.precedingContextWeight.bitPattern,
+            fuzzyPenaltyQ16: params.fuzzyPenaltyQ16,
+            maxCharsPerSpan: params.fullPinyinMaxCharsPerSpan,
+            maxWordsPerSpan: params.fullPinyinMaxWordsPerSpan,
+            grammarBonusScale: params.grammarBonusScale
+        )
+
         var dp: [[LatticeHypothesis]] = Array(repeating: [], count: n + 1)
-        dp[0] = [LatticeHypothesis(score: 0, text: "", lastWord: initialContextWord, segments: [])]
-        var bgCache: [String: Set<String>] = [:]
+        var reuseLen = 0
+        var cachedSessionForKeep: IncrementalDPSession?
 
-        func bigramSet(after word: String) -> Set<String> {
-            if let hit = bgCache[word] { return hit }
-            let preds = Set(externalNextWordLookup?(word, 12) ?? [])
-            bgCache[word] = preds
-            return preds
-        }
-
-        func transitionBonus(prevLastWord: String, prevText: String, nextToken: String, isMultiCharWord: Bool) -> Int {
-            var total = 0
-            if !prevLastWord.isEmpty {
-                if let lmScore = externalLMTransitionScore?(prevLastWord, nextToken), lmScore > 0 {
-                    total += prevText.isEmpty ? (lmScore / 2) : lmScore
-                } else {
-                    let bg = bigramSet(after: prevLastWord)
-                    if bg.contains(nextToken) {
-                        total += isMultiCharWord ? 55 : 45
-                    }
-                }
-            }
-            total += GoutouChineseGrammarScorer.patternBonus(
-                prefixText: prevText,
-                nextToken: nextToken,
-                precedingContext: precedingContext
+        if useCache, let cached = incrementalDPCache.get(cacheKey) {
+            let lcp = Self.computeReusablePrefixLength(
+                cachedChars: cached.chars,
+                cachedCuts: cached.cuts,
+                newChars: clippedLetters,
+                newCuts: cuts
             )
-            return total
+            reuseLen = min(lcp, n)
+            if reuseLen > 0 && reuseLen < cached.dp.count {
+                for pos in 0...reuseLen {
+                    dp[pos] = cached.dp[pos]
+                }
+                if reuseLen == n && cached.chars.count >= n && cached.cuts.filter({ $0 < n }) == cuts {
+                    cachedSessionForKeep = cached
+                }
+            } else {
+                reuseLen = 0
+            }
         }
 
-        for i in 0..<n {
-            let states = dp[i]
-            guard !states.isEmpty else { continue }
-            let nextCut = cuts.first(where: { $0 > i }) ?? n
+        if reuseLen == 0 {
+            let initialContextWord: String = {
+                if precedingContext.count >= 2 { return String(precedingContext.suffix(2)) }
+                return precedingContext
+            }()
+            dp[0] = [LatticeHypothesis(
+                score: 0,
+                text: "",
+                lastWord: initialContextWord,
+                lastWordId: GoutouLexiconPro.bosWordId,
+                bgIdx: -1,
+                bgBowQ16: 0,
+                segments: []
+            )]
+        }
 
-            // 1. 单音节汉字转移（含音节级模糊音微惩罚扩展，精确音节永远优胜！）
-            let maxSingleEnd = min(n, nextCut, i + 6)
-            if maxSingleEnd > i {
-                var sub = ""
-                for end in (i + 1)...maxSingleEnd {
-                    sub.append(letters[end - 1])
-                    guard syllableSet.contains(sub), !Self.nonCompositionalSyllables.contains(sub) else { continue }
-                    let chars = spokenPrimaryChars(forSyllable: sub)
-                    guard !chars.isEmpty else { continue }
-                    for prev in states {
-                        for (idx, ch) in chars.prefix(5).enumerated() {
-                            let s = String(ch)
-                            let lmBonus = transitionBonus(
-                                prevLastWord: prev.lastWord,
-                                prevText: prev.text,
-                                nextToken: s,
-                                isMultiCharWord: false
-                            )
-                            let nextScore = prev.score
-                                + latticeCharScore(ch: ch, syllableLen: sub.count, atStart: i == 0)
-                                - idx * 14
-                                + lmBonus
-                            dp[end].append(LatticeHypothesis(
-                                score: nextScore,
-                                text: prev.text + s,
-                                lastWord: s,
-                                segments: prev.segments + [sub]
-                            ))
-                        }
-                        // 音节级模糊音单字扩展（如 wosi → 我+是、buxin → 不+行、zhenme → 怎+么）
-                        if useFuzzy, let fuzzyAlts = fuzzySyllableMap[sub] {
-                            for altSyl in fuzzyAlts.prefix(2) {
-                                guard let topFuzzyCh = spokenPrimaryChars(forSyllable: altSyl).first else { continue }
-                                let s = String(topFuzzyCh)
-                                let lmBonus = transitionBonus(
-                                    prevLastWord: prev.lastWord,
-                                    prevText: prev.text,
-                                    nextToken: s,
-                                    isMultiCharWord: false
+        if reuseLen < n {
+            if let lm = activeV2LM {
+                let v2Idx = ensureV2SingleCharIndex(lm: lm)
+                let ctxStartWordId = Self.resolveContextStartWordId(precedingContext: precedingContext, lm: lm)
+                let maxChars = params.fullPinyinMaxCharsPerSpan
+                let maxWords = params.fullPinyinMaxWordsPerSpan
+
+                for end in (reuseLen + 1)...n {
+                    var bucket: [LatticeHypothesis] = []
+
+                    // 1. 单音节汉字转移（含音节级模糊音对数概率惩罚扩展）
+                    let minSingleStart = max(0, end - 6)
+                    for start in minSingleStart..<end {
+                        let states = dp[start]
+                        guard !states.isEmpty else { continue }
+                        if cuts.contains(where: { $0 > start && $0 < end }) { continue }
+                        let sub = String(clippedLetters[start..<end])
+                        guard syllableSet.contains(sub), !Self.nonCompositionalSyllables.contains(sub) else { continue }
+                        guard let chars = v2Idx.spokenBySyl[sub], !chars.isEmpty else { continue }
+                        let singleLetterPen = (end - start == 1 && start > 0) ? params.singleLetterMidPenaltyQ16 : 0
+
+                        for item in chars.prefix(maxChars) {
+                            let s = String(item.ch)
+                            for prev in states {
+                                let res = Self.v2ScoreTransition(
+                                    lm: lm,
+                                    params: params,
+                                    prev: prev,
+                                    nextWord: s,
+                                    nextWordId: item.wordId,
+                                    fallbackUniLogP: item.uniLogP,
+                                    ctxStartWordId: ctxStartWordId,
+                                    precedingContext: precedingContext,
+                                    extraPenalty: singleLetterPen
                                 )
-                                let nextScore = prev.score
-                                    + latticeCharScore(ch: topFuzzyCh, syllableLen: sub.count, atStart: i == 0)
-                                    - 36
-                                    + lmBonus
-                                dp[end].append(LatticeHypothesis(
-                                    score: nextScore,
+                                bucket.append(LatticeHypothesis(
+                                    score: res.score,
                                     text: prev.text + s,
                                     lastWord: s,
+                                    lastWordId: item.wordId,
+                                    bgIdx: res.nextBgIdx,
+                                    bgBowQ16: res.nextBgBowQ16,
                                     segments: prev.segments + [sub]
                                 ))
                             }
                         }
-                    }
-                }
-            }
 
-            // 2. 多音节词组转移（O(1) latticeWordsByPinyin + 音节级模糊音词组 + 30万 Pro 词库缓存直连）
-            let maxWordEnd = min(n, i + 18)
-            if maxWordEnd >= i + 2 {
-                var sub = String(letters[i])
-                for end in (i + 2)...maxWordEnd {
-                    sub.append(letters[end - 1])
-                    var matchedWords: [(entry: LatticeWordEntry, penalty: Int)] = []
-                    if let rawWords = latticeWordsByPinyin[sub] {
-                        for entry in rawWords {
-                            if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: i, end: end, cuts: cuts) {
-                                continue
-                            }
-                            matchedWords.append((entry, 0))
-                            if matchedWords.count >= 4 { break }
-                        }
-                    }
-                    // 直接融合现代 20 万 Pro 词库（exactCache 命中 O(1)），让全拼连打支持任意 2~5 字流行词/专有名词！
-                    if sub.count >= 3 && sub.count <= 18,
-                       let ext = externalExactLookup?(sub), !ext.isEmpty {
-                        for item in ext.prefix(4) where item.bucket >= 2 && item.word.count >= 2 && item.word.count <= 5 {
-                            if let existIdx = matchedWords.firstIndex(where: { $0.entry.word == item.word }) {
-                                if item.bucket > matchedWords[existIdx].entry.bucket {
-                                    let old = matchedWords[existIdx]
-                                    matchedWords[existIdx] = (LatticeWordEntry(bucket: item.bucket, word: old.entry.word, syllables: old.entry.syllables), old.penalty)
+                        if useFuzzy, let fuzzyAlts = fuzzySyllableMap[sub] {
+                            for altSyl in fuzzyAlts.prefix(2) {
+                                guard let topFuzzy = v2Idx.spokenBySyl[altSyl]?.first else { continue }
+                                let s = String(topFuzzy.ch)
+                                for prev in states {
+                                    let res = Self.v2ScoreTransition(
+                                        lm: lm,
+                                        params: params,
+                                        prev: prev,
+                                        nextWord: s,
+                                        nextWordId: topFuzzy.wordId,
+                                        fallbackUniLogP: topFuzzy.uniLogP,
+                                        ctxStartWordId: ctxStartWordId,
+                                        precedingContext: precedingContext,
+                                        extraPenalty: singleLetterPen + params.fuzzyPenaltyQ16
+                                    )
+                                    bucket.append(LatticeHypothesis(
+                                        score: res.score,
+                                        text: prev.text + s,
+                                        lastWord: s,
+                                        lastWordId: topFuzzy.wordId,
+                                        bgIdx: res.nextBgIdx,
+                                        bgBowQ16: res.nextBgBowQ16,
+                                        segments: prev.segments + [sub]
+                                    ))
                                 }
-                                continue
                             }
-                            guard let segs = exactSyllables(of: sub, targetCount: item.word.count) else { continue }
-                            if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: segs, start: i, end: end, cuts: cuts) {
-                                continue
-                            }
-                            matchedWords.append((LatticeWordEntry(bucket: item.bucket, word: item.word, syllables: segs), 0))
-                        }
-                        if matchedWords.count > 1 {
-                            matchedWords.sort { $0.entry.bucket > $1.entry.bucket }
-                        }
-                        if matchedWords.count > 6 {
-                            matchedWords = Array(matchedWords.prefix(6))
                         }
                     }
-                    // 模糊音高频双字词扩展（如 wosi → 我是、buxin → 不行、zhenme → 怎么、kendin → 肯定）
-                    if useFuzzy && matchedWords.isEmpty && sub.count >= 4 && sub.count <= 10,
-                       let segs2 = exactSyllables(of: sub, targetCount: 2) {
-                        let s0Alts = [segs2[0]] + (fuzzySyllableMap[segs2[0]]?.prefix(2) ?? [])
-                        let s1Alts = [segs2[1]] + (fuzzySyllableMap[segs2[1]]?.prefix(2) ?? [])
-                        outerFuzzy: for a0 in s0Alts {
-                            for a1 in s1Alts where !(a0 == segs2[0] && a1 == segs2[1]) {
-                                let altKey = a0 + a1
-                                if let altEntries = latticeWordsByPinyin[altKey] {
-                                    for entry in altEntries.prefix(2) where entry.word.count == 2 && entry.bucket >= 4 {
-                                        guard !matchedWords.contains(where: { $0.entry.word == entry.word }) else { continue }
-                                        if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: segs2, start: i, end: end, cuts: cuts) {
-                                            continue
-                                        }
-                                        // 保留原始输入音节 segs2 以便部分上屏精确扣字母
-                                        matchedWords.append((LatticeWordEntry(bucket: entry.bucket, word: entry.word, syllables: segs2), 34))
-                                        if matchedWords.count >= 2 { break outerFuzzy }
+
+                    // 2. 多音节词组转移（融合 GTLX v2 16 位量化词库 + 内置高频词 + 模糊音词组）
+                    let minWordStart = max(0, end - 18)
+                    if end >= 2 {
+                        for start in minWordStart...(end - 2) {
+                            let states = dp[start]
+                            guard !states.isEmpty else { continue }
+                            let sub = String(clippedLetters[start..<end])
+                            var merged: [V2SpanWord] = []
+                            var seenW = Set<String>()
+
+                            if sub.count >= 3 {
+                                for item in lm.exactWordsWithLogProb(forPinyin: sub).prefix(maxWords) where item.word.count >= 2 && item.word.count <= 5 {
+                                    guard let segs = exactSyllables(of: sub, targetCount: item.word.count) else { continue }
+                                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: segs, start: start, end: end, cuts: cuts) {
+                                        continue
+                                    }
+                                    if seenW.insert(item.word).inserted {
+                                        let wid = lm.wordId(for: item.word)
+                                        let lp = (wid != GoutouLexiconPro.oovWordId) ? lm.unigramLogProbQ16(wordId: wid) : item.logProbQ16
+                                        merged.append(V2SpanWord(word: item.word, wordId: wid, uniLogP: lp, syllables: segs, penalty: 0))
                                     }
                                 }
                             }
+                            if let rawWords = latticeWordsByPinyin[sub] {
+                                for entry in rawWords {
+                                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: start, end: end, cuts: cuts) {
+                                        continue
+                                    }
+                                    if seenW.insert(entry.word).inserted {
+                                        let wid = lm.wordId(for: entry.word)
+                                        let lp = (wid != GoutouLexiconPro.oovWordId)
+                                            ? lm.unigramLogProbQ16(wordId: wid)
+                                            : GoutouLexiconPro.bucketToLogProbQ16(entry.bucket)
+                                        merged.append(V2SpanWord(word: entry.word, wordId: wid, uniLogP: lp, syllables: entry.syllables, penalty: 0))
+                                    }
+                                }
+                            }
+                            if useFuzzy && merged.isEmpty && sub.count >= 4 && sub.count <= 10,
+                               let segs2 = exactSyllables(of: sub, targetCount: 2) {
+                                let s0Alts = [segs2[0]] + (fuzzySyllableMap[segs2[0]]?.prefix(2) ?? [])
+                                let s1Alts = [segs2[1]] + (fuzzySyllableMap[segs2[1]]?.prefix(2) ?? [])
+                                outerFuzzyV2: for a0 in s0Alts {
+                                    for a1 in s1Alts where !(a0 == segs2[0] && a1 == segs2[1]) {
+                                        let altKey = a0 + a1
+                                        for item in lm.exactWordsWithLogProb(forPinyin: altKey).prefix(2) where item.word.count == 2 && item.logProbQ16 >= -11200 {
+                                            if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: segs2, start: start, end: end, cuts: cuts) {
+                                                continue
+                                            }
+                                            if seenW.insert(item.word).inserted {
+                                                let wid = lm.wordId(for: item.word)
+                                                let lp = (wid != GoutouLexiconPro.oovWordId) ? lm.unigramLogProbQ16(wordId: wid) : item.logProbQ16
+                                                merged.append(V2SpanWord(word: item.word, wordId: wid, uniLogP: lp, syllables: segs2, penalty: params.fuzzyPenaltyQ16))
+                                                if merged.count >= 2 { break outerFuzzyV2 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            guard !merged.isEmpty else { continue }
+                            if merged.count > maxWords {
+                                merged.sort { ($0.uniLogP + $0.penalty) > ($1.uniLogP + $1.penalty) }
+                                merged = Array(merged.prefix(maxWords))
+                            }
+
+                            for entry in merged {
+                                for prev in states {
+                                    let res = Self.v2ScoreTransition(
+                                        lm: lm,
+                                        params: params,
+                                        prev: prev,
+                                        nextWord: entry.word,
+                                        nextWordId: entry.wordId,
+                                        fallbackUniLogP: entry.uniLogP,
+                                        ctxStartWordId: ctxStartWordId,
+                                        precedingContext: precedingContext,
+                                        extraPenalty: entry.penalty
+                                    )
+                                    bucket.append(LatticeHypothesis(
+                                        score: res.score,
+                                        text: prev.text + entry.word,
+                                        lastWord: entry.word,
+                                        lastWordId: entry.wordId,
+                                        bgIdx: res.nextBgIdx,
+                                        bgBowQ16: res.nextBgBowQ16,
+                                        segments: prev.segments + entry.syllables
+                                    ))
+                                }
+                            }
                         }
                     }
-                    guard !matchedWords.isEmpty else { continue }
-                    for prev in states {
-                        for (idx, item) in matchedWords.enumerated() {
-                            let entry = item.entry
-                            let lmBonus = transitionBonus(
-                                prevLastWord: prev.lastWord,
-                                prevText: prev.text,
-                                nextToken: entry.word,
-                                isMultiCharWord: true
-                            )
-                            let nextScore = prev.score
-                                + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
-                                - idx * 6
-                                - item.penalty
-                                + lmBonus
-                            dp[end].append(LatticeHypothesis(
-                                score: nextScore,
-                                text: prev.text + entry.word,
-                                lastWord: entry.word,
-                                segments: prev.segments + entry.syllables
-                            ))
+
+                    Self.pruneLatticeBucket(&bucket, beamWidth: beamWidth)
+                    dp[end] = bucket
+                }
+            } else {
+                // 兼容路径（无 GTLM v2）：同样采用 Pull-Style 增量 DP
+                var bgCache: [String: Set<String>] = [:]
+                func bigramSet(after word: String) -> Set<String> {
+                    if let hit = bgCache[word] { return hit }
+                    let preds = Set(externalNextWordLookup?(word, 12) ?? [])
+                    bgCache[word] = preds
+                    return preds
+                }
+                func legacyTransitionBonus(prevLastWord: String, prevText: String, nextToken: String, isMultiCharWord: Bool) -> Int {
+                    var total = 0
+                    if !prevLastWord.isEmpty {
+                        if let lmScore = externalLMTransitionScore?(prevLastWord, nextToken), lmScore > 0 {
+                            total += prevText.isEmpty ? (lmScore / 2) : lmScore
+                        } else if bigramSet(after: prevLastWord).contains(nextToken) {
+                            total += isMultiCharWord ? 55 : 45
                         }
                     }
+                    total += GoutouChineseGrammarScorer.patternBonus(
+                        prefixText: prevText,
+                        nextToken: nextToken,
+                        precedingContext: precedingContext
+                    )
+                    return total
+                }
+
+                for end in (reuseLen + 1)...n {
+                    var bucket: [LatticeHypothesis] = []
+                    let minSingleStart = max(0, end - 6)
+                    for start in minSingleStart..<end {
+                        let states = dp[start]
+                        guard !states.isEmpty else { continue }
+                        if cuts.contains(where: { $0 > start && $0 < end }) { continue }
+                        let sub = String(clippedLetters[start..<end])
+                        guard syllableSet.contains(sub), !Self.nonCompositionalSyllables.contains(sub) else { continue }
+                        let chars = spokenPrimaryChars(forSyllable: sub)
+                        guard !chars.isEmpty else { continue }
+                        for prev in states {
+                            for (idx, ch) in chars.prefix(5).enumerated() {
+                                let s = String(ch)
+                                let lmBonus = legacyTransitionBonus(prevLastWord: prev.lastWord, prevText: prev.text, nextToken: s, isMultiCharWord: false)
+                                let nextScore = prev.score
+                                    + latticeCharScore(ch: ch, syllableLen: sub.count, atStart: start == 0)
+                                    - idx * 14
+                                    + lmBonus
+                                bucket.append(LatticeHypothesis(
+                                    score: nextScore,
+                                    text: prev.text + s,
+                                    lastWord: s,
+                                    lastWordId: GoutouLexiconPro.oovWordId,
+                                    bgIdx: -1,
+                                    bgBowQ16: 0,
+                                    segments: prev.segments + [sub]
+                                ))
+                            }
+                            if useFuzzy, let fuzzyAlts = fuzzySyllableMap[sub] {
+                                for altSyl in fuzzyAlts.prefix(2) {
+                                    guard let topFuzzyCh = spokenPrimaryChars(forSyllable: altSyl).first else { continue }
+                                    let s = String(topFuzzyCh)
+                                    let lmBonus = legacyTransitionBonus(prevLastWord: prev.lastWord, prevText: prev.text, nextToken: s, isMultiCharWord: false)
+                                    let nextScore = prev.score
+                                        + latticeCharScore(ch: topFuzzyCh, syllableLen: sub.count, atStart: start == 0)
+                                        - 36
+                                        + lmBonus
+                                    bucket.append(LatticeHypothesis(
+                                        score: nextScore,
+                                        text: prev.text + s,
+                                        lastWord: s,
+                                        lastWordId: GoutouLexiconPro.oovWordId,
+                                        bgIdx: -1,
+                                        bgBowQ16: 0,
+                                        segments: prev.segments + [sub]
+                                    ))
+                                }
+                            }
+                        }
+                    }
+
+                    let minWordStart = max(0, end - 18)
+                    if end >= 2 {
+                        for start in minWordStart...(end - 2) {
+                            let states = dp[start]
+                            guard !states.isEmpty else { continue }
+                            let sub = String(clippedLetters[start..<end])
+                            var matchedWords: [(entry: LatticeWordEntry, penalty: Int)] = []
+                            if let rawWords = latticeWordsByPinyin[sub] {
+                                for entry in rawWords {
+                                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: entry.syllables, start: start, end: end, cuts: cuts) {
+                                        continue
+                                    }
+                                    matchedWords.append((entry, 0))
+                                    if matchedWords.count >= 4 { break }
+                                }
+                            }
+                            if sub.count >= 3 && sub.count <= 18,
+                               let ext = externalExactLookup?(sub), !ext.isEmpty {
+                                for item in ext.prefix(4) where item.bucket >= 2 && item.word.count >= 2 && item.word.count <= 5 {
+                                    if let existIdx = matchedWords.firstIndex(where: { $0.entry.word == item.word }) {
+                                        if item.bucket > matchedWords[existIdx].entry.bucket {
+                                            let old = matchedWords[existIdx]
+                                            matchedWords[existIdx] = (LatticeWordEntry(bucket: item.bucket, word: old.entry.word, syllables: old.entry.syllables), old.penalty)
+                                        }
+                                        continue
+                                    }
+                                    guard let segs = exactSyllables(of: sub, targetCount: item.word.count) else { continue }
+                                    if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: segs, start: start, end: end, cuts: cuts) {
+                                        continue
+                                    }
+                                    matchedWords.append((LatticeWordEntry(bucket: item.bucket, word: item.word, syllables: segs), 0))
+                                }
+                                if matchedWords.count > 1 { matchedWords.sort { $0.entry.bucket > $1.entry.bucket } }
+                                if matchedWords.count > 6 { matchedWords = Array(matchedWords.prefix(6)) }
+                            }
+                            if useFuzzy && matchedWords.isEmpty && sub.count >= 4 && sub.count <= 10,
+                               let segs2 = exactSyllables(of: sub, targetCount: 2) {
+                                let s0Alts = [segs2[0]] + (fuzzySyllableMap[segs2[0]]?.prefix(2) ?? [])
+                                let s1Alts = [segs2[1]] + (fuzzySyllableMap[segs2[1]]?.prefix(2) ?? [])
+                                outerFuzzyLegacy: for a0 in s0Alts {
+                                    for a1 in s1Alts where !(a0 == segs2[0] && a1 == segs2[1]) {
+                                        let altKey = a0 + a1
+                                        if let altEntries = latticeWordsByPinyin[altKey] {
+                                            for entry in altEntries.prefix(2) where entry.word.count == 2 && entry.bucket >= 4 {
+                                                guard !matchedWords.contains(where: { $0.entry.word == entry.word }) else { continue }
+                                                if !cuts.isEmpty && !Self.wordRespectsBoundaries(syllables: segs2, start: start, end: end, cuts: cuts) {
+                                                    continue
+                                                }
+                                                matchedWords.append((LatticeWordEntry(bucket: entry.bucket, word: entry.word, syllables: segs2), 34))
+                                                if matchedWords.count >= 2 { break outerFuzzyLegacy }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            guard !matchedWords.isEmpty else { continue }
+                            for prev in states {
+                                for (idx, item) in matchedWords.enumerated() {
+                                    let entry = item.entry
+                                    let lmBonus = legacyTransitionBonus(prevLastWord: prev.lastWord, prevText: prev.text, nextToken: entry.word, isMultiCharWord: true)
+                                    let nextScore = prev.score
+                                        + Self.latticeWordScore(wordLen: entry.word.count, bucket: entry.bucket)
+                                        - idx * 6
+                                        - item.penalty
+                                        + lmBonus
+                                    bucket.append(LatticeHypothesis(
+                                        score: nextScore,
+                                        text: prev.text + entry.word,
+                                        lastWord: entry.word,
+                                        lastWordId: GoutouLexiconPro.oovWordId,
+                                        bgIdx: -1,
+                                        bgBowQ16: 0,
+                                        segments: prev.segments + entry.syllables
+                                    ))
+                                }
+                            }
+                        }
+                    }
+
+                    Self.pruneLatticeBucket(&bucket, beamWidth: beamWidth)
+                    dp[end] = bucket
                 }
             }
 
-            let pruneEnd = max(maxSingleEnd, maxWordEnd)
-            if pruneEnd > i {
-                for end in (i + 1)...pruneEnd {
-                    Self.pruneLatticeBucket(&dp[end], beamWidth: beamWidth)
-                }
+            if useCache {
+                incrementalDPCache.set(cacheKey, value: IncrementalDPSession(chars: clippedLetters, cuts: cuts, dp: dp))
+            }
+        } else if useCache, let keep = cachedSessionForKeep {
+            incrementalDPCache.set(cacheKey, value: keep)
+        }
+
+        return Self.extractFinalHypotheses(dp: dp, n: n, lm: activeV2LM, params: params)
+    }
+
+    /// 6.5 九键物理邻键纠错器：仅在原串无好结果时调用，绝不排第 1，严格控制查询预算（<0.4ms）不拖慢常规打字。
+    private func resolveNineKeyTypoCorrection(
+        digits: [Character],
+        failPos: Int,
+        precedingContext: String
+    ) -> [String] {
+        let n = digits.count
+        guard n >= 4 && n <= 16 else { return [] }
+        var variants: [[Character]] = []
+        var tried = Set<String>([String(digits)])
+
+        let offsets = [0, -1, 1, -2, 2, -3]
+        var probeIndices: [Int] = []
+        var idxSeen = Set<Int>()
+        for off in offsets {
+            let p = failPos + off
+            if p >= 0 && p < n && idxSeen.insert(p).inserted {
+                probeIndices.append(p)
+            }
+        }
+        for p in stride(from: n - 1, through: max(0, n - 4), by: -1) {
+            if idxSeen.insert(p).inserted {
+                probeIndices.append(p)
             }
         }
 
-        var bestPos = n
-        while bestPos > 0 && dp[bestPos].isEmpty {
-            bestPos -= 1
+        for idx in probeIndices {
+            let orig = digits[idx]
+            for nb in Self.t9Neighbors[orig] ?? [] {
+                var copy = digits
+                copy[idx] = nb
+                let key = String(copy)
+                if tried.insert(key).inserted {
+                    variants.append(copy)
+                    if variants.count >= 16 { break }
+                }
+            }
+            if variants.count >= 16 { break }
         }
-        guard bestPos > 0 else { return ([], 0) }
-        let sorted = dp[bestPos].sorted { $0.score > $1.score }
-        var out: [LatticeHypothesis] = []
-        var seenText = Set<String>()
-        for h in sorted where !h.text.isEmpty && !seenText.contains(h.text) {
-            seenText.insert(h.text)
-            out.append(h)
-            if out.count >= 8 { break }
+
+        var directHits: [(score: Int, word: String)] = []
+        var hitSeen = Set<String>()
+        for v in variants {
+            let key = String(v)
+            if let lm = externalLexiconPro, lm.hasV2LanguageModel {
+                for item in lm.t9WordsWithLogProb(forDigits: key).prefix(2) where item.logProbQ16 >= -11600 {
+                    if hitSeen.insert(item.word).inserted {
+                        directHits.append((item.logProbQ16, item.word))
+                    }
+                }
+            }
+            if let local = latticeWordsByDigits[key] {
+                for entry in local.prefix(2) where entry.bucket >= 4 {
+                    if hitSeen.insert(entry.word).inserted {
+                        directHits.append((GoutouLexiconPro.bucketToLogProbQ16(entry.bucket), entry.word))
+                    }
+                }
+            }
         }
-        return (out, bestPos)
+        if !directHits.isEmpty {
+            directHits.sort { $0.score > $1.score }
+            return Array(directHits.prefix(2).map(\.word))
+        }
+
+        var bestScore = Int.min
+        var bestWords: [String] = []
+        for v in variants.prefix(4) {
+            let lat = decodeNineKeyLattice(
+                digits: v,
+                lockedSyllables: [],
+                lockedPrefix: nil,
+                boundaries: [],
+                beamWidth: 4,
+                precedingContext: precedingContext,
+                useCache: false
+            )
+            if lat.bestPos == v.count, let top = lat.hypotheses.first, top.score > bestScore {
+                bestScore = top.score
+                bestWords = Array(lat.hypotheses.prefix(2).map(\.text))
+            }
+        }
+        return bestWords
     }
 
     /// 收集多字前缀高频词（每条附带自身真实音节切片，供部分上屏精确扣位）。
@@ -3375,21 +4249,13 @@ final class GoutouStatisticalIMEProvider: GoutouIMEProvider {
         limit: Int
     ) -> GoutouIMENineKeyOutput {
         let cleanDigits = GoutouIMEInvariantGuard.sanitizeNineKeyDigits(digits)
-        let prevProvider = table.externalPrecedingContextProvider
-        if !precedingContext.isEmpty {
-            table.externalPrecedingContextProvider = { precedingContext }
-        }
-        defer {
-            if !precedingContext.isEmpty {
-                table.externalPrecedingContextProvider = prevProvider
-            }
-        }
         let res = table.weTypeNineKeyState(
             digits: cleanDigits,
             lockedSyllables: lockedSyllables,
             lockedPrefix: lockedPrefix,
             boundaries: boundaries,
-            limit: limit
+            limit: limit,
+            precedingContextOverride: precedingContext.isEmpty ? nil : precedingContext
         )
         return GoutouIMENineKeyOutput(
             pinyinDisplay: GoutouIMEInvariantGuard.sanitizePinyinPreview(res.pinyinDisplay),
@@ -3404,16 +4270,11 @@ final class GoutouStatisticalIMEProvider: GoutouIMEProvider {
         precedingContext: String,
         limit: Int
     ) -> GoutouIMEFullPinyinOutput {
-        let prevProvider = table.externalPrecedingContextProvider
-        if !precedingContext.isEmpty {
-            table.externalPrecedingContextProvider = { precedingContext }
-        }
-        defer {
-            if !precedingContext.isEmpty {
-                table.externalPrecedingContextProvider = prevProvider
-            }
-        }
-        let res = table.weTypeFullPinyinState(rawPinyin: rawPinyin, limit: limit)
+        let res = table.weTypeFullPinyinState(
+            rawPinyin: rawPinyin,
+            limit: limit,
+            precedingContextOverride: precedingContext.isEmpty ? nil : precedingContext
+        )
         return GoutouIMEFullPinyinOutput(
             pinyinDisplay: GoutouIMEInvariantGuard.sanitizePinyinPreview(res.pinyinDisplay),
             candidates: res.candidates.filter { GoutouIMEInvariantGuard.isValidChineseCandidate($0) },

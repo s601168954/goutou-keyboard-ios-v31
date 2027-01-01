@@ -1633,6 +1633,7 @@ expect(proLM.lmTransitionScore(from: "今天", to: "晚上") >= 50, "GTLM 应含
 
 let lmTable = GoutouPinyinTable()
 lmTable.load(charsText: repoChars, wordsText: repoWords)
+lmTable.externalLexiconPro = proLM
 lmTable.externalExactLookup = { proLM.exactWords(forPinyin: $0) }
 lmTable.externalPrefixLookup = { proLM.prefixWords(forPinyin: $0, limit: $1) }
 lmTable.externalNextWordLookup = { proLM.nextWordPredictions(after: $0, limit: $1) }
@@ -1736,6 +1737,70 @@ for seed in fuzzSeeds {
     expect(onlyLetters, "Fuzz \(seed) 的 markedText 预览必须严格纯字母（实得 '\(out.pinyinDisplay)'）")
     expect(out.candidates.allSatisfy { GoutouIMEInvariantGuard.isValidChineseCandidate($0) }, "Fuzz \(seed) 候选不得含纯数字残串")
 }
+
+print("== v5.0.21：2/3-gram 量化语言模型、lv/nv 修复、增量 DP 等价、LRU 淘汰与九键邻键纠错 ==")
+expect(proLM.hasV2LanguageModel, "GTLM v2 2/3-gram 量化语言模型必须成功加载")
+expect(proLM.lmVocabSize >= 50_000, "GTLM v2 词表规模 >= 50k（实得 \(proLM.lmVocabSize)）")
+expect(proLM.lmBigramTotal >= 500_000, "GTLM v2 二元表 >= 500k（实得 \(proLM.lmBigramTotal)）")
+expect(proLM.lmTrigramTotal >= 400_000, "GTLM v2 三元表 >= 400k（实得 \(proLM.lmTrigramTotal)）")
+
+// 26 键 lv/nv/lve 截断修复回归
+let v521Lv = lmProvider.decodeFullPinyin(rawPinyin: "wokaolvyixiazaigaosuni", precedingContext: "", limit: 12)
+expectEqual(v521Lv.candidates.first ?? "", "我考虑一下再告诉你", "26 键 lv 音节不得截断（实得 \(v521Lv.candidates.prefix(4))）")
+let v521Nv = lmProvider.decodeFullPinyin(rawPinyin: "nvpengyou", precedingContext: "", limit: 8)
+expectEqual(v521Nv.candidates.first ?? "", "女朋友", "26 键 nv 音节正常出词")
+
+// 前文每轮只读一次
+var ctxReadCount = 0
+lmTable.externalPrecedingContextProvider = {
+    ctxReadCount += 1
+    return "今天"
+}
+ctxReadCount = 0
+_ = lmTable.weTypeNineKeyState(digits: "92674264", lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+expectEqual(ctxReadCount, 1, "九键每轮解码只读一次前文语境")
+ctxReadCount = 0
+_ = lmTable.weTypeFullPinyinState(rawPinyin: "wanshang", limit: 12)
+expectEqual(ctxReadCount, 1, "26 键每轮解码只读一次前文语境")
+lmTable.externalPrecedingContextProvider = nil
+
+// 增量解码（追加 + 删除回退）与从头全量解码严格等价
+let refLMTable = GoutouPinyinTable()
+refLMTable.load(charsText: repoChars, wordsText: repoWords)
+refLMTable.externalLexiconPro = proLM
+refLMTable.lmDecodingParams = lmTable.lmDecodingParams
+var incMismatches = 0
+lmTable.clearIncrementalDecodeCache()
+let paritySeq = Array("546842692674264968566462")
+for i in 1...paritySeq.count {
+    let sub = String(paritySeq[0..<i])
+    let a = lmTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 10)
+    refLMTable.clearIncrementalDecodeCache()
+    let b = refLMTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 10)
+    if a.candidates != b.candidates || a.pinyinDisplay != b.pinyinDisplay { incMismatches += 1 }
+}
+for i in stride(from: paritySeq.count - 1, through: 1, by: -1) {
+    let sub = String(paritySeq[0..<i])
+    let a = lmTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 10)
+    refLMTable.clearIncrementalDecodeCache()
+    let b = refLMTable.weTypeNineKeyState(digits: sub, lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 10)
+    if a.candidates != b.candidates || a.pinyinDisplay != b.pinyinDisplay { incMismatches += 1 }
+}
+expectEqual(incMismatches, 0, "九键增量解码与删除回退必须与从头算 100% 一致")
+
+// LRU 有界淘汰（绝不整表清空）
+let lruCheck = GoutouBoundedLRUCache<String, Int>(capacity: 2)
+lruCheck.set("a", value: 1)
+lruCheck.set("b", value: 2)
+_ = lruCheck.get("a")
+lruCheck.set("c", value: 3)
+expectEqual(lruCheck.count, 2, "LRU 满容维持上限 2 不整表清空")
+expect(lruCheck.get("b") == nil && lruCheck.get("a") == 1 && lruCheck.get("c") == 3, "LRU 精准淘汰最久未用的 b")
+
+// 九键邻键纠错（6.5）：永不排第 1，且仅在无好结果时补位
+let t9TypoCheck = lmTable.weTypeNineKeyState(digits: "64429", lockedSyllables: [], lockedPrefix: nil, boundaries: [], limit: 12)
+expect(t9TypoCheck.candidateItems.first?.source != .typoCorrection, "九键邻键纠错绝不得排第一")
+expect(t9TypoCheck.candidateItems.dropFirst().contains { $0.text == "你好" && $0.source == .typoCorrection }, "64429 邻键纠错应在非首位给出「你好」（实得 \(t9TypoCheck.candidates.prefix(5))）")
 
 print("")
 if failures == 0 {

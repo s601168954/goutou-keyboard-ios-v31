@@ -1,0 +1,120 @@
+name: Swift LM & Typing Benchmark (Fast)
+
+on:
+  workflow_dispatch:
+    inputs:
+      eval_mode:
+        description: '评测集选择：dev（开发集）、open（公开考卷，仅阶段节点跑）、both（两者）'
+        required: false
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - open
+          - both
+      eval_tsv_b64:
+        description: '可选：临时评测集 TSV 的 Base64 编码（3 列：句子\t拼音\t九键数字）'
+        required: false
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - 'Keyboard/GoutouPinyinTable.swift'
+      - 'Keyboard/NineKeyInputEngine.swift'
+      - 'Keyboard/FullPinyinInputEngine.swift'
+      - 'Keyboard/NineKeyMapper.swift'
+      - 'Keyboard/Resources/LexiconPro/**'
+      - 'Shared/GoutouLexiconPro.swift'
+      - 'Shared/GoutouIMEProvider.swift'
+      - 'tools/TypingBench/**'
+      - 'tools/NineKeyCheck/**'
+      - '.github/workflows/lm-bench-swift.yml'
+
+jobs:
+  ubuntu-swift-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Swift toolchain
+        run: |
+          if ! command -v swiftc >/dev/null 2>&1; then
+            echo "swiftc not preinstalled on runner"
+            exit 1
+          fi
+          swiftc --version
+
+      - name: Check Swift braces
+        run: python3 tools/check-swift-braces.py
+
+      - name: Eval lexicon overlap gate
+        run: python3 tools/TypingBench/check_overlap.py . tools/TypingBench/eval-open.tsv
+
+      - name: Compile TypingBench (-O) on Ubuntu Swift
+        run: |
+          swiftc -O -swift-version 5 \
+            Shared/GoutouLexiconPro.swift \
+            Shared/GoutouIMEProvider.swift \
+            Keyboard/NineKeyMapper.swift \
+            Keyboard/GoutouPinyinTable.swift \
+            Keyboard/NineKeyInputEngine.swift \
+            Keyboard/FullPinyinInputEngine.swift \
+            tools/TypingBench/main.swift \
+            -o "$RUNNER_TEMP/typingbench"
+
+      - name: Run Engine Self-Check (incremental parity, lv/nv, T9 typo, LRU, threads)
+        run: |
+          "$RUNNER_TEMP/typingbench" . tools/TypingBench/eval-open.tsv selfcheck
+
+      - name: Run TypingBench on Dev / Selected Eval Set
+        shell: bash
+        env:
+          EVAL_MODE: ${{ inputs.eval_mode || 'dev' }}
+          EVAL_TSV_B64: ${{ inputs.eval_tsv_b64 }}
+        run: |
+          set -euo pipefail
+          run_eval() {
+            local label="$1"
+            local path="$2"
+            echo "=== Running TypingBench on ${label} (${path}) ==="
+            "$RUNNER_TEMP/typingbench" . "$path" t9 > "$RUNNER_TEMP/t9_${label}.txt" &
+            local p1=$!
+            "$RUNNER_TEMP/typingbench" . "$path" py > "$RUNNER_TEMP/py_${label}.txt" &
+            local p2=$!
+            wait "$p1" "$p2"
+            "$RUNNER_TEMP/typingbench" . "$path" latT9 > "$RUNNER_TEMP/lat_t9_${label}.txt"
+            "$RUNNER_TEMP/typingbench" . "$path" latPY > "$RUNNER_TEMP/lat_py_${label}.txt"
+            grep -E '^(load_ms|rss_mb|T9 |PY )' "$RUNNER_TEMP/t9_${label}.txt" "$RUNNER_TEMP/py_${label}.txt" || true
+            cat "$RUNNER_TEMP/lat_t9_${label}.txt"
+            cat "$RUNNER_TEMP/lat_py_${label}.txt"
+            {
+              echo "### Ubuntu Swift Bench: ${label}"
+              echo '```text'
+              grep -h -E '^(load_ms|rss_mb|T9 |PY )' "$RUNNER_TEMP/t9_${label}.txt" "$RUNNER_TEMP/py_${label}.txt" || true
+              grep -h -E '^(rss_mb|lat )' "$RUNNER_TEMP/lat_t9_${label}.txt" "$RUNNER_TEMP/lat_py_${label}.txt" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [ -n "${EVAL_TSV_B64:-}" ]; then
+            CUSTOM_TSV="$RUNNER_TEMP/eval-custom.tsv"
+            python3 - "$CUSTOM_TSV" <<'PY'
+          import base64, os, pathlib, sys
+          raw = os.environ.get("EVAL_TSV_B64", "").strip()
+          pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(raw, validate=False))
+          PY
+            python3 tools/TypingBench/check_overlap.py . "$CUSTOM_TSV"
+            run_eval "custom" "$CUSTOM_TSV"
+          else
+            if [ -f "tools/TypingBench/eval-dev.tsv" ] && [ "$EVAL_MODE" = "dev" -o "$EVAL_MODE" = "both" ]; then
+              run_eval "dev" "tools/TypingBench/eval-dev.tsv"
+            fi
+            if [ "$EVAL_MODE" = "open" -o "$EVAL_MODE" = "both" ]; then
+              run_eval "open" "tools/TypingBench/eval-open.tsv"
+              echo "--- Open Misses (T9) ---"
+              grep -E '^   miss ' "$RUNNER_TEMP/t9_open.txt" || true
+              echo "--- Open Misses (PY) ---"
+              grep -E '^   miss ' "$RUNNER_TEMP/py_open.txt" || true
+            fi
+          fi
