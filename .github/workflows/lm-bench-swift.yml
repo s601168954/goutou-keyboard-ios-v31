@@ -192,7 +192,7 @@ jobs:
           #!/bin/bash
           # $1 = "WP EOS SP GR BT BP"
           read -r wp eos sp gr bt bp <<< "$1"
-          export GOUTOU_LM_WP=$wp GOUTOU_LM_EOS=$eos GOUTOU_LM_SINGLE_PEN=$sp GOUTOU_LM_GRAMMAR=$gr GOUTOU_LM_BEAM_T9=$bt GOUTOU_LM_BEAM_PY=$bp
+          export GOUTOU_LM_WP=$wp GOUTOU_LM_EOS=$eos GOUTOU_LM_SINGLE_PEN=$sp GOUTOU_LM_BEAM_T9=$bt GOUTOU_LM_BEAM_PY=$bp
           t=$("$RUNNER_TEMP/typingbench" . tools/TypingBench/eval-dev.tsv t9 | grep '^T9 ' | grep -oE 'top[13] [0-9]+/' | tr -d '/' | tr '\n' ' ')
           p=$("$RUNNER_TEMP/typingbench" . tools/TypingBench/eval-dev.tsv py | grep '^PY ' | grep -oE 'top[13] [0-9]+/' | tr -d '/' | tr '\n' ' ')
           echo "wp=$wp eos=$eos sp=$sp gr=$gr beam=$bt/$bp | T9 $t| PY $p"

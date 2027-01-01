@@ -101,8 +101,6 @@ final class GoutouPinyinTable {
         /// 多字词每跨度最大展开词数
         var nineKeyMaxWordsPerSpan: Int = 10
         var fullPinyinMaxWordsPerSpan: Int = 8
-        /// 是否启用 GoutouChineseGrammarScorer（供开发集消融实验与最终配置）
-        var grammarBonusScale: Int = 0
     }
 
     var lmDecodingParams = LMDecodingParams()
@@ -139,7 +137,6 @@ final class GoutouPinyinTable {
         let fuzzyPenaltyQ16: Int
         let maxCharsPerSpan: Int
         let maxWordsPerSpan: Int
-        let grammarBonusScale: Int
         let userLexiconRevision: Int
     }
 
@@ -3237,7 +3234,7 @@ final class GoutouPinyinTable {
         }
     }
 
-    /// 统一 2/3-gram 量化对数概率转移（支持 BOS、前文语境混合、3-gram -> 2-gram -> 1-gram ARPA 回退与可选语法规则）。
+    /// 统一 2/3-gram 量化对数概率转移（支持 BOS、前文语境混合、3-gram -> 2-gram -> 1-gram ARPA 回退）。
     @inline(__always)
     private static func v2ScoreTransition(
         lm: GoutouLexiconPro,
@@ -3285,14 +3282,7 @@ final class GoutouPinyinTable {
             nextBgBow = tri.nextBgBowQ16
         }
 
-        var nextScore = prev.score + stepLP + params.wordStepPenaltyQ16 + extraPenalty
-        if params.grammarBonusScale > 0 {
-            nextScore += GoutouChineseGrammarScorer.patternBonus(
-                prefixText: prev.text,
-                nextToken: nextWord,
-                precedingContext: precedingContext
-            ) * params.grammarBonusScale
-        }
+        let nextScore = prev.score + stepLP + params.wordStepPenaltyQ16 + extraPenalty
         return (nextScore, nextBgIdx, nextBgBow)
     }
 
@@ -3395,7 +3385,6 @@ final class GoutouPinyinTable {
             fuzzyPenaltyQ16: params.fuzzyPenaltyQ16,
             maxCharsPerSpan: params.nineKeyMaxCharsPerSpan,
             maxWordsPerSpan: params.nineKeyMaxWordsPerSpan,
-            grammarBonusScale: params.grammarBonusScale,
             userLexiconRevision: userLexicon?.revision ?? 0
         )
 
@@ -3813,7 +3802,6 @@ final class GoutouPinyinTable {
             fuzzyPenaltyQ16: params.fuzzyPenaltyQ16,
             maxCharsPerSpan: params.fullPinyinMaxCharsPerSpan,
             maxWordsPerSpan: params.fullPinyinMaxWordsPerSpan,
-            grammarBonusScale: params.grammarBonusScale,
             userLexiconRevision: userLexicon?.revision ?? 0
         )
 

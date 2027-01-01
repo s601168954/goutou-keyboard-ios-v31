@@ -10,8 +10,14 @@
 | [fxsjy/jieba](https://github.com/fxsjy/jieba)（`jieba/dict.txt`） | 词语 + 词频 —— 候选的**常用度排序**全靠它 | MIT |
 | [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data)（`pinyin.txt`） | 单个汉字 → 拼音（含多音字） | MIT |
 | [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data)（`pinyin.txt`） | 词语 → 拼音，修正多音字（银行 yín háng） | MIT |
-| [letiantian/Pinyin2Hanzi](https://github.com/letiantian/Pinyin2Hanzi)（`hmm_transition.json`、`dag_phrase.json`） | `v5.0.15` 统计 2-gram 汉字转移概率矩阵与短语补充（编译为 `goutou_lm_pro.bin`） | MIT |
-| [amzxyz/rime-wanxiang](https://github.com/amzxyz/rime-wanxiang)（`dicts/jichu.dict.yaml`） | `v5.0.15` 现代中文词频库与原生 T9 九键索引（编译为 `goutou_lexicon_pro.bin`、`goutou_t9_pro.bin`） | CC-BY-4.0 |
+
+## 语言模型与整句词库（v5.0.21 起）
+
+`Keyboard/Resources/LexiconPro/*.bin` 由 [`tools/build-lm-assets.py`](tools/build-lm-assets.py) 生成，来源是 LCCC-base（MIT）、KdConv 与 CrossWOZ（Apache-2.0）、[rime-wanxiang](https://github.com/amzxyz/rime-wanxiang)（CC-BY-4.0，© amzxyz 及贡献者，有改动）、pinyin-data（MIT）。署名、用法和风险见 [`docs/LM_CORPUS_AND_LICENSES.md`](docs/LM_CORPUS_AND_LICENSES.md)。
+
+（v5.0.15–v5.0.20 用过的 letiantian/Pinyin2Hanzi（MIT）已不再使用。）
+
+## 拼音词库的生成方式
 
 生成脚本做了三件事：去声调统一成 ASCII 拼音；用词频给候选排序；把结果压成两份 TSV
 （`#rank` 行是全局常用度排序，用来把不同音节的候选字混排）。

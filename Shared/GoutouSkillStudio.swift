@@ -190,12 +190,7 @@ enum GoutouSkillStudioStore {
                     label: skill.name,
                     argument: arg,
                     rawDraftLength: trimmed.count,
-                    systemDirective: skill.systemRule,
-                    offlineTemplates: [
-                        "（\(skill.name)思路）先稳住节奏，围绕「\(arg.isEmpty ? skill.tagline : arg)」用轻松体面的口语表达核心诉求",
-                        "懂你意思，关于「\(arg.isEmpty ? "这件事" : arg)」咱们一步步来，既护边界也留余地",
-                        "不急，先按「\(skill.name)」策略说清重点，把选择权留给对方"
-                    ]
+                    systemDirective: skill.systemRule
                 )
             }
         }

@@ -73,7 +73,6 @@ let env = ProcessInfo.processInfo.environment
 if let v = env["GOUTOU_LM_WP"].flatMap(Int.init) { table.lmDecodingParams.wordStepPenaltyQ16 = v }
 if let v = env["GOUTOU_LM_EOS"].flatMap(Double.init) { table.lmDecodingParams.eosWeight = v }
 if let v = env["GOUTOU_LM_SINGLE_PEN"].flatMap(Int.init) { table.lmDecodingParams.singleLetterMidPenaltyQ16 = v }
-if let v = env["GOUTOU_LM_GRAMMAR"].flatMap(Int.init) { table.lmDecodingParams.grammarBonusScale = v }
 if let v = env["GOUTOU_LM_BEAM_T9"].flatMap(Int.init) { table.lmDecodingParams.nineKeyBeamWidth = v }
 if let v = env["GOUTOU_LM_BEAM_PY"].flatMap(Int.init) { table.lmDecodingParams.fullPinyinBeamWidth = v }
 

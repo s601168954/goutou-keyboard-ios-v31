@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// Tab 3：极简清晰设置中心（v5.0.19）：
 /// - 区块 1「直接控制键盘」：明确标注保存即实时同步键盘（皮肤/236pt或252pt高度/核心手感/词库音效）
-/// - 区块 2「控制 AI 与电脑大脑」：模型与 PC 连接、我的画像与自动口癖、军师秘籍
+/// - 区块 2「控制 AI 与电脑大脑」：模型与 PC 连接、「教它懂我」（画像/口癖/秘籍/技能合成一页）
 /// - 区块 3「无 PC 备选、权限与数据」：手机识屏向导（全局唯一入口）、系统权限、JSON 备份
 /// - 区块 4「旧版工具与实验室归档（保留）」：默认折叠，零删除旧代码，零干扰日常使用
 struct SettingsView: View {
@@ -128,62 +128,14 @@ struct SettingsView: View {
                     }
 
                     NavigationLink {
-                        SelfProfileView()
+                        TeachGoutouView()
                     } label: {
                         HStack(spacing: 12) {
                             settingsIcon("person.text.rectangle.fill", color: Color(hex: 0x07C160))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("我的画像与聊天原则")
+                                Text("教它懂我")
                                     .font(.subheadline.weight(.semibold))
-                                Text(vault.selfProfile.completionSummary)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        ToneDNATrainerView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("waveform.and.person.filled", color: Color(hex: 0x10B981))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("个人口癖与自动学习")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("\(vault.toneDNA.maturityLevel.level) · 键盘选词删改发送后自动吸收你的语气")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        SkillLibraryView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("books.vertical.fill", color: Color.goutouAmber)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("军师秘籍（73 篇实战典籍）")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("30 篇高手实战 + 43 篇典籍 + 我的秘籍，PC 后端与键盘共用")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        SkillStudioView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            settingsIcon("wand.and.stars", color: Color(hex: 0x6366F1))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("自定义技能插件")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("按需开关私人人设与自定义策略指令")
+                                Text("我是谁、我怎么说话、我的秘籍")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)

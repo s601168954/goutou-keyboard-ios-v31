@@ -200,5 +200,14 @@ for token in ["GoutouAIClient", "analyzeChat"] {
     expect(!useLatestBody.contains(token), "26. 使用最新聊天不得触发 AI（\(token)）")
 }
 expect(!controller.contains("Timer("), "8c. 键盘侧没有用定时器做轮询")
+// 主控制器拆出来的文件同样不许有定时轮询
+for part in ["LiveInbox", "Sending"] {
+    guard let text = try? String(contentsOfFile: "Keyboard/KeyboardViewController+\(part).swift", encoding: .utf8) else {
+        fatalError("SharedChatUpdateCheck: 读不到 KeyboardViewController+\(part).swift")
+    }
+    for token in ["Timer.scheduledTimer", "Timer(", "while true"] {
+        expect(!text.contains(token), "8d. KeyboardViewController+\(part) 不该出现 \(token)")
+    }
+}
 
 print("SharedChatUpdateCheck passed (\(checks) assertions; temporary container only; no network)")

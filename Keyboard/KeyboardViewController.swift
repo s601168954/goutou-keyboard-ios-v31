@@ -49,7 +49,7 @@ final class KeyboardViewController: UIInputViewController {
         case englishQWERTY
     }
 
-    private enum WeTypeOverlay: Equatable {
+    enum WeTypeOverlay: Equatable {
         case none
         case candidates
         case symbols
@@ -81,19 +81,19 @@ final class KeyboardViewController: UIInputViewController {
         let insertedAt: Date
     }
     private var isShowingLiveContactSwitcher = false
-    private var activeLiveCandidateIDs: [String] = []
-    private var activeLiveIntimacyScore: Int?
-    private var activeLiveStage: String = ""
-    private var activeLiveStopLossLevel: Int = 0
-    private var activeLiveProbeQuestion: String = ""
-    private var activeAdoptedDraft: ActiveAdoptedDraft?
-    private var lastObservedHostDraftBefore: String = ""
-    private var lastObservedHostDraftDocID: UUID?
+    var activeLiveCandidateIDs: [String] = []
+    var activeLiveIntimacyScore: Int?
+    var activeLiveStage: String = ""
+    var activeLiveStopLossLevel: Int = 0
+    var activeLiveProbeQuestion: String = ""
+    var activeAdoptedDraft: ActiveAdoptedDraft?
+    var lastObservedHostDraftBefore: String = ""
+    var lastObservedHostDraftDocID: UUID?
     private var lastBackspaceTimestamp: CFTimeInterval = 0
     /// 仅单测拦截实发回流上报
     var onSentFeedbackReportedForTesting: ((String, String, String, String, String) -> Void)?
     /// 原生 iOS 内联拼音高亮（setMarkedText）状态标记 + 英文双击空格句号时间戳 + v5.0.12 输入会话/防打断守卫
-    private var typingSessionGuard = GoutouTypingInterruptionGuard()
+    var typingSessionGuard = GoutouTypingInterruptionGuard()
     private var hasMarkedComposingText: Bool { typingSessionGuard.markedTextTracker.isMarked }
     private var activeComposingSnapshot: GoutouComposingSnapshot?
     private var composingSnapshotCacheKey: String = ""
@@ -114,7 +114,7 @@ final class KeyboardViewController: UIInputViewController {
     private var page: NineKeyPage = .nineKey
     private var nineKeyEngine = NineKeyInputEngine()
     private var fullPinyinEngine = FullPinyinInputEngine()
-    private weak var weTypeTopBar: WeTypeTopBarView?
+    weak var weTypeTopBar: WeTypeTopBarView?
     private weak var contentAreaView: UIView?
     private weak var nineKeyView: NineKeyKeyboardView?
     private weak var fullKeyboardView: FullPinyinKeyboardView?
@@ -125,10 +125,10 @@ final class KeyboardViewController: UIInputViewController {
     private weak var emojiPickerView: EmojiPickerView?
     private weak var quickMenuView: WeTypeQuickMenuView?
     private weak var deluxeHubView: GoutouDeluxeHubView?
-    private var activeOverlay: WeTypeOverlay = .none
+    var activeOverlay: WeTypeOverlay = .none
     private var isEmojiVisible = false
-    private var keyboardPrefs: GoutouKeyboardPrefs = .load()
-    private var activeSmartReplies: [String] = [] {
+    var keyboardPrefs: GoutouKeyboardPrefs = .load()
+    var activeSmartReplies: [String] = [] {
         didSet {
             guard activeSmartReplies != oldValue else { return }
             if activeSmartReplies.isEmpty || !isStreamingCandidates { areSmartRepliesCollapsed = false }
@@ -136,9 +136,9 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
     /// v5.0.21 (4.7)：你开始打字，AI 候选就收成小按钮，清空输入框后恢复
-    private var areSmartRepliesCollapsed = false
-    private var activeReplyOptions: [GoutouAgentReplyOption] = []
-    private var activeSmartPersonName: String?
+    var areSmartRepliesCollapsed = false
+    var activeReplyOptions: [GoutouAgentReplyOption] = []
+    var activeSmartPersonName: String?
     /// v5.0.21 (3.3)：当前联系人关系标签（缺省为 nil -> 默认「普通熟人」，绝不推断为恋爱）
     private var activeSmartPersonRelationship: String?
     /// v5.0.21 (3.2/3.7)：保留最近一次选中的语气和可重试动作，失败时草稿与语气不丢失
@@ -152,7 +152,7 @@ final class KeyboardViewController: UIInputViewController {
     }
     private var lastFailedGenerationAction: LastFailedGenerationAction?
     private var lastFailureReason: String?
-    private var activeSmartHeadline: String = ""
+    var activeSmartHeadline: String = ""
     private var activeSmartSubtext: String = ""
     private var activeSmartGuides: [String] = []
     private var activeSmartFollowUps: [String] = []
@@ -185,7 +185,7 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var keyboardConstraintLedger: GTKeyboardConstraintLedger = GTKeyboardConstraintLedger(defaults: goalDefaults)
     private lazy var agentChatStore: GTKeyboardAgentChatStore = GTKeyboardAgentChatStore(defaults: goalDefaults)
     private let contextLexiconBooster = GoutouContextLexiconBooster()
-    private var pendingTastePromotion: GTPendingTastePromotion?
+    var pendingTastePromotion: GTPendingTastePromotion?
     private var currentContactLocalMemories: [String] = []
     private var lastRecordedWhisperKey: String?
     private var boundGoalPersonID: UUID?
@@ -216,7 +216,7 @@ final class KeyboardViewController: UIInputViewController {
     var nowProviderForTesting: (() -> TimeInterval)?
     var currentAgentInsightForTesting: GTAgentInsightCapsule? { activeAgentInsight }
     /// v5.0.6：Goutou Code 共享工作区、<5ms Darwin IPC 监听与实时工具流轨迹
-    private var workspaceForAgent: GoutouOSWorkspace = .shared
+    var workspaceForAgent: GoutouOSWorkspace = .shared
     private var darwinIPCTokens: [GoutouDarwinIPC.ObserverToken] = []
     private var activeLiveHarnessTrace: [GoutouHarnessTraceItem] = []
     private var activeHarnessTask: Task<Void, Never>?
@@ -243,44 +243,44 @@ final class KeyboardViewController: UIInputViewController {
     private var shortcutLoadingResetWorkItem: DispatchWorkItem?
     private var suppressSelectionInvalidationUntil: CFTimeInterval = 0
     /// v5.0.10：PC 微信无感伴侣实时收件箱状态（樱花内网穿透 / 局域网零截屏自动切人 + 预生成回复同步）
-    private var lastLiveInboxRevision: Int = 0
-    private var lastLiveInboxPollAt: CFTimeInterval = 0
+    var lastLiveInboxRevision: Int = 0
+    var lastLiveInboxPollAt: CFTimeInterval = 0
     /// v5.0.21 (4.1)：键盘可见且空闲时常驻的长轮询
-    private let liveInboxPoller = GoutouLiveInboxLongPoller()
-    private var liveInboxFetchForTesting: GoutouLiveInboxLongPoller.Fetch?
-    private var liveInboxNeedsFullSync = true
-    private var isKeyboardOnScreen = false
+    let liveInboxPoller = GoutouLiveInboxLongPoller()
+    var liveInboxFetchForTesting: GoutouLiveInboxLongPoller.Fetch?
+    var liveInboxNeedsFullSync = true
+    var isKeyboardOnScreen = false
     /// v5.0.21 (4.2)：本输入框是否已认定在和谁聊。未锁定时电脑来的候选直接显示并锁定；锁定后只认这个人
-    private var isLiveContactLocked = false
-    private var isLiveContactAutoBound = false
-    private var activeLiveRepliesFingerprint = ""
+    var isLiveContactLocked = false
+    var isLiveContactAutoBound = false
+    var activeLiveRepliesFingerprint = ""
     /// 已经用过 / 关掉 / 回答过的那批候选，不再自动弹回来
-    private var consumedLiveRepliesFingerprint = ""
+    var consumedLiveRepliesFingerprint = ""
     /// v5.0.21 (4.3)：自动换候选的时刻，0.6 秒内的点击不算数
-    private var lastAutoCandidateSwapAt: TimeInterval = -.infinity
+    var lastAutoCandidateSwapAt: TimeInterval = -.infinity
     /// 当前这串拼音里已经一段段选出来的部分
     private var composedRun: [(text: String, syllables: [String])] = []
     private static let autoCandidateTapShieldSeconds: TimeInterval = 0.6
-    private var isReleasingDeferredUpdates = false
-    private enum BrainReachability { case unknown, online, badPassword, offline }
-    private var brainReachability: BrainReachability = .unknown
-    private var isPCModelMissing = false
-    private var isLiveReplyGenerating = false
+    var isReleasingDeferredUpdates = false
+    enum BrainReachability { case unknown, online, badPassword, offline }
+    var brainReachability: BrainReachability = .unknown
+    var isPCModelMissing = false
+    var isLiveReplyGenerating = false
     private var pasteboardCountAtDraftObservation = -1
-    private var activeLiveContacts: [GoutouLiveContactSummary] = []
-    private var activeLiveCompanionDetail: String?
-    private var lastAutoStreamedLiveFingerprint: String = ""
+    var activeLiveContacts: [GoutouLiveContactSummary] = []
+    var activeLiveCompanionDetail: String?
+    var lastAutoStreamedLiveFingerprint: String = ""
     private var activeLiveSpecialists: [GoutouSpecialistVerdict] = []
     private var activePrefetchMatch: GoutouPrefetchMatch?
-    private var activeTimingAdvice: String = ""
-    private var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
+    var activeTimingAdvice: String = ""
+    var toneDNA: GoutouToneDNA = GoutouToneDNA.load()
     private var activeReminders: [GoutouMemoryReminder] = []
     private var activeInvestmentBadge: String?
     private var activeInvestmentCalibration: String = ""
     private var activeStrategicIntentTitle: String?
     private var activeStrategicIntentInstruction: String?
     private var activeLovePlaybook: GoutouLovePlaybook?
-    private var bridgePersonID: UUID?
+    var bridgePersonID: UUID?
     private var bridgeMemories: [String] = []
     private var smartRequestID = UUID()
     private var lastTextChangeSyncTime: CFTimeInterval = 0
@@ -305,7 +305,7 @@ final class KeyboardViewController: UIInputViewController {
         return nil
     }
 
-    private var effectiveDocumentID: UUID {
+    var effectiveDocumentID: UUID {
         if let override = documentIdentifierOverrideForTesting {
             return override
         }
@@ -315,7 +315,7 @@ final class KeyboardViewController: UIInputViewController {
         return lastObservedProxyDocumentID ?? fallbackDocumentID
     }
 
-    private var effectiveHostDraftBeforeInput: String {
+    var effectiveHostDraftBeforeInput: String {
         hostDraftOverrideForTesting ?? (textDocumentProxy.documentContextBeforeInput ?? "")
     }
 
@@ -327,7 +327,7 @@ final class KeyboardViewController: UIInputViewController {
         hostSelectedOverrideForTesting ?? (textDocumentProxy.selectedText ?? "")
     }
 
-    private func currentMediaTime() -> TimeInterval {
+    func currentMediaTime() -> TimeInterval {
         nowProviderForTesting?() ?? CACurrentMediaTime()
     }
 
@@ -381,7 +381,7 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private var isActivelyComposingOrSelecting: Bool {
+    var isActivelyComposingOrSelecting: Bool {
         !nineKeyEngine.digits.isEmpty
             || !fullPinyinEngine.isEmpty
             || hasMarkedComposingText
@@ -390,7 +390,7 @@ final class KeyboardViewController: UIInputViewController {
             || isPrivateAgentInputActive
     }
 
-    private var isTypingOrEditingDraft: Bool {
+    var isTypingOrEditingDraft: Bool {
         let isComposing = !nineKeyEngine.digits.isEmpty || !fullPinyinEngine.isEmpty || hasMarkedComposingText
         let isSelecting = activeOverlay == .candidates
         let hasDraft = !effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -409,7 +409,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// 当前明确绑定的联系人。默认档案与仅识别到姓名的记录无法证明身份。
-    private var currentExplicitContactID: UUID? {
+    var currentExplicitContactID: UUID? {
         if let bridgePersonID { return bridgePersonID }
         if activeSmartPersonName != nil { return boundGoalPersonID }
         if let prof = profiles.first(where: { $0.id == activeProfileID }) {
@@ -498,7 +498,7 @@ final class KeyboardViewController: UIInputViewController {
         updateReturnKeyTitle()
     }
 
-    private var currentPersonName: String {
+    var currentPersonName: String {
         activeSmartPersonName ?? profiles.first(where: { $0.id == activeProfileID })?.name ?? "默认对象"
     }
 
@@ -767,7 +767,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     // 更换联系人或发生误识别时，彻底清空前一位联系人的私密历史、agentSignal、快照、旧操作与停留候选。
-    private func switchSmartContact(name: String?, id: UUID?, bindGoal: Bool = true, isInitialLoad: Bool = false) {
+    func switchSmartContact(name: String?, id: UUID?, bindGoal: Bool = true, isInitialLoad: Bool = false) {
         smartRequestID = UUID()
         smartStripTask?.cancel()
         smartStripTask = nil
@@ -891,27 +891,27 @@ final class KeyboardViewController: UIInputViewController {
 
     private var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
     /// 真人短句拆条连发队列（发完第 1 泡后，第 2/3 泡自动挂在顶栏，一点即上屏）
-    private var pendingBurstQueue: [String] = []
+    var pendingBurstQueue: [String] = []
     private var deluxeLoading: Bool = false
-    private var deluxeBanner: String?
+    var deluxeBanner: String?
     private var smartStripTask: URLSessionTask?
-    private var activeStreamHandle: GoutouCancellableHandle?
-    private var turnContext = GoutouTurnContext()
-    private var draftPartLedger = GoutouDraftPartLedger()
-    private var scopedFeedback = GoutouScopedFeedbackEngine.load()
-    private var backCorrectionEngine = GoutouBackCorrectionEngine()
+    var activeStreamHandle: GoutouCancellableHandle?
+    var turnContext = GoutouTurnContext()
+    var draftPartLedger = GoutouDraftPartLedger()
+    var scopedFeedback = GoutouScopedFeedbackEngine.load()
+    var backCorrectionEngine = GoutouBackCorrectionEngine()
     private var topBarArbiter = GoutouTopBarArbiter()
     private var delegationStore = GoutouDelegationStore.load()
     private var activePublicSnapshot: String?
     private var activeDelegationSummary: String?
-    private var isContactBlockedByStopBoundary = false
-    private var isStreamingCandidates = false
-    private var showingBackCorrectionUndo = false
+    var isContactBlockedByStopBoundary = false
+    var isStreamingCandidates = false
+    var showingBackCorrectionUndo = false
     private var stallWorkItem: DispatchWorkItem?
     private var stallSecondPassWorkItem: DispatchWorkItem?
     private var backCorrectionExpireWorkItem: DispatchWorkItem?
-    private var draftLengthBeforeRewrite: Int = 0
-    private var hasUnreadSmartReply = false
+    var draftLengthBeforeRewrite: Int = 0
+    var hasUnreadSmartReply = false
     /// 微信输入法同款「选词后即时上下文联想」（上屏一个词后顶栏自动浮出后续高概率词，点一下连打成句）
     private var activeAssociations: [String] = []
 
@@ -937,11 +937,11 @@ final class KeyboardViewController: UIInputViewController {
     private var activeProfileID: UUID = GoutouProfileStore.activeProfile().id
     private var panelState: GoutouPanelState = .empty(banner: nil)
     /// 识别聊天：预览 → 使用 → 取消使用 的状态机（纯内存，不持久化，阶段 8 不接 AI）
-    private var recognizedChat = RecognizedChatSession()
+    var recognizedChat = RecognizedChatSession()
     /// 阶段 12E：共享聊天是否有更新（独立状态，不和 AI 分析状态混在一起）。
     private var sharedChatUpdate = SharedChatUpdateState.idle
     /// 键盘当前已经预览过或使用过的共享聊天指纹：用来判断「是不是同一份聊天」。
-    private var knownSharedChatFingerprint: String?
+    var knownSharedChatFingerprint: String?
     private var automaticChatNotice: String?
     /// 阶段 9：识别聊天分析的状态机 + 在途请求（只有用户点「分析这段聊天」才会赋值）
     private var recognizedChatAnalysis = RecognizedChatAnalysisSession()
@@ -949,8 +949,8 @@ final class KeyboardViewController: UIInputViewController {
     /// 上一次成功的结果（失败时也留着，结果区不会空掉）
     private var lastResult: GoutouResult?
     private var panelTask: URLSessionTask?
-    private var isPanelVisible = false
-    private var config: GoutouConfig? = GoutouConfig.load()
+    var isPanelVisible = false
+    var config: GoutouConfig? = GoutouConfig.load()
     private var skillText: String = ""
 
     // MARK: - 生命周期
@@ -1713,7 +1713,7 @@ final class KeyboardViewController: UIInputViewController {
         invalidateInlineTabAndRewriteState()
     }
 
-    private func invalidateInlineTabAndRewriteState() {
+    func invalidateInlineTabAndRewriteState() {
         if activeInlineDiffProposal != nil || showingInlineDiffUndo {
             inlineDiffUndoWorkItem?.cancel()
             activeInlineDiffProposal = nil
@@ -2445,7 +2445,7 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func insertHostText(_ text: String) {
+    func insertHostText(_ text: String) {
         markOwnProxyMutation()
         textDocumentProxy.insertText(text)
         onHostTextInsertedForTesting?(text)
@@ -3214,7 +3214,7 @@ extension KeyboardViewController {
         }
     }
 
-    private func refreshTopBarAndComposing() {
+    func refreshTopBarAndComposing() {
         updateReturnKeyTitle()
         if let comp = currentComposingInfo(limit: 28) {
             liveInboxPoller.stop()
@@ -3495,7 +3495,7 @@ extension KeyboardViewController {
         }
     }
 
-    private func setOverlay(_ overlay: WeTypeOverlay) {
+    func setOverlay(_ overlay: WeTypeOverlay) {
         activeOverlay = overlay
         isEmojiVisible = (overlay == .emoji)
 
@@ -3588,7 +3588,7 @@ extension KeyboardViewController {
         }
     }
 
-    private func refreshDeluxeHub() {
+    func refreshDeluxeHub() {
         guard let hub = deluxeHubView else { return }
         let currentName = currentPersonName
         let memTexts = currentMemories
@@ -3678,128 +3678,6 @@ extension KeyboardViewController {
             liveCompanionDetail: activeLiveCompanionDetail
         )
         hub.render(snap)
-    }
-
-    /// v5.0.17：选词删改实发闭环上报（供 PC 私有大脑与真实绿色 `.me` 气泡核验，自动写入 `edit_pairs` 进化真实口癖）。
-    private func flushSentFeedbackIfEligible(finalText: String, triggerSource: String) {
-        // v5.0.21 (4.4)：只上报「采用过军师候选」的那一句；你自己打的字一个都不传。
-        // 不管最后报不报，这次采用都到此为止，绝不和下一句配成一对
-        guard let adopted = activeAdoptedDraft else { return }
-        activeAdoptedDraft = nil
-        if textDocumentProxy.isSecureTextEntry == true { return }
-        let clean = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count >= 2, clean.count <= 400 else { return }
-        if clean.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
-        if clean.lowercased().contains("http") || clean.contains("@") { return }
-        guard adopted.documentID == effectiveDocumentID,
-              Date().timeIntervalSince(adopted.insertedAt) < 600 else { return }
-        let contactName = adopted.contactName
-        let candID = adopted.candidateID
-        let origCand = adopted.originalCandidate
-        onSentFeedbackReportedForTesting?(contactName, candID, origCand, clean, triggerSource)
-
-        guard hasFullAccess, let cfg = config, cfg.hasBrainServer else { return }
-        let targetContact = contactName
-        let targetCandID = candID
-        let targetOrig = origCand
-        Task { [weak self] in
-            _ = await GoutouSovereignBrainClient.reportSentFeedback(
-                config: cfg,
-                contactName: targetContact,
-                candidateID: targetCandID,
-                originalCandidate: targetOrig,
-                finalSentText: clean,
-                triggerSource: triggerSource
-            )
-            // 1.2 秒后复查 PC 微信，触发绿色 `.me` 气泡真发核验与焦点自动追随
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            await MainActor.run {
-                self?.syncLiveInboxFromBrainServer(force: true)
-            }
-        }
-    }
-
-    /// v5.0.2 (B2/B4) + v5.0.17 实发回流：回车/发送记录本地常用字频并向 PC 后端上报改写实发闭环。
-    private func captureOutgoingSentenceIfEligible() {
-        if textDocumentProxy.isSecureTextEntry == true { return }
-        let raw = effectiveHostDraftBeforeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 回车是「换行」的输入框里，按回车不等于发出去；真发送由「输入框瞬间清空」识别
-        if textDocumentProxy.returnKeyType == .send, !raw.isEmpty {
-            lastObservedHostDraftBefore = ""
-            flushSentFeedbackIfEligible(finalText: raw, triggerSource: "keyboard_return")
-            discardSuggestionsForAnsweredTurn()
-        }
-        guard toneDNA.autoLearnFromKeyboard else { return }
-        guard raw.count >= 4, raw.count <= 60 else { return }
-        if raw.allSatisfy({ $0.isNumber || $0 == " " || $0 == "-" }) { return }
-        if raw.lowercased().contains("http") || raw.contains("@") { return }
-        GoutouUserFrequencyStore.shared.recordSentText(raw)
-        backCorrectionEngine.invalidatePendingOnCursorMoveOrEdit()
-        showingBackCorrectionUndo = false
-        invalidateInlineTabAndRewriteState()
-    }
-
-    /// v5.0.2 (B2) + v5.0.17 常驻游戏模式：插句即记录 `activeAdoptedDraft`，支持用户继续自由删增后实发回流！
-    private func insertSmartBurstReply(_ rawReply: String) {
-        guard !isCurrentContactSuppressed else {
-            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确拒绝联系，已停止插入候选。")
-            refreshDeluxeHub()
-            refreshTopBarAndComposing()
-            return
-        }
-        activeStreamHandle?.cancel()
-        activeStreamHandle = nil
-        isStreamingCandidates = false
-        let bubbles = GoutouToneDNA.splitIntoBubbles(rawReply, enabled: keyboardPrefs.multiBubbleEnabled)
-        guard let first = bubbles.first else { return }
-        let matchedIdx = activeSmartReplies.firstIndex(of: rawReply)
-        let matchedCandID = matchedIdx.flatMap { $0 < activeLiveCandidateIDs.count ? activeLiveCandidateIDs[$0] : nil } ?? ""
-        activeAdoptedDraft = ActiveAdoptedDraft(
-            contactName: activeSmartPersonName ?? activeLiveContacts.first?.contactName ?? "",
-            candidateID: matchedCandID,
-            originalCandidate: first,
-            latestDraftText: first,
-            documentID: effectiveDocumentID,
-            insertedAt: Date()
-        )
-        lastObservedHostDraftBefore = first
-        lastObservedHostDraftDocID = effectiveDocumentID
-        draftPartLedger.stageSuggestions(bubbles)
-        _ = draftPartLedger.markInserted(first)
-        insertHostText(first)
-        consumedLiveRepliesFingerprint = activeLiveRepliesFingerprint
-        if bubbles.count <= 1 {
-            activeSmartReplies = []
-        }
-        // 若当前处于临时调教回合，按 `(personID, steerKey, turnID)` 记录一次采用（同一回合多次仍只计 1 次，G03-01）
-        if let steerKey = scopedFeedback.activeEphemeralSteer,
-           let steer = GoutouVibeSteer(rawValue: steerKey) {
-            let eligible = scopedFeedback.recordAdoptedSteer(
-                steerKey: steer.rawValue,
-                ruleText: steer.permanentTasteRule,
-                personID: bridgePersonID,
-                turnID: turnContext.turnID.uuidString,
-                hasAccess: hasFullAccess,
-                succeeded: true
-            )
-            scopedFeedback.save()
-            if eligible {
-                pendingTastePromotion = GTPendingTastePromotion(
-                    steerKey: steer.rawValue,
-                    chipTitle: steer.chipTitle,
-                    ruleText: steer.permanentTasteRule
-                )
-                deluxeBanner = "常改\(steer.chipTitle)，可在工作台一键设为长期习惯"
-            }
-        }
-        if bubbles.count >= 2 {
-            pendingBurstQueue = Array(bubbles.dropFirst())
-        } else {
-            pendingBurstQueue = []
-        }
-        activeSmartReplies = []
-        setOverlay(.none)
-        refreshTopBarAndComposing()
     }
 
     private func handleDeluxeHubAction(_ action: GoutouDeluxeAction) {
@@ -4186,477 +4064,6 @@ extension KeyboardViewController {
 
         case .refreshLiveInbox:
             syncLiveInboxFromBrainServer(force: true, userRequested: true)
-        }
-    }
-
-    // MARK: - v5.0.10/v5.0.14 PC 微信无感伴侣实时收件箱（自动追焦切换联系人 + 零截屏出句）
-
-    private func syncLiveInboxFromBrainServer(force: Bool, userRequested: Bool = false) {
-        if let latestCfg = GoutouConfig.load() {
-            config = latestCfg
-        }
-        guard hasFullAccess,
-              let cfg = config,
-              cfg.hasBrainServer else { return }
-        if !userRequested && !keyboardPrefs.smartBarAutoDetect { return }
-        if textDocumentProxy.isSecureTextEntry == true { return }
-        if !force && !userRequested && isTypingOrEditingDraft { return }
-        let nowMono = CACurrentMediaTime()
-        if !force && !userRequested && (nowMono - lastLiveInboxPollAt) < 1.5 { return }
-        lastLiveInboxPollAt = nowMono
-        let sinceRev = (force || userRequested || activeLiveContacts.isEmpty) ? 0 : lastLiveInboxRevision
-        let capturedSessionID = typingSessionGuard.sessionID
-        let capturedDocID = typingSessionGuard.documentID
-
-        if userRequested {
-            deluxeBanner = "📡 正在同步 PC 微信实聊列表…"
-            refreshDeluxeHub()
-        }
-
-        Task { [weak self] in
-            let res = await GoutouSovereignBrainClient.fetchLiveInboxDetailed(
-                config: cfg,
-                sinceRevision: sinceRev,
-                timeoutSeconds: 6.5
-            )
-            await MainActor.run {
-                guard let self else { return }
-                self.noteBrainResponse(snapshot: res.snapshot, statusCode: res.statusCode)
-                guard let snap = res.snapshot else {
-                    if userRequested {
-                        if res.statusCode == 401 || res.statusCode == 403 {
-                            self.deluxeBanner = "🔑 私有大脑连接密码未同步（HTTP \(res.statusCode)），请打开主 App「模型接口」点一下「测试连通」自动同步"
-                        } else if res.statusCode > 0 {
-                            self.deluxeBanner = "⚠️ 私有大脑返回 HTTP \(res.statusCode)，请检查电脑端服务状态"
-                        } else {
-                            self.deluxeBanner = "⚠️ 暂未连上电脑私有大脑（超时/断网），请确认樱花穿透与 PC 服务在线后重试"
-                        }
-                        self.refreshDeluxeHub()
-                    }
-                    return
-                }
-                // 全局 PC 活跃联系人目录（📡 实聊）不受冷启动 documentID/sessionID 切换影响，确保随时可见且绝不打断输入！
-                if snap.revision >= self.lastLiveInboxRevision {
-                    if !snap.companionDetail.isEmpty {
-                        self.activeLiveCompanionDetail = snap.companionDetail
-                    }
-                    if !snap.unchanged && !snap.activeContacts.isEmpty {
-                        self.activeLiveContacts = snap.activeContacts
-                    }
-                }
-                if userRequested {
-                    let count = self.activeLiveContacts.count
-                    self.deluxeBanner = count > 0
-                        ? "📡 已同步 \(count) 个 PC 微信会话，点上方联系人即可一键切换"
-                        : "📡 私有大脑已连通，但 PC 微信暂未读取到会话（请确认电脑已登录微信）"
-                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                }
-                guard self.typingSessionGuard.sessionID == capturedSessionID else {
-                    if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-                    return
-                }
-                self.applyLiveInboxSnapshot(snap, userInitiatedSwitch: false, capturedDocumentID: capturedDocID)
-                if self.activeOverlay == .deluxeHub { self.refreshDeluxeHub() }
-            }
-        }
-    }
-
-    private func switchLiveContactFromBrainServer(_ contactName: String, waitForReplies: Bool = true) {
-        if let latestCfg = GoutouConfig.load() {
-            config = latestCfg
-        }
-        guard hasFullAccess, let cfg = config, cfg.hasBrainServer else { return }
-        let capturedDocID = typingSessionGuard.documentID
-        deluxeBanner = "📡 正在切换到「\(contactName)」…"
-        if activeOverlay == .deluxeHub {
-            refreshDeluxeHub()
-        } else {
-            weTypeTopBar?.render(.loading("正在切换到 \(String(contactName.prefix(6)))…"))
-        }
-        Task { [weak self] in
-            guard let snap = await GoutouSovereignBrainClient.setLiveFocus(
-                config: cfg,
-                contactName: contactName,
-                waitForReplies: waitForReplies,
-                timeoutSeconds: 28.0
-            ) else {
-                await MainActor.run {
-                    self?.isLiveReplyGenerating = false
-                    self?.deluxeBanner = "⚠️ 切换「\(contactName)」超时，请确认电脑端私有大脑在线后重试"
-                    self?.refreshDeluxeHub()
-                    self?.refreshTopBarAndComposing()
-                }
-                return
-            }
-            await MainActor.run {
-                self?.applyLiveInboxSnapshot(snap, userInitiatedSwitch: true, capturedDocumentID: capturedDocID)
-            }
-        }
-    }
-
-    @MainActor
-    private func applyLiveInboxSnapshot(
-        _ snap: GoutouLiveInboxSnapshot,
-        userInitiatedSwitch: Bool = false,
-        capturedDocumentID: UUID? = nil,
-        isFullResync: Bool = false,
-        now: Date = Date()
-    ) {
-        let sourceDocumentID = capturedDocumentID ?? typingSessionGuard.documentID
-        guard sourceDocumentID == effectiveDocumentID else { return }
-        if isFullResync { lastLiveInboxRevision = min(lastLiveInboxRevision, snap.revision) }
-        let isCurrentInbox = snap.revision >= lastLiveInboxRevision
-        if isCurrentInbox, !snap.companionDetail.isEmpty { activeLiveCompanionDetail = snap.companionDetail }
-        guard !snap.unchanged else { return }
-        if isCurrentInbox, !snap.activeContacts.isEmpty {
-            activeLiveContacts = snap.activeContacts
-        }
-        lastLiveInboxRevision = max(lastLiveInboxRevision, snap.revision)
-
-        guard let thread = snap.activeThread else {
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            return
-        }
-
-        let targetName = GoutouContactNameSanitizer.clean(snap.activeContact ?? thread.contactName)
-        let resolvedName = targetName.isEmpty ? thread.contactName : targetName
-        let matchedID = UUID(uuidString: thread.personID)
-        let isSameByID = matchedID != nil && matchedID == currentExplicitContactID
-        let isSameExplicitContact = isSameLiveContact(name: resolvedName, personID: matchedID)
-
-        // 先检查停联红线：同一明确联系人若收到对方明确拒绝继续联系，即便正在打字也要保留停联保护（绝不碰手动输入）
-        let isExplicitStop: Bool = {
-            guard let lastOther = thread.messages.last(where: { $0.role == .other })?.text else { return false }
-            let priorMe = thread.messages.last(where: { $0.role == .me })?.text
-            let sem = GoutouSemanticEvaluator.evaluate(priorMessage: priorMe, incomingMessage: lastOther)
-            return sem.act == .stop
-        }()
-        // 只有名字对得上、手机这边却绑着确定档案：停联是重操作，不凭同名触发，也不动现有候选
-        if isExplicitStop && isSameExplicitContact && !isSameByID && currentExplicitContactID != nil && !userInitiatedSwitch {
-            return
-        }
-
-        let hasSomethingToShow = !thread.replies.isEmpty || thread.replyState == "generating"
-        let canAutoBind = !isLiveContactLocked && !isExplicitStop && hasSomethingToShow && isChatLikeInputField
-        let decision = typingSessionGuard.evaluateLiveInbox(
-            snap,
-            capturedDocumentID: sourceDocumentID,
-            userInitiatedSwitch: userInitiatedSwitch,
-            isBusy: isTypingOrEditingDraft || (!userInitiatedSwitch && weTypeTopBar?.isUserTouchingReplies == true),
-            isSameExplicitContact: isSameExplicitContact,
-            isExplicitStop: isExplicitStop,
-            canAutoBind: canAutoBind,
-            isFullResync: isFullResync,
-            now: now
-        )
-
-        switch decision {
-        case .dropUnchanged, .dropStaleRevision, .dropWrongDocument:
-            return
-
-        case .deferUntilIdle:
-            if !isTypingOrEditingDraft { releaseDeferredAfterTouchEnds() }
-            return
-
-        case .retainOtherContactPassive:
-            // 严禁把 PC 侧其他联系人的最新来信擅自切换为 iOS 当前输入对象！仅留存在活体联系人列表并按空闲轻提示。
-            if activeOverlay == .deluxeHub {
-                refreshDeluxeHub()
-            } else if !isTypingOrEditingDraft && !isPanelVisible {
-                hasUnreadSmartReply = true
-                refreshTopBarAndComposing()
-            }
-            return
-
-        case .applyStopProtectionOnly:
-            isContactBlockedByStopBoundary = true
-            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确表达拒绝继续联系，已自动暂停出句。")
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            if !isActivelyComposingOrSelecting {
-                refreshTopBarAndComposing()
-            }
-            return
-
-        case .applyNow:
-            break
-        }
-
-        let isDifferentContact = activeSmartPersonName?.lowercased() != resolvedName.lowercased()
-            || matchedID != bridgePersonID
-        if (userInitiatedSwitch && isDifferentContact) || !isSameExplicitContact {
-            switchSmartContact(name: resolvedName, id: matchedID, bindGoal: matchedID != nil)
-            isLiveContactAutoBound = !userInitiatedSwitch
-        } else if isSameExplicitContact && activeSmartPersonName == nil {
-            activeSmartPersonName = resolvedName
-            if let matchedID { bridgePersonID = matchedID }
-        }
-        // 显示了谁的候选，这个输入框就认定在和谁聊；手里这份就是此人最新状态，无需再要全量
-        isLiveContactLocked = true
-        liveInboxNeedsFullSync = false
-
-        if let pid = matchedID, !thread.messages.isEmpty {
-            _ = workspaceForAgent.appendSessionMessages(thread.messages, for: pid, source: "pc_live_uia")
-        }
-
-        if isExplicitStop {
-            isContactBlockedByStopBoundary = true
-            clearAllSuggestionsAndCandidatesForStop(reason: "对方已明确表达拒绝继续联系，已自动暂停出句。")
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            if !isActivelyComposingOrSelecting {
-                refreshTopBarAndComposing()
-            }
-            return
-        }
-        isContactBlockedByStopBoundary = false
-
-        if !thread.messages.isEmpty {
-            let chatSnap = SharedChatSnapshot(messages: thread.messages, updatedAt: now)
-            _ = recognizedChat.adoptActive(chatSnap)
-            noteConversationForTyping(names: [resolvedName] + activeLiveContacts.map(\.contactName))
-            knownSharedChatFingerprint = SharedChatFingerprint.make(messages: thread.messages)
-            activeTimingAdvice = GoutouPreSendGuard.timingAdvice(
-                forIncoming: thread.messages.last?.text ?? ""
-            )
-        }
-
-        let isConsumed = !userInitiatedSwitch && !thread.repliesFingerprint.isEmpty
-            && thread.repliesFingerprint == consumedLiveRepliesFingerprint
-        let cleanedReplies = isConsumed ? [] : sanitizeSmartReplies(thread.replies)
-        activeLiveRepliesFingerprint = thread.repliesFingerprint
-        isLiveReplyGenerating = (thread.replyState == "generating")
-        let hasNewerFromOthers = snap.activeContacts.contains {
-            $0.unreadCount > 0 && $0.latestRole == "other" && !isSameLiveContact(name: $0.contactName, personID: UUID(uuidString: $0.personID))
-        }
-        activeLiveCandidateIDs = thread.candidateIDs
-        activeLiveIntimacyScore = thread.intimacyScore
-        activeLiveStage = thread.stage
-        activeLiveStopLossLevel = thread.stopLossLevel
-        activeLiveProbeQuestion = thread.probeQuestion
-        if !cleanedReplies.isEmpty {
-            // 只是在后面补齐第 2、3 条时，第一条没动，不用防误点
-            if !userInitiatedSwitch && (activeSmartReplies.isEmpty || !cleanedReplies.starts(with: activeSmartReplies)) {
-                lastAutoCandidateSwapAt = currentMediaTime()
-            }
-            activeSmartReplies = cleanedReplies
-            activeReplyOptions = thread.replyOptions.isEmpty
-                ? GoutouLovePlaybookEngine.parseReplyOptions(from: [:], fallbackReplies: cleanedReplies)
-                : thread.replyOptions
-            activeSmartHeadline = thread.analysis.isEmpty ? "📡 PC 微信实时已同步「\(resolvedName)」" : thread.analysis
-            hasUnreadSmartReply = hasNewerFromOthers
-            deluxeBanner = userInitiatedSwitch ? "📡 已秒切至「\(resolvedName)」" : nil
-            if !isActivelyComposingOrSelecting {
-                refreshTopBarAndComposing()
-            }
-            if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-            return
-        }
-
-        hasUnreadSmartReply = hasNewerFromOthers
-        // 对方又发了新的、或你已经在电脑上回了：屏上那批答的是旧消息，撤下
-        let isAnswered = thread.replyState == "not_needed" && thread.messages.last?.role == .me
-        if thread.replyState == "generating" || thread.replyState == "error" || isAnswered {
-            if pendingBurstQueue.isEmpty {
-                activeSmartReplies = []
-                activeReplyOptions = []
-            }
-        }
-
-        // 若 PC 侧未配 LLM Key（仅在手机端配置了 API Key），仅在完全空闲且未编辑草稿时才自动流式出句
-        let isIdleForAutoStream = !isTypingOrEditingDraft && !isPanelVisible
-        if let lastMsg = thread.messages.last,
-           lastMsg.role == .other,
-           config?.isReady == true,
-           isIdleForAutoStream {
-            let liveFP = "\(resolvedName)::\(SharedChatFingerprint.make(messages: thread.messages))"
-            if liveFP != lastAutoStreamedLiveFingerprint {
-                lastAutoStreamedLiveFingerprint = liveFP
-                activeSmartHeadline = "📡 已无感同步「\(resolvedName)」最新来信，正在生成回复…"
-                refreshTopBarAndComposing()
-                if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-                runQuickNextSentence(skipDraftDirectives: true)
-                return
-            }
-        }
-
-        deluxeBanner = userInitiatedSwitch ? "📡 已切至「\(resolvedName)」" : nil
-        if !isActivelyComposingOrSelecting {
-            refreshTopBarAndComposing()
-        }
-        if activeOverlay == .deluxeHub { refreshDeluxeHub() }
-    }
-
-    /// 打字参考聊天内容：对方刚说过的店名、地点、人名在候选里小幅加分。只放内存。
-    private func noteConversationForTyping(names: [String]) {
-        let heard = (recognizedChat.active?.messages ?? []).filter { $0.role == .other }.suffix(6).map(\.text)
-        GoutouUserFrequencyStore.shared.setConversationContext(heard.joined(separator: "\n"))
-        let table = GoutouPinyinTable.shared
-        guard table.isLoaded else { return }
-        GoutouUserFrequencyStore.shared.setContactNames(names.map(GoutouContactNameSanitizer.clean)) { table.readings(of: $0) }
-    }
-
-    // MARK: - v5.0.21 第 3 步：键盘零点击（长轮询 / 认人 / 让位 / 在线状态）
-
-    private var isBrainReachable: Bool {
-        (config?.hasBrainServer == true || liveInboxFetchForTesting != nil) && brainReachability != .offline
-    }
-
-    /// 电脑已知离线、而手机自己配了模型：直接走手机，不再干等 28 秒
-    private func shouldAskBrainServer(_ cfg: GoutouConfig) -> Bool {
-        cfg.hasBrainServer && (brainReachability != .offline || !cfg.isReady)
-    }
-
-    /// 搜索框、网址栏、表单里不自动冒出聊天候选
-    private var isChatLikeInputField: Bool {
-        switch textDocumentProxy.returnKeyType ?? .default {
-        case .search, .google, .yahoo, .go, .next, .route, .join, .done, .continue, .emergencyCall:
-            return false
-        default:
-            return true
-        }
-    }
-
-    /// 同一个人：档案 ID 一致；或至少一边没有 ID 时名字一致。两边都有 ID 却不同，一定是两个人。
-    private func isSameLiveContact(name: String, personID: UUID?) -> Bool {
-        let boundID = currentExplicitContactID
-        if let personID, let boundID { return personID == boundID }
-        let boundName = GoutouContactNameSanitizer.clean(activeSmartPersonName ?? (boundID == nil ? "" : currentPersonName)).lowercased()
-        let incoming = GoutouContactNameSanitizer.clean(name).lowercased()
-        return !boundName.isEmpty && boundName == incoming
-    }
-
-    private var shouldPollLiveInbox: Bool {
-        guard isKeyboardOnScreen, keyboardPrefs.smartBarAutoDetect, !isPanelVisible else { return false }
-        if liveInboxFetchForTesting == nil {
-            guard hasFullAccess, config?.hasBrainServer == true else { return false }
-        }
-        return textDocumentProxy.isSecureTextEntry != true && !isTypingOrEditingDraft
-    }
-
-    /// 空闲就挂着，打字 / 收起 / 进面板就停。可以随便重复调用。
-    private func updateLiveInboxPolling() {
-        guard shouldPollLiveInbox else {
-            liveInboxPoller.stop()
-            return
-        }
-        guard !liveInboxPoller.isRunning else { return }
-        let testFetch = liveInboxFetchForTesting
-        let cfg = config
-        liveInboxPoller.start(
-            fetch: { request in
-                if let testFetch { return await testFetch(request) }
-                guard let cfg else { return (nil, 0) }
-                return await GoutouSovereignBrainClient.fetchLiveInboxDetailed(
-                    config: cfg,
-                    sinceRevision: request.sinceRevision,
-                    preferredContact: request.contact,
-                    waitSeconds: request.waitSeconds,
-                    timeoutSeconds: request.timeoutSeconds
-                )
-            },
-            nextRequest: { [weak self] in
-                guard let self, self.shouldPollLiveInbox else { return nil }
-                return GoutouLiveInboxLongPoller.Request(
-                    sinceRevision: self.liveInboxNeedsFullSync ? 0 : self.lastLiveInboxRevision,
-                    contact: self.isLiveContactLocked ? self.activeSmartPersonName : nil
-                )
-            },
-            onResponse: { [weak self] request, response in
-                self?.handleLiveInboxPoll(request: request, response: response)
-            }
-        )
-    }
-
-    private func handleLiveInboxPoll(request: GoutouLiveInboxLongPoller.Request, response: GoutouLiveInboxLongPoller.Response) {
-        guard let snap = response.snapshot else {
-            // 挂起中的请求断了可能只是隧道掐线：先不喊离线，改发一次立即返回的全量探测来判断
-            if request.waitSeconds == 0 || response.statusCode > 0 {
-                noteBrainResponse(snapshot: nil, statusCode: response.statusCode)
-            }
-            liveInboxNeedsFullSync = true
-            return
-        }
-        noteBrainResponse(snapshot: snap, statusCode: response.statusCode)
-        if snap.unchanged {
-            // 电脑端版本号反而更小：它的数据重置过，重新要全量
-            if snap.revision < request.sinceRevision { liveInboxNeedsFullSync = true }
-            return
-        }
-        liveInboxNeedsFullSync = false
-        applyLiveInboxSnapshot(
-            snap,
-            userInitiatedSwitch: false,
-            capturedDocumentID: typingSessionGuard.documentID,
-            isFullResync: request.sinceRevision == 0 || snap.revision < request.sinceRevision
-        )
-        updateLiveInboxPolling()
-    }
-
-    /// 根据真实请求结果更新「电脑在不在线 / 密码对不对 / 有没有模型」，变了才刷新顶栏。
-    private func noteBrainResponse(snapshot: GoutouLiveInboxSnapshot?, statusCode: Int) {
-        let reach: BrainReachability
-        if snapshot != nil {
-            reach = .online
-        } else {
-            reach = (statusCode == 401 || statusCode == 403) ? .badPassword : .offline
-        }
-        let missing = snapshot.map { !$0.llmConfigured && config?.isReady != true } ?? isPCModelMissing
-        guard reach != brainReachability || missing != isPCModelMissing else { return }
-        brainReachability = reach
-        isPCModelMissing = missing
-        if reach != .online { isLiveReplyGenerating = false }
-        if activeOverlay == .none, !isPanelVisible, !isActivelyComposingOrSelecting {
-            refreshTopBarAndComposing()
-        }
-    }
-
-    private func collapseSmartRepliesForTyping() {
-        guard !areSmartRepliesCollapsed, draftLengthBeforeRewrite == 0, pendingBurstQueue.isEmpty,
-              isStreamingCandidates || !activeSmartReplies.isEmpty else { return }
-        areSmartRepliesCollapsed = true
-    }
-
-    /// 这一轮已经回了：屏上和暂存的候选都答的是旧消息，全部作废。
-    private func discardSuggestionsForAnsweredTurn() {
-        typingSessionGuard.discardDeferredUpdates()
-        consumedLiveRepliesFingerprint = activeLiveRepliesFingerprint
-        guard pendingBurstQueue.isEmpty, !isStreamingCandidates, draftLengthBeforeRewrite == 0 else { return }
-        activeSmartReplies = []
-        activeReplyOptions = []
-    }
-
-    private func releaseDeferredAfterTouchEnds() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, self.typingSessionGuard.deferredLiveInbox != nil, !self.isTypingOrEditingDraft else { return }
-            if self.weTypeTopBar?.isUserTouchingReplies == true {
-                self.releaseDeferredAfterTouchEnds()
-            } else {
-                self.releaseDeferredExternalUpdatesIfIdle()
-            }
-        }
-    }
-
-    /// 当键盘离开拼字/选词/草稿编辑态回到空闲后，安全释放同文档未过期的暂存回传（绝不重复应用，不误切他人）。
-    private func releaseDeferredExternalUpdatesIfIdle(now: Date = Date()) {
-        guard !isTypingOrEditingDraft, !isPanelVisible, weTypeTopBar?.isUserTouchingReplies != true else { return }
-        // 4.8：打字期间压下来的识屏结果，放出来时只更新候选，不突然弹大面板
-        isReleasingDeferredUpdates = true
-        defer { isReleasingDeferredUpdates = false }
-        if let deferredBridge = typingSessionGuard.popReleasableDeferredBridge(now: now) {
-            _ = applyBridgePayload(
-                deferredBridge.payload,
-                now: now,
-                bridgeDefaults: deferredBridge.bridgeDefaults,
-                userInitiated: false
-            )
-        }
-        if !isTypingOrEditingDraft,
-           let deferredLive = typingSessionGuard.popReleasableDeferredLiveInbox(now: now) {
-            applyLiveInboxSnapshot(
-                deferredLive,
-                userInitiatedSwitch: false,
-                capturedDocumentID: typingSessionGuard.documentID,
-                now: now
-            )
         }
     }
 
@@ -5552,7 +4959,7 @@ extension KeyboardViewController {
 
     /// 强力清洗 AI 回复数组：彻底剔除「这三句里我最爱最后一句」「建议发这句」「点评：」等模型旁白元评论，
     /// 保证每条挂到顶栏的胶囊都是 100% 可直接发送给对方的真实微信原话！
-    private func sanitizeSmartReplies(_ raw: [String]) -> [String] {
+    func sanitizeSmartReplies(_ raw: [String]) -> [String] {
         let metaMarkers = [
             "这三句", "这几句", "最爱最后一句", "最推荐", "推荐发", "建议发", "建议你",
             "第一句", "第二句", "第三句", "最后一句", "点评", "解析：", "思路：", "理由：",
@@ -5583,7 +4990,7 @@ extension KeyboardViewController {
     /// 2. 校验完全访问权限与接口配置（彻底告别微信内莫名「网络失败」）；
     /// 3. 按需挂载 43 篇 `goutoujunshi` 知识库 + 本地人物记忆 + 独立 ephemeral URLSession；
     /// 4. 若断网则自动兜底离线 43 篇锦囊回复。
-    private func runQuickNextSentence(overrideText: String? = nil, skipDraftDirectives: Bool = false) {
+    func runQuickNextSentence(overrideText: String? = nil, skipDraftDirectives: Bool = false) {
         if !skipDraftDirectives,
            overrideText == nil,
            let rawDraft = textDocumentProxy.documentContextBeforeInput,
@@ -6737,7 +6144,7 @@ extension KeyboardViewController: WeTypeTopBarDelegate {
     }
 
     /// 明确停联 / 拒绝联系后的全量清空：清掉未发段、两步预演、对抗模拟、待发胶囊、在途请求和全部候选入口，仅保留手动打字。
-    private func clearAllSuggestionsAndCandidatesForStop(reason: String) {
+    func clearAllSuggestionsAndCandidatesForStop(reason: String) {
         smartRequestID = UUID()
         smartStripTask?.cancel()
         smartStripTask = nil
