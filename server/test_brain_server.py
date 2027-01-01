@@ -2161,7 +2161,7 @@ Write-Output ("OK:" + ($results -join ","))
         bodies = []
         chunks = [
             '<think>{"replies":[{"tag":"x","text":"思考里的别显示"}]}</think>',
-            '{"replies":[{"tag":"答应","text":"周六有',
+            '{"replies":[{"tag":"答应","text":"有',
             '空呀"},',
             '{"tag":"问","text":"你想去哪"},{"tag":"留","text":"我来挑家店"}],"analysis":"约饭"}',
         ]
@@ -2225,11 +2225,11 @@ Write-Output ("OK:" + ($results -join ","))
             self.fail(f"inbox never reached the expected state: {th}")
 
         th = wait_thread(lambda t: t.get("replies"))
-        self.assertEqual(th["replies"], ["周六有空呀"])
+        self.assertEqual(th["replies"], ["有空呀"])
         self.assertEqual(th["reply_state"], "generating")
         release.set()
         th = wait_thread(lambda t: t.get("reply_state") == "ready")
-        self.assertEqual(th["replies"], ["周六有空呀", "你想去哪", "我来挑家店"])
+        self.assertEqual(th["replies"], ["有空呀", "你想去哪", "我来挑家店"])
 
     def test_44_half_sentence_continuation_keeps_typed_text(self) -> None:
         from server.reply_engine import find_fabrication

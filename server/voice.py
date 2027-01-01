@@ -219,10 +219,9 @@ def relation_rule(relationship: str, group: str) -> str:
 PATTERNS: Dict[str, str] = {
     # 安慰套话：只在恋爱、朋友、一般关系里扣。对老板说「辛苦了」、叫爸妈「早点睡」都很正常
     "comfort": r"辛苦了|早点(?:休息|睡)|好好(?:休息|照顾)|注意(?:身体|休息)|多喝(?:热)?水|别太(?:累|晚|拼)|照顾好自己|慢慢来|抱抱|心疼你"
-    r"|会好(?:起来)?的|一切都会|没关系的|互相(?:靠|撑|陪)",
-    # 「我在呢」「跟我说说」真人也会说，连着别的套话才假，所以只轻轻扣
-    "there": r"(?:^| )我(?:一直|都)?在(?:呢|的|这|呀)?(?: |$)|我(?:会|一直)?陪(?:着)?你(?:聊|待|坐|到|说说话| |$)"
-    r"|(?:硬|自己|一个人)(?:在)?(?:扛|撑|憋)|说给我听|跟我说说|我听着",
+    r"|会好(?:起来)?的|一切都会|没关系的|互相(?:靠|撑|陪)|(?:^| )我(?:一直|都)?在(?:呢|的|这|呀)?(?: |$)|我听着",
+    # 「我陪你聊会」「跟我说说」真人也会说，只轻轻扣
+    "there": r"我(?:会|一直)?陪(?:着)?你(?:聊|待|坐|到|说说话| |$)|(?:硬|自己|一个人)(?:在)?(?:扛|撑|憋)|说给我听|跟我说说",
     "bookish": r"犒劳|功不可没|顺其自然|你值得|治愈|满满的|仪式感|一番|不妨|难免|毕竟|可谓|格外|倍感|惬意|奢侈|松弛"
     r"|情绪价值|理解你|尊重你|陪伴|温柔以待|未来可期|名不虚传|也(?:算)?是一种|不失为",
     "lecture": r"说明(?:你|他|她|人家|这)|这证明|意味着|本来就是|生活就是|总会(?:好|过去|有)",
@@ -237,7 +236,7 @@ PATTERNS: Dict[str, str] = {
     "dead_end": r"^(?:(?:好|行|嗯|哦|对|是|收到|知道了|没事|那就好|挺好|不错|真好|我也是|可以)(?:的|啊|呀|吧|嘞)?[ 　]*)+$"
     r"|^.{0,3}(?:就好|就行)$|^总算.{1,5}了$|^(?:好|行|嗯)?[ ]?(?:那)?你(?:先)?(?:忙|睡|歇着|休息|去)吧?$|^那不.{1,3}了$",
     "question": r"[?？吗么呢]$|[没不]$|啥|什么|咋|怎么|哪|几|多久|多少|谁",
-    "survey": r"^(?:你)?.{0,3}(?:几|多久|多少|哪|什么|啥|谁).{0,6}$",
+    "asking": r"[?？]\s*$|(?:吗|呢|没|不)[~～。.!！ ]*$|干嘛|咋|怎么|什么|啥|几点|哪|谁|多久|多少",
 }
 QUIPS: List[str] = [
     r"(.{2,4})归\1",
@@ -262,23 +261,22 @@ STEP_LEAN: Dict[int, Dict[str, float]] = {
 WORK_GROUPS = ("workplace", "negotiation")
 SOCIAL_GROUPS = ("dating", "fresh", "friendship")  # 这几种关系要让 TA 接得下去
 TOO_AI = 4
-# 哪句更像真人会直接发的：几千句候选逐句打过「像不像真人、接不接得上」，回归出来的权重（正数 = 加分）。
+# 哪句更像真人会直接发的：四千多句候选逐句打过「像不像真人、接不接得上」，回归出来的权重（正数 = 加分）。
 # 只留这几项：加几百个字词权重在练习题上更好看，换一批没见过的聊天反而更差。重新拟合见 AGENTS.md「怎么说话」。
 WEIGHTS: Dict[str, float] = {
-    "order": -0.18,  # 每靠后一位：最顺口的总是先写出来
-    "agree": 2.0,  # 两份答案里都冒出类似的说法
-    "spoken": 0.5,  # 真人常这么说（spoken_lm）
-    "joke": -0.8,  # 硬逗
-    "char": -0.11,  # 每个字
-    "ask": 0.2,  # 是个问句
-    "two": -0.45,  # 分成两段说
-    "echo": -1.0,  # 在重复对方的字
+    "order": -0.19,  # 每靠后一位：最顺口的总是先写出来
+    "agree": 2.3,  # 两份答案里都冒出类似的说法
+    "spoken": 0.53,  # 真人常这么说（spoken_lm）
+    "joke": -0.78,  # 硬逗
+    "char": -0.16,  # 每个字
+    "dodge": -0.15,  # TA 在问你，你却反问回去
+    "echo": -1.0,  # 在重复 TA 的字
 }
 TYPICAL_SPOKEN, TYPICAL_AGREE = -1.7, 0.3
 # 三条别都是问句、别都是接不下去的「好」；TA 没在敷衍的时候，光回一个「好」聊不下去，像归像，往后排（flat）。
 # 不强求动作错开：为了错开去挑次一等的，最容易露馅。
 CROWDED: Dict[str, float] = {"ask": 0.8, "dead": 1.5, "flat": 0.8}
-FIRST_SCORE = -2.1  # 第一条抢先上屏的门槛
+FIRST_SCORE = -1.2  # 第一条抢先上屏的门槛
 
 _RE = {name: re.compile(pattern) for name, pattern in PATTERNS.items()}
 _QUIP_RE = [re.compile(pattern) for pattern in QUIPS]
@@ -391,9 +389,8 @@ def human_score(text: str, tag: str, order: int, last_other: str = "", spoken: O
         WEIGHTS["char"] * len(plain)
         + WEIGHTS["order"] * min(order, 9)
         + WEIGHTS["spoken"] * (TYPICAL_SPOKEN if spoken is None else spoken)
-        + WEIGHTS["ask"] * _has("question", flat)
         + WEIGHTS["joke"] * _is_joke(tag)
-        + WEIGHTS["two"] * (len([x for x in re.split(r"[\s，,。；;！!？?]+", flat) if _plain(x)]) == 2)
+        + WEIGHTS["dodge"] * (_has("question", flat) and _has("asking", str(last_other or "").strip()))
         + WEIGHTS["echo"] * (len(chars & last) / max(1, len(chars)))
         + WEIGHTS["agree"] * (TYPICAL_AGREE if agree is None else agree)
     )

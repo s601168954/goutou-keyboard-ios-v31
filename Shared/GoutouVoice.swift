@@ -238,9 +238,8 @@ enum GoutouVoice {
         let seen = Set(letters)
         var score = weight("char") * Double(letters.count) + weight("order") * Double(min(order, 9))
         score += weight("spoken") * (spoken ?? rules.typical["spoken"] ?? 0) + weight("agree") * (rules.typical["agree"] ?? 0)
-        if matches("question", text) { score += weight("ask") }
+        if matches("question", text) && matches("asking", last.trimmingCharacters(in: .whitespacesAndNewlines)) { score += weight("dodge") }
         if rules.jokingTags.contains(where: { tag.contains($0) }) { score += weight("joke") }
-        if pieces(text, " \u{3000}\n\t，,。；;！!？?").filter({ !plain($0).isEmpty }).count == 2 { score += weight("two") }
         return score + weight("echo") * Double(seen.intersection(heard).count) / Double(max(1, seen.count))
     }
 
