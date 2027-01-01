@@ -131,6 +131,7 @@ jobs:
             Shared/GoutouAgentOS.swift
             Shared/GoutouKeyboardAgentEngine.swift
             Shared/GoutouMemoryNotes.swift
+            Shared/GoutouVoice.swift
             Shared/GoutouFullAgentCore.swift
             Shared/GoutouOSWorkspace.swift
             Shared/GoutouAgentHarness.swift

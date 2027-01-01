@@ -1872,6 +1872,7 @@ final class GoutouMemoryVault: ObservableObject {
         \(dnaBlock)
         \(routed.promptBlock)
         \(grandmasterSchema)
+        \(GoutouVoice.examplesBlock(relationship: displayRelationship, romantic: isRomanticRelationship))
 
         你的目标：基于全盘局势与对方最新一句话，一次性输出：
         1. `analysis`：一句直击要害的局势判断（≤24字）
@@ -2047,6 +2048,7 @@ final class GoutouMemoryVault: ObservableObject {
         let parsed = try parseSmartJSON(
             raw,
             personName: person.name,
+            relationship: person.relationship.rawValue,
             existingMemories: chosenMemories.map(\.content),
             fallbackScore: person.latestWarmthScore,
             previousFingerprint: prevScoreFP,
@@ -2578,7 +2580,8 @@ final class GoutouMemoryVault: ObservableObject {
         \(visionRule)
         硬规则：
         1. 彻底拒绝空话套话（禁用“保持松弛感/别暴露需求感/哈哈确实/理解你/抱抱/加油哦/辛苦了”）；
-        2. 宁缺毋滥，只给 **4 条角度彻底拉开、6~22 字真正像真人随口发的微信原话**，不凑数；
+        2. 宁缺毋滥，只给 **4 条角度彻底拉开、真正像真人随口发的微信原话**，不凑数；
+        \(GoutouVoice.examplesBlock(relationship: person.relationship.rawValue, romantic: GoutouSkillRouter.isRomanticRelationship(person.relationship.rawValue)))
         3. 如果你发现用户前面聊偏了或发错会翻车，必须在 `pitfall_warning` 一针见血拦住他；
         4. 若有真实世界情报或用户真实档案，自然融入细节，严禁编造用户不存在的生活！
         5. `signal_intent`（可选受限枚举）只能取 `confirm|reschedule|changePlace|declinePlan|stop|unclear|none`，严格区分改期(`reschedule`)、换地点(`changePlace`)、取消本次(`declinePlan`)与拒绝联系(`stop`)；对话稀疏/含糊(如“嗯/哦/哈哈/那就算了/再看”)必须填 `unclear`，严禁把对话当成现实任务已完成或填自由文本！
@@ -2640,6 +2643,7 @@ final class GoutouMemoryVault: ObservableObject {
         let parsed = try parseSmartJSON(
             raw,
             personName: person.name,
+            relationship: person.relationship.rawValue,
             existingMemories: chosenMemories.map(\.content),
             fallbackScore: person.latestWarmthScore,
             previousFingerprint: prevScoreFP,
@@ -2923,6 +2927,7 @@ final class GoutouMemoryVault: ObservableObject {
         你是「狗头军师」中文高情商表达专家。
         \(taskDesc)
         风格要求：\(tone.rawValue)（\(tone.instruction)）。
+        \(GoutouVoice.examplesBlock(relationship: person?.relationship.rawValue ?? "", romantic: GoutouSkillRouter.isRomanticRelationship(person?.relationship.rawValue ?? "")))
         只返回严格 JSON：{"replies": ["版本1", "版本2", "版本3"]}，不要任何多余说明或序号。
         """
 
@@ -2947,7 +2952,7 @@ final class GoutouMemoryVault: ObservableObject {
         }
         totalAssistCount += 1
         save()
-        return Array(replies.prefix(3))
+        return Array(GoutouVoice.tidy(replies, last: isIncomingMessage ? clean : "").prefix(3))
     }
 
     // MARK: - 通用快捷对话（给 Tone DNA 对练、朋友圈破冰与超级智能体总参谋共用）
@@ -3241,6 +3246,7 @@ final class GoutouMemoryVault: ObservableObject {
     private func parseSmartJSON(
         _ raw: String,
         personName: String = "对方",
+        relationship: String = "",
         existingMemories: [String] = [],
         fallbackScore: Int,
         previousFingerprint: String? = nil,
@@ -3322,8 +3328,13 @@ final class GoutouMemoryVault: ObservableObject {
         let rawReplies = ((dict["replies"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        let replyOptions = GoutouLovePlaybookEngine.parseReplyOptions(from: dict, fallbackReplies: rawReplies)
-        let replies = replyOptions.isEmpty ? rawReplies : replyOptions.map(\.text)
+        let group = GoutouVoice.groupFor(relationship: relationship, romantic: GoutouSkillRouter.isRomanticRelationship(relationship))
+        let human = GoutouLovePlaybookEngine.parseReplyOptions(from: dict, fallbackReplies: rawReplies).map {
+            GoutouAgentReplyOption(tag: $0.tag, text: GoutouVoice.polish($0.text), expectedReaction: $0.expectedReaction)
+        }
+        let keep = Set(GoutouVoice.tidy(human.map(\.text), group: group))
+        let replyOptions = human.filter { keep.contains($0.text) }
+        let replies = replyOptions.isEmpty ? GoutouVoice.tidy(rawReplies, group: group) : replyOptions.map(\.text)
         let followUps = ((dict["follow_ups"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }

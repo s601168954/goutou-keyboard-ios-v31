@@ -249,6 +249,7 @@ extension KeyboardViewController {
         activeLiveCandidateIDs = thread.candidateIDs
         activeLiveIntimacyScore = thread.intimacyScore
         activeLiveStage = thread.stage
+        activeLivePlan = thread.plan
         activeLiveStopLossLevel = thread.stopLossLevel
         activeLiveProbeQuestion = thread.probeQuestion
         if !cleanedReplies.isEmpty {

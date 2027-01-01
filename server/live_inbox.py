@@ -19,9 +19,11 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
+    from server.rapport import card as rapport_card, signals as rapport_signals
     from server.reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from server.wechat_companion import classify_contact_kind
 except ImportError:
+    from rapport import card as rapport_card, signals as rapport_signals
     from reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from wechat_companion import classify_contact_kind
 
@@ -275,6 +277,7 @@ class LiveInboxManager:
         self._last_watch_ts: float = 0.0
         self._expect_mine: Dict[str, Tuple[str, float]] = {}
         self._duplicate_names: Dict[str, float] = {}
+        self.rapport: Any = None  # 你俩走到哪一步；由服务端装上，单测里可以没有
         self._restore_from_store()
 
     def _restore_from_store(self) -> None:
@@ -370,6 +373,22 @@ class LiveInboxManager:
         except Exception:
             pass
         return None
+
+    def dossier_of(self, contact_name: str) -> Optional[Dict[str, Any]]:
+        return self._find_matching_dossier(contact_name)
+
+    def _rapport_card_locked(self, cname: str) -> Optional[Dict[str, Any]]:
+        """追求或恋爱关系才有：现在走到哪、下一步、先别做。"""
+        if self.rapport is None:
+            return None
+        try:
+            romantic, together, _facts = self.rapport.is_romantic(cname)
+            if not romantic:
+                return None
+            history = self.store.list_recent_messages(cname, limit=60)
+            return rapport_card(self.store.get_rapport(cname), rapport_signals(history), history, together)
+        except Exception:
+            return None
 
     def _note_unread_cleared_locked(self, cname: str, prev_unread: int, opened_on_pc: bool) -> None:
         """Log of badges that went away on their own (usually: read on the phone). No names or text are kept."""
@@ -750,6 +769,11 @@ class LiveInboxManager:
                 except Exception:
                     pass
 
+        if self.rapport is not None:
+            for cname, _msgs, _src in newly_persisted_msgs:
+                self.rapport.touch(cname)
+            self.rapport.tick()
+
         # Run reply prefetch OUTSIDE lock (fast background LLM thread)
         for cname, fp, th_copy in jobs_to_generate:
             if payload.get("sync_generate_replies"):
@@ -1097,6 +1121,10 @@ class LiveInboxManager:
         out["kind"] = out.get("kind") or "person"
         out["reply_state"] = r_state
         out["reply_error"] = r_err
+        plan = self._rapport_card_locked(cname)
+        if plan:
+            out["plan"] = plan
+            out["stage"] = plan["name"]
         return out
 
     def forget(self, contact_name: str, everyone: bool = False) -> str:

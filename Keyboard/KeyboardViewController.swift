@@ -97,6 +97,8 @@ final class KeyboardViewController: UIInputViewController {
     var activeLiveCandidateIDs: [String] = []
     var activeLiveIntimacyScore: Int?
     var activeLiveStage: String = ""
+    /// 你俩走到哪一步、下一步做什么；只有追求和恋爱关系才有
+    var activeLivePlan: GoutouRapportPlan?
     var activeLiveStopLossLevel: Int = 0
     var activeLiveProbeQuestion: String = ""
     var activeAdoptedDraft: ActiveAdoptedDraft?
@@ -740,7 +742,39 @@ final class KeyboardViewController: UIInputViewController {
         if vet.filteredCount > 0 {
             GoutouAgentMetricsStore.shared.recordHardConstraintBlocked(count: vet.filteredCount)
         }
-        return vet.accepted
+        return GoutouVoice.tidy(vet.accepted, group: currentVoiceGroup)
+    }
+
+    private var currentVoiceGroup: String {
+        GoutouVoice.groupFor(relationship: currentPersonRelationship, romantic: isCurrentPersonRomantic)
+    }
+
+    /// 手机自己出候选：和电脑端同一份范例，提示词越短越像人，也越快
+    private func voiceRequest(overrideText: String?) -> GoutouVoice.Request? {
+        let messages: [(isMe: Bool, text: String)]
+        if let text = overrideText?.trimmed, !text.isEmpty {
+            messages = [(isMe: false, text: text)]
+        } else {
+            messages = (recognizedChat.active?.messages ?? []).map { (isMe: $0.role == .me, text: $0.text) }
+        }
+        let persona = keyboardPrefs.activeMicroPersona
+        var extras = [
+            GoutouKeyboardReActEngine.formatConstraintPromptBlock(activeMergedHardConstraints()),
+            activeStrategicIntentInstruction ?? "",
+            buildAbstractGoalSteeringDirective(),
+            tasteMemory.promptBlock(),
+            selfProfile.isEmpty ? "" : selfProfile.promptBlock(),
+        ]
+        // 只有你自己改过的才带上，默认值不占地方
+        if persona != GoutouKeyboardPrefs().activeMicroPersona { extras.append(GoutouMicroPersonaCatalog.instruction(for: persona)) }
+        extras += customSkills.filter(\.isEnabled).prefix(3).map { "[\($0.name)] \($0.systemRule)" }
+        return GoutouVoice.request(
+            messages: messages,
+            relationship: currentPersonRelationship,
+            romantic: isCurrentPersonRomantic,
+            facts: Array(currentMemories.prefix(8)),
+            extras: extras
+        )
     }
 
     var currentEffectivePersonID: UUID? {
@@ -815,6 +849,7 @@ final class KeyboardViewController: UIInputViewController {
         lastFailureReason = nil
         bridgePersonID = id
         bridgeMemories = []
+        activeLivePlan = nil
         activeSmartReplies = []
         activeReplyOptions = []
         activeSmartHeadline = ""
@@ -3605,7 +3640,8 @@ extension KeyboardViewController {
                 stopLossLevel: effStop,
                 analysis: effAnalysis,
                 probeQuestion: effProbe,
-                hardConstraints: activeMergedHardConstraints().map(\.label)
+                hardConstraints: activeMergedHardConstraints().map(\.label),
+                plan: activeLivePlan
             )
         case .deluxeHub:
             refreshDeluxeHub()
@@ -5114,6 +5150,20 @@ extension KeyboardViewController {
         )
         activeSmartGuides = routed.titles
         activeTimingAdvice = GoutouPreSendGuard.timingAdvice(forIncoming: contextText)
+        // 只要几句回复时走短提示词；打开军师工作台要整套操盘表时才走下面那个长的
+        if !(isRomantic && activeOverlay == .deluxeHub), let request = voiceRequest(overrideText: overrideText) {
+            draftLengthBeforeRewrite = 0
+            requestInlineReplies(
+                config: cfg,
+                system: request.system,
+                user: request.user,
+                loadingText: "正在生成回复…",
+                isRewrite: false,
+                fallbackSourceText: contextText,
+                voice: request
+            )
+            return
+        }
         let myRecentTexts = (recognizedChat.active?.messages ?? []).filter { $0.role == .me }.map(\.text)
         let liveVoiceBlock = GoutouToneDNA.liveVoiceMirrorBlock(fromMyRecentMessages: myRecentTexts)
         let dnaBlock = toneDNA.promptInjectionBlock(
@@ -5595,7 +5645,8 @@ extension KeyboardViewController {
         loadingText: String,
         isRewrite: Bool,
         fallbackSourceText: String,
-        updateRelationship: Bool = false
+        updateRelationship: Bool = false,
+        voice: GoutouVoice.Request? = nil
     ) {
         let requestID = UUID()
         let expectedPersonID = currentEffectivePersonID
@@ -5626,6 +5677,7 @@ extension KeyboardViewController {
             config: config,
             systemPrompt: system,
             userMessage: user,
+            shots: voice?.shots ?? [],
             timeoutSeconds: 30
         ) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -5675,13 +5727,27 @@ extension KeyboardViewController {
                 let dict = GoutouAIClient.decodePayload(rawText) ?? GoutouAIClient.lenientFields(in: rawText)
                 var replies: [String] = []
                 var structuredOptions: [GoutouAgentReplyOption] = []
-                if let d = dict {
+                if let d = dict, let voice {
+                    // 多写了几条，先过雷区，再挑最像人、对方最想接的 3 条
+                    let safe = GoutouVoice.cards(from: d["replies"]).compactMap { card -> GoutouVoice.Card? in
+                        guard let text = self.vetKeyboardCandidates([card.text]).first else { return nil }
+                        return GoutouVoice.Card(tag: card.tag, text: text, pull: card.pull)
+                    }
+                    let picked = GoutouVoice.choose(
+                        safe, last: voice.lastOther, group: voice.group, herPast: voice.herPast, askStreak: voice.askStreak
+                    )
+                    replies = picked.map(\.text)
+                    structuredOptions = picked.map { GoutouAgentReplyOption(tag: $0.tag, text: $0.text, expectedReaction: "") }
+                    if let brief = (d["analysis"] as? String)?.trimmed, !brief.isEmpty { self.activeSmartHeadline = brief }
+                } else if let d = dict {
                     let parsedOpts = GoutouLovePlaybookEngine.parseReplyOptions(from: d)
                     if !parsedOpts.isEmpty {
                         structuredOptions = parsedOpts.compactMap { opt -> GoutouAgentReplyOption? in
                             guard let clean = self.vetKeyboardCandidates([opt.text]).first else { return nil }
                             return GoutouAgentReplyOption(tag: opt.tag, text: clean, expectedReaction: opt.expectedReaction)
                         }
+                        let keep = Set(GoutouVoice.tidy(structuredOptions.map(\.text), group: self.currentVoiceGroup))
+                        structuredOptions = structuredOptions.filter { keep.contains($0.text) }
                         replies = structuredOptions.map(\.text)
                     }
                     if replies.isEmpty {

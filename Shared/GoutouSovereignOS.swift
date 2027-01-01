@@ -2139,6 +2139,7 @@ struct GoutouLiveThreadPayload: Equatable {
     let replyState: String
     /// 「问军师」的正面回答（2~4 句）；自动出句和旧版电脑端为空
     let answer: String
+    let plan: GoutouRapportPlan?
 
     init(
         contactName: String,
@@ -2154,7 +2155,8 @@ struct GoutouLiveThreadPayload: Equatable {
         stopLossLevel: Int = 0,
         probeQuestion: String = "",
         replyState: String = "",
-        answer: String = ""
+        answer: String = "",
+        plan: GoutouRapportPlan? = nil
     ) {
         self.contactName = contactName
         self.personID = personID
@@ -2170,6 +2172,7 @@ struct GoutouLiveThreadPayload: Equatable {
         self.probeQuestion = probeQuestion
         self.replyState = replyState
         self.answer = answer
+        self.plan = plan
     }
 }
 
@@ -2309,7 +2312,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
             stopLossLevel: (rawThread["stop_loss_level"] as? Int) ?? 0,
             probeQuestion: (rawThread["probe_question"] as? String) ?? "",
             replyState: (rawThread["reply_state"] as? String) ?? "",
-            answer: (rawThread["answer"] as? String) ?? ""
+            answer: (rawThread["answer"] as? String) ?? "",
+            plan: GoutouRapportPlan.parse(rawThread["plan"])
         )
     }
 }

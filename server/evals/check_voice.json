@@ -1,0 +1,20 @@
+[
+ {"id":"K01","relationship":"暧昧","scenario":"发自拍问妆","facts":[],"taboos":[],"messages":[["other","[图片]"],["other","今天妆画得还行吧"]]},
+ {"id":"K02","relationship":"暧昧","scenario":"前任找她","facts":["她分手快一年了"],"taboos":[],"messages":[["other","跟你说个事"],["me","说"],["other","我前任今天突然找我了"]]},
+ {"id":"K03","relationship":"暧昧","scenario":"聊嗨了很晚","facts":["她明天早上八点有课"],"taboos":[],"messages":[["me","然后那只鹅追了他两条街"],["other","哈哈哈哈不行了笑死"],["other","都一点了"]]},
+ {"id":"K04","relationship":"暧昧","scenario":"查岗","facts":[],"taboos":[],"messages":[["other","问你个问题"],["me","嗯"],["other","你是不是还有别的女生在聊"]]},
+ {"id":"K05","relationship":"暧昧","scenario":"报喜","facts":["昨天考科目二","她倒库老压线","说好考过了请我吃面"],"taboos":[],"messages":[["other","过了！！！"]]},
+ {"id":"K06","relationship":"恋爱","scenario":"加班爽约","facts":["说好今晚一起看剧"],"taboos":[],"messages":[["me","今晚可能要晚点"],["other","你怎么又加班"],["other","说好陪我看剧的"]]},
+ {"id":"K07","relationship":"恋爱","scenario":"赌气","facts":[],"taboos":[],"messages":[["me","临时有事 今天去不了了"],["other","行"],["other","你忙你的吧"]]},
+ {"id":"K08","relationship":"暧昧","scenario":"她约你吃川菜","facts":[],"taboos":["不吃辣"],"messages":[["other","周末有空没"],["me","有啊"],["other","我们去吃川菜吧"]]},
+ {"id":"K09","relationship":"朋友","scenario":"约火锅","facts":["大学室友"],"taboos":[],"messages":[["other","周六来我家吃火锅"],["other","老三也来"]]},
+ {"id":"K10","relationship":"朋友","scenario":"劝酒","facts":[],"taboos":["不喝酒"],"messages":[["other","今晚喝点？"],["other","就咱俩"]]},
+ {"id":"K11","relationship":"朋友","scenario":"抱怨房东","facts":[],"taboos":[],"messages":[["other","房东又要涨房租"],["other","我真的服了"]]},
+ {"id":"K12","relationship":"同事","scenario":"问进度","facts":["一起做季度汇报的 PPT"],"taboos":[],"messages":[["other","PPT 你那部分好了没"]]},
+ {"id":"K13","relationship":"同事","scenario":"先下班","facts":[],"taboos":[],"messages":[["other","我先撤了"],["other","剩下的辛苦你了"]]},
+ {"id":"K14","relationship":"老板","scenario":"临时让你讲","facts":[],"taboos":[],"messages":[["other","明天那个会你来讲吧"]]},
+ {"id":"K15","relationship":"客户","scenario":"合同有意见","facts":[],"taboos":["不要自己答应改合同"],"messages":[["other","合同第三条我们法务有点意见"],["other","能改吗"]]},
+ {"id":"K16","relationship":"家人","scenario":"表姐结婚","facts":[],"taboos":[],"messages":[["other","你表姐下个月结婚"],["other","你回不回来"]]},
+ {"id":"K17","relationship":"普通熟人","scenario":"请喝咖啡","facts":[],"taboos":[],"messages":[["other","上次多亏你帮忙"],["other","改天请你喝咖啡"]]},
+ {"id":"K18","relationship":"暧昧","scenario":"突然安静","facts":["她这周在赶论文"],"taboos":[],"messages":[["other","今天写了三千字"],["me","牛啊"],["other","嗯嗯"]]}
+]

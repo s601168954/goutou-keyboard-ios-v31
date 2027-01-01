@@ -125,19 +125,23 @@ enum GoutouAIClient {
         userMessage: String,
         temperature overrideTemperature: Double? = nil,
         stream: Bool = false,
-        maxTokens overrideMaxTokens: Int? = nil
+        maxTokens overrideMaxTokens: Int? = nil,
+        shots: [(user: String, assistant: String)] = []
     ) throws -> URLRequest {
         guard config.isReady else { throw GoutouAIError.notConfigured }
         guard let url = config.chatCompletionsURL else { throw GoutouAIError.badURL }
         let scheme = url.scheme?.lowercased()
         guard scheme == "https" || scheme == "http" else { throw GoutouAIError.badURL }
 
+        var messages: [[String: String]] = [["role": "system", "content": systemPrompt]]
+        for shot in shots {
+            messages.append(["role": "user", "content": shot.user])
+            messages.append(["role": "assistant", "content": shot.assistant])
+        }
+        messages.append(["role": "user", "content": userMessage])
         var body: [String: Any] = [
             "model": config.model.trimmed,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userMessage],
-            ],
+            "messages": messages,
             "temperature": overrideTemperature ?? temperature,
             "max_tokens": overrideMaxTokens ?? maxTokens,
             "stream": stream,
@@ -754,6 +758,7 @@ enum GoutouAIClient {
         systemPrompt: String,
         userMessage: String,
         temperature overrideTemperature: Double? = nil,
+        shots: [(user: String, assistant: String)] = [],
         timeoutSeconds: TimeInterval = 35,
         retryTransient: Bool = true,
         existingUnmask: ((String) -> String)? = nil,
@@ -777,7 +782,8 @@ enum GoutouAIClient {
             config: config,
             systemPrompt: maskedSystem,
             userMessage: maskedUser,
-            temperature: overrideTemperature
+            temperature: overrideTemperature,
+            shots: shots
         ) else {
             completion(nil, nil, GoutouAIError.badURL)
             return nil
@@ -794,6 +800,7 @@ enum GoutouAIClient {
                         systemPrompt: maskedSystem,
                         userMessage: maskedUser,
                         temperature: overrideTemperature,
+                        shots: shots,
                         timeoutSeconds: timeoutSeconds,
                         retryTransient: retryTransient,
                         existingUnmask: unmask,
@@ -808,6 +815,7 @@ enum GoutouAIClient {
                             systemPrompt: maskedSystem,
                             userMessage: maskedUser,
                             temperature: overrideTemperature,
+                            shots: shots,
                             timeoutSeconds: timeoutSeconds,
                             retryTransient: false,
                             existingUnmask: unmask,
@@ -1204,7 +1212,7 @@ extension GoutouAIClient {
         1. 只依据公开范围证据与抽象禁令起草，不猜测私人原因，不编造已订位、刚好路过或未经确认的空余时间，不擅自替用户许诺后续安排。未见发出证据的排队片段不算已说出口。
         2. 对方明确拒绝联系或当前联系人身份不明时，只输出一行 REPLY_NONE。
         3. 触发方式为 passive_check 且草稿已自然清楚、改写无明显增益时，只输出一行 REPLY_NONE。触发方式为 user_requested 且不触犯第 2 条时，在不改原意的前提下给出 1 至 2 条自然备选。
-        4. 语气贴近日常微信聊天，单条只做一个主动作，禁用「对齐预期」「尊重你的边界」「之前没把话说清楚」「商量双方方便的时间」「我理解你的感受」。
+        4. 像用户自己随手打的：一条只说一件事，短，不打逗号句号，要停顿就空一格。不凑对仗、不说安慰套话，禁用「对齐预期」「尊重你的边界」「之前没把话说清楚」「商量双方方便的时间」「我理解你的感受」。
 
         [输出协议]
         只输出 UTF-8 可见纯文本的完整逻辑行，严禁输出私下提醒、思考过程、序号、解释或任何其他标签。

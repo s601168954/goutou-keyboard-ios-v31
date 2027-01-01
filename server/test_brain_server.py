@@ -72,7 +72,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.23")
+        self.assertEqual(data["version"], "5.0.24")
         self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
@@ -893,7 +893,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(res["stage"], "暧昧")
         self.assertTrue(res["reply_cards"][0]["id"].startswith("cand_"))
         # 73-Skill KB routed emotion/overtime combat tactics into system prompt
-        self.assertTrue(any("命中的实战参考" in p[0] for p in captured_prompts))
+        self.assertTrue(any("这种情况的思路" in p[0] for p in captured_prompts))
 
     def test_18_contact_canonicalization_and_no_false_short_merge(self) -> None:
         from server.reply_engine import canonicalize_contact_name
@@ -2493,6 +2493,193 @@ Write-Output ("OK:" + ($results -join ","))
         live._last_watch_ts = _time.time() - 60
         push(("再来一件", 0), ("又来一个", 0))
         self.assertIsNone(live._read_on_phone)
+
+    def test_56_ai_flavour_is_filtered_and_human_lines_pass(self) -> None:
+        from server import voice
+
+        for text, last, group in (
+            ("卖相惨点没事，味道不惨就行", "卖相有点惨", "dating"),
+            ("嘴硬归嘴硬，笑可是藏不住的", "谁要你管", "dating"),
+            ("先别急着复盘，缓过来再说吧", "人麻了", "dating"),
+            ("我陪你聊会儿 聊到困", "睡不着", "dating"),
+            ("辛苦了 早点休息", "刚加完班", "dating"),
+            ("吃完就躺 小心长胖", "吃了", "dating"),
+        ):
+            self.assertGreaterEqual(voice.smell(text, last, group)[0], 3, text)
+        for text, last, group in (
+            ("分人", "你对谁都这么好吗", "dating"), ("没事 你陪阿姨", "我妈突然要来", "dating"), ("我在公司", "你在哪", "dating"),
+            ("我陪你去", "没人陪我", "dating"), ("周六还是周日", "约个时间", "friendship"), ("早点睡", "还在收拾", "family"),
+            ("辛苦了 我看下", "改好了", "workplace"), ("好了 这就发你", "弄好了没", "workplace"),
+        ):
+            self.assertEqual(voice.smell(text, last, group)[0], 0, text)
+        # 范例自己必须过关
+        for group, shots in voice._SHOTS.items():
+            for lines, replies, _, _ in shots:
+                for r in replies:
+                    self.assertEqual(voice.smell(r[1], lines[-1], group)[0], 0, (group, r[1]))
+
+        self.assertEqual(voice.polish("没事，你陪阿姨。"), "没事 你陪阿姨")
+        self.assertEqual(voice.polish("老三也来？那这局人挺齐啊，我先看下周六的安排"), "老三也来？那这局人挺齐啊||我先看下周六的安排")
+
+        def pick(rows, last, **kw):
+            return [c["text"] for c in voice.choose([{"tag": t, "text": x, "_pull": p} for t, x, p in rows], last, "dating", **kw)]
+
+        rows = [("接住", "到家就好", 5), ("问", "待了几天", 4), ("回扣", "鸭子呢", 3), ("逗", "下次我也套一只", 4), ("态度", "累了就瘫着，我隔空给你盖被子", 5)]
+        got = pick(rows, "到家啦", her_past="套圈套中一只鸭子")
+        self.assertNotIn("到家就好", got)  # 只表示知道了，没法接
+        self.assertIn("下次我也套一只", got)
+        # 像人的不够就少给，绝不拿 AI 腔凑数；字段里不带内部打分
+        self.assertEqual(pick([("逗", "走", 5), ("接住", "辛苦了 抱抱", 5), ("接住", "一切都会好起来的", 5)], "累"), ["走"])
+        self.assertEqual(set(voice.choose([{"id": "1", "tag": "逗", "text": "走", "_pull": 5}], "", "dating")[0]), {"id", "tag", "text"})
+        # 已经连着问了两句，就别再把问句放前面
+        ask = [("问", "猫咋样了", 5), ("逗", "猫比你忙", 4)]
+        self.assertEqual(pick(ask, "在家", ask_streak=0)[0], "猫咋样了")
+        self.assertEqual(pick(ask, "在家", ask_streak=2)[0], "猫比你忙")
+        # 平时怎么打字：样本够才说，且只说长相不带内容
+        self.assertEqual(voice.habit_line(["好"] * 10), "")
+        line = voice.habit_line(["哈哈好的", "来了", "几点", "行吧哈哈"] * 5)
+        self.assertIn("爱用「哈哈」", line)
+        self.assertNotIn("几点", line)
+
+    def test_57_examples_are_sent_as_chat_turns(self) -> None:
+        import http.server
+        import threading
+        from server import goutou_brain_server as gbs, voice
+
+        seen = []
+
+        class Mock(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_POST(self):
+                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                raw = json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{httpd.server_port}/v1"
+            gbs._call_openai_json_detailed(base, "", "m", voice.Prompt("规矩", voice.shot_turns("dating")), "这次的聊天")
+            gbs._call_openai_json_detailed(base, "", "m", "普通提示词", "你好")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        roles = [m["role"] for m in seen[0]["messages"]]
+        self.assertEqual(roles, ["system"] + ["user", "assistant"] * len(voice._SHOTS["dating"]) + ["user"])
+        self.assertEqual(seen[0]["messages"][-1]["content"], "这次的聊天")
+        self.assertIn("p", json.loads(seen[0]["messages"][2]["content"])["replies"][0])
+        self.assertEqual([m["role"] for m in seen[1]["messages"]], ["system", "user"])
+
+        # 恋爱的范例绝不能拿去教怎么回同事
+        captured = []
+
+        def fake(system, user, *_a, **_k):
+            captured.append(system)
+            return {"replies": [{"tag": "答应", "text": "好"}, {"tag": "问", "text": "几点"}, {"tag": "答应", "text": "收到 我看下"}]}
+
+        engine = self.server.reply_engine.__class__(self.server.store, lambda *_: None, llm_json_fn=fake, fast_model="m")
+        engine.generate("测试同事", [{"role": "other", "text": "会议改到下午了"}], dossier={"relationship": "同事"})
+        self.assertEqual(captured[0].shots, voice.shot_turns("workplace"))
+        engine.generate("测试甲", [{"role": "other", "text": "在干嘛"}], dossier={"relationship": "暧昧"})
+        self.assertEqual(captured[1].shots, voice.shot_turns("dating"))
+
+    def test_58_rapport_reads_the_room(self) -> None:
+        import datetime as _dt
+        import time as _time
+        from server import rapport
+
+        now = _dt.datetime(2027, 1, 7, 21, 0, tzinfo=_dt.timezone.utc)
+        today = _dt.date(2027, 1, 7)
+
+        def talk(*rows):
+            return [{"role": r, "text": t, "created_at": (now - _dt.timedelta(hours=h)).isoformat()} for h, r, t in rows]
+
+        chat = talk((50, "other", "我下周三考科目二"), (49, "me", "倒库练得咋样"), (48, "other", "老压线"), (47, "me", "你跟线有仇吧"),
+                    (20, "other", "我妈寄了腊肠"), (19, "other", "给你留两根"), (18, "me", "对我这么好"), (2, "other", "今天被主管骂了"))
+        sig = rapport.signals(chat, now.timestamp())
+        self.assertEqual((sig["she_started"], sig["i_started"], sig["unanswered"], sig["my_ask_streak"]), (3, 0, 0, 0))
+        self.assertEqual(rapport.evidence(sig), "这周 TA 主动找过你 3 次")
+        pushy = rapport.signals(talk((5, "other", "嗯"), (4, "me", "在干嘛"), (3, "me", "吃饭了吗"), (2, "me", "人呢")), now.timestamp())
+        self.assertIn("连发了 3 条", rapport.hint(pushy))
+        self.assertIn("连着问了", rapport.hint(rapport.signals(talk((6, "me", "在干嘛"), (5, "other", "躺着看剧呢"), (4, "me", "吃了吗"), (3, "other", "刚吃完饭"), (2, "me", "吃的啥"), (1, "other", "面条和鸡蛋")), now.timestamp())))
+
+        text = "\n".join(m["text"] for m in chat)
+        raw = {
+            "step": 5, "why": "跟你说委屈了", "next": "考完约她吃面", "avoid": "别讲道理", "opener": "票买好了", "stop": False,
+            "hooks": [{"text": "周三考科目二", "due": "2027-01-06"}, {"text": "她妈寄的腊肠", "due": ""}, {"text": "想去冰岛看极光", "due": ""},
+                      {"text": "上班的事", "due": ""}, {"text": "考科目二老压线", "due": "2026-12-20"}, "坏数据"],
+            "jokes": ["你跟线有仇", "火星基地"],
+        }
+        plan = rapport.clean(raw, text, "测试甲", {"step": 2}, False, today)
+        self.assertEqual(plan["step"], 3)  # 一次最多走一步
+        self.assertEqual([h["text"] for h in plan["hooks"]], ["周三考科目二", "她妈寄的腊肠"])  # 没依据的、早过期的不要
+        self.assertEqual(plan["jokes"], ["你跟线有仇"])
+        self.assertEqual(plan["opener"], "")  # 不替你说没做过的事
+        self.assertEqual(rapport.clean(raw, text, "测试甲", None, True, today)["step"], rapport.TOGETHER)
+        self.assertIsNone(rapport.clean("乱码", text, "测试甲", None, False, today))
+
+        plan["at"] = (now - _dt.timedelta(hours=1)).isoformat()
+        self.assertEqual(len(rapport.things_to_bring_up(plan, chat, today)), 2)
+        asked = chat + [{"role": "me", "text": "科目二考过没", "created_at": now.isoformat()}]
+        self.assertEqual(rapport.things_to_bring_up(plan, asked, today), ["提过她妈寄的腊肠"])  # 问过了就不再提
+        self.assertEqual(len(rapport.things_to_bring_up(plan, chat, _dt.date(2027, 1, 5))), 1)  # 还没到日子
+
+        shown = rapport.card(plan, sig, chat, False)
+        self.assertEqual((shown["step"], shown["name"], shown["next"]), (3, "懂 TA", "考完约她吃面"))
+        self.assertIn("还没回", rapport.card(plan, pushy, chat, False)["avoid"])  # 眼前的事压过长期建议
+        stopped = rapport.card({"stop": True, "step": 1}, sig, chat, False)
+        self.assertEqual((stopped["step"], stopped["opener"]), (0, ""))
+        self.assertEqual(rapport.card(None, sig, chat, False)["name"], "破冰")  # 模型还没看过也有话说
+
+        # 聊天停下来才看；消息不够、不是追求关系的不看；20 分钟内不重看
+        store = self.server.store
+        for who, rel in (("测试甲", "暧昧"), ("测试同事", "同事")):
+            store.upsert_dossier({"person_id": who, "name": who, "relationship": rel})
+            store.append_chat_messages(who, [{"role": m["role"], "text": m["text"]} for m in chat])
+        asks = []
+        keeper = rapport.RapportKeeper(store, lambda s, u: (asks.append(u), raw)[1], self.server._romance_of)
+        t0 = _time.time()
+        for who in ("测试甲", "测试同事"):
+            keeper.touch(who, t0)
+        self.assertIsNone(keeper.tick(t0 + 30, sync=True))
+        self.assertEqual({keeper.tick(t0 + 130, sync=True), keeper.tick(t0 + 131, sync=True)}, {"测试甲", "测试同事"})
+        self.assertEqual(len(asks), 1)
+        self.assertEqual(store.get_rapport("测试甲")["step"], 5)
+        self.assertIsNone(store.get_rapport("测试同事"))
+        keeper.touch("测试甲", t0 + 200)
+        self.assertIsNone(keeper.tick(t0 + 400, sync=True))
+        # 手机拿得到；同事没有这一栏；删人时一起清掉
+        live = self.server.live_inbox
+        for who in ("测试甲", "测试同事"):
+            live.ingest_snapshot({"auto_generate_replies": False, "sessions": [{"contact_name": who, "latest_preview": "在吗", "latest_role": "other", "unread_count": 1}]})
+        self.assertEqual(live.get_inbox(preferred_contact="测试甲")["active_thread"]["plan"]["name"], "确认")
+        self.assertNotIn("plan", live.get_inbox(preferred_contact="测试同事")["active_thread"])
+        store.forget_contact("测试甲")
+        self.assertIsNone(store.get_rapport("测试甲"))
+
+    def test_59_phone_reads_the_same_voice_rules(self) -> None:
+        from server import voice
+
+        exported = json.loads((Path(__file__).resolve().parent.parent / "Shared" / "Voice" / "voice.json").read_text(encoding="utf-8"))
+        self.assertEqual(exported, json.loads(json.dumps(voice.export())), "改了 voice.py 要重新跑 python tools/export-voice.py")
+
+    def test_60_examples_do_not_leak_into_exams(self) -> None:
+        from server import voice
+
+        folder = Path(__file__).resolve().parent / "evals"
+        papers = [m["text"] for c in json.loads((folder / "eval_cases.json").read_text(encoding="utf-8")) for m in c["messages"]]
+        for name in ("dev_voice.json", "check_voice.json"):
+            papers += [m[1] for c in json.loads((folder / name).read_text(encoding="utf-8")) for m in c["messages"] if m[0] != "gap"]
+        papers = [voice._plain(t) for t in papers]
+        for text in map(voice._plain, voice.shot_texts()):
+            if len(text) >= 4:
+                worst = max(voice._shared_run(text, p) for p in papers)
+                self.assertFalse(worst >= 5 or (worst >= 4 and worst >= 0.7 * len(text)), text)
 
     def test_55_old_messages_are_not_new_after_reopening(self) -> None:
         import datetime as _dt

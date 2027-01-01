@@ -38,10 +38,17 @@ try:
     from server.code_sandbox import run_python_sandbox
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.live_inbox import LiveInboxManager
+    from server import rapport
     from server.memory_notes import parse_notes
     from server.mcp_bridge import MCPToolRegistry
     from server.pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
-    from server.reply_engine import FastReplyEngine, FeedbackReconciler, find_fabrication
+    from server.reply_engine import (
+        FastReplyEngine,
+        FeedbackReconciler,
+        find_fabrication,
+        is_romantic_relationship,
+        normalize_relationship_and_scene,
+    )
     from server.swarm_engine import (
         DynamicSwarmOrchestrator,
         build_dynamic_goal_dag,
@@ -54,10 +61,17 @@ except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from live_inbox import LiveInboxManager
+    import rapport
     from memory_notes import parse_notes
     from mcp_bridge import MCPToolRegistry
     from pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
-    from reply_engine import FastReplyEngine, FeedbackReconciler, find_fabrication
+    from reply_engine import (
+        FastReplyEngine,
+        FeedbackReconciler,
+        find_fabrication,
+        is_romantic_relationship,
+        normalize_relationship_and_scene,
+    )
     from swarm_engine import (
         DynamicSwarmOrchestrator,
         build_dynamic_goal_dag,
@@ -78,7 +92,7 @@ def _project_version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "5.0.23"
+    return "5.0.24"
 
 
 VERSION = _project_version()
@@ -230,7 +244,12 @@ def _call_one_model(
         "temperature": temperature,
         "max_tokens": max(LLM_MAX_OUTPUT_TOKENS, int(max_tokens)),
         "messages": [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": str(system_prompt)},
+            *(
+                {"role": role, "content": text}
+                for said, answer in getattr(system_prompt, "shots", ())
+                for role, text in (("user", said), ("assistant", answer))
+            ),
             {"role": "user", "content": user_prompt},
         ],
     }
@@ -452,6 +471,11 @@ class BrainStore:
                     verified_at TEXT DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_sent_feedback_contact ON sent_feedback(contact_name, id);
+                CREATE TABLE IF NOT EXISTS rapport (
+                    contact_name TEXT PRIMARY KEY,
+                    plan_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS refused_replies (
                     contact_name TEXT NOT NULL,
                     text TEXT NOT NULL,
@@ -715,6 +739,7 @@ class BrainStore:
                 deleted = int(conn.execute("DELETE FROM chat_messages WHERE contact_name = ?", (cname,)).rowcount or 0)
                 conn.execute("DELETE FROM sent_feedback WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM refused_replies WHERE contact_name = ?", (cname,))
+                conn.execute("DELETE FROM rapport WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM contact_aliases WHERE canonical_name = ?", (cname,))
         for p in pids:
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", p)[:64]
@@ -730,6 +755,7 @@ class BrainStore:
             deleted = int(conn.execute("DELETE FROM chat_messages").rowcount or 0)
             conn.execute("DELETE FROM sent_feedback")
             conn.execute("DELETE FROM refused_replies")
+            conn.execute("DELETE FROM rapport")
             conn.execute("DELETE FROM style_rules")
             conn.execute("DELETE FROM kv_meta WHERE k = 'unread_cleared_log_v1'")
         return deleted
@@ -907,6 +933,33 @@ class BrainStore:
                 ORDER BY id DESC LIMIT ?
                 """,
                 (cname, cname, max(1, int(limit))),
+            ).fetchall()
+        return [str(r["text"]) for r in rows]
+
+    def get_rapport(self, contact_name: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT plan_json FROM rapport WHERE contact_name = ?", (str(contact_name or "").strip(),)).fetchone()
+        try:
+            plan = json.loads(row["plan_json"]) if row else None
+        except ValueError:
+            plan = None
+        return plan if isinstance(plan, dict) else None
+
+    def save_rapport(self, contact_name: str, plan: Dict[str, Any]) -> None:
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO rapport VALUES (?, ?, ?) ON CONFLICT(contact_name) DO UPDATE SET plan_json = excluded.plan_json, updated_at = excluded.updated_at",
+                (str(contact_name or "").strip(), json.dumps(plan, ensure_ascii=False), now),
+            )
+
+    def list_own_messages_anyone(self, limit: int = 120) -> List[str]:
+        """用户对所有人说过的话，只用来看「平时怎么打字」（长短、语气词），内容不进提示词。"""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT text FROM chat_messages WHERE role = 'me' AND text NOT IN "
+                "(SELECT final_sent_text FROM sent_feedback WHERE edit_type IN ('verbatim', 'edited')) ORDER BY id DESC LIMIT ?",
+                (max(1, int(limit)),),
             ).fetchall()
         return [str(r["text"]) for r in rows]
 
@@ -1422,6 +1475,8 @@ class GoutouBrainServer:
             reply_generator=(self.reply_engine.generate_for_inbox if self.reply_engine.is_llm_ready() else None),
             feedback_reconciler=self.feedback_reconciler,
         )
+        self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._romance_of)
+        self.live_inbox.rapport = self.rapport
         self.wechat_companion = WeChatCompanionLoop(
             ingest_fn=self.live_inbox.ingest_snapshot,
             interval_seconds=1.8,
@@ -1487,6 +1542,22 @@ class GoutouBrainServer:
             os.replace(tmp, target)
         except Exception as exc:
             print(f"[config] could not save model settings: {type(exc).__name__}")
+
+    def _ask_rapport(self, system: str, user: str) -> Optional[Dict[str, Any]]:
+        if not self.reply_engine.is_llm_ready():
+            return None
+        o = self.orchestrator
+        return _call_openai_json_detailed(
+            o.llm_base_url, o.llm_api_key, self.reply_engine.deep_model or self.reply_engine.fast_model, system, user,
+            temperature=0.2, max_tokens=1200, timeout=75.0,
+        )[0]
+
+    def _romance_of(self, contact_name: str) -> Tuple[bool, bool, List[str]]:
+        """（是不是在追求或恋爱，是不是已经在一起，已知的事）。关系以手机上档案里标的为准。"""
+        d = self.live_inbox.dossier_of(contact_name) or {}
+        rel, scene = normalize_relationship_and_scene(str(d.get("relationship") or ""), str(d.get("scene") or ""))
+        facts = [*self.store.list_phone_notes(contact_name), *(str(f) for f in d.get("facts") or [])]
+        return is_romantic_relationship(rel, scene), rel != "暧昧" and is_romantic_relationship(rel, scene), facts
 
     def update_llm_config(
         self,

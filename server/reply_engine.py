@@ -19,6 +19,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+try:
+    from server import rapport, voice
+except ImportError:
+    import rapport
+    import voice
+
 
 _STAGE_NAMES = {
     "S1": "破冰",
@@ -112,17 +118,17 @@ def _is_romantic_only_skill(doc: Dict[str, Any]) -> bool:
 
 
 _TONE_HINT_PROMPTS = {
-    "shorter": "极简口语模式：每条严格控制在 6~14 字，像真人随手回，零解释零铺垫。",
-    "playful": "轻松幽默模式：带一点善意调侃或轻松反差，贴合双方关系分寸，好玩不油腻不越界。",
-    "steady": "稳重克制模式：从容清晰、有主见不讨好、给对方留舒服台阶。",
-    "warm": "温暖共情模式：先稳稳接住情绪与细节，松弛有余温，绝不讲大道理。",
-    "rewrite": "润色改写模式：保留用户草稿原意，彻底去掉 AI 味、解释欲和生硬感，改得像真人微信随口发的。",
+    "shorter": "再短一点：每条 2~6 个字，能一个词说完就一个词。",
+    "playful": "皮一点：损一句、耍个赖、故意想歪都行，别写段子，别油。",
+    "steady": "稳一点：话少、干脆、有主见，不讨好也不冷。",
+    "warm": "暖一点：顺着对方的情绪来，问一句具体的，不讲道理不说套话。",
+    "rewrite": "改写草稿：意思一点不能变，改成用户自己随手会发的样子，去掉解释和铺垫。",
 }
 
 
 def _normalize_text_for_match(text: str) -> str:
     s = str(text or "").strip().lower()
-    s = re.sub(r"[\s，。！？、；：,.!?;:'\"“”‘’（）()\[\]【】~～…·\-—]+", "", s)
+    s = re.sub(r"[\s，。！？、；：,.!?;:'\"“”‘’（）()\[\]【】~～…·\-—|]+", "", s)
     return s
 
 
@@ -659,19 +665,6 @@ class FastReplyEngine:
                 break
         return out
 
-    @staticmethod
-    def _cards_too_similar_or_short(cards: List[Dict[str, Any]]) -> bool:
-        if len(cards) < 3:
-            return True
-        norms = [_normalize_text_for_match(c.get("text", "")) for c in cards]
-        for i in range(len(norms)):
-            for j in range(i + 1, len(norms)):
-                if not norms[i] or not norms[j]:
-                    return True
-                if difflib.SequenceMatcher(None, norms[i], norms[j]).ratio() >= 0.68:
-                    return True
-        return False
-
     def generate(
         self,
         contact_name: str,
@@ -704,6 +697,23 @@ class FastReplyEngine:
         my_turn_done = bool(recent_msgs) and recent_msgs[-1].get("role") == "me"
         context_text = render_context(recent_msgs)
         known_text = "\n".join([context_text, draft, user_query, *facts])
+
+        # 追求或恋爱关系：把「该问一嘴的事」「你俩的梗」也当成已知的事带上，能回扣才有后劲
+        plan: Optional[Dict[str, Any]] = None
+        ask_streak = 0
+        if romantic_ok:
+            ask_streak = rapport.signals(recent_msgs)["my_ask_streak"]
+            if hasattr(self.store, "get_rapport"):
+                plan = self.store.get_rapport(cname)
+                if plan:
+                    extra = rapport.things_to_bring_up(plan, self.store.list_recent_messages(cname, limit=60))
+                    if plan.get("jokes"):
+                        extra.append("你俩的梗：" + "、".join(plan["jokes"]))
+                    facts = [*extra, *facts][:10]
+                    known_text += "\n" + "\n".join(extra)
+        her_past = "\n".join(
+            [*[str(m.get("text") or "") for m in recent_msgs if m.get("role") != "me" and m.get("text") != last_other], *facts]
+        )
 
         scoped_pairs = self._scoped_edit_pairs(cname, relationship)
         style_rules = scoped_style_rules(scoped_pairs)
@@ -756,6 +766,7 @@ class FastReplyEngine:
             tone_hint=tone_hint,
             own_phrases=own_phrases,
             wants_answer=bool(user_query.strip()),
+            habit=voice.habit_line(self._own_messages(cname)),
         )
         usr_prompt = self._build_user_prompt(
             cname=cname,
@@ -770,6 +781,15 @@ class FastReplyEngine:
         def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             return self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text)
 
+        group = voice.scene_group(scene, romantic_ok)
+
+        def pick(cards: List[Dict[str, Any]], pinned: int = 0) -> List[Dict[str, Any]]:
+            """多出来的候选里去掉意思重复的，再挑最像人的 3 条。"""
+            return voice.choose(
+                self._pick_distinct_cards(cards, limit=12), last_other, group, pinned=pinned,
+                her_past=her_past, step=int((plan or {}).get("step") or 0), ask_streak=ask_streak,
+            )
+
         # 第一条一写完就先送出去，不等三条齐；送出去的那条在最终结果里永远排第一，屏上不会换来换去
         started = time.monotonic()
         first_cards: List[Dict[str, Any]] = []
@@ -780,7 +800,8 @@ class FastReplyEngine:
                 return
             for obj in complete_reply_objects(partial):
                 early = vet({"replies": [obj]})
-                if early:
+                # 整包最多晚来半秒，所以第一条要够好才抢先上屏，不然等齐了再挑
+                if early and voice.good_enough_first(early["reply_cards"][0], last_other, group, her_past):
                     first_cards.append(early["reply_cards"][0])
                     first_ms.append(int((time.monotonic() - started) * 1000))
                     on_first_card(early)
@@ -797,19 +818,19 @@ class FastReplyEngine:
         if parsed is None and can_retry and err_code in ("", "bad_json", "empty", "truncated"):
             can_retry = False
             raw, err_code, err_human = self._invoke_llm(
-                sys_prompt, usr_prompt + "\n\n【重出要求】只输出那一个 JSON 对象，恰好 3 条，严守全部硬规则。", model, 0.5,
+                sys_prompt, usr_prompt + "\n\n【重出要求】只输出那一个 JSON 对象，严守全部规则。", model, 0.5,
                 8192 if err_code == "truncated" else 4096,
             )
             parsed = vet(raw)
 
-        # v5.0.21 (3.5): Retry ONCE if fewer than 3 valid cards or replies are too similar
-        if parsed and can_retry and self._cards_too_similar_or_short(parsed["reply_cards"]):
+        # 挑完不够 3 条（撞车、碰雷、编造或太像 AI）：补跑一次
+        if parsed and can_retry and len(pick(first_cards + parsed["reply_cards"], len(first_cards))) < 3:
             prev_texts = [c["text"] for c in parsed["reply_cards"]]
             retry_usr = (
                 usr_prompt
-                + "\n\n【重出要求】上一次生成的候选不足 3 条或措辞过于接近："
+                + "\n\n【重出要求】上一次这几条不够用，有的太像 AI、有的意思重复、有的编了没说过的事："
                 + " / ".join(prev_texts)
-                + "。请重新生成恰好 3 条策略角度完全不同、均严守全部硬雷区、且绝不编造未提及时间/地点/金额的真人微信短句！"
+                + "。换动作、换说法重写 6 条，更短更随口，规则一条都不能破。"
             )
             raw2, _, _ = self._invoke_llm(sys_prompt, retry_usr, model, 0.65, 4096)
             parsed2 = vet(raw2)
@@ -822,7 +843,7 @@ class FastReplyEngine:
             else:
                 parsed["reply_cards"] = first_cards + parsed["reply_cards"]
         if parsed:
-            parsed["reply_cards"] = self._pick_distinct_cards(parsed["reply_cards"])
+            parsed["reply_cards"] = pick(parsed["reply_cards"], len(first_cards))
             parsed["replies"] = [c["text"] for c in parsed["reply_cards"]]
             total_ms = int((time.monotonic() - started) * 1000)
             parsed["timing_ms"] = {"first": first_ms[0] if first_ms else total_ms, "total": total_ms}
@@ -905,6 +926,15 @@ class FastReplyEngine:
                 break
         return out
 
+    def _own_messages(self, cname: str) -> List[str]:
+        """用户本人打过的字，先看对这个人的，不够再看对所有人的；军师写的不算。"""
+        if not hasattr(self.store, "list_own_phrases"):
+            return []
+        mine = self.store.list_own_phrases(cname, limit=60)
+        if len(mine) >= 15 or not hasattr(self.store, "list_own_messages_anyone"):
+            return mine
+        return self.store.list_own_messages_anyone()
+
     def _build_system_prompt(
         self,
         scene: str,
@@ -919,25 +949,14 @@ class FastReplyEngine:
         tone_hint: str,
         own_phrases: Optional[List[str]] = None,
         wants_answer: bool = False,
+        habit: str = "",
     ) -> str:
-        rel_rule = (
-            f"当前对象关系为「{relationship}」（恋爱/暧昧场景），语气可以自然有温度或轻松俏皮，但同样绝不油腻、不越界。"
-            if romantic_ok
-            else f"当前对象关系为「{relationship}」（非恋爱关系），必须严格遵守{relationship}社交分寸，严禁使用暧昧、撩人、恋爱推拉或过度亲昵措辞！"
-        )
-        parts = [
-            "你是务实靠谱的中文微信沟通军师。给用户生成 3 条直接能发给对方的真人短句回复，零 AI 味、零客服腔。",
-            f"关系边界：{rel_rule}",
-            "硬规则：",
-            "1. 紧扣对方最新一句直接回应；每条 8~24 字为佳，不加句末句号，不加序号引号，只做 1 个主动作，3 条策略角度与措辞必须明显不同；",
-            "2. 禁用 AI 黑话（如「我理解你的感受」「对齐预期」「尊重边界」「期待回复」）；",
-            "3. 【严禁编造事实红线】用户没给过的时间（如四点半前/明早九点/两小时）、地点/餐厅、金额/折扣、爱好细节或已做过的事（如已订座/已发完/核心功能已就绪），一律不得断言；没确定的可以反问，或说「我看下再回你」「核对完发你」；",
-            "4. 【分清是谁】记录里「我」是用户本人，「对方」是聊天对象；每条都以用户身份写给对方，谁做的事、谁没回消息、谁提的要求绝不能说反；",
-        ]
+        group = voice.scene_group(scene, romantic_ok)
+        parts = [voice.INTRO, voice.relation_rule(relationship, romantic_ok), voice.voice_rules(group), voice.NO_FABRICATION]
         if hard_constraints:
             parts.append(
-                f"5. 【绝对硬雷区，3 条候选全部严禁触碰】：{'；'.join(hard_constraints)}（不要在回复中提议或包含任何违禁食物/饮品/行为）。"
-                "如果对方这句话本身就碰到雷区（例如约去吃忌口的东西、劝酒），3 条都要说明情况、婉拒或换个方案，既不能直接答应，也不能说「没忌口」「都行」"
+                f"【绝对雷区，每一条都不许碰】：{'；'.join(hard_constraints)}。"
+                "对方这句话本身就碰到雷区时（约去吃忌口的、劝酒），每条都要说明情况、婉拒或换个方案，不能直接答应，也不能说「没忌口」「都行」"
             )
         if facts:
             parts.append(f"对方已知事实：{'；'.join(facts[:8])}")
@@ -945,6 +964,8 @@ class FastReplyEngine:
             bio = str(self_profile.get("summary") or self_profile.get("bio") or "").strip()
             if bio:
                 parts.append(f"用户本人背景：{bio[:120]}")
+        if habit:
+            parts.append(habit)
         if style_rules:
             parts.append("用户真实口癖规则（务必遵守）：" + "；".join(style_rules))
         if own_phrases:
@@ -957,23 +978,18 @@ class FastReplyEngine:
                 for e in edit_pairs[:3]
             )
             parts.append(f"用户最近真实改写样本（优先模仿改后口吻）：{ep_str}")
-        if routed_skills:
-            sk_lines = [f"- {s['title']}：{s['cue']}" for s in routed_skills if s.get("cue")]
-            if sk_lines:
-                parts.append("命中的实战参考：\n" + "\n".join(sk_lines))
+        tactics = [t for t in (voice.tactic_only(s.get("cue", "")) for s in routed_skills) if t]
+        if tactics:
+            parts.append("这种情况的思路（只借思路，别学它的措辞）：" + "；".join(tactics))
         if tone_hint and tone_hint in _TONE_HINT_PROMPTS:
             parts.append(f"本轮语气指令：{_TONE_HINT_PROMPTS[tone_hint]}")
         elif tone_hint:
             parts.append(f"本轮语气指令：{tone_hint[:60]}")
 
-        parts.append(
-            f"当前场景：{scene}（关系：{relationship}）。每条回复的 tag 请由你按当前场景给出 2~4 字意图（如 答应/改时间/婉拒/先核对/接情绪/留余地），禁止套用固定套路标签。\n"
-            "严格只输出单个 JSON 对象，不要任何解释文字：\n"
-            '{"replies":[{"tag":"2~4字场景意图","text":"..."},{"tag":"2~4字场景意图","text":"..."},{"tag":"2~4字场景意图","text":"..."}],'
-            + ('"answer":"先正面回答用户的私密诉求，2~4 句大白话，讲清为什么和怎么做",' if wants_answer else "")
-            + '"intimacy_score":null,"stage":"","stop_loss_level":0,"analysis":"≤28字局势一句话","probe_question":""}'
-        )
-        return "\n".join(parts)
+        parts.append(voice.OUTPUT)
+        if wants_answer:
+            parts.append('这次多一个字段 "answer"，放在 replies 后面：先正面回答用户的私密诉求，2~4 句大白话，讲清为什么和怎么做。')
+        return voice.Prompt("\n".join(parts), voice.shot_turns(group))
 
     @staticmethod
     def _build_user_prompt(
@@ -989,7 +1005,7 @@ class FastReplyEngine:
         if context_text:
             lines.append(f"最近微信记录：\n{context_text}")
         if my_turn_done:
-            lines.append("现在轮到对方：最后一句是我自己说的，对方还没回。要写的是「再补一句」：承接我刚说的，不重复、不催、不假装对方刚说了话。")
+            lines.append(voice.I_SPOKE_LAST)
         elif last_other:
             lines.append(f"对方最新一句：{last_other}")
         if draft.strip():
@@ -998,8 +1014,7 @@ class FastReplyEngine:
             lines.append(f"用户私密诉求：{user_query.strip()}")
         if exclude_replies:
             lines.append("禁止重复以下旧候选（请换全新角度与表达）：" + " / ".join(exclude_replies[:6]))
-        if not draft.strip() and not user_query.strip() and not my_turn_done:
-            lines.append("请直接针对对方最新一句给出 3 条角度不同、绝不编造事实的微信原话候选。")
+        lines.append(voice.TAIL)
         return "\n".join(lines)
 
     def _parse_and_vet_llm_output(
@@ -1019,7 +1034,7 @@ class FastReplyEngine:
         excluded_norms = {_normalize_text_for_match(x) for x in (exclude_replies or []) if str(x).strip()}
         cards: List[Dict[str, Any]] = []
         seen_norm: set = set()
-        for idx, item in enumerate(raw_items[:6]):
+        for idx, item in enumerate(raw_items[:10]):
             if isinstance(item, str):
                 tag = f"方案{idx + 1}"
                 txt = item
@@ -1028,7 +1043,7 @@ class FastReplyEngine:
                 txt = str(item.get("text") or "").strip()
             else:
                 continue
-            txt = self._clean_reply_text(txt)
+            txt = voice.polish(self._clean_reply_text(txt))
             if not txt:
                 continue
             if any(bad in txt for bad in _AI_CLICHE_BANLIST):
@@ -1042,9 +1057,10 @@ class FastReplyEngine:
                 continue
             seen_norm.add(norm)
             cid = "cand_" + hashlib.sha1(f"{cname}|{txt}".encode("utf-8", errors="ignore")).hexdigest()[:8]
-            cards.append({"id": cid, "tag": tag, "text": txt, "twin_predicted_reply": ""})
-            if len(cards) >= 3:
-                break
+            card: Dict[str, Any] = {"id": cid, "tag": tag, "text": txt, "twin_predicted_reply": ""}
+            if isinstance(item, dict) and isinstance(item.get("p"), (int, float)):
+                card["_pull"] = max(1, min(5, item["p"]))
+            cards.append(card)
 
         if not cards:
             return None

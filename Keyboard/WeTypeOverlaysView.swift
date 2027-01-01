@@ -835,6 +835,7 @@ final class WeTypeQuickMenuView: UIView {
     private var lastAnalysis: String = ""
     private var lastProbeQuestion: String = ""
     private var lastHardConstraints: [String] = []
+    private var lastPlan: GoutouRapportPlan?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -937,6 +938,7 @@ final class WeTypeQuickMenuView: UIView {
         analysis: String = "",
         probeQuestion: String = "",
         hardConstraints: [String] = [],
+        plan: GoutouRapportPlan? = nil,
         resetToMain: Bool = true
     ) {
         lastActiveModeTag = activeModeTag
@@ -950,6 +952,7 @@ final class WeTypeQuickMenuView: UIView {
         lastAnalysis = analysis
         lastProbeQuestion = probeQuestion
         lastHardConstraints = hardConstraints
+        lastPlan = plan
         if resetToMain && !staysOnPage {
             currentSubPage = .main
         }
@@ -1004,6 +1007,10 @@ final class WeTypeQuickMenuView: UIView {
             ]
             contentStack.addArrangedSubview(makeClosureRow(row1))
             contentStack.addArrangedSubview(makeClosureRow(row2))
+
+        case .statusCard where lastPlan != nil:
+            contentStack.distribution = .fill
+            if let plan = lastPlan { showPlan(plan) }
 
         case .statusCard:
             contentStack.distribution = .fill
@@ -1077,6 +1084,49 @@ final class WeTypeQuickMenuView: UIView {
             contentStack.addArrangedSubview(makeClosureRow(row1))
             contentStack.addArrangedSubview(makeClosureRow(row2))
         }
+    }
+
+    /// 走到哪一步：现在 / 下一步 / 先别，外加一句可以直接发的
+    private func showPlan(_ plan: GoutouRapportPlan) {
+        let name = (lastContactName?.isEmpty == false) ? lastContactName! : "当前对象"
+        titleLabel.text = "\(name.prefix(6)) · \(plan.title)"
+        let card = UIStackView()
+        card.axis = .vertical
+        card.spacing = 7
+        card.isLayoutMarginsRelativeArrangement = true
+        card.layoutMargins = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        card.backgroundColor = GoutouTheme.card
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        for (title, text, color) in [("现在", plan.now, GoutouTheme.text), ("下一步", plan.next, GoutouTheme.brand), ("先别", plan.avoid, GoutouTheme.warning)] where !text.isEmpty {
+            let head = UILabel()
+            head.text = title
+            head.font = .systemFont(ofSize: 12, weight: .semibold)
+            head.textColor = GoutouTheme.secondary
+            head.setContentHuggingPriority(.required, for: .horizontal)
+            head.widthAnchor.constraint(equalToConstant: 42).isActive = true
+            let body = UILabel()
+            body.text = text
+            body.font = .systemFont(ofSize: 13, weight: .medium)
+            body.textColor = color
+            body.numberOfLines = 2
+            let row = UIStackView(arrangedSubviews: [head, body])
+            row.spacing = 6
+            row.alignment = .firstBaseline
+            card.addArrangedSubview(row)
+        }
+        contentStack.addArrangedSubview(card)
+        guard !plan.opener.isEmpty else { return }
+        let send = NineKeyButton(type: .custom)
+        send.setTitle("没话说就发：\(plan.opener)", for: .normal)
+        send.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        send.titleLabel?.lineBreakMode = .byTruncatingTail
+        send.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+        send.applyStyle(background: GoutouTheme.brand.withAlphaComponent(0.14), cornerRadius: 10, foreground: GoutouTheme.brand)
+        send.payload = plan.opener
+        send.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        send.addTarget(self, action: #selector(didTapProbeQuestion(_:)), for: .touchUpInside)
+        contentStack.addArrangedSubview(send)
     }
 
     private func makeClosureRow(_ entries: [(String, String, () -> Void, Bool)]) -> UIStackView {
