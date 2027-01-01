@@ -502,15 +502,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO
 
-      - name: Run keyboard panel UIKit regression (simulator)
-        timeout-minutes: 18
-        run: |
-          SIM_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS" in k for v in vs if v["name"].startswith("iPhone")))')
-          xcodebuild test -project "$APP_NAME.xcodeproj" -scheme GoutouPanelTests \
-            -destination "platform=iOS Simulator,id=$SIM_ID" \
-            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
-            COMPILER_INDEX_STORE_ENABLE=NO
-
       - name: Gate nine-key result
         if: ${{ steps.ninekey.outcome == 'failure' }}
         run: |
@@ -861,6 +852,50 @@ jobs:
 
   # 真 Vision 的合成回归单独跑在 macos-15 上：xcode-27 镜像的 macOS 27 上
   # Vision 文本识别整个不可用（CRImageReaderError 9 / e5rt 编译失败），换镜像会失去这层保护。
+  # 键盘模拟器测试单独一个任务：和主任务并行，不用排在几十步检查后面；失败的用例直接写进注解
+  panel-tests:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_PATH=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using Xcode: $XCODE_PATH"
+          sudo xcode-select -s "$XCODE_PATH"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-pkg"
+          (cd "$RUNNER_TEMP/xcodegen-pkg/xcodegen" && ./install.sh)
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run keyboard panel UIKit regression (simulator)
+        timeout-minutes: 30
+        run: |
+          SIM_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS" in k for v in vs if v["name"].startswith("iPhone")))')
+          set +e
+          set -o pipefail
+          xcodebuild test -project "$APP_NAME.xcodeproj" -scheme GoutouPanelTests \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$RUNNER_TEMP/panel.log"
+          rc=$?
+          summary=$(grep -E 'Executed [0-9]+ tests' "$RUNNER_TEMP/panel.log" | tail -1)
+          if [ $rc -ne 0 ]; then
+            msg=$(grep -E 'error: |Fatal error|Crash:|Restarting after' "$RUNNER_TEMP/panel.log" | sed "s#$PWD/##" | sort -u | head -40 | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
+            echo "::error title=panel tests::$summary%0A$msg"
+          else
+            echo "::notice title=panel tests::$summary"
+          fi
+          exit $rc
+
   vision-regression:
     runs-on: macos-15-intel
 

@@ -169,10 +169,13 @@ final class GoutouUserFrequencyStore {
 
     /// 联想词最多 5 个：你自己常接的排前面，其次是聊天里刚提到的，再是词库给的。
     func associations(after word: String, base: [String]) -> [String] {
-        let mine = (bigram[word] ?? [:])
+        let followers: [(key: String, value: Int)] = (bigram[word] ?? [:])
             .filter { $0.value >= 2 && !blocked.contains($0.key) }
-            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
-            .prefix(3).map(\.key)
+            .sorted { (a, b) -> Bool in
+                if a.value != b.value { return a.value > b.value }
+                return a.key < b.key
+            }
+        let mine: [String] = followers.prefix(3).map { $0.key }
         let lex = lexicon
         let usable = base.filter { !blocked.contains($0) }
         let heard = usable.filter { lex.bonus(for: $0) > 0 }
@@ -360,6 +363,14 @@ final class GoutouUserFrequencyStore {
         return Double(min(rec.count, 80)) * 24.0 + recencyBoost
     }
 
+    private static func topKeys(_ scores: [String: Double], limit: Int) -> Set<String> {
+        let ordered = scores.sorted { (a, b) -> Bool in
+            if a.value != b.value { return a.value > b.value }
+            return a.key < b.key
+        }
+        return Set(ordered.prefix(limit).map { $0.key })
+    }
+
     private func pruneIfNeeded() {
         if byPinyin.count > 600 {
             let sortedKeys = byPinyin.keys.sorted { k1, k2 in
@@ -375,19 +386,17 @@ final class GoutouUserFrequencyStore {
             globalWord = globalWord.filter { keep.contains($0.key) }
         }
         if bigram.count > 300 {
-            let keep = Set(bigram
-                .map { (key: $0.key, total: $0.value.values.reduce(0, +)) }
-                .sorted { $0.total != $1.total ? $0.total > $1.total : $0.key < $1.key }
-                .prefix(240).map(\.key))
+            let keep = Self.topKeys(bigram.mapValues { Double($0.values.reduce(0, +)) }, limit: 240)
             bigram = bigram.filter { keep.contains($0.key) }
         }
         if words.count > 800 {
             // 留下最近、最常用的
             let t = now()
-            let keep = Set(words
-                .map { (key: $0.key, value: Double(min($0.value.count, 30)) - (t - $0.value.lastUsed) / 86400 / 7) }
-                .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
-                .prefix(640).map(\.key))
+            let scores = words.mapValues { (rec: WordRecord) -> Double in
+                let weeksIdle: Double = (t - rec.lastUsed) / 604_800
+                return Double(min(rec.count, 30)) - weeksIdle
+            }
+            let keep = Self.topKeys(scores, limit: 640)
             words = words.filter { keep.contains($0.key) }
             lexiconChanged()
         }
