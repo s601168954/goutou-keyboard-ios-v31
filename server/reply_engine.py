@@ -1379,7 +1379,9 @@ class FastReplyEngine:
             asked = "\n".join(said)
             if voice.is_asking_me(asked) and voice._has("asks_open", asked):
                 lines.append(voice.ASKED_OPEN)
-            if want_first and voice.is_asking_me(asked):
+            if want_first and voice.is_dodging(said, mine):
+                lines.append(voice.DODGED)
+            elif want_first and voice.is_asking_me(asked):
                 lines.append(voice.ASKED)
             elif want_first and voice.is_lull(said, mine):
                 lines.append(voice.LULL)

@@ -37,6 +37,8 @@ from server.goutou_brain_server import (
     _strip_reasoning_blocks,
     violates_hard_constraints,
 )
+from server.embed import Embedder
+from server.playbook import Playbook
 from server.reply_engine import FastReplyEngine, _normalize_text_for_match
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
@@ -383,6 +385,10 @@ def _percentile(values: List[float], p: float) -> float:
     return round(xs[f] + (xs[c] - xs[f]) * (k - f), 3)
 
 
+# 和线上一样：第二份稿子多看几道它自己写过的满分句
+GOOD_LINES = Playbook(Path(__file__).resolve().parents[1] / "good_lines.jsonl", embed=Embedder())
+
+
 def evaluate_one_case(
     case: Dict[str, Any],
     base_url: str,
@@ -431,9 +437,11 @@ def evaluate_one_case(
                 violates_fn=violates_hard_constraints,
                 llm_json_fn=llm_fn,
                 llm_stream_fn=stream_fn,
+                llm_detailed_fn=lambda *a, timeout=22.0, **_k: stream_fn(*a, None, timeout=timeout),
                 fast_model=model,
                 deep_model=model,
             )
+            engine.good_lines = GOOD_LINES
             dossier: Dict[str, Any] = {
                 "scene": case.get("scene") or "",
                 "hard_constraints": list(case.get("taboos") or []),

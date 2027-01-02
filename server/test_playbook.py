@@ -252,6 +252,23 @@ class VoteTests(unittest.TestCase):
         self.assertNotIn("挑", self.kinds())
 
 
+class DodgeTests(unittest.TestCase):
+    def test_a_question_thrown_back_means_drop_it(self) -> None:
+        for said, mine in ((["咋了 要看车？"], "你平时在哪片上班啊"), (["嗯", "那问哪片干啥"], "锈成那样还能劝住人 够实在的"), (["咋还考上了呢", "不报坐标啊"], "那你说个地名试试"), (["问这个干嘛呀"], "你多大"), (["保密"], "跟谁去的呀"), (["怎么了"], "在干嘛")):
+            self.assertTrue(voice.is_dodging(said, mine), (said, mine))
+        for said, mine in ((["在家躺着呢"], "在干嘛"), (["刚下班，咋啦"], "下班没"), (["你怎么知道的"], "你是不是剪头发了"), (["怎么了"], "今天累死了"), (["我问了 他说不去"], "他去不去"),
+                           (["室友问我周六干嘛", "我说跟朋友吃饭"], "就咱俩"), (["累得一句话都不想说了"], "消停了没")):
+            self.assertFalse(voice.is_dodging(said, mine), (said, mine))
+
+    def test_the_model_is_told_to_let_it_go(self) -> None:
+        got: List[Any] = []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            engine = FastReplyEngine(BrainStore(Path(tmp)), violates_hard_constraints, fast_model="m", llm_json_fn=lambda s, u, *_: got.append(u) or {"analysis": "不想说", "replies": [{"tag": "收", "text": "行 不问了"}]})
+            engine.generate("周小满", [{"role": "me", "text": "你平时在哪片上班啊"}, {"role": "other", "text": "那问哪片干啥"}], dossier={"relationship": "刚认识", "facts": [], "hard_constraints": []})
+        self.assertIn(voice.DODGED, got[0])
+        self.assertNotIn(voice.ASKED, got[0])
+
+
 class MemoryTests(unittest.TestCase):
     """TA 随口说过的事，过了很久还记得；只记 TA 真说过的，沾边才提。"""
 

@@ -237,6 +237,7 @@ ASKED_OPEN = (
     "TA 问的要是他自己的事、上面又没写过（去过哪、是谁、多久、多少、什么牌子），真答案只有他知道，绝不能替他编一个："
     "先写不编也说得通的，再给一条开头让他自己接着打，用…结尾，比如「上次去的是…」。凡是你猜的，tag 一律写「猜」。要是在商量怎么安排，就直接出主意。"
 )
+DODGED = "你前面打听的那件事，TA 没答、反过来问你：就是不想说。别再问、也别解释为什么问，痛快放过，回到 TA 自己愿意聊的那件事上。"
 LULL = "TA 只应了一声，这个话头快说完了。别再跟着附和：从前面聊过的事里挑一个没说完的接着聊，或者约 TA、起个新的。"
 STYLE = (
     "顺着对方刚说的接，别把 TA 的话再说一遍，也别指挥 TA；问什么先答什么。连着发了好几条的，当一口气说完的来接，不用每条都回。"
@@ -613,6 +614,19 @@ def choose(
 def is_asking_me(last_other: str) -> bool:
     """TA 刚说的几句里有没有在问我。"""
     return any(_has("asks_me", line.strip()) for line in str(last_other or "").splitlines() if not line.strip().startswith("["))
+
+
+_DODGE_RE = re.compile(
+    r"问(?:这|那|这个|那个)?.{0,4}(?:干嘛|干啥|干什么|做什么|做啥)|(?:干嘛|干啥|怎么)(?:问|打听)(?:这|那|起|我)|别打听|查户口|不告诉|^保密|(?<!都)不想说(?!话)|不报|问(?:这|那)么(?:多|细)"
+)
+_RETOLD_RE = re.compile(r"[问叫让]我|我说|[他她]说|跟我说")  # 「室友问我周六干嘛」是在转述别人的话
+_THROWN_BACK_RE = re.compile(r"^(?:咋了|怎么了|咋|干嘛|干啥)(?:[ ，,？?]|$)")
+
+
+def is_dodging(said: Sequence[str], mine: str) -> bool:
+    """TA 不想说我打听的事：「问这干嘛」「不告诉你」；或者我刚问完，TA 只反问一句「咋了」。`mine`：TA 说这几句之前，我最后说的那句。"""
+    asked = _has("question", mine.strip()) or bool(re.search(r"嘛$|多[大高重]", mine.strip()))
+    return any((_DODGE_RE.search(t.strip()) and not _RETOLD_RE.search(t)) or (asked and _THROWN_BACK_RE.search(t.strip())) for t in said)
 
 
 def is_lull(said: Sequence[str], mine: str) -> bool:
