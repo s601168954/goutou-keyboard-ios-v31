@@ -2731,6 +2731,16 @@ Write-Output ("OK:" + ($results -join ","))
             self.assertFalse(voice._has("asks_open", text), text)
         self.assertEqual(find_fabrication("没骗你，两年", "", "上一段谈了多久"), "两年")
         self.assertEqual(find_fabrication("好像是张总", "", "谁主持的"), "张总")
+        job, name, home, school = "你是做什么的呀", "你叫什么", "你老家哪的", "你哪个大学的呀"
+        for bad, question in (
+            ("做设计的，时间比较自由", job), ("自由职业，下午都在", job), ("我叫小林", name), ("叫我阿哲就行", name), ("湖南的，你呢", home), ("我是江西人", home), ("浙江大学", school), ("浙大，你呢", school),
+        ):
+            self.assertIsNotNone(find_fabrication(bad, "", question), bad)
+        for ok, known, question in (
+            ("我是做…", "", job), ("上班的，天天开会", "", job), ("做产品经理的", "叫陈默；工作：做产品经理，周末双休", job), ("我叫陈默", "叫陈默", name), ("我叫…", "", name),
+            ("不是本地的", "", home), ("杭州的", "城市：杭州", home), ("说了你也没听过哈哈", "", school), ("普通学校", "", school), ("做饭呢", "", "在干嘛"),
+        ):
+            self.assertIsNone(find_fabrication(ok, known, question), ok)
         for ok, known, question in (
             ("去过两次", "我也去过两次露营", "去过几次"), ("去过几次", "", "去过几次"), ("一天到晚忙", "", "在干嘛"), ("李姐我看下", "李姐", "谁主持的"),
             ("对方总是这样", "", ""), ("我曾经理解过", "", ""), ("谢谢老师", "", ""), ("这周总算忙完了", "", ""),

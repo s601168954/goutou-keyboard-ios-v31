@@ -418,6 +418,15 @@ _ASKING_RE = re.compile(r"[?？吗]|行不|好不|可以不|怎么样|如何|呢
 
 _COUNT_RE = re.compile(r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十]+)[多来]?(?:年|个?月|天|周|岁|度|斤|次|回|遍|个|厘米|公分|平|米|号|级|楼)")
 _ASKS_COUNT_RE = re.compile(r"(?<!好)几|多久|多少|多大|多高|多长|多重")
+# 问到名字、工作、老家、学校：没填过「我是谁」就不知道，答出来的都是编的。（问句长什么样，编出来的答案长什么样，括号里是编的那几个字）
+_WHO_AM_I = [
+    (re.compile(r"做(?:什么|啥)(?:的|工作|呢|呀|啊|$)|干(?:什么|啥)的|(?:什么|啥)工作|哪一?行"),
+     re.compile(r"(?:做|搞|干)([^…]{1,8})的|(自由职业|程序员|工程师|老师|医生|护士|设计|销售|运营|产品经理|会计|律师|公务员|学生|个体户|创业|开店)")),
+    (re.compile(r"叫(?:什么|啥)|怎么称呼|(?:什么|啥)名字|贵姓"), re.compile(r"(?:我叫|叫我|我姓|我是)([^…，,。\s]{1,4}?)(?:就行|就好|吧|$|[…，,。！!\s])")),
+    (re.compile(r"(?:哪里?|哪儿|什么地方)(?:的)?人|老家|家(?:是|在)哪"), re.compile(r"([\u4e00-\u9fff]{2})(?:人|的|那边)(?:$|[，,。！!\s])")),
+    (re.compile(r"(?:哪个|哪所|什么|啥)(?:大学|学校|学院|专业)|学(?:什么|啥)的"), re.compile(r"([\u4e00-\u9fff]{2,8})(?:大学|学院|专业)|([\u4e00-\u9fff]大)(?:$|[，,。！!\s])|学([^校…]{1,6})的")),
+]
+_NOT_SPECIFIC = ("本地", "外地", "附近", "周边", "这边", "那边", "普通", "一般", "什么", "啥", "办公", "别的", "不大")
 # 「好像是张总」：没提过的人。容易和别的字连着读错的姓（曾经理解、对方总是、谢谢老师）不放进来
 _SOMEONE_RE = re.compile(
     r"(?:(?<![一二两三四每这上下本整])周|[王李张刘陈杨赵黄吴徐孙胡朱林郭马罗梁宋郑韩唐冯董萧曹袁邓傅沈彭吕苏卢蒋蔡贾丁魏薛叶潘杜戴汪姜姚谭廖邹熊陆郝孔崔邱秦侯邵孟汤尹黎乔赖龚])"
@@ -436,6 +445,11 @@ def find_fabrication(reply: str, known_text: str, question: str = "") -> Optiona
     who = _SOMEONE_RE.search(txt)
     if who and who.group(0) not in known:
         return who.group(0)
+    for asks, claims in _WHO_AM_I if question else ():
+        said = claims.search(txt) if asks.search(question) else None
+        what = next((g for g in said.groups() if g), "") if said else ""
+        if what and what not in known and not any(w in what for w in _NOT_SPECIFIC):
+            return said.group(0)
     if question and _ASKS_COUNT_RE.search(question):
         for m in _COUNT_RE.finditer(txt):
             if m.group(0) not in known:
