@@ -445,8 +445,10 @@ class LiveInboxManager:
         self._open_wait: Dict[str, Tuple[int, float]] = {}  # 没点成：（几次，到什么时候再试）
         self._home = ""  # 替你点开之前，电脑上开着的是谁
         self._last_open_result = ""
-        self._people_at = 0.0  # 上次翻会话列表是什么时候
+        self._people_at = 0.0  # 上次翻完会话列表是什么时候
+        self._people_again = 0.0  # 翻到一半被打断，到这时候再来
         self._phone_seen = 0.0  # 手机键盘最近一次来问
+        self._phone_came = 0.0  # 这次是什么时候打开键盘的
         self.reviewer: Optional[Callable[..., Dict[str, Any]]] = None  # 点评你自己发的那句；由服务端装上
         self.review_on = True  # App 里能关
         self._reviewing: set = set()
@@ -1357,22 +1359,26 @@ class LiveInboxManager:
         return list_age_days(label, time.time())
 
     def wants_people(self, idle_seconds: float) -> bool:
-        """该不该翻一遍列表：手机在用就十分钟一次；平时一小时一次，而且要等你离开电脑。"""
+        """该不该翻一遍列表：平时一小时一次，等你离开电脑；手机在用时半小时一次，你刚打开键盘、刚换人那会儿不翻，别挡着出句。"""
         now = time.time()
         with self._lock:
             age = now - self._people_at
-            if not self.auto_open:
+            if not self.auto_open or now < self._people_again:
                 return False
-            return age > 600 if now - self._phone_seen < 30 else (age > 3600 and idle_seconds > 60)
+            if now - self._phone_seen >= 30:
+                return age > 3600 and idle_seconds > 60
+            return age > 1800 and now - max(self._phone_in[1], self._phone_came) > 12
 
-    def remember_people(self, sessions: Sequence[Dict[str, Any]]) -> int:
-        """翻列表看到的人记进名单。只记人：不出候选、不切换正在聊的人、不算新消息。"""
+    def remember_people(self, sessions: Sequence[Dict[str, Any]], finished: bool = True) -> int:
+        """翻列表看到的人记进名单。只记人：不出候选、不切换正在聊的人、不算新消息。`finished`：没翻完就过一分钟再来。"""
         now = time.time()
         iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
         names = [normalize_contact_name(str(s.get("raw_contact_name") or "")) for s in sessions]
         new = 0
         with self._lock:
-            self._people_at = now
+            if finished:
+                self._people_at = now
+            self._people_again = now + 60
             for s, name in zip(sessions, names):
                 days = list_age_days(s.get("time_label"), now)
                 cname = self._resolve_contact_name_locked(str(s.get("raw_contact_name") or ""), names)
@@ -1922,7 +1928,9 @@ class LiveInboxManager:
     ) -> Dict[str, Any]:
         """Return compact delta-aware inbox snapshot for iPhone Keyboard polling (strictly additive schema)."""
         with self._lock:
-            moved = time.time() - self._phone_seen > 600  # 好久没用键盘了：叫醒伴侣，顺便把最近聊过的人翻一遍
+            moved = False
+            if time.time() - self._phone_seen > 60:
+                self._phone_came = time.time()
             self._phone_seen = time.time()
             pref = self._resolve_contact_name_locked(preferred_contact) if preferred_contact else ""
             if pref:

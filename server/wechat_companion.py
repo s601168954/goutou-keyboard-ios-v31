@@ -2111,10 +2111,11 @@ class WeChatCompanionLoop:
         if not self.guide.wants_people(self.opener.desk.idle_seconds()):
             return
         days, ago = self.guide.PEOPLE_DAYS, self.guide.days_ago
-        pages = browse(self._hwnd, lambda people: min((ago(p["time_label"]) for p in people if p["time_label"]), default=0) > days)
+        # 手机那边换人了就不翻了，先去点开 TA
+        pages = browse(self._hwnd, lambda people: self._nudge.is_set() or min((ago(p["time_label"]) for p in people if p["time_label"]), default=0) > days)
         rows = [s for s in (_session_from_row(p) for page in pages for p in page) if s]
         if rows:
-            self.guide.remember_people(rows)
+            self.guide.remember_people(rows, finished=not self._nudge.is_set())
 
     def _pause(self, seconds: float) -> None:
         """歇一会儿；手机换人了就提前起来。"""

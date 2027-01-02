@@ -295,8 +295,15 @@ class OpenChatTests(unittest.TestCase):
         self.assertTrue(self.live.wants_people(idle_seconds=300))
         self.assertFalse(self.live.wants_people(idle_seconds=5))  # 你在用电脑，不翻
         self.live.get_inbox()
-        self.assertTrue(self.live.wants_people(idle_seconds=5))  # 手机在等名单
+        self.assertFalse(self.live.wants_people(idle_seconds=300))  # 刚打开键盘：先顾着点开 TA、出句
+        self.live._phone_came -= 20
+        self.assertTrue(self.live.wants_people(idle_seconds=5))
+        self.live.remember_people([], finished=False)
+        self.assertFalse(self.live.wants_people(idle_seconds=300))  # 被打断了，过一分钟再来
+        self.live._people_again = 0
+        self.assertTrue(self.live.wants_people(idle_seconds=5))
         self.live.remember_people([])
+        self.live._phone_seen = 0
         self.assertFalse(self.live.wants_people(idle_seconds=300))
 
     def see(self, open_name: str, *rows: Dict[str, Any], kind: str = "person") -> None:
