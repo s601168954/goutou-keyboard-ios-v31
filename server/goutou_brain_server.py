@@ -162,9 +162,12 @@ def _read_sse_as_completion(resp: Any, on_text: Callable[[str], None], deadline:
     """
     text = ""
     finish = ""
+    should_stop = getattr(on_text, "should_stop", None)
     for raw_line in resp:
         if time.monotonic() > deadline:
             raise TimeoutError("stream deadline")
+        if should_stop is not None and should_stop():  # 它还在琢磨的时候也要能停，不能等它写出字来
+            raise _GiveWay()
         line = raw_line.decode("utf-8", errors="replace").strip()
         if not line.startswith("data:"):
             continue
@@ -203,6 +206,7 @@ def _call_openai_json_detailed(
     max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
     timeout: float = LLM_TIMEOUT_SECONDS,
     on_text: Optional[Callable[[str], None]] = None,
+    background: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], str, str]:
     """模型名可以写成「首选,备用1,备用2」：前一个掉登录、没额度或报错时自动用下一个，1 分钟后再试首选。"""
     models = [m.strip() for m in str(model or "").split(",") if m.strip()] or [""]
@@ -218,7 +222,7 @@ def _call_openai_json_detailed(
             break
         res = _call_one_model(
             base_url, api_key, m, system_prompt, user_prompt,
-            temperature=temperature, max_tokens=max_tokens, timeout=left, on_text=on_text,
+            temperature=temperature, max_tokens=max_tokens, timeout=left, on_text=on_text, background=background,
         )
         if not res[1].startswith(_SWITCH_MODEL_ERRORS):
             break
@@ -230,7 +234,13 @@ def _call_openai_json_detailed(
 # 同一个账号排队用：上一个没回来，下一个就等着。键是模型名前缀
 _account_turns: Dict[str, threading.Lock] = {prefix: threading.Lock() for prefix in ONE_AT_A_TIME}
 _account_free_at: Dict[str, float] = {}
+_account_waiting: Dict[str, int] = {prefix: 0 for prefix in ONE_AT_A_TIME}  # 有几句正在聊的在排队
+_account_guard = threading.Lock()
 _BREATHER_SECONDS = 0.4  # 两个请求之间喘口气
+
+
+class _GiveWay(Exception):
+    """后台的活儿给正在聊的那句让路。"""
 
 
 def _call_one_model(
@@ -243,14 +253,35 @@ def _call_one_model(
     max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
     timeout: float = 20.0,
     on_text: Optional[Callable[[str], None]] = None,
+    background: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], str, str]:
-    """问一个模型。经不起一起问的账号在这里排队，免得被挤掉登录。"""
+    """问一个模型。经不起一起问的账号在这里排队，免得被挤掉登录。
+
+    `background`：不急的活儿（分析关系、点评）。正在聊的那句来排队了，它就停下来让路，返回 `gave_way`。
+    """
     lane = next((p for p in ONE_AT_A_TIME if str(model or "").startswith(p)), "")
     if not lane:
         return _send_to_model(base_url, api_key, model, system_prompt, user_prompt, temperature, max_tokens, timeout, on_text)
     began = time.monotonic()
-    if not _account_turns[lane].acquire(timeout=max(1.0, timeout)):
+    if background:
+        def on_text(_text: str) -> None:
+            return None
+
+        on_text.should_stop = lambda: _account_waiting[lane] > 0  # type: ignore[attr-defined]
+    else:
+        with _account_guard:
+            _account_waiting[lane] += 1
+    try:
+        got = _account_turns[lane].acquire(timeout=max(1.0, timeout))
+    finally:
+        if not background:
+            with _account_guard:
+                _account_waiting[lane] -= 1
+    if not got:
         return None, "busy", "上一句还没想完"
+    if background and _account_waiting[lane]:
+        _account_turns[lane].release()
+        return None, "gave_way", "让给正在聊的那句"
     try:
         time.sleep(max(0.0, min(_BREATHER_SECONDS, _account_free_at.get(lane, 0.0) + _BREATHER_SECONDS - time.monotonic())))
         left = max(6.0, timeout - (time.monotonic() - began))  # 排队花掉的时间扣掉，但至少给它想完一句的工夫
@@ -341,6 +372,8 @@ def _send_to_model(
         if exc.code in (408, 504):
             return None, "timeout", "超时"
         return None, f"http_{exc.code}", f"接口异常(HTTP {exc.code})"
+    except _GiveWay:
+        return None, "gave_way", "让给正在聊的那句"
     except (TimeoutError, socket.timeout):
         return None, "timeout", "超时"
     except urllib.error.URLError as exc:
@@ -1524,8 +1557,8 @@ class GoutouBrainServer:
             else None
         )
         llm_det_fn = (
-            (lambda s, u, m, t, mt, timeout=LLM_TIMEOUT_SECONDS: _call_openai_json_detailed(
-                llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt, timeout=timeout))
+            (lambda s, u, m, t, mt, timeout=LLM_TIMEOUT_SECONDS, background=False: _call_openai_json_detailed(
+                llm_base_url, llm_api_key, m, s, u, temperature=t, max_tokens=mt, timeout=timeout, background=background))
             if llm_base_url
             else None
         )
@@ -1638,10 +1671,15 @@ class GoutouBrainServer:
         if not self.reply_engine.is_llm_ready():
             return None
         o = self.orchestrator
-        return _call_openai_json_detailed(
-            o.llm_base_url, o.llm_api_key, self.reply_engine.deep_model or self.reply_engine.fast_model, system, user,
-            temperature=0.2, max_tokens=2400, timeout=120.0,  # 在后台慢慢看，不催它
-        )[0]
+        for pause in (20.0, 60.0, 0.0):  # 给正在聊的让了路，就歇一会儿再来
+            out, code, _ = _call_openai_json_detailed(
+                o.llm_base_url, o.llm_api_key, self.reply_engine.deep_model or self.reply_engine.fast_model, system, user,
+                temperature=0.2, max_tokens=2400, timeout=120.0, background=True,  # 在后台慢慢看，不催它
+            )
+            if code != "gave_way":
+                return out
+            time.sleep(pause)
+        return None
 
     def _known_about(self, contact_name: str) -> Tuple[str, List[str]]:
         """（你手动改过的关系，没改过为空；已知的事）"""
@@ -1683,8 +1721,8 @@ class GoutouBrainServer:
         self.orchestrator.vision_model = v_model
 
         llm_fn = lambda s, u, m, t, mt: _call_openai_json(base, key, m, s, u, temperature=t, max_tokens=mt)
-        llm_det_fn = lambda s, u, m, t, mt, timeout=LLM_TIMEOUT_SECONDS: _call_openai_json_detailed(
-            base, key, m, s, u, temperature=t, max_tokens=mt, timeout=timeout
+        llm_det_fn = lambda s, u, m, t, mt, timeout=LLM_TIMEOUT_SECONDS, background=False: _call_openai_json_detailed(
+            base, key, m, s, u, temperature=t, max_tokens=mt, timeout=timeout, background=background
         )
         self._llm_json_fn = llm_fn
         self.swarm.llm_json_fn = llm_fn

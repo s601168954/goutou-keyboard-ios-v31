@@ -726,6 +726,7 @@ class FastReplyEngine:
         max_tokens: int,
         on_text: Optional[Callable[[str], None]] = None,
         only_main: bool = False,
+        background: bool = False,
     ) -> List[Tuple[Optional[Dict[str, Any]], str, str]]:
         """问模型，返回一到好几份答案（想得深的在前）。`only_main`：只问首选的那个模型。"""
         if self.llm_stream_fn is None and self.llm_detailed_fn is None:
@@ -737,7 +738,7 @@ class FastReplyEngine:
         def call(which: str, **kw: Any) -> Tuple[Optional[Dict[str, Any]], str, str]:
             if on_text is not None and self.llm_stream_fn is not None:
                 return self.llm_stream_fn(sys_prompt, usr_prompt, which, temp, max_tokens, on_text, **kw)
-            return (self.llm_detailed_fn or self.llm_stream_fn)(sys_prompt, usr_prompt, which, temp, max_tokens, **kw)
+            return (self.llm_detailed_fn or self.llm_stream_fn)(sys_prompt, usr_prompt, which, temp, max_tokens, **kw, **({"background": True} if background else {}))
 
         lighter = re.sub(r"([:#])max\b", r"\1low", model)
         if lighter == model or model.startswith(ONE_AT_A_TIME):  # 没写思考强度的、经不起一起问的：就问一遍
@@ -1049,7 +1050,7 @@ class FastReplyEngine:
         taboos = [str(c).strip() for c in ((dossier or {}).get("hard_constraints") or []) if str(c).strip()]
         about = about_me(self.store.get_meta("self_profile"))
         context = render_context(recent)
-        answers = self._ask(review.system_prompt(relationship, facts, about), review.question(context.split("\n")), model, 0.3, 4096, only_main=True)
+        answers = self._ask(review.system_prompt(relationship, facts, about), review.question(context.split("\n")), model, 0.3, 4096, only_main=True, background=True)
         seen = [review.parse(raw) for raw, _, _ in answers if isinstance(raw, dict)]
         if not seen:
             return {**quiet, "ok": False}

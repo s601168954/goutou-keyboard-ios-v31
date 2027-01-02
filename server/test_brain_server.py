@@ -2893,6 +2893,43 @@ Write-Output ("OK:" + ($results -join ","))
             self.assertEqual(together("workbuddy/a:max"), 1)
             self.assertGreater(together("other/a:max"), 1)
 
+        # 后台的活儿正在琢磨时，正在聊的那句来了：后台马上停下让路
+        import http.server
+
+        class Thinking(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for i in range(3 if body["messages"][-1]["content"] == "急" else 80):
+                        self.wfile.write(b'data: {"choices":[{"delta":{"reasoning_content":"..."}}]}\n\n')
+                        self.wfile.flush()
+                        _time.sleep(0.05)
+                    self.wfile.write(b'data: {"choices":[{"delta":{"content":"{\\"ok\\": 1}"}}]}\n\ndata: [DONE]\n\n')
+                except OSError:
+                    pass  # 那头挂断了
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Thinking)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url, got = f"http://127.0.0.1:{httpd.server_address[1]}/v1", {}
+        slow_one = threading.Thread(target=lambda: got.update(back=gbs._call_openai_json_detailed(url, "", "workbuddy/a:max", "s", "慢慢看", background=True)))
+        slow_one.start()
+        _time.sleep(0.4)
+        began = _time.monotonic()
+        front = gbs._call_openai_json_detailed(url, "", "workbuddy/a:max", "s", "急", on_text=lambda _t: None)
+        self.assertEqual(front[0], {"ok": 1})
+        self.assertLess(_time.monotonic() - began, 2.5)  # 后台那个要想 4 秒，没等它
+        slow_one.join(5)
+        self.assertEqual(got["back"][1], "gave_way")
+        self.assertEqual(gbs._call_openai_json_detailed(url, "", "workbuddy/a:max", "s", "急", background=True)[0], {"ok": 1})  # 没人排队就照常看完
+
     def test_58_tells_who_they_are_and_how_far_you_got(self) -> None:
         import datetime as _dt
         import time as _time
