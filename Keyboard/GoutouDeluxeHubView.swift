@@ -3110,14 +3110,12 @@ final class GoutouDeluxeHubView: UIView {
             syncBtn.addTarget(self, action: #selector(didTapRefreshLiveInbox), for: .touchUpInside)
             row.addArrangedSubview(syncBtn)
         } else {
-            for contact in snap.liveContacts.prefix(6) {
+            for contact in snap.liveContacts.prefix(24) {
                 let isCurrent = contact.contactName == snap.personName
                 let btn = NineKeyButton(type: .system)
-                var title = isCurrent ? "🟢 \(contact.contactName)" : contact.contactName
-                if contact.unreadCount > 0 {
-                    title += "(\(contact.unreadCount))"
-                }
-                btn.setTitle(title, for: .normal)
+                // 名字原样；正在聊的那个靠底色认，有未读点个小红点
+                btn.setTitle(contact.contactName, for: .normal)
+                btn.showsUnreadDot = contact.unreadCount > 0 && !isCurrent
                 btn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: isCurrent ? .bold : .medium)
                 btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
                 btn.applyStyle(

@@ -410,6 +410,10 @@ struct APIConfigView: View {
                         .font(.subheadline)
                 }
 
+                if !brainServerToken.trimmed.isEmpty {
+                    CompanionSwitchesView(config: currentConfig)
+                }
+
                 if currentConfig.isReady {
                     Button {
                         Task {

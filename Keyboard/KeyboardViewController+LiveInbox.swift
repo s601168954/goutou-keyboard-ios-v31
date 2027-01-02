@@ -256,6 +256,8 @@ extension KeyboardViewController {
         activeLivePlan = thread.plan
         activeLiveHint = thread.hint
         activeLiveWant = thread.want
+        activeLiveReview = thread.review
+        activeDraftNote = thread.draftNote
         activeLiveStopLossLevel = thread.stopLossLevel
         activeLiveProbeQuestion = thread.probeQuestion
         if !cleanedReplies.isEmpty {

@@ -30,7 +30,7 @@ LIST_TIME_RE = re.compile(
 )
 TYPING_RE = re.compile(r"正在(?:输入|讲话|说话)")
 _VOICE_RE = re.compile(r"^(\d{1,2})\s*[\"'″′”’`＂]{1,2}$")
-_TAIL_DOTS_RE = re.compile(r"[\s.。…·:：,，、~～\-_]+$")
+_TAIL_DOTS_RE = re.compile(r"[\s.．｡。…⋯‥·:：,，、~～\-_【\[（(「『]+$")  # 省略号认出来的各种样子，和截断时剩下的半个括号
 _MONEY_RE = re.compile(r"[¥￥]\s*([\d,.]+)")
 
 
@@ -283,6 +283,7 @@ def find_rows(a: Any, lay: Layout) -> List[Dict[str, Any]]:
                 "name": name_box,
                 "time": time_box,
                 "preview": preview_box,
+                "tinted": bool(_colored(a[upper[0] : upper[1], name_box[0] : name_box[2]], row_bg).sum() > 90 * k * k),
                 "cut": limit - name_box[2] < 16 * k,  # 名字一直顶到时间：后面被省略了
                 "preview_cut": bool(preview_box and right_edge - preview_box[2] < 22 * k),
             }
@@ -428,7 +429,7 @@ def tidy_name(text: str, cut: bool) -> Tuple[str, bool]:
     s = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", s)
     if cut and _TAIL_DOTS_RE.search(s):
         return _TAIL_DOTS_RE.sub("", s).strip(), True
-    if re.search(r"(?:…|\.{2,})$", s):
+    if re.search(r"(?:[…⋯‥]|[.．｡。·]{2,})$", s):  # 省略号常被认成半个点加一个全角点
         return _TAIL_DOTS_RE.sub("", s).strip(), True
     return s, False
 
@@ -448,6 +449,87 @@ def describe_bubble(lines: Sequence[str], colored: bool, side: str, green_card: 
     return "text", text
 
 
+def read_rows(a: Any, read: ReadLines) -> List[Dict[str, Any]]:
+    """只认会话列表里每一行的名字，写进 `text`。要点开谁的聊天时用，比读整个窗口快得多。"""
+    if np is None:
+        return []
+    a = np.asarray(a)[..., :3].astype("int32")
+    rows = find_rows(a, Layout(a))
+    words = read([_strip(a[r["name"][1] : r["name"][3], r["name"][0] : r["name"][2]], r["bg"]) for r in rows]) if rows else []
+    for r, (text, sure) in zip(rows, words):
+        r["text"], r["truncated"] = tidy_name(text if float(sure) >= 0.4 else "", r["cut"])
+    return [r for r in rows if "text" in r]
+
+
+class _Strips:
+    """把要认的小条攒齐，一次认完。"""
+
+    def __init__(self, a: Any) -> None:
+        self.a, self.cut, self.words = a, [], []  # type: Any, List[Any], List[Tuple[str, float]]
+
+    def ask(self, box: Optional[Box], bg: Any, drop_colored: bool = True) -> int:
+        if not box or box[2] - box[0] < 3 or box[3] - box[1] < 5:
+            return -1
+        self.cut.append(_strip(self.a[box[1] : box[3], box[0] : box[2]], bg, drop_colored))
+        return len(self.cut) - 1
+
+    def read(self, read: ReadLines) -> None:
+        self.words = read(self.cut) if self.cut else []
+
+    def said(self, i: int) -> str:
+        return str(self.words[i][0]).strip() if 0 <= i < len(self.words) and self.words[i] and float(self.words[i][1]) >= 0.4 else ""
+
+
+def _ask_people(a: Any, rows: List[Dict[str, Any]], strips: _Strips) -> None:
+    for r in rows:
+        r["_name"], r["_time"] = strips.ask(r["name"], r["bg"]), strips.ask(r["time"], r["bg"])
+        r["_preview"] = strips.ask(r["preview"], r["bg"])
+        r["_tinted"] = strips.ask(r["name"], r["bg"], drop_colored=False) if r["tinted"] else -1
+        r["_badge"] = -1
+        b, size = r["badge"], r["avatar"][2] - r["avatar"][0]
+        if b and b[2] - b[0] >= size * 0.3:
+            px = a[b[1] : b[3], b[0] : b[2]]
+            white = np.clip((px[..., 1].astype("float32") - 90) / 165.0, 0, 1)
+            strips.cut.append(enlarge(np.pad((255 - white * 255).astype("uint8"), ((4, 4), (12, 12)), constant_values=255), 46.0 / (b[3] - b[1] + 8)))
+            r["_badge"] = len(strips.cut) - 1
+
+
+def _tell_people(rows: List[Dict[str, Any]], strips: _Strips) -> List[Dict[str, Any]]:
+    people: List[Dict[str, Any]] = []
+    said = strips.said
+    for r in rows:
+        name, cut = tidy_name(said(r["_name"]), r["cut"])
+        stamp = re.sub(r"\s+", "", said(r["_time"]))
+        digits = re.sub(r"\D", "", said(r["_badge"]))
+        preview = said(r["_preview"])
+        people.append(
+            {
+                "name": name,
+                "truncated": cut,
+                "time_label": stamp if LIST_TIME_RE.match(stamp) else "",
+                "preview": _TAIL_DOTS_RE.sub("", preview) + "…" if r["preview_cut"] and _TAIL_DOTS_RE.search(preview) else preview,
+                "unread": (int(digits[:3]) if digits else 1) if r["badge"] else 0,
+                "group": r["group"],
+                # 名字后面跟着彩色的「@瑞幸咖啡」：企业微信的品牌、客服，不是你的联系人
+                "company": bool(re.search(r"[@＠]", said(r["_tinted"]))),
+                "selected": r["selected"],
+            }
+        )
+    return people
+
+
+def read_list(a: Any, read: ReadLines) -> List[Dict[str, Any]]:
+    """只读会话列表这一屏：翻着找最近聊过的人时用。"""
+    if np is None:
+        return []
+    a = np.asarray(a)[..., :3].astype("int32")
+    rows = find_rows(a, Layout(a))
+    strips = _Strips(a)
+    _ask_people(a, rows, strips)
+    strips.read(read)
+    return _tell_people(rows, strips)
+
+
 def read_window(a: Any, read: ReadLines, hint_div: int = 0, hint_input: int = 0) -> Optional[Dict[str, Any]]:
     """整个窗口读一遍。切不出至少两行会话就当没看懂。"""
     if np is None:
@@ -462,25 +544,9 @@ def read_window(a: Any, read: ReadLines, hint_div: int = 0, hint_input: int = 0)
     size = rows[0]["avatar"][2] - rows[0]["avatar"][0]
     items = find_messages(a, lay, size)
 
-    # 先把所有要认的小条攒齐，一次认完
-    strips: List[Any] = []
-
-    def ask(box: Optional[Box], bg: Any, drop_colored: bool = True) -> int:
-        if not box or box[2] - box[0] < 3 or box[3] - box[1] < 5:
-            return -1
-        strips.append(_strip(a[box[1] : box[3], box[0] : box[2]], bg, drop_colored))
-        return len(strips) - 1
-
-    for r in rows:
-        r["_name"], r["_time"] = ask(r["name"], r["bg"]), ask(r["time"], r["bg"])
-        r["_preview"] = ask(r["preview"], r["bg"])
-        r["_badge"] = -1
-        b = r["badge"]
-        if b and b[2] - b[0] >= size * 0.3:
-            px = a[b[1] : b[3], b[0] : b[2]]
-            white = np.clip((px[..., 1].astype("float32") - 90) / 165.0, 0, 1)
-            strips.append(enlarge(np.pad((255 - white * 255).astype("uint8"), ((4, 4), (12, 12)), constant_values=255), 46.0 / (b[3] - b[1] + 8)))
-            r["_badge"] = len(strips) - 1
+    strips = _Strips(a)
+    ask, said = strips.ask, strips.said
+    _ask_people(a, rows, strips)
 
     k = size / 36.0
     head = a[lay.header_top : lay.header_bottom - 2, lay.pane_left + int(8 * k) : lay.pane_left + int((lay.pane_right - lay.pane_left) * 0.72)]
@@ -508,27 +574,8 @@ def read_window(a: Any, read: ReadLines, hint_div: int = 0, hint_input: int = 0)
             inside = a[box[1] + 2 : box[3] - 2, box[0] + 2 : box[2] - 2]
             it["parts"].append({"kind": "bubble", "box": box, "fill": fill, "at": [ask(s, fill) for s in spots], "colored": bool(_colored(inside, fill).sum() > 40 * k)})
 
-    words = read(strips) if strips else []
-
-    def said(i: int) -> str:
-        return str(words[i][0]).strip() if 0 <= i < len(words) and words[i] and float(words[i][1]) >= 0.4 else ""
-
-    people: List[Dict[str, Any]] = []
-    for r in rows:
-        name, cut = tidy_name(said(r["_name"]), r["cut"])
-        stamp = re.sub(r"\s+", "", said(r["_time"]))
-        digits = re.sub(r"\D", "", said(r["_badge"]))
-        people.append(
-            {
-                "name": name,
-                "truncated": cut,
-                "time_label": stamp if LIST_TIME_RE.match(stamp) else "",
-                "preview": _TAIL_DOTS_RE.sub("", said(r["_preview"])) + "…" if r["preview_cut"] and _TAIL_DOTS_RE.search(said(r["_preview"])) else said(r["_preview"]),
-                "unread": (int(digits[:3]) if digits else 1) if r["badge"] else 0,
-                "group": r["group"],
-                "selected": r["selected"],
-            }
-        )
+    strips.read(read)
+    people = _tell_people(rows, strips)
 
     messages: List[Dict[str, Any]] = []
     for it in items:

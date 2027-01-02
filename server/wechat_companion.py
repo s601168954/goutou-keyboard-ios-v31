@@ -682,6 +682,8 @@ def _session_from_row(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             break
     if p.get("group"):
         kind = "group"
+    elif p.get("company"):  # 「@瑞幸咖啡」这种企业微信客服
+        kind = "service"
     elif name in _SERVICE_EXACT_NAMES or _SERVICE_SUFFIX_RE.search(name):
         kind = "service"
     else:
@@ -722,7 +724,7 @@ def snapshot_from_view(view: Dict[str, Any], image: Any = None, is_foreground: b
     title = _GROUP_COUNT_SUFFIX_RE.sub("", raw_title).strip() if counted else raw_title
     if counted or (picked or {}).get("group"):
         kind = "group"
-    elif title in _SERVICE_EXACT_NAMES or _SERVICE_SUFFIX_RE.search(title):
+    elif (picked or {}).get("company") or re.search(r"[@＠]", raw_title) or title in _SERVICE_EXACT_NAMES or _SERVICE_SUFFIX_RE.search(title):
         kind = "service"
     else:
         kind = "person"
@@ -1796,6 +1798,22 @@ def probe_windows_wechat_uia(
     return convert_raw_uia_probe(data)
 
 
+def make_chat_opener() -> Any:
+    """替你点开聊天的那只手：只有 Windows、装了认字引擎才有；没有就只看不点。"""
+    if os.name != "nt":
+        return None
+    try:
+        from server.chat_opener import ChatOpener
+    except ImportError:
+        from chat_opener import ChatOpener  # type: ignore[no-redef]
+
+    def read(strips: List[Any]) -> List[Tuple[str, float]]:
+        engine = _get_rapidocr()
+        return [(str(t or ""), float(c or 0.0)) for t, c in engine.text_rec(strips)[0]] if engine is not None and strips else []
+
+    return ChatOpener(read)
+
+
 def _repeated_names(sessions: List[Dict[str, Any]]) -> List[str]:
     """同一屏里出现两次的名字：光看名字分不出是谁，宁可不认也不能混成一个人。"""
     names = [str(s.get("contact_name") or "") for s in sessions]
@@ -2004,8 +2022,16 @@ class WeChatCompanionLoop:
         auto_hide_seconds: float = 30.0,
         probe_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         restore_fn: Optional[Callable[[int, str], bool]] = None,
+        guide: Any = None,
+        opener: Any = None,
     ) -> None:
         self.ingest_fn = ingest_fn
+        self.guide, self.opener = guide, opener  # 该点开谁的聊天；谁来点
+        self._hwnd = 0
+        self._nudge = threading.Event()
+        if guide is not None and opener is not None:
+            guide.can_open = lambda: bool(self._hwnd)
+            guide.on_phone_moved = self._nudge.set
         self.interval_seconds = max(0.5, float(interval_seconds))
         self.keep_bottom = keep_bottom
         self.on_demand = on_demand
@@ -2052,6 +2078,7 @@ class WeChatCompanionLoop:
             return False
         if isinstance(res, dict) and res.get("changed_contacts"):
             self._lively_until = time.time() + 15.0
+        self._hwnd = next((int(h) for h in snap.get("frame_hashes") or {}), 0) if st in ("ok", "not_chat_view") else 0
         if st in ("wechat_not_running", "wechat_minimized_to_tray", "probe_error"):
             self._committed_frame_hashes.clear()
         else:
@@ -2059,6 +2086,40 @@ class WeChatCompanionLoop:
             if isinstance(fh_map, dict) and fh_map:
                 self._committed_frame_hashes = {int(k): str(v) for k, v in fh_map.items() if str(v).strip()}
         return True
+
+    def _open_chat_locked(self) -> None:
+        """手机停在谁的聊天里，电脑就点开谁，再看一眼。图和连发的前几句只有点开了才看得到。"""
+        if self.opener is None or self.guide is None or not self._hwnd:
+            return
+        job = self.guide.chat_to_open()
+        if not job:
+            return
+        try:
+            result = self.opener.open(self._hwnd, job["is_it"], allow_group=job["home"])
+        except Exception as exc:
+            result = f"error:{type(exc).__name__}"
+        self.guide.note_opened(job, result)
+        if result == "opened":
+            time.sleep(0.25)  # 聊天内容比选中那行晚一点画出来
+            self._ingest_and_commit_hashes_locked(self._call_probe_locked(keep_bottom=self.keep_bottom, auto_wake=False))
+
+    def _gather_people_locked(self) -> None:
+        """隔一阵把会话列表翻一遍：最近聊过的人都收进名单，不只最上面那一屏。"""
+        browse = getattr(self.opener, "browse", None)
+        if browse is None or self.guide is None or not self._hwnd:
+            return
+        if not self.guide.wants_people(self.opener.desk.idle_seconds()):
+            return
+        days, ago = self.guide.PEOPLE_DAYS, self.guide.days_ago
+        pages = browse(self._hwnd, lambda people: min((ago(p["time_label"]) for p in people if p["time_label"]), default=0) > days)
+        rows = [s for s in (_session_from_row(p) for page in pages for p in page) if s]
+        if rows:
+            self.guide.remember_people(rows)
+
+    def _pause(self, seconds: float) -> None:
+        """歇一会儿；手机换人了就提前起来。"""
+        self._nudge.wait(seconds)
+        self._nudge.clear()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -2069,6 +2130,7 @@ class WeChatCompanionLoop:
 
     def stop(self) -> None:
         self._stop_ev.set()
+        self._nudge.set()
         self._restore_woken_if_any()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
@@ -2105,6 +2167,7 @@ class WeChatCompanionLoop:
                 self._woke_origin = woke_org
 
             self._ingest_and_commit_hashes_locked(snap)
+            self._open_chat_locked()
 
             if self.auto_hide_seconds == 0 and self._woke_hwnd:
                 self._restore_woken_if_any_locked()
@@ -2135,7 +2198,9 @@ class WeChatCompanionLoop:
                         self._last_probe_ms = int((time.monotonic() - t0) * 1000)
                         self._last_probe_ts = time.time()
                         self._ingest_and_commit_hashes_locked(snap)
-                    self._stop_ev.wait(min(0.7, self.interval_seconds) if time.time() < self._lively_until else self.interval_seconds)
+                        self._open_chat_locked()
+                        self._gather_people_locked()
+                    self._pause(min(0.7, self.interval_seconds) if time.time() < self._lively_until else self.interval_seconds)
                     continue
 
                 now = time.time()
@@ -2148,11 +2213,13 @@ class WeChatCompanionLoop:
                             self._last_probe_ms = int((time.monotonic() - t0) * 1000)
                             self._last_probe_ts = time.time()
                             self._ingest_and_commit_hashes_locked(snap)
+                            self._open_chat_locked()
+                            self._gather_people_locked()
                 elif self.auto_hide_seconds >= 0 and self._woke_hwnd and idle >= self.auto_hide_seconds:
                     self._restore_woken_if_any()
             except Exception:
                 pass
-            self._stop_ev.wait(min(self.interval_seconds, 0.8))
+            self._pause(min(self.interval_seconds, 0.8))
 
 
 def _post_to_server(base_url: str, token: str, payload: Dict[str, Any]) -> Dict[str, Any]:

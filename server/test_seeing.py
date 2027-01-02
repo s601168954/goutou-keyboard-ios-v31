@@ -99,6 +99,25 @@ class WindowEyesTests(unittest.TestCase):
         self.assertFalse(snapshot_from_view(view)["valid_chat_view"])
 
     @unittest.skipIf(_get_rapidocr() is None, "没装 RapidOCR")
+    def test_cut_names_leave_nothing_behind(self) -> None:
+        """长名字后面的省略号会被认成各种点，一个都不能留在名字里。"""
+        for raw in ("周小满.．", "周小满..", "周小满…", "周小满。。", "周小满⋯", "周小满【.．"):
+            self.assertEqual(window_eyes.tidy_name(raw, False), ("周小满", True), raw)
+        for name in ("周小满", "A.B", "2.0同学", "小满（同事）", "王姐 2号楼"):
+            self.assertEqual(window_eyes.tidy_name(name, False), (name, False))
+
+    def test_company_accounts_stand_out(self) -> None:
+        """名字后面带彩色「@公司」的要再认一遍；普通名字、带表情的名字不受影响。"""
+        people = [dict(name="lucky", company="瑞幸咖啡", preview="领券"), dict(name="周小满", preview="在吗"), dict(name="福利官小陈", company="某某奶茶", preview="[小程序]", pick=True)]
+        for k, dark in ((1.0, False), (1.0, True), (1.5, False)):
+            shot = np.asarray(FakeWeChat(people, "谁", [], k=k, dark=dark).im).astype("int32")
+            rows = window_eyes.find_rows(shot, window_eyes.Layout(shot))
+            self.assertEqual([r["tinted"] for r in rows], [True, False, True], (k, dark))
+        if _get_rapidocr() is not None:
+            op_read = lambda strips: [(str(t or ""), float(c or 0.0)) for t, c in _get_rapidocr().text_rec(strips)[0]]
+            shot = np.asarray(FakeWeChat(people + [dict(name="小雨❤", preview="嗯")], "谁", [], k=1.25).im)
+            self.assertEqual([p["company"] for p in window_eyes.read_list(shot, op_read)], [True, False, True, False])
+
     def test_names_are_exactly_the_remark(self) -> None:
         engine = _get_rapidocr()
         talk = [dict(note="09:03"), dict(who="other", picture=chat_picture(90, 150)), dict(who="other", text="了解我")]
@@ -117,6 +136,357 @@ class WindowEyesTests(unittest.TestCase):
                 self.assertEqual([(m["role"], m["text"]) for m in chat_now["messages"]], [("other", "[图片]"), ("other", "了解我")])
                 self.assertEqual(chat_now["messages"][0]["time_label"], "09:03")
                 self.assertIsNotNone(get_picture(chat_now["messages"][0]["image"]))
+
+
+class FakeDesk:
+    """假桌面：几张假微信窗口。点到哪一行就真的选中哪一行，好核对有没有点错人。"""
+
+    def __init__(self, people: List[Dict[str, Any]], k: float = 1.0) -> None:
+        self.people, self.k, self.clicks, self.quiet = [dict(p) for p in people], k, 0, 0
+        self.using = self.full = self.deaf = False
+        self.before_second_look: Any = None
+        self.looks = 0
+
+    def real_pixels(self) -> Any:
+        import contextlib
+
+        return contextlib.nullcontext()
+
+    def quietly(self, _hwnd: int) -> Any:
+        self.quiet += 1
+        return self.real_pixels()
+
+    def is_open(self, _hwnd: int) -> bool:
+        return True
+
+    def in_use(self, _hwnd: int) -> bool:
+        return self.using
+
+    def is_fullscreen(self) -> bool:
+        return self.full
+
+    def sleep(self, _seconds: float) -> None:
+        pass
+
+    all: List[Dict[str, Any]] = []
+    top = 0
+
+    def wheel(self, _hwnd: int, _at: Any, notches: int, _size: Any) -> bool:
+        self.top = max(0, min(len(self.all) - 8, self.top - notches))
+        return True
+
+    def capture(self, _hwnd: int) -> Any:
+        self.looks += 1
+        if self.all:
+            self.people = self.all[self.top : self.top + 8]
+        if self.looks == 2 and self.before_second_look:
+            self.before_second_look(self)
+        return np.asarray(FakeWeChat(self.people, "谁", [], k=self.k).im)
+
+    def click(self, hwnd: int, x: int, y: int, size: Any) -> bool:
+        shot = np.asarray(FakeWeChat(self.people, "谁", [], k=self.k).im).astype("int32")
+        assert size == (shot.shape[1], shot.shape[0])
+        rows = window_eyes.find_rows(shot, window_eyes.Layout(shot))
+        at = next(i for i, r in enumerate(rows) if r["avatar"][1] <= y <= r["avatar"][3] and r["name"][0] <= x <= r["name"][2])
+        self.clicks += 1
+        if not self.deaf:
+            for i, p in enumerate(self.people):
+                p["pick"] = i == at
+        return True
+
+    def picked(self) -> str:
+        return next(p["name"] for p in self.people if p.get("pick"))
+
+
+@unittest.skipIf(np is None, "没有 numpy / Pillow")
+class OpenChatTests(unittest.TestCase):
+    """替你点开聊天：点得准，不该点的时候一下都不点。"""
+
+    def opener(self, desk: FakeDesk, hide: str = "") -> Any:
+        from server.chat_opener import ChatOpener
+
+        def read(strips: List[Any]) -> List[Any]:  # 不靠认字引擎：假窗口里有几行就按顺序报名字（翻列表时还有时间和预览）
+            names = [p["name"] for p in desk.people]
+            if len(strips) > len(names):
+                return [(x, 0.95) for p in desk.people for x in (p["name"], p["time"], p["preview"])][: len(strips)]
+            return [("" if n == hide else n, 0.95) for n in names][: len(strips)]
+
+        return ChatOpener(read, desk)
+
+    def test_clicks_the_right_row(self) -> None:
+        for k in (1.0, 1.25, 1.5):
+            desk = FakeDesk(PEOPLE, k)
+            self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "2号楼王姐"), "opened", k)
+            self.assertEqual((desk.picked(), desk.clicks, desk.quiet), ("2号楼王姐", 1, 1), k)
+            self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "2号楼王姐"), "already")
+            self.assertEqual(desk.clicks, 1)
+
+    def test_list_moved_while_reading_names(self) -> None:
+        desk = FakeDesk(PEOPLE)
+        desk.before_second_look = lambda d: d.people.insert(0, d.people.pop(5))  # 认字的工夫，最上面冒出来一条新的
+        self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "2号楼王姐"), "opened")
+        self.assertEqual(desk.picked(), "2号楼王姐")
+
+    def test_when_not_to_click(self) -> None:
+        cases = {"busy": dict(using=True), "fullscreen": dict(full=True)}
+        for want, state in cases.items():
+            desk = FakeDesk(PEOPLE)
+            desk.__dict__.update(state)
+            self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "周小满"), want)
+            self.assertEqual(desk.clicks, 0)
+        desk = FakeDesk(PEOPLE)
+        self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "不在屏上的人"), "not_listed")
+        self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "开黑小分队"), "not_listed")  # 群不点
+        self.assertEqual(self.opener(desk).open(1, lambda raw, cut: True), "ambiguous")
+        self.assertEqual(desk.clicks, 0)
+        self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "开黑小分队", allow_group=True), "opened")  # 点回原来的聊天，可以是群
+        desk.deaf = True
+        self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "周小满"), "missed")
+
+    def test_rolls_the_list_to_find_everyone(self) -> None:
+        """列表只看得到最上面几个人：往下翻，翻完回到顶上。"""
+        desk = FakeDesk(PEOPLE)
+        desk.all = [dict(name=f"第{i}个人", preview="在吗", time="09:20" if i < 9 else "昨天" if i < 15 else "12/01") for i in range(22)]
+        op = self.opener(desk)
+        pages = op.browse(1, lambda people: any(p["time_label"] == "12/01" for p in people))
+        got = [p["name"] for page in pages for p in page]
+        self.assertEqual(sorted(set(got), key=got.index)[:16], [f"第{i}个人" for i in range(16)])
+        self.assertEqual(desk.top, 0)
+        self.assertLess(len(pages), 5)  # 翻到一周以前就停，不翻到底
+        desk.using = True
+        self.assertEqual(op.browse(1, lambda people: False), [])
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.live = LiveInboxManager(BrainStore(Path(self._tmp.name)), reply_generator=None)
+
+    def test_recent_people_are_remembered(self) -> None:
+        from server.wechat_companion import _session_from_row
+
+        brand = {"name": "lucky", "company": True, "preview": "领券", "time_label": "09:20", "unread": 1, "group": False, "selected": False, "truncated": False}
+        self.assertEqual(_session_from_row(brand)["kind"], "service")
+        self.assertEqual(_session_from_row({**brand, "company": False})["kind"], "person")
+        seen = [{**row("林知夏", "好呀"), "time_label": "昨天"}, {**row("二号楼王姐", "快递到了"), "time_label": "星期三"}, {**row("lucky", "领券"), "kind": "service"},
+                {**row("开黑小分队", "来不来"), "kind": "group"}, {**row("三年前的同学", "恭喜发财"), "time_label": "24/2/1"}]
+        self.see("", row("周小满", "在吗", unread=1))
+        active, before = self.live._active_contact, self.live._revision
+        self.assertEqual(self.live.remember_people(seen), 2)
+        names = [c["contact_name"] for c in self.live.get_inbox()["active_contacts"]]
+        self.assertEqual(names, ["周小满", "林知夏", "二号楼王姐"])  # 品牌、群、好久没联系的都不在
+        self.assertEqual((self.live._active_contact, self.live._revision), (active, before + 1))  # 正在聊的人没被换掉
+        self.assertEqual(self.live.remember_people(seen), 0)
+        for i in range(40):
+            self.see("", row(f"群{i}", "吵", kind="group"))
+        self.assertEqual(len(self.live.get_inbox()["active_contacts"]), 3)
+
+    def test_when_to_roll_the_list(self) -> None:
+        self.assertTrue(self.live.wants_people(idle_seconds=300))
+        self.assertFalse(self.live.wants_people(idle_seconds=5))  # 你在用电脑，不翻
+        self.live.get_inbox()
+        self.assertTrue(self.live.wants_people(idle_seconds=5))  # 手机在等名单
+        self.live.remember_people([])
+        self.assertFalse(self.live.wants_people(idle_seconds=300))
+
+    def see(self, open_name: str, *rows: Dict[str, Any], kind: str = "person") -> None:
+        self.live.ingest_snapshot({"open_chats": [{**chat(open_name, [{"role": "other", "text": "嗯"}]), "kind": kind}] if open_name else [], "sessions": list(rows)})
+
+    def wants(self) -> str:
+        return (self.live.chat_to_open() or {}).get("name", "")
+
+    def test_opens_whoever_the_phone_is_talking_to(self) -> None:
+        self.see("开黑小分队", row("周小满", "在吗"), row("林知夏", "好呀"), kind="group")
+        self.assertEqual(self.wants(), "")  # 手机键盘没开着
+        woke = []
+        self.live.on_phone_moved = lambda: woke.append(1)
+        self.live.get_inbox(preferred_contact="周小满")
+        self.assertEqual((self.wants(), len(woke)), ("周小满", 1))
+        self.live.get_inbox(preferred_contact="周小满")
+        self.assertEqual(len(woke), 1)  # 还是同一个人，不用再叫
+        job = self.live.chat_to_open()
+        self.assertTrue(job["is_it"]("周小满", False))
+        self.assertFalse(job["is_it"]("林知夏", False))
+        self.live.note_opened(job, "opened")
+        self.see("周小满", row("周小满", "在吗"), row("林知夏", "好呀"))
+        self.assertEqual(self.wants(), "")
+        # 你又在电脑上换走了：听你的；TA 来了新的再点回来
+        self.see("林知夏", row("周小满", "在吗"), row("林知夏", "好呀"))
+        self.assertEqual(self.wants(), "")
+        self.live.set_focus("周小满")
+        self.see("林知夏", row("周小满", "你人呢", unread=1), row("林知夏", "好呀"))
+        self.assertEqual(self.wants(), "周小满")
+        self.live.set_auto_open(False)
+        self.assertEqual(self.wants(), "")
+        again = LiveInboxManager(self.live.store, reply_generator=None)
+        self.assertFalse(again.auto_open)  # 关了就一直关着
+
+    def test_never_reads_for_you_someone_you_did_not_pick(self) -> None:
+        self.see("林知夏", row("周小满", "在吗", unread=2), row("林知夏", "好呀"))
+        self.live.get_inbox(preferred_contact="周小满")  # 键盘猜的是 TA，你还没点过
+        self.assertEqual(self.wants(), "")
+        self.live.set_focus("周小满")
+        self.assertEqual(self.wants(), "周小满")
+
+    def test_goes_back_when_the_phone_is_put_away(self) -> None:
+        self.see("开黑小分队", row("周小满", "在吗"), kind="group")
+        self.live.get_inbox(preferred_contact="周小满")
+        self.live.note_opened(self.live.chat_to_open(), "opened")
+        self.see("周小满", row("周小满", "在吗"))
+        who, since, _ = self.live._phone_in
+        self.live._phone_in = (who, since, time.time() - 40)
+        self.assertEqual(self.wants(), "")  # 可能只是放下一会儿
+        self.live._phone_in = (who, since, time.time() - 90)
+        job = self.live.chat_to_open()
+        self.assertEqual((job["name"], job["home"], job["is_it"]("开黑小分队", False)), ("开黑小分队", True, True))
+        self.live.note_opened(job, "opened")
+        self.assertEqual(self.wants(), "")
+
+    def test_gives_up_slowly(self) -> None:
+        self.see("林知夏", row("周小满", "在吗"), row("林知夏", "好呀"))
+        self.live.get_inbox(preferred_contact="周小满")
+        for least in (2.0, 8.0, 26.0):
+            self.live.note_opened(self.live.chat_to_open() or {"name": "周小满", "home": False}, "not_listed")
+            self.assertEqual(self.wants(), "")
+            self.assertGreater(self.live._open_wait["周小满"][1] - time.time(), least)
+            self.live._open_wait["周小满"] = (self.live._open_wait["周小满"][0], 0.0)
+
+    def test_companion_opens_and_reads_the_whole_chat_before_answering(self) -> None:
+        """手机选了 TA：电脑点开，图和前面没看到的几句都进来了，再出候选。"""
+        from server.wechat_companion import WeChatCompanionLoop
+
+        seen: List[str] = []
+        self.live.reply_generator = lambda req: seen.append("\n".join(m["text"] for m in req["messages"])) or {"ok": True, "reply_cards": [{"id": "1", "tag": "接", "text": "看到了"}]}
+        now = {"open": "林知夏"}
+
+        def probe(**_: Any) -> Dict[str, Any]:
+            talk = [{"role": "other", "text": t} for t in ("今天累死了", "被客户骂了", "你在吗")] if now["open"] == "周小满" else [{"role": "other", "text": "好呀"}]
+            return {"companion_status": {"state": "ok"}, "frame_hashes": {77: str(time.time())}, "open_chats": [chat(now["open"], talk)],
+                    "sessions": [row("周小满", "你在吗", unread=3 if now["open"] != "周小满" else 0), row("林知夏", "好呀")]}
+
+        class Hand:
+            def open(self, hwnd: int, is_it: Any, allow_group: bool = False) -> str:
+                assert hwnd == 77 and is_it("周小满", False) and not is_it("林知夏", False)
+                now["open"] = "周小满"
+                return "opened"
+
+        loop = WeChatCompanionLoop(self.live.ingest_snapshot, interval_seconds=0.5, on_demand=False, probe_fn=probe, guide=self.live, opener=Hand())
+        loop.start()
+        try:
+            end = time.time() + 6
+            while "周小满" not in self.live._threads and time.time() < end:
+                time.sleep(0.05)
+            self.live.set_focus("周小满")
+            while not seen and time.time() < end:
+                time.sleep(0.05)
+        finally:
+            loop.stop()
+        self.assertEqual(len(seen), 1)
+        self.assertIn("今天累死了", seen[0])
+        self.assertIn("被客户骂了", seen[0])
+
+
+class ReviewTests(unittest.TestCase):
+    """点评你自己发的那句：只在值得说的时候开口。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.store = BrainStore(Path(self._tmp.name))
+        self.live = LiveInboxManager(self.store, reply_generator=None)
+        self.live.REVIEW_QUIET = 0.05
+        self.asked: List[Any] = []
+        self.verdict = {"ok": True, "verdict": "砸", "why": "太敷衍了", "feel": "就一个哦", "reply_cards": [{"id": "", "tag": "救场", "text": "刚在想怎么说"}]}
+        self.live.reviewer = lambda name, messages, dossier: self.asked.append([m["text"] for m in messages]) or dict(self.verdict)
+
+    def say(self, *talk: str) -> None:
+        """「我:哦」「她:在吗」这样写。"""
+        rows = [{"role": "me" if t.startswith("我:") else "other", "text": t[2:]} for t in talk]
+        self.live.ingest_snapshot({"open_chats": [chat("周小满", rows)], "sessions": []})
+
+    def wait(self) -> Dict[str, Any]:
+        time.sleep(0.3)
+        return self.live.get_inbox(preferred_contact="周小满")["active_thread"]
+
+    def start(self) -> None:
+        self.say("她:今天面试卡住了")
+        self.live.set_focus("周小满")
+
+    def test_speaks_up_when_it_went_wrong(self) -> None:
+        self.start()
+        self.say("她:今天面试卡住了", "我:哦")
+        got = self.wait()
+        self.assertEqual(self.asked, [["今天面试卡住了", "哦"]])
+        self.assertEqual((got["review"]["verdict"], got["review"]["why"], got["analysis"]), ("bad", "这句太敷衍了", "这句太敷衍了"))
+        self.assertEqual((got["replies"], got["reply_state"], got["replies_fingerprint"][:7]), (["刚在想怎么说"], "ready", "review:"))
+        # TA 回了：点评撤下
+        self.say("她:今天面试卡住了", "我:哦", "她:你就哦一下？")
+        self.assertNotIn("review", self.wait())
+
+    def test_ordinary_words_are_left_alone(self) -> None:
+        self.verdict = {"ok": True, "verdict": "行", "why": "", "feel": "", "reply_cards": []}
+        self.start()
+        self.say("她:今天面试卡住了", "我:几点面的")
+        got = self.wait()
+        self.assertEqual((len(self.asked), got["replies"], got["reply_state"]), (1, [], "not_needed"))
+        self.assertNotIn("review", got)
+
+    def test_good_without_follow_up_is_just_a_note(self) -> None:
+        self.verdict = {"ok": True, "verdict": "好", "why": "她爱听", "feel": "", "reply_cards": []}
+        self.start()
+        self.say("她:今天面试卡住了", "我:卡住也正常 你那题我也不会")
+        got = self.wait()
+        self.assertEqual((got["review"]["verdict"], got["hint"], got["replies"]), ("good", "这句她爱听", []))
+
+    def test_what_is_not_reviewed(self) -> None:
+        self.start()
+        self.store.insert_sent_feedback("周小满", "c1", "后来怎么接的", "后来你怎么接的", "edited", "keyboard", True)
+        self.say("她:今天面试卡住了", "我:后来你怎么接的")  # 点候选发的
+        self.wait()
+        self.assertEqual(self.asked, [])
+        self.live.set_review(False)
+        self.say("她:今天面试卡住了", "我:后来你怎么接的", "我:哦")
+        self.wait()
+        self.assertEqual(self.asked, [])
+        self.assertFalse(LiveInboxManager(self.store, reply_generator=None).review_on)  # 关了就一直关着
+
+    def test_waits_until_you_finish_and_skips_old_talk(self) -> None:
+        self.live.REVIEW_QUIET = 0.25
+        self.start()
+        self.say("她:今天面试卡住了", "我:我跟你说")
+        time.sleep(0.1)
+        self.say("她:今天面试卡住了", "我:我跟你说", "我:我今天更惨")
+        time.sleep(0.6)
+        self.assertEqual(self.asked, [["今天面试卡住了", "我跟你说", "我今天更惨"]])
+        self.live._picked, self.live._phone_in = ("", 0.0), ("", 0.0, 0.0)  # 手机没停在 TA 这儿：没人看，不费这个劲
+        self.say("她:今天面试卡住了", "我:我跟你说", "我:我今天更惨", "我:算了")
+        time.sleep(0.5)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_draft_gets_a_word_before_you_send_it(self) -> None:
+        self.start()
+        self.live.reply_generator = lambda req: {"ok": True, "analysis": "有点像审问" if req["draft"] else "想找人说说", "reply_cards": [{"id": "1", "tag": "", "text": "今天咋样"}]}
+        got = self.live.regenerate_for_contact("周小满", tone_hint="rewrite", draft="你今天到底干嘛去了")["active_thread"]
+        self.assertEqual(got["draft_note"], "有点像审问")
+        got = self.live.regenerate_for_contact("周小满")["active_thread"]
+        self.assertEqual(got["draft_note"], "")
+
+    def test_engine_only_speaks_when_both_looks_agree(self) -> None:
+        from server import review
+        from server.reply_engine import FastReplyEngine
+
+        talk = [{"role": "other", "text": "今天面试卡住了"}, {"role": "me", "text": "哦"}]
+        bad = {"feel": "就一个哦", "verdict": "砸", "why": "这句太敷衍了。", "next": ["卡住也正常", "哦", "抱抱 一切都会好起来的", "花了三百块报班吧", "后来你怎么接的"]}
+        answers = iter([bad, bad, bad, {"verdict": "行"}])
+        engine = FastReplyEngine(self.store, lambda *_: None, llm_detailed_fn=lambda *_a, **_k: (next(answers), "", ""), fast_model="m:max")
+        got = engine.review_mine("周小满", talk, {"relationship": "聊得来"})
+        self.assertEqual((got["verdict"], got["why"]), ("砸", "太敷衍了"))
+        self.assertEqual([c["text"] for c in got["reply_cards"]], ["卡住也正常", "后来你怎么接的"])  # 原话、套话、编的都不要
+        self.assertEqual(engine.review_mine("周小满", talk, {"relationship": "聊得来"})["verdict"], "行")  # 两遍看法不一样：不出声
+        # 没说过话的、只发了图的，不看
+        self.assertEqual(engine.review_mine("周小满", talk[1:], {})["verdict"], "行")
+        self.assertEqual(engine.review_mine("周小满", [talk[0], {"role": "me", "text": "[图片]"}], {})["verdict"], "行")
+        for broken in (None, "乱七八糟", {"verdict": "不知道"}, {"verdict": "行", "next": ["多嘴"]}):
+            self.assertEqual((review.parse(broken)["verdict"], review.parse(broken)["next"]), ("行", []))
 
 
 class AboutMeTests(unittest.TestCase):

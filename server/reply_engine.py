@@ -22,9 +22,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
-    from server import rapport, voice
+    from server import rapport, review, voice
 except ImportError:
     import rapport
+    import review  # type: ignore[no-redef]
     import voice
 
 
@@ -411,7 +412,7 @@ _CLOCK_RE = re.compile(
     r"\d{1,2}[:：]\d{2}|[零一二两三四五六七八九十\d]{1,3}点(?:半|[一二三四五\d]{1,2}分)?(?!点|儿|[意心])"
     r"|(?:半个?|[一两二三四五六七八九十\d]{1,3}个?)(?:小时|分钟)"
 )
-_MONEY_RE = re.compile(r"[\d一二两三四五六七八九十百千万]+(?:块钱|元|万块|折|%)|\d+块")
+_MONEY_RE = re.compile(r"[\d一二两三四五六七八九十百千万]+(?:块钱|元|万块|折|%)|\d+块|[一二两三四五六七八九十百千万]{2,}块")
 _DONE_RE = re.compile(r"(?:已经|刚刚?|都)(?:订|定|约|买|发|转|付|交|改|弄|搞|做|写)(?:好|完|定|过去)?(?:了|你)")
 _ASKING_RE = re.compile(r"[?？吗]|行不|好不|可以不|怎么样|如何|呢$|要不")
 
@@ -1013,6 +1014,41 @@ class FastReplyEngine:
             "probe_question": "",
         }
 
+    def review_mine(self, contact_name: str, messages: List[Dict[str, str]], dossier: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """你自己刚发的那几句，TA 看了会怎么想。两遍看法不一样就当普通话，不出声。"""
+        recent = [m for m in (messages or []) if str(m.get("text") or "").strip()][-14:]
+        mine = list(itertools.takewhile(lambda m: m.get("role") == "me", reversed(recent)))[::-1]
+        said = [str(m["text"]) for m in mine]
+        quiet = {"ok": True, "verdict": review.PLAIN, "why": "", "feel": "", "reply_cards": []}
+        model = self.fast_model or self.deep_model
+        if not said or not review.worth_reviewing(said) or len(mine) == len(recent):  # TA 还没开过口，没有好坏可言
+            return quiet
+        if not ((self.llm_detailed_fn or self.llm_json_fn) and model):
+            return {**quiet, "ok": False}
+        relationship, scene = normalize_relationship_and_scene(str((dossier or {}).get("relationship") or ""), str((dossier or {}).get("scene") or ""))
+        facts = [str(f).strip() for f in ((dossier or {}).get("facts") or []) if str(f).strip()]
+        taboos = [str(c).strip() for c in ((dossier or {}).get("hard_constraints") or []) if str(c).strip()]
+        about = about_me(self.store.get_meta("self_profile"))
+        context = render_context(recent)
+        answers = self._ask(review.system_prompt(relationship, facts, about), review.question(context.split("\n")), model, 0.3, 4096)
+        seen = [review.parse(raw) for raw, _, _ in answers if isinstance(raw, dict)]
+        if not seen:
+            return {**quiet, "ok": False}
+        if seen[0]["verdict"] == review.PLAIN or any(s["verdict"] != seen[0]["verdict"] for s in seen):
+            return quiet
+        group = voice.scene_group(scene, is_romantic_relationship(relationship, scene))
+        known = "\n".join([contact_name, context, *facts, about])
+        habits, old = self._typing_habits(contact_name), {_normalize_text_for_match(t) for t in said}
+        cards: List[Dict[str, Any]] = []
+        for text in (t for row in itertools.zip_longest(*(s["next"] for s in seen)) for t in row if t):
+            text = voice.dress(voice.polish(self._clean_reply_text(text)), habits)
+            if not text or _normalize_text_for_match(text) in old or any(bad in text for bad in _AI_CLICHE_BANLIST):
+                continue
+            if self.violates_fn(text, taboos) or find_fabrication(text, known) or voice.smell(text, "", group)[0] >= voice.TOO_AI:
+                continue
+            cards.append({"id": "", "tag": "救场" if seen[0]["verdict"] == review.BAD else "再添一句", "text": text})
+        return {"ok": True, **{k: seen[0][k] for k in ("verdict", "why", "feel")}, "reply_cards": self._pick_distinct_cards(cards, limit=3)}
+
     def generate_for_inbox(self, req: Dict[str, Any]) -> Dict[str, Any]:
         """Adapter matching `LiveInboxManager.reply_generator(req)` signature."""
         cname = str(req.get("person_name") or "对方")
@@ -1170,6 +1206,7 @@ class FastReplyEngine:
                 lines.append(voice.LULL)
         if draft.strip():
             lines.append(f"用户输入框当前草稿：{draft.strip()}")
+            lines.append("analysis 写 TA 收到这句草稿会怎么想，10 字以内的大白话，比如「有点像审问」「挺好，直接发」。")
         if user_query.strip():
             lines.append(f"用户私密诉求：{user_query.strip()}")
         if exclude_replies:

@@ -599,8 +599,30 @@ final class WeTypeTopBarView: UIView {
         name.count > limit ? "\(name.prefix(limit - 1))…" : name
     }
 
+    /// 名字后面那几个字的颜色：点评你自己发的话，说得好是绿的、说砸了是橙的
+    enum NoteTone: Equatable {
+        case plain, good, bad
+
+        init(review: String) {
+            self = review == "good" ? .good : (review == "bad" ? .bad : .plain)
+        }
+
+        var color: UIColor? {
+            switch self {
+            case .plain: return nil
+            case .good: return .systemGreen
+            case .bad: return .systemOrange
+            }
+        }
+    }
+
+    /// 下一次 `render` 时生效，由控制器先设好
+    var noteTone: NoteTone = .plain
+
     /// 名字胶囊：名字原样，状态小一号、淡一点跟在后面；有未读就在右上角点个小红点
-    private func dressName(_ button: NineKeyButton, name: String, stage: String, isUnread: Bool = false, size: CGFloat = 12, weight: UIFont.Weight = .semibold) {
+    private func dressName(
+        _ button: NineKeyButton, name: String, stage: String, isUnread: Bool = false, size: CGFloat = 12, weight: UIFont.Weight = .semibold, tone: NoteTone = .plain
+    ) {
         let shown = Self.shownName(name)
         let color = button.titleColor(for: .normal) ?? GoutouTheme.text
         let title = NSMutableAttributedString(
@@ -608,7 +630,11 @@ final class WeTypeTopBarView: UIView {
         )
         if !stage.isEmpty {
             title.append(NSAttributedString(
-                string: "  \(stage)", attributes: [.font: UIFont.systemFont(ofSize: size - 2), .foregroundColor: color.withAlphaComponent(0.68)]
+                string: "  \(stage)",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: size - 2, weight: tone == .plain ? .regular : .semibold),
+                    .foregroundColor: tone.color ?? color.withAlphaComponent(0.68),
+                ]
             ))
         }
         button.setTitle(shown, for: .normal)
@@ -683,7 +709,7 @@ final class WeTypeTopBarView: UIView {
                         cornerRadius: 12,
                         foreground: badgeTint
                     )
-                    dressName(liveContactPillButton, name: pillTitle, stage: note)
+                    dressName(liveContactPillButton, name: pillTitle, stage: note, tone: noteTone)
                 }
             } else if let shortcutURL = directShortcutURL {
                 // 无 PC 离线兜底：自动退化为单一 ⚡ 识屏胶囊，零冗余按钮
@@ -821,12 +847,12 @@ final class WeTypeTopBarView: UIView {
 
             if contacts.isEmpty {
                 let emptyLbl = UILabel()
-                emptyLbl.text = "暂未发现 PC 微信活跃会话"
+                emptyLbl.text = "电脑微信里还没看到最近聊过的人"
                 emptyLbl.font = .systemFont(ofSize: 12, weight: .medium)
                 emptyLbl.textColor = GoutouTheme.secondary
                 smartStack.addArrangedSubview(emptyLbl)
             } else {
-                for item in contacts.prefix(7) {
+                for item in contacts.prefix(24) {
                     let isSelected = (activeContact?.lowercased() == item.contactName.lowercased())
                     let chip = NineKeyButton(type: .custom)
                     chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
@@ -894,12 +920,12 @@ final class WeTypeTopBarView: UIView {
             if !isRewrite {
                 let name = personName ?? ""
                 let switcher = makePill(title: "切换", accent: false, action: #selector(didTapLiveContactPill))
-                dressName(switcher, name: name.isEmpty ? "切换" : name, stage: name.isEmpty ? "" : stage, isUnread: hasOtherUnread)
+                dressName(switcher, name: name.isEmpty ? "切换" : name, stage: name.isEmpty ? "" : stage, isUnread: hasOtherUnread, tone: noteTone)
                 switcher.accessibilityLabel = hasOtherUnread ? "切换聊天对象，有其他人的新消息" : "切换聊天对象"
                 smartStack.addArrangedSubview(switcher)
             } else {
                 let badge = UILabel()
-                badge.text = "润色"
+                badge.text = stage.isEmpty ? "润色" : stage  // 「有点像审问」：你这句草稿，TA 看了会怎么想
                 badge.font = .systemFont(ofSize: 11, weight: .semibold)
                 badge.textColor = GoutouTheme.brand
                 smartStack.addArrangedSubview(badge)

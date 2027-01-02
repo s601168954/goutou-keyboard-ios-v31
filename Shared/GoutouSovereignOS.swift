@@ -2166,6 +2166,10 @@ struct GoutouLiveThreadPayload: Equatable {
     let plan: GoutouRapportPlan?
     /// 出不了候选时的原因：发了图看不到、发了语音听不到
     let hint: String
+    /// 点评你自己刚发的那句：good / bad，普通的话为空。说法在 `analysis` 里，能补的几句在 `replies` 里
+    let review: String
+    /// 润色时：TA 看到你这句草稿会怎么想
+    let draftNote: String
 
     /// TA 这会儿想要什么：军师判断的头半句，太长就省略
     var want: String {
@@ -2190,7 +2194,9 @@ struct GoutouLiveThreadPayload: Equatable {
         replyState: String = "",
         answer: String = "",
         plan: GoutouRapportPlan? = nil,
-        hint: String = ""
+        hint: String = "",
+        review: String = "",
+        draftNote: String = ""
     ) {
         self.contactName = contactName
         self.personID = personID
@@ -2208,6 +2214,8 @@ struct GoutouLiveThreadPayload: Equatable {
         self.answer = answer
         self.plan = plan
         self.hint = hint
+        self.review = review
+        self.draftNote = draftNote
     }
 }
 
@@ -2350,7 +2358,9 @@ struct GoutouLiveInboxSnapshot: Equatable {
             replyState: (rawThread["reply_state"] as? String) ?? "",
             answer: (rawThread["answer"] as? String) ?? "",
             plan: GoutouRapportPlan.parse(rawThread["plan"]),
-            hint: (rawThread["hint"] as? String) ?? ""
+            hint: (rawThread["hint"] as? String) ?? "",
+            review: ((rawThread["review"] as? [String: Any])?["verdict"] as? String) ?? "",
+            draftNote: (rawThread["draft_note"] as? String) ?? ""
         )
     }
 }

@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as _dt
 import difflib
 import hashlib
+import itertools
 import re
 import threading
 import time
@@ -331,6 +332,36 @@ def stamp_messages(messages: Sequence[Dict[str, Any]], now: float) -> List[Dict[
     return out
 
 
+def parse_iso_time(value: Any) -> Optional[float]:
+    try:
+        return _dt.datetime.fromisoformat(str(value)).timestamp() if value else None
+    except ValueError:
+        return None
+
+
+def list_age_days(label: Any, now: float) -> int:
+    """会话列表右上角的时间是几天前：09:25 → 0，昨天 → 1，星期三、12/20 按日子算。看不懂当今天。"""
+    text = re.sub(r"\s+", "", str(label or ""))
+    today = _dt.date.fromtimestamp(now)
+    for word, days in (("昨天", 1), ("前天", 2)):
+        if word in text:
+            return days
+    m = re.search(r"(?:星期|周)([一二三四五六日天])", text)
+    if m:
+        return (today.weekday() - "一二三四五六日".index(m.group(1).replace("天", "日"))) % 7 or 7
+    m = re.search(r"(?:(\d{2,4})[/年-])?(\d{1,2})[/月-](\d{1,2})", text)
+    if m:
+        year = int(m.group(1)) + (2000 if len(m.group(1)) == 2 else 0) if m.group(1) else today.year
+        try:
+            day = _dt.date(year, int(m.group(2)), int(m.group(3)))
+            if day > today and not m.group(1):
+                day = day.replace(year=year - 1)
+            return max(0, (today - day).days)
+        except ValueError:
+            return 0
+    return 0
+
+
 def parse_list_time(label: Any, now: float) -> float:
     """会话列表右上角的时间 → 时间戳（只精确到分钟，取那一分钟的末尾）。看不懂就当是刚刚。"""
     text = re.sub(r"\s+", "", str(label or "")).replace("：", ":")
@@ -373,7 +404,7 @@ class LiveInboxManager:
         store: Any,
         reply_generator: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         feedback_reconciler: Optional[Any] = None,
-        max_contacts: int = 24,
+        max_contacts: int = 60,
     ) -> None:
         self.store = store
         self.reply_generator = reply_generator
@@ -405,6 +436,20 @@ class LiveInboxManager:
         self._phone_in: Tuple[str, float, float] = ("", 0.0, 0.0)  # 手机键盘停在谁的聊天里、从什么时候起、最近一次来问
         self._seen_unknown: Dict[str, float] = {}  # 说不准是谁说的那句，什么时候看到的
         self._typing: Dict[str, float] = {}  # 电脑窗口标题写着「对方正在输入」
+        self.auto_open = True  # 电脑自动点开你在手机上正聊的人；App 里能关
+        self.can_open: Callable[[], bool] = lambda: False  # 电脑这会儿点不点得了，由伴侣告诉
+        self.on_phone_moved: Callable[[], None] = lambda: None  # 手机换人了：叫醒伴侣，别等下一轮
+        self._pc_open = ("", "")  # 电脑上开着谁的聊天：（名字，窗口上写的原名）
+        self._picked: Tuple[str, float] = ("", 0.0)  # 你亲手选的、或用键盘回过的人
+        self._opened: Tuple[str, float, float] = ("", 0.0, 0.0)  # 替你点开过谁：（名字，那次手机会话，点的时刻）
+        self._open_wait: Dict[str, Tuple[int, float]] = {}  # 没点成：（几次，到什么时候再试）
+        self._home = ""  # 替你点开之前，电脑上开着的是谁
+        self._last_open_result = ""
+        self._people_at = 0.0  # 上次翻会话列表是什么时候
+        self._phone_seen = 0.0  # 手机键盘最近一次来问
+        self.reviewer: Optional[Callable[..., Dict[str, Any]]] = None  # 点评你自己发的那句；由服务端装上
+        self.review_on = True  # App 里能关
+        self._reviewing: set = set()
         self.pictures: Any = None  # 看图模块，由服务端装上；没有就当看不见图
         self.get_picture: Callable[[str], Any] = lambda key: None
         self._last_incoming: Dict[str, float] = {}
@@ -421,6 +466,11 @@ class LiveInboxManager:
             score = self.store.get_meta(self._READ_SIGNAL_KEY)
             if isinstance(score, dict):
                 self._read_signal_score = {k: int(score.get(k) or 0) for k in ("hit", "miss")}
+        except Exception:
+            pass
+        try:
+            self.auto_open = self.store.get_meta(self.AUTO_OPEN_KEY) is not False
+            self.review_on = self.store.get_meta(self.REVIEW_KEY) is not False
         except Exception:
             pass
         try:
@@ -510,7 +560,7 @@ class LiveInboxManager:
             thread = self._threads.get(old)
             if old in on_screen or (thread and thread.get("sure")):
                 continue
-            core = re.sub(r"^[\d.·•●○✨\s]+|[\s.。·:：,，~～_\-【\[（(]+$", "", old)
+            core = re.sub(r"^[\d.·•●○✨\s]+|[\s.．｡。…⋯‥·:：,，~～_\-【\[（(]+$", "", old)
             target = real.get(re.sub(r"\s+", "", core).lower())
             if target and target != old:
                 if old in self._user_focused_contacts:
@@ -715,6 +765,8 @@ class LiveInboxManager:
             st["active_contact"] = self._active_contact
             st["tracked_contacts"] = len(self._threads)
             st["llm_reply_ready"] = self.reply_generator is not None
+            st["auto_open"], st["last_open_result"] = self.auto_open, self._last_open_result
+            st["review_mine"] = self.review_on
             return st
 
     def ingest_snapshot(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -812,6 +864,8 @@ class LiveInboxManager:
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
                 open_chat_contacts.add(cname)
+                if oc is open_list[0]:
+                    self._pc_open = (cname, normalize_contact_name(raw_name))
                 if oc.get("added_label") is not None and self.rapport is not None:
                     self.rapport.note_met(cname, parse_chat_time(oc["added_label"], now_ts) or now_ts)
                 dossier = self._find_matching_dossier(cname)
@@ -1106,6 +1160,8 @@ class LiveInboxManager:
                 ).start()
         if settled:
             self._after_settled(settled)
+        for cname in dict.fromkeys(name for name, _ in newly_observed_me):
+            self._review_later(cname)
 
         return snapshot_summary
 
@@ -1125,6 +1181,224 @@ class LiveInboxManager:
             if waited >= (self.TYPING_PATIENCE if typing else self.QUIET_SECONDS):
                 return True
             time.sleep(0.1)
+
+    # ---- 手机上正跟谁聊，电脑就点开谁
+
+    AUTO_OPEN_KEY = "auto_open_chat"
+    PHONE_STAYS = 30.0  # 键盘隔这么久没来问，就当收起来了（一次长轮询最多挂 20 秒）
+    PHONE_GONE = 75.0  # 收起这么久，把电脑点回原来的聊天，免得 TA 后面发来的被当成已读
+    OPEN_PATIENCE = 2.5  # 电脑正要点开：出句前最多等这么久，看全了再想
+
+    def set_auto_open(self, on: bool) -> bool:
+        with self._lock:
+            self.auto_open = bool(on)
+            self._open_wait.clear()
+            self.store.set_meta(self.AUTO_OPEN_KEY, self.auto_open)
+        self.on_phone_moved()
+        return self.auto_open
+
+    def chat_to_open(self) -> Optional[Dict[str, Any]]:
+        """电脑现在该点开谁的聊天；不用点就是 None。
+
+        你没亲手选过、TA 又还有没读的，就不点：点开等于替你读了，手机上的红点会没掉。
+        """
+        now = time.time()
+        with self._lock:
+            who, since, asked = self._phone_in
+            if not self.auto_open or not who:
+                return None
+            if now - asked > self.PHONE_STAYS:
+                home = self._home
+                if not home or now - asked < self.PHONE_GONE or self._pc_open[0] != self._opened[0]:
+                    return None
+                # 列表里放不下的长名字会被截断，标题上是全的
+                return {"name": home, "home": True, "is_it": lambda raw, cut: normalize_contact_name(raw) == home or ((cut or len(raw) >= 4) and home.startswith(raw))}
+            th = self._threads.get(who)
+            if not th or th.get("kind") != "person" or not th.get("sure") or self._is_duplicate_name_locked(who) or self._pc_open[0] == who:
+                return None
+            unread = int(th.get("unread_count") or 0) > 0
+            mine = self._picked[0] == who and now - self._picked[1] < 1800
+            if unread and not mine:
+                return None
+            if self._opened[:2] == (who, since) and not unread:
+                return None  # 点开过，你又在电脑上换走了：听你的
+            if now < self._open_wait.get(who, (0, 0.0))[1]:
+                return None
+        return {"name": who, "home": False, "is_it": lambda raw, cut: self._is_chat_of(raw, cut, who)}
+
+    def _is_chat_of(self, raw: str, cut: bool, who: str) -> bool:
+        with self._lock:
+            return self._resolve_contact_name_locked(raw + ("…" if cut else "")) == who
+
+    def note_opened(self, job: Dict[str, Any], result: str) -> None:
+        """伴侣点完回来报：点成没有。没点成的隔一会儿再试，越试越少。"""
+        now = time.time()
+        with self._lock:
+            self._last_open_result = result
+            if job.get("home"):
+                if result not in ("busy", "fullscreen"):
+                    self._home = ""
+                return
+            who = job["name"]
+            if result in ("opened", "already"):
+                if result == "opened" and (not self._home or self._pc_open[0] != self._opened[0]):
+                    self._home = self._pc_open[1]
+                self._opened = (who, self._phone_in[1], now)
+                self._open_wait.pop(who, None)
+                return
+            tries = self._open_wait.get(who, (0, 0.0))[0] + 1
+            self._open_wait[who] = (tries, now + (8.0 if result in ("busy", "fullscreen") else min(120.0, 3.0 * 3 ** (tries - 1))))
+
+    def _wait_until_opened(self, cname: str) -> None:
+        """电脑正要点开 TA 的聊天：等一下，图和连发的前几句就都看得到了。"""
+        began = time.monotonic()
+        while time.monotonic() - began < self.OPEN_PATIENCE:
+            job = self.chat_to_open() if self.can_open() else None
+            with self._lock:
+                landing = self._opened[0] == cname and self._pc_open[0] != cname and time.time() - self._opened[2] < 2.0
+            if not landing and not (job and job["name"] == cname):
+                return
+            time.sleep(0.08)
+
+    # ---- 你自己打的那句，TA 看了会怎么想
+
+    REVIEW_KEY = "review_mine"
+    REVIEW_QUIET = 2.5  # 你可能连着发几句，停这么久再看
+    REVIEW_FRESH = 600.0  # 只看刚发的；隔了这么久，补什么都晚了
+
+    def set_review(self, on: bool) -> bool:
+        with self._lock:
+            self.review_on = bool(on)
+            self.store.set_meta(self.REVIEW_KEY, self.review_on)
+            if not self.review_on:
+                for th in self._threads.values():
+                    th.pop("review", None)
+                self._revision += 1
+        return self.review_on
+
+    def _wants_review_locked(self, cname: str) -> str:
+        """值得看一眼就返回这段聊天的指纹；军师写的、早就发了的、TA 已经回了的都不看。"""
+        th = self._threads.get(cname)
+        msgs = (th or {}).get("messages") or []
+        if not self.review_on or self.reviewer is None or not msgs or _role_of(msgs[-1]) != "me" or not self._is_followed_person_locked(cname, th):
+            return ""
+        now = time.time()
+        here = (self._phone_in[0] == cname and now - self._phone_in[2] < self.REVIEW_FRESH) or (self._picked[0] == cname and now - self._picked[1] < self.REVIEW_FRESH)
+        sent = parse_iso_time(msgs[-1].get("created_at"))
+        if not here or (sent and now - sent > self.REVIEW_FRESH) or now - float(th.get("last_activity_ts") or 0.0) > self.REVIEW_FRESH:
+            return ""
+        fp = compute_thread_fingerprint(cname, msgs)
+        return "" if (th.get("review") or {}).get("fp") == fp else fp
+
+    def _review_later(self, cname: str) -> None:
+        with self._lock:
+            fp = self._wants_review_locked(cname)
+            if not fp or fp in self._reviewing:
+                return
+            self._reviewing.add(fp)
+        threading.Thread(target=self._review_mine, args=(cname, fp), name="goutou-review", daemon=True).start()
+
+    def _review_mine(self, cname: str, fp: str) -> None:
+        try:
+            time.sleep(self.REVIEW_QUIET)
+            with self._lock:
+                if self._wants_review_locked(cname) != fp:
+                    return  # 你又说了新的，或者 TA 已经回了
+                messages = [_as_message(m) for m in self._threads[cname]["messages"]]
+            mine = [m["text"] for m in itertools.takewhile(lambda m: _role_of(m) == "me", reversed(messages))]
+            if all(self._is_from_advisor(cname, t) for t in mine):
+                return
+            if len(messages) < 14 and hasattr(self.store, "list_recent_messages"):
+                messages, _ = merge_incremental_messages(self.store.list_recent_messages(cname, limit=14), messages, max_messages=14)
+            self._look_at_pictures(cname, messages, 4.0)
+            rows = [{"role": _role_of(m), "text": shown_text(m), **({"created_at": m["created_at"]} if m.get("created_at") else {})} for m in messages if _role_of(m) != UNKNOWN]
+            got = self.reviewer(cname, rows, self.dossier_for_reply(cname)) if self.reviewer else {}
+            if not got.get("ok"):
+                return
+            with self._lock:
+                th = self._threads.get(cname)
+                if not th or compute_thread_fingerprint(cname, th.get("messages") or []) != fp:
+                    return
+                th["review"] = {"fp": fp, **{k: got.get(k) or "" for k in ("verdict", "why", "feel")}, "cards": got.get("reply_cards") or []}
+                if th["review"]["verdict"] in ("好", "砸"):  # 普通的话不出声，也不吵醒手机
+                    self._revision += 1
+                    th["revision"] = self._revision
+                self._persist_locked()
+        except Exception:
+            pass
+        finally:
+            with self._lock:
+                self._reviewing.discard(fp)
+
+    def _is_from_advisor(self, cname: str, text: str) -> bool:
+        """这句是不是点候选发出去的（改过几个字也算）：自己写的不自己夸。"""
+        got = _normalize_msg_text(text)
+        recent = self.store.list_recent_feedback(cname, limit=6) if hasattr(self.store, "list_recent_feedback") else []
+        return any(got and got in (_normalize_msg_text(str(r.get("final_sent_text") or "")), _normalize_msg_text(str(r.get("original_candidate") or ""))) for r in recent)
+
+    @staticmethod
+    def _show_review(out: Dict[str, Any], review: Dict[str, Any]) -> None:
+        """「这句有点像审问」跟在名字后面，能补救的那几句当候选摆出来。"""
+        line = "这句" + str(review.get("why") or ("说得好" if review["verdict"] == "好" else "不太合适"))
+        out["review"] = {"verdict": "good" if review["verdict"] == "好" else "bad", "why": line, "feel": str(review.get("feel") or "")}
+        cards = review.get("cards") or []
+        out["analysis"], out["hint"] = line, "" if cards else line
+        if cards:
+            out["replies"] = [c["text"] for c in cards]
+            out["reply_options"] = [{"id": "", "tag": c.get("tag") or "", "text": c["text"], "expected_reaction": ""} for c in cards]
+            out["replies_fingerprint"], out["reply_state"] = "review:" + str(review["fp"])[:12], "ready"
+
+    # ---- 最近聊过的人：不只列表最上面那一屏
+
+    PEOPLE_DAYS = 7
+
+    @staticmethod
+    def days_ago(label: str) -> int:
+        return list_age_days(label, time.time())
+
+    def wants_people(self, idle_seconds: float) -> bool:
+        """该不该翻一遍列表：手机在用就十分钟一次；平时一小时一次，而且要等你离开电脑。"""
+        now = time.time()
+        with self._lock:
+            age = now - self._people_at
+            if not self.auto_open:
+                return False
+            return age > 600 if now - self._phone_seen < 30 else (age > 3600 and idle_seconds > 60)
+
+    def remember_people(self, sessions: Sequence[Dict[str, Any]]) -> int:
+        """翻列表看到的人记进名单。只记人：不出候选、不切换正在聊的人、不算新消息。"""
+        now = time.time()
+        iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        names = [normalize_contact_name(str(s.get("raw_contact_name") or "")) for s in sessions]
+        new = 0
+        with self._lock:
+            self._people_at = now
+            for s, name in zip(sessions, names):
+                days = list_age_days(s.get("time_label"), now)
+                cname = self._resolve_contact_name_locked(str(s.get("raw_contact_name") or ""), names)
+                if not cname or self._is_duplicate_name_locked(cname):
+                    continue
+                known = self._threads.get(cname)
+                if s.get("kind") != "person":
+                    if known:
+                        known["kind"], known["sure"] = s["kind"], True
+                    continue
+                if days > self.PEOPLE_DAYS and not known:
+                    continue
+                th = known or self._new_thread(cname, now - days * 86400 - len(self._threads) * 0.001, iso)
+                th["kind"], th["sure"] = "person", True
+                preview, unread = str(s.get("latest_preview") or "").strip(), int(s.get("unread_count") or 0)
+                if not th.get("messages") and preview:
+                    role = self._who_said_locked(cname, preview, unread, str(s.get("latest_role") or "other"), now)
+                    at = _dt.datetime.fromtimestamp(now - max(days * 86400, 601), _dt.timezone.utc).isoformat()
+                    th["messages"] = [{"role": role, "text": _PREVIEW_ELLIPSIS_RE.sub("", preview).strip() or preview, "created_at": at, "unsaved": True}]
+                    th.update(latest_preview=preview[:80], latest_role=role, unread_count=unread)
+                new += not known
+                self._threads[cname] = th
+            if new:
+                self._revision += 1
+            self._persist_locked()
+        return new
 
     def _after_settled(self, names: Sequence[str]) -> None:
         """刚弄清「这句是 TA 说的」：补记历史，给跟进的人出候选。"""
@@ -1224,6 +1498,7 @@ class LiveInboxManager:
         dossier: Optional[Dict[str, Any]],
         explicit_request: bool = False,
         answered_query: bool = False,
+        for_draft: bool = False,
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(res, dict):
             return None
@@ -1269,6 +1544,7 @@ class LiveInboxManager:
                 if isinstance(c, dict) and str(c.get("text", "")).strip()
             ]
             th["analysis"] = str(res.get("analysis") or res.get("answer") or "")[:120]
+            th["draft_note"] = str(res.get("analysis") or "")[:16] if for_draft else ""  # 你这句草稿，TA 看了会怎么想
             # 「问军师」的正面回答；自动出句时清空，避免上一次的回答挂在新候选上
             th["answer"] = str(res.get("answer") or "")[:600] if answered_query else ""
             if res.get("intimacy_score") is not None:
@@ -1307,10 +1583,21 @@ class LiveInboxManager:
     ) -> Optional[Dict[str, Any]]:
         reschedule_job: Optional[Tuple[str, str, Dict[str, Any]]] = None
         applied: Optional[Dict[str, Any]] = None
+        self._wait_until_opened(cname)
         if hold_on and not self._wait_until_quiet(cname, fp):
             with self._lock:
                 self._in_flight_reply_fps.discard(fp)
             return None
+        with self._lock:  # 等的这一会儿看到了更多：按最新的想
+            th_now = self._threads.get(cname)
+            fp_now = compute_thread_fingerprint(cname, th_now["messages"]) if th_now and th_now.get("messages") else fp
+            if fp_now != fp and th_copy.get("messages"):
+                self._in_flight_reply_fps.discard(fp)
+                thought = th_now.get("replies_fingerprint") == fp_now and th_now.get("replies")
+                if _role_of(th_now["messages"][-1]) == "me" or fp_now in self._in_flight_reply_fps or thought:
+                    return None  # 你已经回了，或者那边已经有人在想、已经想好了
+                self._in_flight_reply_fps.add(fp_now)
+                fp, th_copy = fp_now, dict(th_now)
         try:
             dossier = self._find_matching_dossier(cname)
             for_reply = self.dossier_for_reply(cname)
@@ -1366,7 +1653,7 @@ class LiveInboxManager:
                 self._partial_reply_fps.discard(fp)
             if isinstance(res, dict):
                 applied = self._apply_generation_result(
-                    cname, fp, res, dossier, explicit_request=explicit_request, answered_query=bool(user_query.strip())
+                    cname, fp, res, dossier, explicit_request=explicit_request, answered_query=bool(user_query.strip()), for_draft=bool(draft.strip())
                 )
                 if isinstance(applied, dict) and applied.get("stale"):
                     applied = None
@@ -1486,6 +1773,9 @@ class LiveInboxManager:
                 return {"ok": False, "error": f"未找到活跃联系人「{normalize_contact_name(contact_name)}」"}
             self._confirm_contact_locked(matched)
             self._active_contact = matched
+            self._picked = (matched, time.time())
+            self._phone_in = (matched, self._phone_in[1] if self._phone_in[0] == matched else time.time(), time.time())
+            self.on_phone_moved()
             self._pinned_contact = matched
             self._pinned_until = time.time() + max(10.0, pin_seconds)
             self._user_focused_contacts.add(matched)
@@ -1540,6 +1830,11 @@ class LiveInboxManager:
         out["kind"] = out.get("kind") or "person"
         out["reply_state"] = r_state
         out["reply_error"] = r_err
+        noted = thread.get("review") or {}
+        out.pop("review", None)
+        if self.review_on and noted.get("fp") == cur_fp and noted.get("verdict") in ("好", "砸") and r_state == "not_needed":
+            self._show_review(out, noted)
+            r_state = out["reply_state"]
         plan = self._rapport_card_locked(cname, thread)
         if plan:
             out["plan"] = plan
@@ -1627,11 +1922,17 @@ class LiveInboxManager:
     ) -> Dict[str, Any]:
         """Return compact delta-aware inbox snapshot for iPhone Keyboard polling (strictly additive schema)."""
         with self._lock:
+            moved = time.time() - self._phone_seen > 600  # 好久没用键盘了：叫醒伴侣，顺便把最近聊过的人翻一遍
+            self._phone_seen = time.time()
             pref = self._resolve_contact_name_locked(preferred_contact) if preferred_contact else ""
             if pref:
                 who, since, asked = self._phone_in
                 now = time.time()
-                self._phone_in = (pref, since if who == pref and now - asked <= 35 else now, now)
+                stays = who == pref and now - asked <= 35
+                self._phone_in = (pref, since if stays else now, now)
+                moved = moved or not stays
+            if moved:
+                self.on_phone_moved()
             # Long-pollers already hold the full state for their locked contact: same revision means nothing to send.
             # A client ahead of us (data dir reset) must get the full state, not "unchanged" forever.
             same_rev = since_rev > 0 and since_rev == self._revision
@@ -1648,7 +1949,11 @@ class LiveInboxManager:
             # 只有真人：服务号、公众号、群都不摆出来；等你回的排前面
             now = time.time()
             ordered = sorted(
-                (t for t in self._threads.values() if t.get("kind", "unknown") not in ("group", "service")),
+                (
+                    t for t in self._threads.values()
+                    if t.get("kind", "unknown") not in ("group", "service")
+                    and (now - float(t.get("last_activity_ts", 0.0)) <= (self.PEOPLE_DAYS + 1) * 86400 or t["contact_name"] in self._user_focused_contacts)
+                ),
                 key=lambda t: (self._is_waiting_for_me(t, now, 1800), float(t.get("last_activity_ts", 0.0))),
                 reverse=True,
             )
@@ -1667,7 +1972,7 @@ class LiveInboxManager:
             certain = bool(pref and selected_name == pref) or bool(read_now) or self._is_contact_certain_locked(selected_name)
             suggested = [] if certain else self._suggested_contacts_locked()
             active_contacts = []
-            for t in ordered[:8]:
+            for t in ordered[:24]:
                 t_name = t["contact_name"]
                 t_state, _ = self._compute_reply_state_locked(t_name, t)
                 active_contacts.append(
@@ -1769,6 +2074,7 @@ class LiveInboxManager:
                 return {"ok": False, "error": "没有这个会话"}
             now = time.time()
             self._confirm_contact_locked(cname)
+            self._picked = (cname, now)
             th["answered_ts"] = now
             if th.get("kind", "unknown") not in ("group", "service"):  # 用键盘回过的人，以后自动跟进，不用先点一下
                 self._user_focused_contacts.add(cname)
@@ -1796,6 +2102,7 @@ class LiveInboxManager:
             self._persist_locked()
         if mine and hasattr(self.store, "relabel_as_mine"):
             self.store.relabel_as_mine(cname, mine)
+        self._review_later(cname)
         return {"ok": True, "relabelled": bool(mine)}
 
     def _is_contact_certain_locked(self, name: Optional[str]) -> bool:

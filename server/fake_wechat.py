@@ -111,7 +111,9 @@ class FakeWeChat:
             f = font(11 * k)
             tw = f.getlength(stamp) if f else len(stamp) * 6 * k
             self._text(int(298 * k) - tw, y + int(1 * k), stamp, 11 * k, light or c["dim"])
-            self._text(x + size + int(10 * k), y - int(2 * k), s["name"], 14 * k, light or c["name"], limit=int(298 * k) - tw - x - size - 32 * k)
+            end = self._text(x + size + int(10 * k), y - int(2 * k), s["name"], 14 * k, light or c["name"], limit=int(298 * k) - tw - x - size - 32 * k)
+            if s.get("company"):  # 企业微信的人：名字后面跟着橙色的「@公司」
+                self._text(end + int(2 * k), y - int(2 * k), "@" + s["company"], 14 * k, (250, 157, 59), limit=int(298 * k) - tw - end - 14 * k)
             self._text(x + size + int(10 * k), y + int(20 * k), str(s.get("preview", "")), 12 * k, light or c["dim"], limit=168 * k)
             badge = s.get("badge")
             if badge is not None:

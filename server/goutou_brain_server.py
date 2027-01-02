@@ -56,7 +56,7 @@ try:
         run_true_deep_dream,
     )
     from server.tool_forge import ToolForgeManager
-    from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats, get_picture
+    from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats, get_picture, make_chat_opener
 except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
@@ -79,7 +79,7 @@ except ImportError:
         run_true_deep_dream,
     )
     from tool_forge import ToolForgeManager
-    from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats, get_picture
+    from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats, get_picture, make_chat_opener
 
 
 
@@ -92,7 +92,7 @@ def _project_version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "5.0.26"
+    return "5.0.27"
 
 
 VERSION = _project_version()
@@ -1526,6 +1526,7 @@ class GoutouBrainServer:
         self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._known_about)
         self.live_inbox.rapport = self.rapport
         self.rapport.on_update = self.live_inbox.note_rapport_changed
+        self.live_inbox.reviewer = lambda *a: self.reply_engine.review_mine(*a) if self.reply_engine.is_llm_ready() else {}
         self.pictures = PictureReader()  # 本机看图，图片不出电脑；没装模型就当看不见
         self.live_inbox.pictures, self.live_inbox.get_picture = self.pictures, get_picture
         self.wechat_companion = WeChatCompanionLoop(
@@ -1534,6 +1535,8 @@ class GoutouBrainServer:
             keep_bottom=keep_wechat_bottom,
             on_demand=on_demand_wechat,
             auto_hide_seconds=auto_hide_seconds,
+            guide=self.live_inbox,
+            opener=make_chat_opener(),
         )
         self._enable_wechat_companion = enable_wechat_companion
         self.dream_daemon = DreamDaemon(self.store.run_dream_compaction, interval_seconds=1800.0)
@@ -2014,6 +2017,14 @@ class GoutouBrainServer:
                     wait_replies = bool(body.get("wait_for_replies", False))
                     res = app.live_inbox.set_focus(cname, wait_for_replies=wait_replies)
                     self._send_json(200 if res.get("ok") else 404, res)
+                    return
+
+                if path == "/v1/live/switches":  # App 里的两个开关：自动点开正在聊的人、点评自己发的话。不带就只看现状
+                    if isinstance(body.get("auto_open"), bool):
+                        app.live_inbox.set_auto_open(body["auto_open"])
+                    if isinstance(body.get("review_mine"), bool):
+                        app.live_inbox.set_review(body["review_mine"])
+                    self._send_json(200, {"ok": True, "auto_open": app.live_inbox.auto_open, "review_mine": app.live_inbox.review_on})
                     return
 
                 if path == "/v1/live/relation":

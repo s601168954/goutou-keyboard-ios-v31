@@ -237,6 +237,57 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(buttons(in: bar).contains { $0.accessibilityValue == "发了图，电脑点开才看得到" })
     }
 
+    /// 点评你自己刚发的那句：说砸了名字后面橙色提醒、给能补救的话；说得好是绿色；普通的话不出声
+    func testWhatYouJustSaidIsRatedOnlyWhenItMatters() throws {
+        func sent(_ name: String, review: [String: Any]?, replies: [String], analysis: String, state: String, hint: String = "", revision: Int) throws -> GoutouLiveInboxSnapshot {
+            var thread: [String: Any] = [
+                "contact_name": name, "messages": [["role": "other", "text": "今天面试卡住了"], ["role": "me", "text": "哦"]],
+                "replies": replies, "analysis": analysis, "reply_state": state, "hint": hint, "replies_fingerprint": replies.isEmpty ? "" : "review:\(revision)",
+            ]
+            thread["review"] = review
+            return try XCTUnwrap(GoutouLiveInboxSnapshot.parse(from: [
+                "ok": true, "revision": revision, "active_contact": name, "active_contacts": [["contact_name": name, "unread_count": 0, "latest_role": "me"]], "active_thread": thread,
+            ] as [String: Any]))
+        }
+        let (vc, window) = makeKeyboard()
+        defer { window.isHidden = true }
+        let name = "阿\(UUID().uuidString.prefix(4))"
+        let bar = try XCTUnwrap(vc.topBarForTesting)
+        vc.applyLiveInboxSnapshotForTesting(try sent(name, review: ["verdict": "bad", "why": "这句太敷衍了"], replies: ["刚在想怎么说", "后来你怎么接的"], analysis: "这句太敷衍了", state: "ready", revision: 3))
+        vc.refreshTopBarForTesting()
+        guard case .smartReplies(_, let items, _, _, _, let stage) = bar.currentStateForTesting else { return XCTFail("\(bar.currentStateForTesting)") }
+        XCTAssertEqual(items, ["刚在想怎么说", "后来你怎么接的"])
+        XCTAssertEqual(stage, "这句太敷衍了")
+        XCTAssertEqual(bar.noteTone, .bad)
+        let pill = try XCTUnwrap(buttons(in: bar).first { $0.title(for: .normal) == name })
+        XCTAssertEqual(pill.attributedTitle(for: .normal)?.attribute(.foregroundColor, at: name.count + 3, effectiveRange: nil) as? UIColor, .systemOrange)
+
+        // 说得好、没什么要添的：只在名字后面说一声
+        vc.applyLiveInboxSnapshotForTesting(try sent(name, review: ["verdict": "good", "why": "这句她爱听"], replies: [], analysis: "这句她爱听", state: "not_needed", hint: "这句她爱听", revision: 4))
+        vc.refreshTopBarForTesting()
+        XCTAssertEqual(bar.noteTone, .good)
+        XCTAssertTrue(buttons(in: bar).contains { $0.accessibilityValue == "这句她爱听" })
+        // 普通的话：什么都不说
+        vc.applyLiveInboxSnapshotForTesting(try sent(name, review: nil, replies: [], analysis: "", state: "not_needed", revision: 5))
+        vc.refreshTopBarForTesting()
+        XCTAssertEqual(bar.noteTone, .plain)
+        XCTAssertFalse(buttons(in: bar).contains { ($0.accessibilityValue ?? "").hasPrefix("这句") })
+
+        // 润色时：先说你这句草稿给人的感觉
+        bar.render(.smartReplies(personName: name, items: ["今天咋样"], isRewrite: true, stage: "有点像审问"))
+        XCTAssertTrue(labels(in: bar).contains("有点像审问"))
+        bar.render(.smartReplies(personName: name, items: ["今天咋样"], isRewrite: true))
+        XCTAssertTrue(labels(in: bar).contains("润色"))
+    }
+
+    /// 最近聊过的人都在名单里，横着滑得到，不是只有前几个
+    func testEveryoneYouTalkedToRecentlyIsListed() {
+        let bar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: 38))
+        let contacts = (1...20).map { GoutouLiveContactSummary(contactName: "朋友\($0)", personID: "", unreadCount: 0, latestPreview: "好", latestRole: "other", hasReplies: false, revision: 1) }
+        bar.render(.contactSwitcher(contacts: contacts, activeContact: nil))
+        XCTAssertEqual(buttons(in: bar).compactMap { ($0 as? NineKeyButton)?.payload }.filter { $0.hasPrefix("朋友") }.count, 20)
+    }
+
     /// 看错了能改：改过的以你为准；点「自动判断」就交还给军师
     func testYourCorrectionWinsUntilYouHandItBack() throws {
         let menu = WeTypeQuickMenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 198))

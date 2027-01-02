@@ -105,6 +105,10 @@ final class KeyboardViewController: UIInputViewController {
     var activeLiveHint = ""
     /// TA 这会儿想要什么（想被夸一句、要句准话）：有候选时跟在名字后面
     var activeLiveWant = ""
+    /// 点评你自己刚发的那句：good / bad，普通的话为空
+    var activeLiveReview = ""
+    /// 润色时：TA 看到你这句草稿会怎么想
+    var activeDraftNote = ""
     var activeLiveStopLossLevel: Int = 0
     var activeLiveProbeQuestion: String = ""
     var activeAdoptedDraft: ActiveAdoptedDraft?
@@ -859,6 +863,8 @@ final class KeyboardViewController: UIInputViewController {
         activeLivePlan = nil
         activeLiveHint = ""
         activeLiveWant = ""
+        activeLiveReview = ""
+        activeDraftNote = ""
         activeSmartReplies = []
         activeReplyOptions = []
         activeSmartHeadline = ""
@@ -3393,6 +3399,7 @@ extension KeyboardViewController {
             }
         }
 
+        weTypeTopBar?.noteTone = WeTypeTopBarView.NoteTone(review: activeLiveReview)
         if !isCurrentContactSuppressed && !pendingBurstQueue.isEmpty {
             draftAdvisor.interrupted()
             updateKeyboardHeight(for: weTypeSmartHeight)
@@ -3419,7 +3426,7 @@ extension KeyboardViewController {
                 isRewrite: draftLengthBeforeRewrite > 0,
                 intimacyScore: currentScore,
                 hasOtherUnread: hasUnreadSmartReply,
-                stage: activeLiveWant.isEmpty ? activeLivePlan?.badge ?? "" : activeLiveWant
+                stage: draftLengthBeforeRewrite > 0 ? activeDraftNote : (activeLiveWant.isEmpty ? activeLivePlan?.badge ?? "" : activeLiveWant)
             ))
         } else if !activeAssociations.isEmpty && keyboardPrefs.bigramPredictionEnabled {
             draftAdvisor.interrupted()
