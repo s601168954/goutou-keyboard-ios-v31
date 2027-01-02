@@ -244,6 +244,9 @@ _account_free_at: Dict[str, float] = {}
 _account_waiting: Dict[str, int] = {prefix: 0 for prefix in ONE_AT_A_TIME}  # 有几句正在聊的在排队
 _account_guard = threading.Lock()
 _BREATHER_SECONDS = 0.4  # 两个请求之间喘口气
+# 这种账号不管发得多慢，问到二十来句就会被收回登录（2027-01-02 对着网关记录数的）：不急的活儿一小时最多问这么几次
+BACKGROUND_PER_HOUR = 6
+_account_background: Dict[str, List[float]] = {prefix: [] for prefix in ONE_AT_A_TIME}
 
 
 class _GiveWay(Exception):
@@ -271,6 +274,13 @@ def _call_one_model(
         return _send_to_model(base_url, api_key, model, system_prompt, user_prompt, temperature, max_tokens, timeout, on_text)
     began = time.monotonic()
     if background:
+        with _account_guard:
+            spent = _account_background[lane]
+            spent[:] = [t for t in spent if began - t < 3600]
+            if len(spent) >= BACKGROUND_PER_HOUR:
+                return None, "saved", "省给正在聊的"
+            spent.append(began)
+
         def on_text(_text: str) -> None:
             return None
 
@@ -339,6 +349,9 @@ def _send_to_model(
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    if "//127.0.0.1" in endpoint or "//localhost" in endpoint:
+        # 告诉本机网关（Magpie）这是同一场对话：不然每句都算新会话，还轮着用每个账号，要掉一起掉
+        headers["X-Magpie-Session"] = time.strftime("goutou-%Y%m%d")
     if on_text is not None:
         payload["stream"] = True
     deadline = time.monotonic() + timeout
@@ -1671,6 +1684,10 @@ class GoutouBrainServer:
         )
         self._llm_json_fn = llm_fn
         self.feedback_reconciler = FeedbackReconciler(self.store)
+        embedder = Embedder()
+        # 照活教材写（docs/恋爱框架.md）2027-01-02 盲评没过：更接得住话，可「像真人」从 4.9 掉到 3.8。
+        # 先不用，还照写死的范例写；要试就在 llm_config.json 里加 "coached": true
+        book = Playbook(embed=embedder) if (saved_llm or {}).get("coached") is True else None
         self.reply_engine = FastReplyEngine(
             store=self.store,
             violates_fn=violates_hard_constraints,
@@ -1680,9 +1697,10 @@ class GoutouBrainServer:
             fast_model=fast_model or deep_model,
             deep_model=deep_model or fast_model,
             also_models=self._also_ask(saved_llm),
-            playbook=Playbook(embed=Embedder()),
+            playbook=book,
         )
-        threading.Thread(target=self.reply_engine.playbook.warm, name="goutou-lessons", daemon=True).start()
+        if book:
+            threading.Thread(target=book.warm, name="goutou-lessons", daemon=True).start()
         self.live_inbox = LiveInboxManager(
             store=self.store,
             reply_generator=(self.reply_engine.generate_for_inbox if self.reply_engine.is_llm_ready() else None),
@@ -1690,10 +1708,10 @@ class GoutouBrainServer:
         )
         self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._known_about)
         self.live_inbox.rapport = self.rapport
-        self.memory = Memory(self.store, self._ask_rapport, self.reply_engine.playbook.embed)
+        self.memory = Memory(self.store, self._ask_rapport, embedder)
         self.rapport.then, self.reply_engine.memory = self.memory.learn, self.memory
         self.rapport.on_update = self.live_inbox.note_rapport_changed
-        self.live_inbox.opener_writer = lambda *a: self.reply_engine.open_talk(*a)
+        self.live_inbox.opener_writer = (lambda *a: self.reply_engine.open_talk(*a)) if book else None
         self.live_inbox.reviewer = lambda *a: self.reply_engine.review_mine(*a) if self.reply_engine.is_llm_ready() else {}
         self.pictures = PictureReader()  # 本机看图，图片不出电脑；没装模型就当看不见
         self.live_inbox.pictures, self.live_inbox.get_picture = self.pictures, get_picture
@@ -1845,7 +1863,7 @@ class GoutouBrainServer:
                 "fast_model": f_model,
                 "deep_model": d_model,
                 "vision_model": v_model,
-                **({"also_models": saved["also_models"]} if isinstance(saved.get("also_models"), list) else {}),
+                **{k: saved[k] for k in ("also_models", "coached") if k in saved},
                 "updated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             }
             self._write_llm_config(payload)

@@ -2640,7 +2640,7 @@ Write-Output ("OK:" + ($results -join ","))
                 pass
 
             def do_POST(self):
-                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                seen.append({**json.loads(self.rfile.read(int(self.headers["Content-Length"]))), "session": self.headers.get("X-Magpie-Session")})
                 raw = json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(raw)))
@@ -2661,6 +2661,8 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(seen[0]["messages"][-1]["content"], "这次的聊天")
         self.assertEqual(set(json.loads(seen[0]["messages"][2]["content"])["replies"][0]), {"tag", "text"})
         self.assertEqual([m["role"] for m in seen[1]["messages"]], ["system", "user"])
+        self.assertTrue(seen[0]["session"].startswith("goutou-2"))
+        self.assertEqual(seen[0]["session"], seen[1]["session"])  # 一天的请求算同一场对话，认准一个账号用
 
         # 恋爱的范例绝不能拿去教怎么回同事
         captured = []
@@ -2947,6 +2949,10 @@ Write-Output ("OK:" + ($results -join ","))
         slow_one.join(5)
         self.assertEqual(got["back"][1], "gave_way")
         self.assertEqual(gbs._call_openai_json_detailed(url, "", "workbuddy/a:max", "s", "急", background=True)[0], {"ok": 1})  # 没人排队就照常看完
+        gbs._account_background["workbuddy/"][:] = [_time.monotonic()] * gbs.BACKGROUND_PER_HOUR
+        self.assertEqual(gbs._call_openai_json_detailed(url, "", "workbuddy/a:max", "s", "急", background=True)[1], "saved")  # 这一小时后台问够了
+        self.assertEqual(gbs._call_openai_json_detailed(url, "", "workbuddy/a:max", "s", "急", on_text=lambda _t: None)[0], {"ok": 1})  # 正在聊的不受限
+        gbs._account_background["workbuddy/"].clear()
 
     def test_58_tells_who_they_are_and_how_far_you_got(self) -> None:
         import datetime as _dt

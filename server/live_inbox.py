@@ -475,6 +475,7 @@ class LiveInboxManager:
         self._people_at = 0.0  # 上次翻完会话列表是什么时候
         self._people_again = 0.0  # 翻到一半被打断，到这时候再来
         self._phone_seen = 0.0  # 手机键盘最近一次来问
+        self._began = time.time()
         self._phone_came = 0.0  # 这次是什么时候打开键盘的
         self.reviewer: Optional[Callable[..., Dict[str, Any]]] = None  # 点评你自己发的那句；由服务端装上
         self.review_on = True  # App 里能关
@@ -1291,6 +1292,9 @@ class LiveInboxManager:
                     fp = compute_thread_fingerprint(cname, th["messages"])
                     if th.get("replies_fingerprint") == fp or fp in self._in_flight_reply_fps:
                         continue
+                    if self._left_unread_locked(th, now_ts):
+                        th["owed"] = fp
+                        continue
                     self._in_flight_reply_fps.add(fp)
                     jobs_to_generate.append((cname, fp, dict(th)))
                     in_a_row = now_ts - self._last_incoming.get(cname, 0.0) < self.BURST_GAP
@@ -1357,6 +1361,21 @@ class LiveInboxManager:
 
     # 隔这么近又来一句：TA 在连着说。停够 `QUIET_SECONDS` 再想；标题写着「正在输入」就再等等
     BURST_GAP, QUIET_SECONDS, TYPING_PATIENCE = 12.0, 1.6, 6.0
+
+    def _left_unread_locked(self, thread: Dict[str, Any], now: float) -> bool:
+        """你不在手机前，上次替你写好的还没人看过，TA 又说了新的：先欠着，你来了再写，别白问模型。"""
+        here = max(self._phone_seen, self._began)
+        return now - here > self.PHONE_STAYS and (parse_iso_time(thread.get("replies_generated_at")) or 0.0) > here
+
+    def _write_owed_locked(self, names: Sequence[Optional[str]]) -> None:
+        """你来了：把欠着的补上。"""
+        for name in names:
+            th = self._threads.get(name or "")
+            fp = th.pop("owed", "") if th else ""
+            if not fp or not self.reply_generator or fp in self._in_flight_reply_fps or fp != compute_thread_fingerprint(name, th["messages"]):
+                continue
+            self._in_flight_reply_fps.add(fp)
+            threading.Thread(target=self._run_reply_prefetch, args=(name, fp, dict(th)), name=f"goutou-live-owed-{fp[:6]}", daemon=True).start()
 
     def _wait_until_quiet(self, cname: str, fp: str) -> bool:
         """等 TA 说完。返回 False：又来了新的，这次不用想了，让后面那次去想。"""
@@ -1626,6 +1645,8 @@ class LiveInboxManager:
                 fp = compute_thread_fingerprint(cname, th["messages"])
                 followed = self._is_followed_person_locked(cname, th)
                 go = bool(self.reply_generator and followed and fp not in self._in_flight_reply_fps and th.get("replies_fingerprint") != fp)
+                if go and self._left_unread_locked(th, time.time()):
+                    th["owed"], go = fp, False
                 if go:
                     self._in_flight_reply_fps.add(fp)
                 copy = dict(th)
@@ -2059,7 +2080,7 @@ class LiveInboxManager:
                 out["reply_options"] = [{"id": "", "tag": c["tag"], "text": c["text"], "expected_reaction": ""} for c in cards]
                 out["replies_fingerprint"] = "open:" + hashlib.sha1("|".join(lines).encode("utf-8")).hexdigest()[:12]
                 out["reply_state"] = "ready"
-        for inside in ("face", "seen", "born", "gone", "opening"):  # 电脑自己认人、记事用的，手机用不着
+        for inside in ("face", "seen", "born", "gone", "opening", "owed"):  # 电脑自己认人、记事用的，手机用不着
             out.pop(inside, None)
         return out
 
@@ -2226,6 +2247,7 @@ class LiveInboxManager:
                 selected_name = None  # 早就不在名单里的人；群和服务号不用回
             if not selected_name and ordered:
                 selected_name = ordered[0]["contact_name"]
+            self._write_owed_locked([selected_name])
             active_thread = (
                 self._serialize_thread_locked(selected_name, self._threads[selected_name], chosen=bool(pref) and selected_name == pref)
                 if (selected_name and selected_name in self._threads)
@@ -2234,6 +2256,7 @@ class LiveInboxManager:
 
             certain = bool(pref and selected_name == pref) or bool(read_now) or self._is_contact_certain_locked(selected_name)
             suggested = [] if certain else self._suggested_contacts_locked()
+            self._write_owed_locked(suggested)
             active_contacts = []
             for t in ordered[:24]:
                 t_name = t["contact_name"]

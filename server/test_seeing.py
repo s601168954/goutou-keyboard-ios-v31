@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import sys
 import tempfile
 import time
@@ -907,6 +908,29 @@ class WhoSaidItTests(unittest.TestCase):
         # 第一句马上想；后面两句只在停下来以后想一次，三句都看得到
         self.assertLessEqual(len(self.asked), 2)
         self.assertEqual([m["text"] for m in self.asked[-1]["messages"]], ["我跟你说", "今天我们老板", "居然请客了"])
+
+    def test_nobody_looking_is_not_worth_asking_again(self) -> None:
+        talk = [{"role": "other", "text": "在吗"}]
+        self.see(open_chat=chat("测试甲", talk))  # 你不在，也先替你写好一份
+        self.assertEqual(len(self.asked), 1)
+        self.inbox._began -= 600
+        self.inbox._threads["测试甲"]["replies_generated_at"] = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(minutes=5)).isoformat()
+        for text in ("你人呢", "算了你先忙", "晚点说"):
+            talk.append({"role": "other", "text": text})
+            self.see(open_chat=chat("测试甲", list(talk)))
+        self.assertEqual(len(self.asked), 1)  # 那份还没人看过，就不一句一句重写
+        box = self.inbox.get_inbox()
+        self.assertEqual(box["active_thread"]["reply_state"], "generating")  # 你一来就补
+        self.assertNotIn("owed", box["active_thread"])
+        for _ in range(100):
+            if len(self.asked) == 2 and self.inbox.get_inbox()["active_thread"]["reply_state"] == "ready":
+                break
+            time.sleep(0.02)
+        self.assertEqual([m["text"] for m in self.asked[-1]["messages"]], ["在吗", "你人呢", "算了你先忙", "晚点说"])
+        self.assertEqual(len(self.asked), 2)
+        talk.append({"role": "other", "text": "对了"})
+        self.see(open_chat=chat("测试甲", talk))  # 你就在手机前：照常马上写
+        self.assertEqual(len(self.asked), 3)
 
     def test_a_moving_sticker_is_one_message(self) -> None:
         sticker = lambda key: {"role": "other", "text": "[图片]", "kind": "image", "image": key}
