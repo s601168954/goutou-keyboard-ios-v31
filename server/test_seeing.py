@@ -119,6 +119,30 @@ class WindowEyesTests(unittest.TestCase):
                 self.assertIsNotNone(get_picture(chat_now["messages"][0]["image"]))
 
 
+class AboutMeTests(unittest.TestCase):
+    """TA 问你叫什么、做什么的：填过就照实说，没填过也不装傻。"""
+
+    def test_profile_from_the_app_reaches_the_prompt(self) -> None:
+        from server.reply_engine import FastReplyEngine, about_me
+
+        self.assertEqual(about_me({"nickname": "陈默", "occupation": "产品经理", "city": " ", "lately": "在学露营"}), "叫陈默；工作：产品经理；最近：在学露营")
+        self.assertEqual((about_me(None), about_me({}), about_me({"summary": "爱打球"})), ("", "", "爱打球"))
+        with tempfile.TemporaryDirectory() as d:
+            store, seen = BrainStore(Path(d)), []
+
+            def fake(system: str, user: str, *_a: Any, **_k: Any) -> Dict[str, Any]:
+                seen.append(system + "\n" + user)
+                return {"replies": [{"text": "我叫陈默，你呢"}, {"text": "陈默，耳东陈"}, {"text": "叫我陈默就行"}]}
+
+            engine = FastReplyEngine(store, lambda *_: None, llm_json_fn=fake, fast_model="m")
+            engine.generate("测试甲", [{"role": "other", "text": "你叫什么呀"}])
+            self.assertNotIn("关于你自己", seen[-1])
+            self.assertIn("再给一条开头让他自己接着打", seen[-1])
+            store.set_meta("self_profile", {"nickname": "陈默"})
+            engine.generate("测试甲", [{"role": "other", "text": "你叫什么呀"}])
+            self.assertIn("关于你自己（TA 问到就照实说，没问别硬塞）：叫陈默", seen[-1])
+
+
 class PictureReaderTests(unittest.TestCase):
     def test_what_it_is(self) -> None:
         self.assertEqual(picture_reader.parse_what("照片\n砂锅里盛着红烧肉。"), ("照片", "砂锅里盛着红烧肉"))

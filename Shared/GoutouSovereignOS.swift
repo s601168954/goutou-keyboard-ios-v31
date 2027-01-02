@@ -1401,6 +1401,18 @@ enum GoutouSovereignBrainClient {
         await performJSONWithStatus(req, timeout: timeout).json
     }
 
+    /// 「我是谁」告诉电脑端：TA 问你叫什么、做什么的，军师才能照实答。
+    @available(iOS 15.0, macOS 12.0, *)
+    @discardableResult
+    static func pushSelfProfile(config: GoutouConfig, fields: [String: String], timeoutSeconds: TimeInterval = 4.0) async -> Bool {
+        guard !fields.isEmpty, let base = config.resolvedBrainServerBaseURL,
+              let req = makeRequest(
+                  url: base.appendingPathComponent("v1/sync/push"), method: "POST", token: config.brainServerToken,
+                  body: ["self_profile": fields], timeout: timeoutSeconds
+              ) else { return false }
+        return await performJSON(req, timeout: timeoutSeconds) != nil
+    }
+
     /// v5.0.9：iOS → PC 私有大脑增量同步（让 Web 指挥台、DreamDaemon、`/v1/dag/plan` 不再面对空数据库）。
     @available(iOS 15.0, macOS 12.0, *)
     @discardableResult

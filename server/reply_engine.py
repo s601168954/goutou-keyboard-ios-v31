@@ -416,13 +416,30 @@ _DONE_RE = re.compile(r"(?:已经|刚刚?|都)(?:订|定|约|买|发|转|付|交
 _ASKING_RE = re.compile(r"[?？吗]|行不|好不|可以不|怎么样|如何|呢$|要不")
 
 
-def find_fabrication(reply: str, known_text: str) -> Optional[str]:
+_COUNT_RE = re.compile(r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十]+)[多来]?(?:年|个?月|天|周|岁|度|斤|次|回|遍|个|厘米|公分|平|米|号|级|楼)")
+_ASKS_COUNT_RE = re.compile(r"(?<!好)几|多久|多少|多大|多高|多长|多重")
+# 「好像是张总」：没提过的人。容易和别的字连着读错的姓（曾经理解、对方总是、谢谢老师）不放进来
+_SOMEONE_RE = re.compile(
+    r"(?:(?<![一二两三四每这上下本整])周|[王李张刘陈杨赵黄吴徐孙胡朱林郭马罗梁宋郑韩唐冯董萧曹袁邓傅沈彭吕苏卢蒋蔡贾丁魏薛叶潘杜戴汪姜姚谭廖邹熊陆郝孔崔邱秦侯邵孟汤尹黎乔赖龚])"
+    r"(?:总(?![是之共体要会觉在算结归有能额数量计])|经理|主任|老师|姐|哥|董)"
+)
+
+
+def find_fabrication(reply: str, known_text: str, question: str = "") -> Optional[str]:
     """Return the concrete claim in `reply` that nobody mentioned (time / money / something already done), else None.
 
     Proposing a time as a question is fine; asserting one is not.
+    `question`：TA 刚问的。问「谈了多久」「多少度的」，真数字只有用户知道，写出来的都是编的。
     """
     txt = str(reply or "")
     known = str(known_text or "")
+    who = _SOMEONE_RE.search(txt)
+    if who and who.group(0) not in known:
+        return who.group(0)
+    if question and _ASKS_COUNT_RE.search(question):
+        for m in _COUNT_RE.finditer(txt):
+            if m.group(0) not in known:
+                return m.group(0)
     if not _ASKING_RE.search(txt):
         for m in _CLOCK_RE.finditer(txt):
             tok = m.group(0)
@@ -463,6 +480,15 @@ def render_context(messages: List[Dict[str, Any]]) -> str:
         prev = cur or prev
         lines.append(f"{'我' if m.get('role') == 'me' else '对方'}: {text}")
     return "\n".join(lines)
+
+
+def about_me(profile: Any) -> str:
+    """App 里「我的真实档案」→ 一句话。"""
+    if not isinstance(profile, dict):
+        return ""
+    labels = (("nickname", "叫"), ("city", "在"), ("occupation", "工作："), ("hobbies", "平时："), ("lately", "最近："), ("style", "性格："), ("rules", "底线："))
+    bits = [f"{label}{str(profile.get(key) or '').strip()[:60]}" for key, label in labels if str(profile.get(key) or "").strip()]
+    return "；".join(bits) or str(profile.get("summary") or profile.get("bio") or "").strip()[:120]
 
 
 def unanswered(messages: Sequence[Dict[str, Any]]) -> List[str]:
@@ -780,13 +806,15 @@ class FastReplyEngine:
 
         # 对这个人点过「换一批」的句子，只在本地拦掉原句，不塞进提示词
         refused = self.store.list_refused(cname) if not draft and hasattr(self.store, "list_refused") else []
+        # 刚说过的原话也不再给：连着两次「来」就是在敷衍
+        refused = refused + [str(m.get("text") or "") for m in (messages or []) if m.get("role") == "me"][-4:]
 
         recent_msgs = [m for m in (messages or []) if str(m.get("text") or "").strip()][-MAX_CONTEXT_MESSAGES:]
         said = unanswered(recent_msgs)  # TA 刚说的、你还没回的，可能一口气好几条
         last_other = "\n".join(said) or next((m.get("text", "") for m in reversed(recent_msgs) if m.get("role") == "other"), "")
         my_turn_done = bool(recent_msgs) and recent_msgs[-1].get("role") == "me"
         context_text = render_context(recent_msgs)
-        known_text = "\n".join([context_text, draft, user_query, *facts])
+        known_text = "\n".join([cname, context_text, draft, user_query, *facts, about_me(self.store.get_meta("self_profile"))])
 
         # TA 说过今天体检、昨天面试：到日子了就带上，能问一嘴才显得上心
         group = voice.scene_group(scene, romantic_ok)
@@ -861,6 +889,7 @@ class FastReplyEngine:
             my_turn_done=my_turn_done,
             hard_constraints=hard_constraints,
             want_first=group in voice.WANT_FIRST_GROUPS and not draft.strip(),
+            mine=next((str(m.get("text") or "") for m in reversed(recent_msgs) if m.get("role") == "me"), ""),
         )
 
         # 备注名是用户自己起的，聊天里没出现过就别拿来叫人（「晚安 小雨」）；同事、客户、家人叫一声很正常
@@ -870,7 +899,7 @@ class FastReplyEngine:
         habits = self._typing_habits(cname)
 
         def vet(out: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-            got = self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text, habits=habits)
+            got = self._parse_and_vet_llm_output(out, cname, hard_constraints, exclude_replies=excluded + refused, known_text=known_text, habits=habits, question=last_other)
             if got and not calls_by_name:
                 got["reply_cards"] = [c for c in got["reply_cards"] if nickname not in c["text"]]
             return got if got and got["reply_cards"] else None
@@ -996,7 +1025,8 @@ class FastReplyEngine:
 
     def _scoped_edit_pairs(self, cname: str, relationship: str) -> List[Dict[str, Any]]:
         """Edits made for this person first, then for people in the same kind of relationship; never borrow across kinds."""
-        pairs = self.store.list_recent_edit_pairs(limit=60)
+        # 「上次去的是…」是留给他自己填的半句，填完不算改口气
+        pairs = [p for p in self.store.list_recent_edit_pairs(limit=60) if not str(p.get("original_candidate") or "").endswith(voice.STARTER)]
         rel_by_name: Dict[str, str] = {}
         if hasattr(self.store, "list_dossiers"):
             for d in self.store.list_dossiers():
@@ -1064,10 +1094,9 @@ class FastReplyEngine:
         parts = [voice.INTRO, voice.relation_rule(relationship, group), *aim, voice.STYLE, voice.NO_FABRICATION]
         if facts:
             parts.append(f"关于 TA 的事（是 TA 的，不是你的）：{'；'.join(facts[:8])}")
-        if isinstance(self_profile, dict):
-            bio = str(self_profile.get("summary") or self_profile.get("bio") or "").strip()
-            if bio:
-                parts.append(f"用户本人背景：{bio[:120]}")
+        me = about_me(self_profile)
+        if me:
+            parts.append(f"关于你自己（TA 问到就照实说，没问别硬塞）：{me}")
         if habit:
             parts.append(habit)
         if style_rules:
@@ -1106,6 +1135,7 @@ class FastReplyEngine:
         my_turn_done: bool = False,
         hard_constraints: Sequence[str] = (),
         want_first: bool = False,
+        mine: str = "",
     ) -> str:
         lines = [f"聊天对象：{cname}"]
         if context_text:
@@ -1117,6 +1147,13 @@ class FastReplyEngine:
             blind = voice.unseen(said)
             if blind:
                 lines.append(blind)
+            asked = "\n".join(said)
+            if voice.is_asking_me(asked) and voice._has("asks_open", asked):
+                lines.append(voice.ASKED_OPEN)
+            if want_first and voice.is_asking_me(asked):
+                lines.append(voice.ASKED)
+            elif want_first and voice.is_lull(said, mine):
+                lines.append(voice.LULL)
         if draft.strip():
             lines.append(f"用户输入框当前草稿：{draft.strip()}")
         if user_query.strip():
@@ -1136,6 +1173,7 @@ class FastReplyEngine:
         exclude_replies: Optional[List[str]] = None,
         known_text: Optional[str] = None,
         habits: Optional[Dict[str, Any]] = None,
+        question: str = "",
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(raw, dict):
             return None
@@ -1162,7 +1200,7 @@ class FastReplyEngine:
                 continue
             if self.violates_fn(txt, hard_constraints):
                 continue
-            if known_text is not None and find_fabrication(txt, known_text):
+            if known_text is not None and find_fabrication(txt, known_text, question):
                 continue
             norm = _normalize_text_for_match(txt)
             if not norm or norm in seen_norm or norm in excluded_norms:

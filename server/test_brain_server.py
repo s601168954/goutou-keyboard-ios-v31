@@ -2065,7 +2065,7 @@ Write-Output ("OK:" + ($results -join ","))
         def fake(sys_p, usr_p, *_a):
             texts = replies[min(len(seen), len(replies) - 1)]
             seen.append((sys_p, usr_p))
-            return {"replies": [{"tag": "接话", "text": t} for t in texts], "analysis": "局势", **extra}
+            return {"replies": [t if isinstance(t, dict) else {"tag": "接话", "text": t} for t in texts], "analysis": "局势", **extra}
 
         self.server.reply_engine.configure_llm(fake, fast_model="fast-test")
         return seen
@@ -2230,7 +2230,7 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual(th["reply_state"], "generating")
         release.set()
         th = wait_thread(lambda t: t.get("reply_state") == "ready")
-        self.assertEqual(th["replies"], ["有空呀", "你想去哪", "我来挑家店"])
+        self.assertEqual(th["replies"], ["有空呀", "我来挑家店", "你想去哪"])  # TA 在问你，光反问的那句往后放
 
     def test_44_half_sentence_continuation_keeps_typed_text(self) -> None:
         from server.reply_engine import find_fabrication
@@ -2563,11 +2563,13 @@ Write-Output ("OK:" + ($results -join ","))
             return [c["text"] for c in voice.choose([{"tag": t, "text": x} for t, x in rows], last, group, **kw)]
 
         # 照模型写的先后来：头一句最准，不按长短、常不常见重新排
-        self.assertEqual(pick([("接", "不隆重 刚好"), ("接", "不会啊"), ("问", "穿哪双鞋"), ("接", "放心穿")], "会不会太隆重"), ["不隆重 刚好", "不会啊", "穿哪双鞋"])
+        shoes = [("接", "不隆重 刚好"), ("接", "不会啊"), ("问", "穿哪双鞋"), ("接", "放心穿")]
+        self.assertEqual(pick(shoes, "感觉太隆重了"), ["不隆重 刚好", "不会啊", "穿哪双鞋"])
+        self.assertEqual(pick(shoes, "会不会太隆重"), ["不隆重 刚好", "不会啊", "放心穿"])  # 只有 TA 在问你时，光反问的才让位
         # 换个说法讲同一件事，等于没给选择
         allergic = [("直说", "我海鲜过敏"), ("直说", "海鲜我过敏 换一家吧"), ("直说", "我海鲜过敏 吃不了这个"), ("换", "吃别的行吗"), ("问", "有别的没")]
         self.assertEqual(sum("过敏" in t for t in pick(allergic, "晚上吃生蚝不", "friendship")), 1)
-        self.assertEqual(pick([("接", "藏蓝"), ("接", "藏蓝 我常戴这种"), ("接", "卡其吧")], "你喜欢哪个色"), ["藏蓝", "卡其吧"])
+        self.assertEqual(pick([("接", "藏蓝"), ("接", "藏蓝 我常戴这种"), ("接", "卡其吧")], "你喜欢哪个色"), ["藏蓝", "卡其吧", "藏蓝 我常戴这种"])  # 凑不满才补
         # TA 难受时不开玩笑，TA 在敷衍时不追问：都往后挪
         self.assertEqual(pick([("逗", "又来了哈哈"), ("问", "吃药没"), ("问", "烧不烧"), ("接", "我给你买药"), ("接", "等着")], "头好痛")[0], "吃药没")
         self.assertEqual(pick([("问", "在忙啥"), ("收", "行 你先忙"), ("收", "好"), ("收", "那晚点说")], "在忙")[0], "行 你先忙")
@@ -2684,6 +2686,71 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertIn(voice.AIM, seen[-1][0])
         self.server.reply_engine.generate("测试乙", talk, dossier={"relationship": "同事"})
         self.assertNotIn(voice.AIM, seen[-1][0])
+
+    def test_67_answers_questions_and_revives_a_dying_topic(self) -> None:
+        """多轮真聊里聊死的两种：TA 问了不答、TA 只剩「哈哈」了还在附和。"""
+        from server import voice
+
+        for text in "你带啥装备|周末有空吗|到家了\n你呢|好看不？|方便嘛|到家没|两次都去哪|讲啥的啊|为什么不回我|拿手的是哪个|在干嘛|几点到|谁主持的来着|有没有送错过啊|怎么了".split("|"):
+            self.assertTrue(voice.is_asking_me(text), text)
+        for text in "到家了|还没|没有|我还在加班呢|别这样嘛|才不|不知道吃啥|没什么|好几次了|[照片] 桌上写着：要不要|哈哈哈|那可不".split("|"):
+            self.assertFalse(voice.is_asking_me(text), text)
+        line = lambda *texts: [{"tag": "", "text": t} for t in texts]
+        pick = lambda last, group, *texts: [c["text"] for c in voice.choose(line(*texts), last, group)]
+        # 光反问的往后放；答完再问的、TA 没在问你的，不动
+        self.assertEqual(pick("你一般带啥装备", "fresh", "你都带啥", "天幕椅子都有", "就一个帐篷，你呢"), ["天幕椅子都有", "就一个帐篷，你呢", "你都带啥"])
+        self.assertEqual(pick("刚到家", "fresh", "吃了没", "这么晚啊", "快歇着"), ["吃了没", "这么晚啊", "快歇着"])
+        self.assertEqual(pick("方案发你了吗", "workplace", "哪个方案", "收到了", "我看下"), ["哪个方案", "收到了", "我看下"])
+        self.assertFalse(voice.good_enough_first({"tag": "问", "text": "你都带啥"}, "你一般带啥装备", "fresh"))
+        self.assertTrue(voice.good_enough_first({"tag": "实情", "text": "还没，你呢"}, "你吃了没", "fresh"))
+        # 只应一声才算冷场；在答你的话、在道别、连着说了好几句都不算
+        for said, mine, cold in (
+            (["哈哈哈"], "它就是故意的", True), (["是啊"], "今天真热", True), (["😂😂"], "我也是", True), (["[表情]"], "笑死", True),
+            (["对"], "你是杭州的吗", False), (["可以啊"], "周六去？", False), (["哈哈"], "那你先睡", False), (["嗯"], "我到了", False),
+            (["确实", "不过我更喜欢那个"], "那家不错", False), ([], "在吗", False),
+        ):
+            self.assertEqual(voice.is_lull(said, mine), cold, (said, mine))
+
+        seen = self._capture_llm([["天幕椅子都有", "就一个帐篷", "看天气带"]] * 5)
+        ask = lambda rel, *talk: self.server.reply_engine.generate("测试甲", [{"role": r, "text": t} for r, t in talk], dossier={"relationship": rel}) and seen[-1][1]
+        self.assertIn(voice.ASKED, ask("聊得来", ("other", "你一般带啥装备")))
+        self.assertIn(voice.LULL, ask("聊得来", ("other", "我家猫又拆家了"), ("me", "它就是故意的"), ("other", "哈哈哈")))
+        plain = ask("聊得来", ("me", "到家没"), ("other", "到了，刚坐下"))
+        self.assertFalse(voice.ASKED in plain or voice.LULL in plain)
+        work = ask("同事", ("other", "方案发你了吗"))
+        self.assertFalse(voice.ASKED in work or voice.LULL in work)
+
+    def test_68_never_makes_up_my_own_story(self) -> None:
+        """TA 问「两次都去哪」，以前会替用户编「千岛湖」。不知道的留半句开头给他自己填。"""
+        from server import voice
+        from server.reply_engine import find_fabrication
+
+        for text in "两次都去哪|你几岁|谁主持的来着|谈了多久|为什么不回我|拿手的是哪个".split("|"):
+            self.assertTrue(voice._has("asks_open", text), text)
+        for text in "周末有空吗|怎么了|在干嘛|你在忙啥|怎么办|你觉得怎么样|好几次了|哪有".split("|"):
+            self.assertFalse(voice._has("asks_open", text), text)
+        self.assertEqual(find_fabrication("没骗你，两年", "", "上一段谈了多久"), "两年")
+        self.assertEqual(find_fabrication("好像是张总", "", "谁主持的"), "张总")
+        for ok, known, question in (
+            ("去过两次", "我也去过两次露营", "去过几次"), ("去过几次", "", "去过几次"), ("一天到晚忙", "", "在干嘛"), ("李姐我看下", "李姐", "谁主持的"),
+            ("对方总是这样", "", ""), ("我曾经理解过", "", ""), ("谢谢老师", "", ""), ("这周总算忙完了", "", ""),
+        ):
+            self.assertIsNone(find_fabrication(ok, known, question), ok)
+        self.assertEqual([voice.polish(x) for x in ("上次去的是...", "上次去的是……")], ["上次去的是…"] * 2)
+
+        seen = self._capture_llm([
+            [{"tag": "开头", "text": "去的是…"}, {"tag": "猜", "text": "千岛湖和径山"}, {"tag": "实情", "text": "都在附近，没跑远"}, {"tag": "实情", "text": "说来丢人，差点冻回来"}],
+        ] * 2)
+        res = self.server.reply_engine.generate("测试甲", [{"role": "me", "text": "我也去过两次露营"}, {"role": "other", "text": "两次都去哪"}], dossier={"relationship": "聊得来"})
+        self.assertIn(voice.ASKED_OPEN, seen[-1][1])
+        self.assertEqual(res["replies"], ["都在附近，没跑远", "去的是…", "说来丢人，差点冻回来"])
+        # 填完的半句不算你在改口气；自己刚说过的原话不再给
+        store = self.server.store
+        store.insert_sent_feedback("测试甲", "", "上次去的是…", "上次去的是安吉", "edited", "keyboard", True)
+        self.assertFalse(any("安吉" in p["final_sent_text"] for p in self.server.reply_engine._scoped_edit_pairs("测试甲", "聊得来")))
+        self._capture_llm([["来", "马上到", "在路上了", "你先点"]] * 2)
+        res = self.server.reply_engine.generate("测试乙", [{"role": "me", "text": "来"}, {"role": "other", "text": "快点"}], dossier={"relationship": "朋友"})
+        self.assertNotIn("来", res["replies"])
 
     def test_62_asks_twice_and_picks_from_both(self) -> None:
         import threading

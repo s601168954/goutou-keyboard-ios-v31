@@ -75,7 +75,7 @@ extension KeyboardViewController {
         activeStreamHandle?.cancel()
         activeStreamHandle = nil
         isStreamingCandidates = false
-        let bubbles = GoutouToneDNA.splitIntoBubbles(rawReply, enabled: keyboardPrefs.multiBubbleEnabled)
+        let bubbles = GoutouToneDNA.splitIntoBubbles(GoutouVoice.insertable(rawReply), enabled: keyboardPrefs.multiBubbleEnabled)
         guard let first = bubbles.first else { return }
         let matchedIdx = activeSmartReplies.firstIndex(of: rawReply)
         let matchedCandID = matchedIdx.flatMap { $0 < activeLiveCandidateIDs.count ? activeLiveCandidateIDs[$0] : nil } ?? ""

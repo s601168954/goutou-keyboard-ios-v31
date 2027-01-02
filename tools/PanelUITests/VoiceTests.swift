@@ -23,7 +23,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertGreaterThan(cards.count, 3)
         for row in try XCTUnwrap(rules.vectors["picks"] as? [[String: Any]]) {
             let picked = GoutouVoice.choose(
-                cards, last: row["last"] as? String ?? "", group: row["group"] as? String ?? "",
+                row["cards"] == nil ? cards : GoutouVoice.cards(from: row["cards"]), last: row["last"] as? String ?? "", group: row["group"] as? String ?? "",
                 askStreak: row["ask_streak"] as? Int ?? 0
             )
             XCTAssertEqual(picked.map(\.text), row["expect"] as? [String], "对方说：\(row["last"] ?? "")")
@@ -63,6 +63,22 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(burst.lastOther, "到了\n[图片]\n你看")
         XCTAssertTrue(burst.user.contains("刚连着发了 3 条") && burst.user.contains("3. 你看") && burst.user.contains("看不到内容"), burst.user)
         XCTAssertFalse(fresh.user.contains("看不到内容"))
+        // TA 在问你就先答上；TA 只剩「哈哈」了就换个话头；在答你的话就都不用说
+        let nudged: ([(isMe: Bool, text: String)]) throws -> (asked: Bool, lull: Bool) = { messages in
+            let user = try XCTUnwrap(GoutouVoice.request(messages: messages, relationship: "聊得来", romantic: false)).user
+            return (user.contains(rules.prompt["asked"] ?? "?"), user.contains(rules.prompt["lull"] ?? "?"))
+        }
+        XCTAssertTrue(try nudged([(isMe: false, text: "你一般带啥装备")]) == (true, false))
+        XCTAssertTrue(try nudged([(isMe: true, text: "它就是故意的"), (isMe: false, text: "哈哈哈 😂")]) == (false, true))
+        XCTAssertTrue(try nudged([(isMe: true, text: "你是杭州的吗"), (isMe: false, text: "对")]) == (false, false))
+        XCTAssertTrue(try nudged([(isMe: true, text: "那你先睡"), (isMe: false, text: "哈哈")]) == (false, false))
+        XCTAssertFalse(work.user.contains(rules.prompt["asked"] ?? "?"), "公事不用这一句")
+        let camping = ["你都带啥", "天幕椅子都有", "就一个帐篷，你呢"].map { GoutouVoice.Card(tag: "", text: $0) }
+        XCTAssertEqual(GoutouVoice.choose(camping, last: "你一般带啥装备", group: "fresh").map(\.text), ["天幕椅子都有", "就一个帐篷，你呢", "你都带啥"])
+        // 没说过的事不替你编：留半句开头，填进输入框时「…」去掉，光标停在后面接着打
+        XCTAssertTrue(try XCTUnwrap(GoutouVoice.request(messages: [(isMe: false, text: "上次开会是在哪")], relationship: "同事", romantic: false)).user.contains("绝不能替他编"))
+        XCTAssertEqual(GoutouVoice.insertable("上次去的是…"), "上次去的是")
+        XCTAssertEqual(GoutouVoice.insertable("到家了"), "到家了")
         let unknown = try XCTUnwrap(GoutouVoice.request(messages: [(isMe: false, text: "在吗")], relationship: "普通熟人", romantic: false))
         XCTAssertTrue(unknown.system.contains("看聊天内容判断"))
 

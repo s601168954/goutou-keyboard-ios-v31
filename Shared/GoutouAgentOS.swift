@@ -69,6 +69,15 @@ struct GoutouSelfProfile: Codable, Equatable {
         return parts.isEmpty ? "未填写（填 30 秒让智能体基于你的真实生活出招）" : parts.joined(separator: " · ")
     }
 
+    /// 同步给电脑端的几项，空的不带
+    var syncFields: [String: String] {
+        let fields = [
+            "nickname": nickname, "city": city, "occupation": occupation, "hobbies": hobbiesAndLifestyle,
+            "style": personalityStyle, "lately": recentLifeStatus, "rules": datingBoundary,
+        ]
+        return fields.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty }
+    }
+
     func promptBlock() -> String {
         guard !isEmpty else {
             return "【用户本人档案】暂未填写（请勿替用户虚构养宠物、特定职业、特定城市或不存在的生活细节）。"

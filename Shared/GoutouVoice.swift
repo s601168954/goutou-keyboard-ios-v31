@@ -17,6 +17,8 @@ enum GoutouVoice {
         let jokingTags: [String]
         /// 已经连着问了两句，问句往后挪几位
         let askedEnough: Double
+        /// 光反问的、替你猜的，排到最后
+        let lastResort: Double
         let functionChars: Set<Character>
         let workGroups: Set<String>
         let socialGroups: Set<String>
@@ -54,6 +56,7 @@ enum GoutouVoice {
             quips: quips,
             jokingTags: (root["joking_tags"] as? [String]) ?? [],
             askedEnough: (root["asked_enough"] as? Double) ?? 3,
+            lastResort: (root["last_resort"] as? Double) ?? 10,
             functionChars: Set((root["function_chars"] as? String) ?? ""),
             workGroups: Set((root["work_groups"] as? [String]) ?? []),
             socialGroups: Set((root["social_groups"] as? [String]) ?? []),
@@ -115,6 +118,7 @@ enum GoutouVoice {
             "最近微信记录：\n" + recent.map { "\($0.isMe ? "我" : "对方"): \($0.text)" }.joined(separator: "\n"),
             said.isEmpty ? line("i_spoke_last") : incoming(said),
             said.isEmpty ? "" : unseen(said),
+            nudge(said, mine: messages.last(where: { $0.isMe })?.text ?? "", wantFirst: wantFirst),
             taboos.isEmpty ? "" : line("taboo").replacingOccurrences(of: "{taboo}", with: taboos.joined(separator: "；")),
             wantFirst && !said.isEmpty ? line("tail_social") : line("tail"),
         ].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -155,6 +159,19 @@ enum GoutouVoice {
             if !what.isEmpty { return (rules?.prompt["blind"] ?? "").replacingOccurrences(of: "{what}", with: what) }
         }
         return ""
+    }
+
+    /// 碰上了才说的那一句：TA 在问你就先答上（没说过的事别替他编）；TA 只应了一声（又不是在答你、在道别）就换个话头
+    private static func nudge(_ said: [String], mine: String, wantFirst: Bool) -> String {
+        guard let first = said.first, let prompt = rules?.prompt else { return "" }
+        let asked = said.joined(separator: "\n")
+        if isAskingMe(asked) {
+            return [matches("asks_open", asked) ? prompt["asked_open"] : nil, wantFirst ? prompt["asked"] : nil].compactMap { $0 }.joined(separator: "\n")
+        }
+        guard wantFirst else { return "" }
+        let isLull = said.count == 1 && matches("lull", first.trimmingCharacters(in: .whitespacesAndNewlines))
+            && !matches("question", mine.trimmingCharacters(in: .whitespacesAndNewlines)) && !matches("bye", mine)
+        return isLull ? (prompt["lull"] ?? "") : ""
     }
 
     static func cards(from raw: Any?) -> [Card] {
@@ -202,6 +219,7 @@ enum GoutouVoice {
         let breaks: Set<Character> = ["，", ",", "。", "；", ";"]
         let edges = CharacterSet(charactersIn: " 。，、；：,.;:")
         var bubbles: [String] = []
+        let text = text.replacingOccurrences(of: "[.。]{3,}|…+", with: "…", options: .regularExpression)
         for raw in text.components(separatedBy: "||") {
             var line = "", joint = " ", part = ""
             var isInBreak = false
@@ -284,15 +302,39 @@ enum GoutouVoice {
         return least >= 2 && Double(a.intersection(b).count) >= 0.6 * Double(least)
     }
 
+    /// TA 刚说的几句里有没有在问我
+    static func isAskingMe(_ last: String) -> Bool {
+        last.components(separatedBy: "\n").contains {
+            let line = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !line.hasPrefix("[") && matches("asks_me", line)
+        }
+    }
+
+    /// 「上次去的是…」：留给你自己填完的半句开头，不能直接发
+    static func isStarter(_ text: String) -> Bool { text.hasSuffix("…") }
+
+    /// 填进输入框的样子：半句开头去掉「…」，光标停在后面接着打
+    static func insertable(_ text: String) -> String { isStarter(text) ? String(text.dropLast()) : text }
+
+    /// 光反问、没回答：「你都带啥」。「还没，你呢」是答完再问，不算
+    private static func onlyAsksBack(_ text: String) -> Bool {
+        let flat = text.replacingOccurrences(of: "||", with: "，").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard pieces(flat, " \u{3000}\n\t，,。；;！!").filter({ !plain($0).isEmpty }).count == 1 else { return false }
+        return matches("question", flat) && !matches("answer_start", flat)
+    }
+
     /// 从写好的候选里拿三条：照先后来（模型自己排的先后最准），拦掉 AI 腔和时机不对的，同一个意思只留一条。
     static func choose(_ cards: [Card], last: String, group: String, limit: Int = 3, askStreak: Int = 0) -> [Card] {
         guard let rules else { return Array(cards.prefix(limit)) }
         struct Entry { let card: Card; let smell: Int; let cost: Double; let order: Int; let gist: Set<Character>; let letters: String }
         let isBrushedOff = matches("brush_off", last.trimmingCharacters(in: .whitespacesAndNewlines))
+        let isAsked = rules.wantFirstGroups.contains(group) && isAskingMe(last)
         let pool = cards.enumerated().map { index, card -> Entry in
             let flat = card.text.replacingOccurrences(of: "||", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             var cost = Double(index) + 2 * moodCost(card.text, tag: card.tag, last: last, group: group, isBrushedOff: isBrushedOff, rules: rules)
             if rules.socialGroups.contains(group), askStreak >= 2, matches("question", flat) { cost += rules.askedEnough }
+            // 光反问的、替你猜的（模型自己标的）：别的都用完了才轮到
+            if card.tag.contains("猜") || (isAsked && onlyAsksBack(card.text)) { cost += rules.lastResort }
             let letters = plain(card.text)
             return Entry(
                 card: card, smell: smell(card.text, last: last, group: group), cost: cost, order: index,
@@ -301,13 +343,21 @@ enum GoutouVoice {
         }
         var clean = pool.filter { $0.smell < rules.tooAI }
         if clean.isEmpty, let lightest = pool.min(by: { $0.smell < $1.smell }) { clean = [lightest] }
-        var picked: [Entry] = []
+        var picked: [Entry] = [], alike: [Entry] = []
         for entry in clean.sorted(by: { ($0.cost, $0.order) < ($1.cost, $1.order) }) where picked.count < limit {
             let isRepeat = picked.contains { other in
+                if isStarter(entry.card.text) && isStarter(other.card.text) { return true }
                 let (short, full) = entry.letters.count <= other.letters.count ? (entry.letters, other.letters) : (other.letters, entry.letters)
                 return saysTheSame(entry.gist, other.gist) || (short.count >= 2 && full.contains(short))
             }
-            if !isRepeat { picked.append(entry) }
+            if isRepeat { alike.append(entry) } else { picked.append(entry) }
+        }
+        // 意思不一样的凑不满三条，才拿换个说法的补
+        picked += alike.prefix(max(0, limit - picked.count))
+        // 半句开头不能直接发，不摆第一个
+        if let head = picked.first, isStarter(head.card.text),
+           let whole = picked.firstIndex(where: { !isStarter($0.card.text) && $0.cost < rules.lastResort }) {
+            picked.insert(picked.remove(at: whole), at: 0)
         }
         return picked.map(\.card)
     }

@@ -375,6 +375,7 @@ final class GoutouMemoryVault: ObservableObject {
     @Published var customSkills: [GoutouCustomSkill] = GoutouSkillStudioStore.load()
     @Published var agentMissions: [GoutouAgentMission] = GoutouAgentMissionStore.load()
     @Published var selfProfile: GoutouSelfProfile = GoutouSelfProfile.load()
+    private var lastPushedSelf: [String: String] = [:]
     @Published var tasteMemory: GoutouTasteMemory = GoutouTasteMemory.load()
     /// v5.0.2：跨天持久委托仓库、作用域偏好反馈与多模态统一接入器
     @Published var delegationStore: GoutouDelegationStore = GoutouDelegationStore.load()
@@ -851,6 +852,16 @@ final class GoutouMemoryVault: ObservableObject {
         return next
     }
 
+    /// 「我是谁」改过就告诉电脑端，不用等下一次同步某个人
+    private func pushSelfProfileIfChanged() {
+        let fields = selfProfile.syncFields
+        guard !fields.isEmpty, fields != lastPushedSelf, let cfg = GoutouConfig.load(), cfg.resolvedBrainServerBaseURL != nil else { return }
+        lastPushedSelf = fields
+        Task.detached(priority: .utility) {
+            _ = await GoutouSovereignBrainClient.pushSelfProfile(config: cfg, fields: fields)
+        }
+    }
+
     @discardableResult
     func syncPrefsAndPersonToKeyboard(
         person: VaultPerson? = nil,
@@ -864,6 +875,7 @@ final class GoutouMemoryVault: ObservableObject {
         // ID 不明或本次为识屏/信号下发时，绝不拿上一位 activePerson 补全！
         let target: VaultPerson? = person ?? ((smartReply == nil && agentSignal == nil && allowActivePersonFallback) ? activePerson : nil)
         selfProfile.save()
+        pushSelfProfileIfChanged()
         tasteMemory.save()
         delegationStore.save()
         scopedFeedback.save()
