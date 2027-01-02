@@ -65,6 +65,12 @@
 - ATS 权限：[Keyboard/Info.plist](Keyboard/Info.plist) 与 [App/Info.plist](App/Info.plist) 均已开启 `NSAllowsArbitraryLoads = true`
 
 ### 3.2.1 怎么说话、是什么关系、走到哪一步（改候选质量先看这里）
+- **往哪个方向说**：[server/playbook.py](server/playbook.py)，依据写在 [docs/恋爱框架.md](docs/恋爱框架.md)。
+  - 活教材 [server/lessons.jsonl](server/lessons.jsonl)：一千五百多道虚构的「TA 说了这个，会聊天的人怎么回」，每句标了用的是十一招里的哪一招。
+  - 出句前用 [server/embed.py](server/embed.py)（24 MB 小模型，0.4 毫秒一句，不联网）找出最像眼前这段的 7 道，当范例给大模型；再由 `pick_moves` 定先考虑哪三招：TA 在问就先答，TA 难受不开玩笑，到日子该问的事排最前，没走近不偏心。
+  - 隔了大半天没话要回，`open_talk` 给几句有由头的开场，一天只想一次；TA 没回就不追。
+  - `move_log` 记下每次用了哪招、TA 接得怎么样（只记招，不记原话），对 TA 管用的往前排。
+  - 加教材：按 `lessons.jsonl` 的格式往后加就行，`server/test_playbook.py` 会查格式、查有没有撞考题、查朋友同事那几类有没有混进撩人的。
 - **怎么回**：[server/voice.py](server/voice.py) 是唯一源头。范例 `_SHOTS` 当成一问一答的聊天喂给模型；本地 `choose()` 拿 3 条；AI 腔由 `smell()` 拦（`PATTERNS`、`QUIPS`）。
   - **先弄清 TA 此刻想要什么，再给 TA 那个**：模型先写 `analysis`（想被夸 / 想被心疼 / 要句准话 / 别再争了），再写回复。让人想接着聊靠的是这个，**不是多问一句**：专门要求「每句都抛话头」的那版，盲评反而比老版差（「好困」回「几点能下班啊」不及格，回「那你先睡」满分）。
   - **给的时候顺手带点新东西**（一个打算、一句逗、一个具体的好奇）。光附和，单看一句挺好，连着三轮就聊死了。
@@ -81,6 +87,7 @@
   - 手机端 [Shared/GoutouVoice.swift](Shared/GoutouVoice.swift) 读导出的 [Shared/Voice/voice.json](Shared/Voice/voice.json)。**改完 voice.py 必须跑 `python tools/export-voice.py`**，单测和键盘测试会逐条对两边的结果。
   - 秘籍（SkillKB）里的“活人正例”本身有 AI 味，只借思路（`tactic_only`）。口头禅只从用户对**这个人**说过的话里取。
   - **改写法必须盲评，而且要真聊几轮**：自己看着觉得好不算数；单句盲评高了一大截的那版，真聊起来和老版一样会聊死。让 GPT-6.3 扮女生，两版混着聊 8 轮，聊完问它还想不想聊、明天会不会主动找他。练习题随便看，封存题不许看。
+- **改了备注还认得 TA**（`LiveInboxManager._seen_as_locked`）：靠头像（`window_eyes.face_of`，5×5 的颜色指纹）和聊过的话认；认出来就把聊天、关系、记过的事全挪到新名字下面（`store.rename_contact`）。两个名字同屏出现过就永远是两个人；只差一个字的过三秒再看一眼。备注太长、露出的字忽长忽短的也会并到一起（`_gather_scattered_locked`）。
 - **看电脑微信窗口**：[server/window_eyes.py](server/window_eyes.py)。先按头像切开，再只认文字那一小条：
   - 名字只认名字那一条：未读数字、表情、时间都在外面，备注是什么就是什么；群头像外圈是一圈灰，群和服务号靠这个认，不摆到手机上。
   - 谁说的看头像在哪边；一个头像一条消息；图单独抠出来，图里的字不会混进聊天。切不开才退回 `wechat_companion.py` 里的老办法。
