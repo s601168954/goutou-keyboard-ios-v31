@@ -94,12 +94,14 @@ def shown_text(m: Dict[str, Any]) -> str:
     return f"{text}（在回：{m['quote']}）" if m.get("quote") else text
 
 
-def _messages_similar(a: Dict[str, Any], b: Dict[str, Any], threshold: float = 0.85) -> bool:
+def _messages_similar(a: Dict[str, Any], b: Dict[str, Any], threshold: float = 0.85, any_picture: bool = False) -> bool:
     ra, rb = _role_of(a), _role_of(b)
     if ra != rb and UNKNOWN not in (ra, rb):
         return False
     pa, pb = is_picture(a), is_picture(b)
     if pa or pb:
+        if any_picture:  # 动图每一帧都不一样：位置对得上就算同一张
+            return pa and pb
         ka, kb = str(a.get("image") or ""), str(b.get("image") or "")
         return pa and pb and (not ka or not kb or same_picture(ka, kb, bool(a.get("cut") or b.get("cut"))))
     na = _normalize_msg_text(a.get("text", ""))
@@ -205,6 +207,22 @@ def merge_incremental_messages(
         trimmed = clean_in[-max_messages:]
         return trimmed, len(trimmed)
 
+    got = _line_up(existing, clean_in, max_messages, any_picture=False)
+    if got is None and any(is_picture(m) for m in clean_in):
+        got = _line_up(existing, clean_in, max_messages, any_picture=True)
+    if got is not None:
+        return got
+    merged = ([_as_message(m) for m in existing] + clean_in)[-max_messages:]
+    return merged, len(clean_in)
+
+
+def _line_up(
+    existing: List[Dict[str, Any]], clean_in: List[Dict[str, Any]], max_messages: int, any_picture: bool
+) -> Optional[Tuple[List[Dict[str, Any]], int]]:
+    """这一屏和记着的聊天对上头，只把新的接在后面。一句都对不上返回 None。"""
+    def alike(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        return _messages_similar(a, b, any_picture=any_picture)
+
     out = [_as_message(m) for m in existing]  # 时间也留着，军师才看得出隔了多久
     m_len = len(out)
     n_len = len(clean_in)
@@ -212,7 +230,7 @@ def merge_incremental_messages(
     # 1. Contiguous fuzzy match anywhere inside existing (covers unchanged screen AND scrolling up inside history)
     if n_len <= m_len:
         for start in range(m_len - n_len, -1, -1):
-            if all(_messages_similar(out[start + j], clean_in[j]) for j in range(n_len)):
+            if all(alike(out[start + j], clean_in[j]) for j in range(n_len)):
                 for j in range(n_len):
                     _absorb(out[start + j], clean_in[j])
                 return out[-max_messages:], 0
@@ -220,7 +238,7 @@ def merge_incremental_messages(
     # 2. Longest suffix(existing) == prefix(incoming) fuzzy overlap
     max_k = min(m_len, n_len)
     for k in range(max_k, 0, -1):
-        if all(_messages_similar(out[m_len - k + j], clean_in[j]) for j in range(k)):
+        if all(alike(out[m_len - k + j], clean_in[j]) for j in range(k)):
             for j in range(k):
                 _absorb(out[m_len - k + j], clean_in[j])
             to_append = clean_in[k:]
@@ -234,7 +252,7 @@ def merge_incremental_messages(
         for k in range(min(m_len, n_len), 1, -1):
             tail_in = clean_in[n_len - k :]
             for pos in range(0, m_len - k):  # strictly pos + k < m_len
-                if all(_messages_similar(out[pos + j], tail_in[j]) for j in range(k)):
+                if all(alike(out[pos + j], tail_in[j]) for j in range(k)):
                     for j in range(k):
                         _absorb(out[pos + j], tail_in[j])
                     return out[-max_messages:], 0
@@ -245,7 +263,7 @@ def merge_incremental_messages(
         search_from = 0
         for j, inc in enumerate(clean_in):
             for i in range(search_from, m_len):
-                if _messages_similar(out[i], inc):
+                if alike(out[i], inc):
                     matched_pairs.append((i, j))
                     search_from = i + 1
                     break
@@ -263,8 +281,7 @@ def merge_incremental_messages(
                 merged = (out + to_append)[-max_messages:]
                 return merged, len(to_append)
 
-    merged = (out + clean_in)[-max_messages:]
-    return merged, len(clean_in)
+    return None
 
 
 _CHAT_TIME_RE = re.compile(

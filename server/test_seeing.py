@@ -331,6 +331,19 @@ class WhoSaidItTests(unittest.TestCase):
         self.assertLessEqual(len(self.asked), 2)
         self.assertEqual([m["text"] for m in self.asked[-1]["messages"]], ["我跟你说", "今天我们老板", "居然请客了"])
 
+    def test_a_moving_sticker_is_one_message(self) -> None:
+        sticker = lambda key: {"role": "other", "text": "[图片]", "kind": "image", "image": key}
+        talk = [{"role": "me", "text": "到家没"}, {"role": "other", "text": "到了"}]
+        for key in ("0123456789abcdef-15x15", "fedcba9876543210-15x15", "00ff00ff12345678-14x15"):
+            self.see(open_chat=chat("测试甲", [*talk, sticker(key)]))  # 每看一眼，动图都停在不同的一帧
+        self.assertEqual(len(self.inbox._threads["测试甲"]["messages"]), 3)
+        self.assertEqual(len(self.asked), 1)
+        self.see(open_chat=chat("测试甲", [*talk, sticker("1111222233334444-15x14"), {"role": "other", "text": "你看它"}]))
+        self.assertEqual([m["text"] for m in self.inbox._threads["测试甲"]["messages"]], ["到家没", "到了", "[图片]", "你看它"])
+        # 真的又发了一张：接在后面，不会被当成同一张
+        self.see(open_chat=chat("测试甲", [{"role": "other", "text": "你看它"}, sticker("9999000011112222-22x16")]))
+        self.assertEqual(len(self.inbox._threads["测试甲"]["messages"]), 5)
+
     def test_two_pictures_in_a_row_are_two(self) -> None:
         a = {"role": "other", "text": "[图片]", "kind": "image", "image": "00ff00ff00ff00ff-14x31"}
         b = dict(a, image="123456789abcdef0-20x15")

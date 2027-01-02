@@ -542,6 +542,9 @@ def read_window(a: Any, read: ReadLines, hint_div: int = 0, hint_input: int = 0)
             if part["kind"] == "image":
                 if out is None:
                     out = {"role": it["role"], "kind": "image", "text": "[图片]", "box": part["box"]}
+                elif out["kind"] == "image":  # 表情中间是空的，会断成几块：拼回一张
+                    a0, b0 = out["box"], part["box"]
+                    out["box"] = (min(a0[0], b0[0]), min(a0[1], b0[1]), max(a0[2], b0[2]), max(a0[3], b0[3]))
                 continue
             lines = [said(i) for i in part["at"]]
             kind, text = describe_bubble(lines, part["colored"], it["role"])
