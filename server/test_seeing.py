@@ -218,6 +218,31 @@ class WhoSaidItTests(unittest.TestCase):
         self.inbox.ingest_snapshot({"frame_unchanged": True})
         self.assertEqual(self.last()["role"], UNKNOWN)
 
+    def test_old_words_are_not_pinned_on_them_when_the_keyboard_opens(self) -> None:
+        self.see(row("测试甲", "晚安"))  # 昨晚谁说的不知道；键盘是后来才打开的
+        self.inbox.SETTLE_SECONDS = 0.0
+        time.sleep(0.02)
+        self.inbox.get_inbox(preferred_contact="测试甲")
+        self.inbox.ingest_snapshot({"frame_unchanged": True})
+        self.assertEqual(self.last()["role"], UNKNOWN)
+        self.assertEqual(self.asked, [])
+
+    def test_badge_may_show_up_one_frame_late(self) -> None:
+        self.see(row("测试甲", "下班没"))
+        self.assertEqual(self.last()["role"], UNKNOWN)
+        self.see(row("测试甲", "下班没", 1))
+        self.assertEqual(self.last()["role"], "other")
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual([m["text"] for m in self.store.list_recent_messages("测试甲")], ["下班没"])
+
+    def test_only_the_last_of_several_is_visible_in_the_list(self) -> None:
+        self.see(row("测试甲", "在吗", 1))
+        self.see(row("测试甲", "你说呢", 4))
+        self.assertEqual([m["text"] for m in self.asked[-1]["messages"]], ["在吗", "（前面还有 2 条没看到）", "你说呢"])
+        self.assertIn("连发", self.inbox.get_inbox(preferred_contact="测试甲")["active_thread"]["hint"])
+        self.see(open_chat=chat("测试甲", [{"role": "other", "text": t} for t in ("在吗", "周末有空没", "想去爬山", "你说呢")]))
+        self.assertEqual(self.inbox.get_inbox(preferred_contact="测试甲")["active_thread"]["hint"], "")
+
     def test_unread_is_always_theirs(self) -> None:
         self.inbox._expect_mine["测试甲"] = ("好的", time.time())
         self.see(row("测试甲", "好的", 1))
@@ -252,7 +277,20 @@ class WhoSaidItTests(unittest.TestCase):
         old.ingest_snapshot({"sessions": [row("测试甲", "在吗", 1), row("测试乙", "好的")]})
         self.assertEqual(sorted(old._threads), ["测试丙", "测试乙", "测试甲"])
         self.assertIn("测试甲", old._user_focused_contacts)
+        # 名单里早就没有、只在历史里的脏名字也并回来
+        self.store.append_chat_messages("7测试丁", [{"role": "other", "text": "我到了"}])
+        old.ingest_snapshot({"sessions": [row("测试甲", "在吗", 1), row("测试丁", "你在哪", 1)]})
+        self.assertEqual([m["text"] for m in self.store.list_recent_messages("测试丁")], ["我到了", "你在哪"])
         self.assertEqual([m["text"] for m in self.store.list_recent_messages("测试甲")], ["上次说的那家店", "在吗"])
+
+    def test_noisy_groups_never_push_out_the_people_you_follow(self) -> None:
+        small = LiveInboxManager(self.store, max_contacts=3)
+        small._user_focused_contacts.add("测试甲")
+        small.ingest_snapshot({"sessions": [row("测试甲", "在吗", 1)]})
+        for i in range(5):
+            small.ingest_snapshot({"sessions": [row(f"群{i}号", "来", 9, "group"), row(f"路人{i}", "您好", 1)]})
+        self.assertIn("测试甲", small._threads)
+        self.assertEqual(len(small._threads), 3)
 
     @unittest.skipIf(np is None, "没有 numpy / Pillow")
     def test_picture_is_read_before_answering(self) -> None:

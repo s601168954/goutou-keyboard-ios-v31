@@ -46,6 +46,17 @@ GOUTOU_BRAIN_TOKEN="your-secret-token" python3 server/goutou_brain_server.py --h
    - 填入访问令牌（存放在 iOS Keychain 中，不落盘明文）
    - 点「测试私有大脑连通与 MCP 工具」看到绿灯即完成联机。
 
+## 看懂对方发来的图（可选，推荐装）
+
+图片只在这台电脑上看，不上传、不落盘。约 3.3 GB，有显卡约 1 秒一张，没有就用 CPU（约 5 秒）。用到才启动，闲 3 分钟自己退出。
+
+```powershell
+python server/picture_reader.py --install   # 断了再跑一次会接着下
+python server/picture_reader.py             # 看装好没有
+```
+
+没装也能用：军师会知道自己看不到那张图，不会装懂。读电脑微信窗口还需要 `pip install rapidocr-onnxruntime`。
+
 ## 运行自检单元测试
 
 ```bash

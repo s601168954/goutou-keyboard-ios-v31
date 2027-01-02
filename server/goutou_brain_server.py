@@ -813,6 +813,10 @@ class BrainStore:
                 (str(note)[:400], str(contact_name or "").strip(), f"other:[图片]{image}", f"me:[图片]{image}"),
             )
 
+    def list_contact_names(self) -> List[str]:
+        with self._lock, self._connect() as conn:
+            return [str(r[0]) for r in conn.execute("SELECT DISTINCT contact_name FROM chat_messages")]
+
     def rename_contact(self, old: str, new: str) -> None:
         """旧版认错的名字并回真名，聊天记录跟着走。"""
         with self._lock, self._connect() as conn:

@@ -165,14 +165,16 @@ class PictureReader:
             return True
         return all((self.home / p).exists() for p in (MODEL, EYES, "llama/llama-server.exe"))
 
-    def describe(self, image: Any, key: str = "") -> str:
-        """看一张图，返回「[类型] 说明」；看不了返回空。会等，别在主线程里叫。"""
+    def describe(self, image: Any, key: str = "", wait: float = -1) -> str:
+        """看一张图，返回「[类型] 说明」；看不了返回空。会等，别在主线程里叫。`wait`：别人正在看时最多等几秒。"""
         if image is None or not self.ready():
             return ""
         key = key or picture_key(image)
         if key in self._notes:
             return self._notes[key]
-        with self._lock:  # 一次只看一张
+        if not self._lock.acquire(timeout=wait):
+            return ""
+        try:  # 一次只看一张
             if key in self._notes:
                 return self._notes[key]
             try:
@@ -187,6 +189,8 @@ class PictureReader:
                 while len(self._notes) > 400:
                     self._notes.pop(next(iter(self._notes)))
             return note
+        finally:
+            self._lock.release()
 
     def _look(self, image: Any) -> str:
         ask = self._ask or self._ask_local
@@ -195,7 +199,9 @@ class PictureReader:
         if not kind:
             return ""
         if kind == "聊天截图" or (kind in ("照片", "截图") and re.search(r"聊天|对话|气泡", what)):
-            lines = agreed(parse_chat(ask(png, ASK_CHAT, 260) or "", 8), parse_chat(ask(blow_up(image, 4.2), ASK_CHAT, 260) or "", 12))
+            lines = parse_chat(ask(png, ASK_CHAT, 260) or "", 8)
+            if self.where != "CPU":  # CPU 上再抄一遍要多等近十秒，不值
+                lines = agreed(lines, parse_chat(ask(blow_up(image, 4.2), ASK_CHAT, 260) or "", 12))
             if lines:
                 return f"[聊天截图] {chat_note(lines[-6:])}"
             return "[聊天截图] 字太小，看不清聊了什么"

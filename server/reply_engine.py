@@ -860,7 +860,7 @@ class FastReplyEngine:
             exclude_replies=excluded,
             my_turn_done=my_turn_done,
             hard_constraints=hard_constraints,
-            social=group in voice.SOCIAL_GROUPS and not draft.strip(),
+            want_first=group in voice.WANT_FIRST_GROUPS and not draft.strip(),
         )
 
         # 备注名是用户自己起的，聊天里没出现过就别拿来叫人（「晚安 小雨」）；同事、客户、家人叫一声很正常
@@ -1060,10 +1060,10 @@ class FastReplyEngine:
         habit: str = "",
     ) -> str:
         group = voice.scene_group(scene, romantic_ok)
-        social = [voice.AIM] if group in voice.SOCIAL_GROUPS else []
-        parts = [voice.INTRO, voice.relation_rule(relationship, group), *social, voice.STYLE, voice.NO_FABRICATION]
+        aim = [voice.AIM] if group in voice.WANT_FIRST_GROUPS else []
+        parts = [voice.INTRO, voice.relation_rule(relationship, group), *aim, voice.STYLE, voice.NO_FABRICATION]
         if facts:
-            parts.append(f"对方已知事实：{'；'.join(facts[:8])}")
+            parts.append(f"关于 TA 的事（是 TA 的，不是你的）：{'；'.join(facts[:8])}")
         if isinstance(self_profile, dict):
             bio = str(self_profile.get("summary") or self_profile.get("bio") or "").strip()
             if bio:
@@ -1105,7 +1105,7 @@ class FastReplyEngine:
         exclude_replies: Optional[List[str]] = None,
         my_turn_done: bool = False,
         hard_constraints: Sequence[str] = (),
-        social: bool = False,
+        want_first: bool = False,
     ) -> str:
         lines = [f"聊天对象：{cname}"]
         if context_text:
@@ -1125,7 +1125,7 @@ class FastReplyEngine:
             lines.append("禁止重复以下旧候选（请换全新角度与表达）：" + " / ".join(exclude_replies[:6]))
         if hard_constraints:  # 放在最后面：隔着一长串范例，写在开头容易被忘
             lines.append(voice.TABOO.replace("{taboo}", "；".join(hard_constraints)))
-        lines.append(voice.TAIL_SOCIAL if social and not my_turn_done else voice.TAIL)
+        lines.append(voice.TAIL_SOCIAL if want_first and not my_turn_done else voice.TAIL)
         return "\n".join(lines)
 
     def _parse_and_vet_llm_output(

@@ -385,12 +385,13 @@ class LiveInboxManager:
         self._read_signal_score: Dict[str, int] = {"hit": 0, "miss": 0}
         self._last_watch_ts: float = 0.0
         self._expect_mine: Dict[str, Tuple[str, float]] = {}
-        self._phone_in: Tuple[str, float] = ("", 0.0)  # 手机键盘正停在谁的聊天里、最近一次来问是什么时候
+        self._phone_in: Tuple[str, float, float] = ("", 0.0, 0.0)  # 手机键盘停在谁的聊天里、从什么时候起、最近一次来问
         self._seen_unknown: Dict[str, float] = {}  # 说不准是谁说的那句，什么时候看到的
         self._typing: Dict[str, float] = {}  # 电脑窗口标题写着「对方正在输入」
         self.pictures: Any = None  # 看图模块，由服务端装上；没有就当看不见图
         self.get_picture: Callable[[str], Any] = lambda key: None
         self._last_incoming: Dict[str, float] = {}
+        self._healed: set = set()  # 已经把历史里的脏名字并回来的真名
         self._duplicate_names: Dict[str, float] = {}
         self.rapport: Any = None  # 你俩走到哪一步；由服务端装上，单测里可以没有
         self._restore_from_store()
@@ -430,9 +431,9 @@ class LiveInboxManager:
 
     def _persist_locked(self) -> None:
         try:
-            ordered = sorted(
+            ordered = sorted(  # 群再吵，也不能把你跟进的人挤掉
                 self._threads.items(),
-                key=lambda kv: float(kv[1].get("last_activity_ts", 0.0)),
+                key=lambda kv: (kv[0] in self._user_focused_contacts, kv[1].get("kind") == "person", float(kv[1].get("last_activity_ts", 0.0))),
                 reverse=True,
             )[: self.max_contacts]
             self._threads = dict(ordered)
@@ -480,9 +481,17 @@ class LiveInboxManager:
     def _heal_old_names_locked(self, on_screen: Sequence[str]) -> None:
         """旧版把未读数字、表情认进了名字（「3小雨」「小雨..：」）。现在名字认准了：并回真名，其余没跟进过的丢掉重来。"""
         real = {re.sub(r"\s+", "", n).lower(): n for n in on_screen if n}
-        for old in list(self._threads):
-            thread = self._threads[old]
-            if thread.get("sure") or old in on_screen:
+        fresh = set(real) - self._healed
+        self._healed |= fresh
+        stored: List[str] = []
+        if fresh and hasattr(self.store, "list_contact_names"):
+            try:
+                stored = self.store.list_contact_names()
+            except Exception:
+                stored = []
+        for old in dict.fromkeys([*self._threads, *self._user_focused_contacts, *stored]):
+            thread = self._threads.get(old)
+            if old in on_screen or (thread and thread.get("sure")):
                 continue
             core = re.sub(r"^[\d.·•●○✨\s]+|[\s.。·:：,，~～_\-【\[（(]+$", "", old)
             target = real.get(re.sub(r"\s+", "", core).lower())
@@ -496,6 +505,8 @@ class LiveInboxManager:
                     except Exception:
                         pass
             elif old in self._user_focused_contacts or self._find_matching_dossier(old) is not None:
+                continue
+            if not thread:
                 continue
             del self._threads[old]
             if self._active_contact == old:
@@ -514,11 +525,11 @@ class LiveInboxManager:
     SETTLE_SECONDS = 2.5
 
     def _settle_unknown_locked(self, now: float) -> List[str]:
-        """手机键盘正开着 TA 的聊天，过了两三秒也没报「这句是我发的」：那就是 TA 说的。
+        """手机键盘正开着 TA 的聊天，眼看着来了一句，过了两三秒也没报「这句是我发的」：那就是 TA 说的。
 
-        用别的输入法、或键盘没开着：没人能作证，一直算说不准。图片、表情、语音不经过键盘，也作不了证。
+        用别的输入法、键盘没开着、或键盘打开之前就有的：没人能作证，一直算说不准。图片、表情、语音不经过键盘，也作不了证。
         """
-        who, asked = self._phone_in
+        who, since, asked = self._phone_in
         out: List[str] = []
         for cname, seen in list(self._seen_unknown.items()):
             thread = self._threads.get(cname)
@@ -526,7 +537,7 @@ class LiveInboxManager:
             if not thread or not last or _role_of(last[0]) != UNKNOWN:
                 self._seen_unknown.pop(cname, None)
                 continue
-            if cname == who and asked <= now and now - asked <= 30 and now - seen >= self.SETTLE_SECONDS and not is_picture(last[0]):
+            if cname == who and now - asked <= 30 and seen >= since and now - seen >= self.SETTLE_SECONDS and not is_picture(last[0]):
                 last[0]["role"] = thread["latest_role"] = "other"
                 self._seen_unknown.pop(cname, None)
                 out.append(cname)
@@ -823,6 +834,7 @@ class LiveInboxManager:
                     if cleared_up:
                         newly_persisted_msgs.append((cname, [dict(m) for m in cleared_up], "pc_window"))
                     thread["messages"] = merged
+                    thread.pop("missed", None)
                     if merged:
                         thread["latest_preview"] = merged[-1]["text"][:80]
                         thread["latest_role"] = merged[-1]["role"]
@@ -908,6 +920,15 @@ class LiveInboxManager:
                     continue
 
                 last_msg = thread["messages"][-1] if thread.get("messages") else None
+                if unread > 0 and last_msg and _role_of(last_msg) == UNKNOWN and _is_preview_redundant_with_last(preview, "other", last_msg):
+                    # 红点比预览晚一步出来：这下知道是 TA 说的了
+                    last_msg["role"] = thread["latest_role"] = "other"
+                    self._seen_unknown.pop(cname, None)
+                    if last_msg.pop("unsaved", None):
+                        newly_persisted_msgs.append((cname, [dict(last_msg)], "pc_session"))
+                    unread_increased = True
+                if unread == 0:
+                    thread.pop("missed", None)
                 redundant_preview = _is_preview_redundant_with_last(preview, role, last_msg)
                 prev_preview = str(thread.get("latest_preview", "")).strip()
                 preview_changed = bool(preview and preview != prev_preview and not redundant_preview)
@@ -934,6 +955,8 @@ class LiveInboxManager:
                         thread["replies_explicit_for_fp"] = ""
                         thread["last_reply_error_fp"] = ""
                         thread["last_reply_error"] = ""
+                    if unread - prev_unread > max(added, 0) and prev_preview:  # 一下多了三条，列表只露出最后一条
+                        thread["missed"] = int(thread.get("missed") or 0) + unread - prev_unread - added
                     if added > 0 and role == UNKNOWN:
                         self._seen_unknown[cname] = now_ts
                     elif added > 0:
@@ -1050,7 +1073,7 @@ class LiveInboxManager:
                 self.rapport.touch(cname)
         if not payload.get("sync_generate_replies"):
             for cname, msgs in to_look:  # 一看到图就去看，不等 TA 说完；出句时多半已经看好了
-                threading.Thread(target=self._look_at_pictures, args=(cname, msgs), name="goutou-look", daemon=True).start()
+                threading.Thread(target=self._look_at_pictures, args=(cname, msgs, 60.0), name="goutou-look", daemon=True).start()
 
         # Run reply prefetch OUTSIDE lock (fast background LLM thread)
         for cname, fp, th_copy in jobs_to_generate:
@@ -1115,15 +1138,16 @@ class LiveInboxManager:
             if go:
                 threading.Thread(target=self._run_reply_prefetch, args=(cname, fp, copy), name=f"goutou-live-gen-{fp[:6]}", daemon=True).start()
 
-    def _look_at_pictures(self, cname: str, messages: List[Dict[str, Any]], seconds: float = 9.0) -> None:
-        """出句前先把图看懂：从最新的往回看，最多几张、最多几秒。看懂的写回聊天记录，只看一次。"""
+    def _look_at_pictures(self, cname: str, messages: List[Dict[str, Any]], seconds: float = 12.0) -> None:
+        """把图看懂，写回聊天记录，只看一次。从最新的往回看，最多 4 张；出句前最多等这么久，等不到就当看不见。"""
         if self.pictures is None or not self.pictures.ready():
             return
         began = time.monotonic()
         for m in [x for x in reversed(messages[-12:]) if x.get("image") and not x.get("note")][:4]:
-            if time.monotonic() - began > seconds:
+            left = seconds - (time.monotonic() - began)
+            if left <= 0:
                 return
-            note = self.pictures.describe(self.get_picture(m["image"]), m["image"])
+            note = self.pictures.describe(self.get_picture(m["image"]), m["image"], wait=left)
             if not note:
                 continue
             m["note"] = note
@@ -1289,6 +1313,8 @@ class LiveInboxManager:
                         break
                     m["role"] = "other"
             messages = [{"role": m["role"], "text": shown_text(m), "raw": m["text"], **({"created_at": m["created_at"]} if m.get("created_at") else {})} for m in messages]
+            if th_copy.get("missed") and messages and messages[-1]["role"] == "other":
+                messages.insert(-1, {**messages[-1], "text": f"（前面还有 {int(th_copy['missed'])} 条没看到）"})
             last_other = next((m["text"] for m in reversed(messages) if m.get("role") == "other"), "")
             public_ctx = "\n".join(
                 f"{'我' if m.get('role') == 'me' else '对方'}: {m.get('text', '')}" for m in messages[-10:]
@@ -1529,6 +1555,8 @@ class LiveInboxManager:
             return "发了语音，我听不到"
         if is_picture(last) and not last.get("image"):
             return "发了图，电脑点开才看得到"
+        if thread.get("missed"):
+            return "连发了几条，电脑点开看得全"
         return ""
 
     def forget(self, contact_name: str, everyone: bool = False) -> str:
@@ -1584,7 +1612,9 @@ class LiveInboxManager:
         with self._lock:
             pref = self._resolve_contact_name_locked(preferred_contact) if preferred_contact else ""
             if pref:
-                self._phone_in = (pref, time.time())
+                who, since, asked = self._phone_in
+                now = time.time()
+                self._phone_in = (pref, since if who == pref and now - asked <= 35 else now, now)
             # Long-pollers already hold the full state for their locked contact: same revision means nothing to send.
             # A client ahead of us (data dir reset) must get the full state, not "unchanged" forever.
             same_rev = since_rev > 0 and since_rev == self._revision

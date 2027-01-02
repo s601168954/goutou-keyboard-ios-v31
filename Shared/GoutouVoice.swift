@@ -20,6 +20,8 @@ enum GoutouVoice {
         let functionChars: Set<Character>
         let workGroups: Set<String>
         let socialGroups: Set<String>
+        /// 先写 TA 想要什么再回的
+        let wantFirstGroups: Set<String>
         let tooAI: Int
         let vectors: [String: Any]
     }
@@ -55,6 +57,7 @@ enum GoutouVoice {
             functionChars: Set((root["function_chars"] as? String) ?? ""),
             workGroups: Set((root["work_groups"] as? [String]) ?? []),
             socialGroups: Set((root["social_groups"] as? [String]) ?? []),
+            wantFirstGroups: Set((root["want_first_groups"] as? [String]) ?? []),
             tooAI: tooAI,
             vectors: (root["vectors"] as? [String: Any]) ?? [:]
         )
@@ -95,16 +98,16 @@ enum GoutouVoice {
         let group = groupFor(relationship: relationship, romantic: romantic)
         guard let shots = rules.shots[group], !shots.isEmpty else { return nil }
         let relation = ["dating": "rel_romantic", "fresh": "rel_fresh", "general": "rel_unknown"][group] ?? "rel_other"
-        let social = rules.socialGroups.contains(group)
+        let wantFirst = rules.wantFirstGroups.contains(group)
         var system = [
             line("intro"),
             line(relation).replacingOccurrences(of: "{rel}", with: relationship),
-            social ? line("aim") : "",
+            wantFirst ? line("aim") : "",
             line("style"),
             line("no_fabrication"),
         ].filter { !$0.isEmpty }
         system += extras.filter { !$0.isEmpty }
-        if !facts.isEmpty { system.append("对方已知事实：" + facts.prefix(8).joined(separator: "；")) }
+        if !facts.isEmpty { system.append("关于 TA 的事（是 TA 的，不是你的）：" + facts.prefix(8).joined(separator: "；")) }
         system.append(line("output"))
         let recent = messages.suffix(20)
         let said = unanswered(messages)
@@ -113,7 +116,7 @@ enum GoutouVoice {
             said.isEmpty ? line("i_spoke_last") : incoming(said),
             said.isEmpty ? "" : unseen(said),
             taboos.isEmpty ? "" : line("taboo").replacingOccurrences(of: "{taboo}", with: taboos.joined(separator: "；")),
-            social && !said.isEmpty ? line("tail_social") : line("tail"),
+            wantFirst && !said.isEmpty ? line("tail_social") : line("tail"),
         ].filter { !$0.isEmpty }.joined(separator: "\n")
         var streak = 0
         for m in messages.reversed() where m.isMe {
