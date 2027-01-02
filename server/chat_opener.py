@@ -140,6 +140,18 @@ class ChatOpener:
         return out
 
 
+def is_immersed(state: int, front: str, window: Tuple[int, int, int, int], screen: Tuple[int, int, int, int]) -> bool:
+    """你是不是正在全屏看片、打游戏、放演示。
+
+    `state` 是系统自己的判断：3 全屏游戏、4 演示模式，信它；2 是「有程序铺满了屏幕」，
+    但录屏、助手光标那种看不见的浮层也会让它一直报 2，所以再看最前面的窗口是不是真的盖满了。
+    """
+    if state != 2:
+        return state in (3, 4)
+    covers = window[0] <= screen[0] and window[1] <= screen[1] and window[2] >= screen[2] and window[3] >= screen[3]
+    return covers and front not in ("Progman", "WorkerW", "Shell_TrayWnd", "")
+
+
 class Desk:
     """Windows 桌面：抓窗口、往窗口里投一次点击、记住并还原谁在最前面。"""
 
@@ -210,12 +222,25 @@ class Desk:
         return self.u.GetForegroundWindow() == hwnd and self.idle_seconds() < IN_USE_SECONDS
 
     def is_fullscreen(self) -> bool:
-        state = C.c_int(0)
+        state, W, u = C.c_int(0), self.W, self.u
         try:
             C.windll.shell32.SHQueryUserNotificationState(C.byref(state))
+            if state.value != 2:
+                return is_immersed(state.value, "", (0, 0, 0, 0), (0, 0, 1, 1))
+            front, name, r = u.GetForegroundWindow(), C.create_unicode_buffer(64), W.RECT()
+            u.GetClassNameW(W.HWND(front), name, 64)
+            u.GetWindowRect(W.HWND(front), C.byref(r))
+
+            class Screen(C.Structure):
+                _fields_ = [("size", W.DWORD), ("whole", W.RECT), ("work", W.RECT), ("flags", W.DWORD)]
+
+            screen = Screen(C.sizeof(Screen))
+            u.MonitorFromWindow.restype, u.MonitorFromWindow.argtypes = W.HMONITOR, [W.HWND, W.DWORD]
+            u.GetMonitorInfoW(W.HMONITOR(u.MonitorFromWindow(front, 2)), C.byref(screen))
+            s = screen.whole
+            return is_immersed(2, name.value, (r.left, r.top, r.right, r.bottom), (s.left, s.top, s.right, s.bottom))
         except Exception:
             return False
-        return state.value in (2, 3, 4)  # 全屏程序、全屏游戏、演示模式
 
     def capture(self, hwnd: int) -> Any:
         """抓窗口的样子；被别的窗口挡着也抓得到。只在内存里，不落盘。"""

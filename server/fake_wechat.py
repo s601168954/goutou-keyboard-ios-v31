@@ -98,6 +98,9 @@ class FakeWeChat:
         base = tint[seed % 5]
         self._box(x, y, x + size, y + size, base, r=max(2, size // 9))
         self.d.ellipse((x + size * 0.3, y + size * 0.2, x + size * 0.7, y + size * 0.6), fill=tuple(min(255, c + 60) for c in base))
+        if seed >= 5:  # 人多了要分得清：每个人身上再多一道不一样的
+            top = y + size * (0.35 + 0.1 * (seed % 4))
+            self.d.rectangle((x + size * 0.15, top, x + size * 0.85, top + size * 0.2), fill=tint[(seed // 5 + seed) % 5])
 
     # ---- 左边的列表
 
@@ -111,7 +114,7 @@ class FakeWeChat:
             if s.get("pick"):
                 self._box(int(68 * k), y - int(14 * k), int(308 * k), y + int(51 * k), c["pick"])
             light = (255, 255, 255) if s.get("pick") else None
-            self._avatar(x, y, size, i + 1, bool(s.get("group")))
+            self._avatar(x, y, size, int(s.get("face", i + 1)), bool(s.get("group")))
             stamp = str(s.get("time", "09:25"))
             f = font(11 * k)
             tw = f.getlength(stamp) if f else len(stamp) * 6 * k

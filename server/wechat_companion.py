@@ -700,6 +700,7 @@ def _session_from_row(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "latest_role": role,
         "unread_count": unread,
         "time_label": str(p.get("time_label") or ""),
+        "face": str(p.get("face") or ""),
     }
 
 
@@ -765,6 +766,7 @@ def snapshot_from_view(view: Dict[str, Any], image: Any = None, is_foreground: b
             "kind_sure": True,
             "is_foreground": is_foreground,
             "typing": bool(view["typing"]),
+            "face": str((picked or {}).get("face") or ""),
             "messages": messages,
             **({"added_label": added_label} if added_label is not None else {}),
         }
@@ -2063,7 +2065,7 @@ class WeChatCompanionLoop:
             return self._probe_fn(
                 keep_bottom=keep_bottom,
                 auto_wake=auto_wake,
-                last_frame_hashes=dict(self._committed_frame_hashes),
+                last_frame_hashes={} if getattr(self.guide, "look_again_until", 0.0) > time.time() else dict(self._committed_frame_hashes),
             )
         return self._probe_fn(keep_bottom=keep_bottom, auto_wake=auto_wake)
 

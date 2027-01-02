@@ -209,6 +209,35 @@ def is_group_avatar(patch: Any) -> bool:
     return inner < 0.6 or seam
 
 
+_FACE = 5  # 头像缩成 5×5 格
+SAME_FACE = 10.0  # 真窗口上量的：同一个头像错开一像素、换缩放最多差 6，不同的人至少差 17
+
+
+def face_of(patch: Any) -> str:
+    """头像的指纹。备注改了、位置换了，头像还是那张，靠它认出是同一个人。
+
+    右上角会压着未读数字，另外三个角是圆的，都不算。糊成一片的头像谁都可能有，返回空。
+    """
+    n = min(patch.shape[:2])
+    if n < 20:
+        return ""
+    middle, at = (np.arange(_FACE) + 0.5) * n / _FACE, np.arange(n) + 0.5
+    weight = np.clip(1 - np.abs(at[None] - middle[:, None]) / (1.5 * n / _FACE), 0, None)  # 取样窗口比格子宽，错开一点也差不多
+    weight /= weight.sum(1, keepdims=True)
+    cells = np.einsum("ra,cb,abk->rck", weight, weight, patch[:n, :n].astype("float64"))
+    use = np.ones((_FACE, _FACE), dtype=bool)
+    use[:2, _FACE - 2 :] = use[0, 0] = use[-1, 0] = use[-1, -1] = False
+    seen = cells[use]
+    return "" if float(seen.std(0).max()) < 7 else "".join(f"{int(round(v)):02x}" for v in seen.ravel())
+
+
+def face_gap(a: str, b: str) -> float:
+    """两个头像差多少，0 是一模一样；有一个没看清就当完全不同。"""
+    if not a or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(bytes.fromhex(a), bytes.fromhex(b))) / (len(a) // 2)
+
+
 def _badge(a: Any, box: Box, size: int) -> Optional[Box]:
     """头像右上角的红点 / 红圈数字。"""
     x0, y0, x1, _ = box
@@ -285,6 +314,7 @@ def find_rows(a: Any, lay: Layout) -> List[Dict[str, Any]]:
                 "bg": row_bg,
                 "selected": bool(_dist(row_bg, lay.list_bg) > 60),
                 "group": is_group_avatar(a[y0:y1, ax0 : ax0 + size]),
+                "face": face_of(a[y0:y1, ax0 : ax0 + size]) if y1 <= lay.h - 11 and y1 - y0 >= size - 1 else "",  # 最底下那行常被切掉一截
                 "badge": badge,
                 "name": name_box,
                 "time": time_box,
@@ -519,6 +549,7 @@ def _tell_people(rows: List[Dict[str, Any]], strips: _Strips) -> List[Dict[str, 
                 # 名字后面跟着彩色的「@瑞幸咖啡」：企业微信的品牌、客服，不是你的联系人
                 "company": bool(re.search(r"[@＠]", said(r["_tinted"]))),
                 "selected": r["selected"],
+                "face": "" if r["group"] else r["face"],
             }
         )
     return people

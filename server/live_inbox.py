@@ -10,6 +10,7 @@ Pure Python 3.9+ stdlib implementation (zero pip dependencies):
 
 from __future__ import annotations
 
+import collections
 import datetime as _dt
 import difflib
 import hashlib
@@ -22,9 +23,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 try:
     from server.reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from server.wechat_companion import classify_contact_kind
+    from server.window_eyes import SAME_FACE, face_gap
 except ImportError:
     from reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from wechat_companion import classify_contact_kind
+    from window_eyes import SAME_FACE, face_gap
 
 
 _MSG_NORM_RE = re.compile(r"[\s，。！？、；：,.!?;:'\"“”‘’（）()\[\]【】~～…·\-—]+")
@@ -185,6 +188,28 @@ def _is_preview_redundant_with_last(
     if len(np) >= 4 and difflib.SequenceMatcher(None, np, nl).ratio() >= 0.85:
         return True
     return False
+
+
+# 加好友时微信自动带的话，谁的聊天里都有，不能拿来认人
+_STOCK_LINE_RE = re.compile(r"朋友验证|以上是打招呼|开始聊天|^(?:你好|您好|在吗|嗯+|好的?|哈+)$")
+
+
+def _tells_apart(text: str) -> bool:
+    """这句话够不够特别，能拿来认人。「好的」「[图片]」谁都会发。"""
+    return len(_normalize_msg_text(text)) >= 4 and not _MEDIA_RE.match(str(text)) and not _STOCK_LINE_RE.search(str(text).strip())
+
+
+def same_talk(old: Sequence[Dict[str, Any]], new: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
+    """两段聊天里有几句是同一句（谁说的也一样）、一共多少字。"""
+    def lines(ms: Sequence[Dict[str, Any]]) -> "collections.Counter[Tuple[str, str]]":
+        return collections.Counter(
+            (_role_of(m), _normalize_msg_text(m.get("text", "")))
+            for m in ms
+            if _role_of(m) != UNKNOWN and not is_picture(m) and not _STOCK_LINE_RE.search(str(m.get("text") or "").strip())
+        )
+
+    both = lines(old) & lines(new)
+    return sum(both.values()), sum(len(text) * n for (_, text), n in both.items())
 
 
 def merge_incremental_messages(
@@ -457,6 +482,8 @@ class LiveInboxManager:
         self._last_incoming: Dict[str, float] = {}
         self._healed: set = set()  # 已经把历史里的脏名字并回来的真名
         self._duplicate_names: Dict[str, float] = {}
+        self._renamed: Dict[str, str] = {}  # 你改过备注的人：老名字（小写）→ 现在叫什么
+        self.look_again_until = 0.0  # 画面没变也要再看，看到这时候
         self.rapport: Any = None  # 你俩走到哪一步；由服务端装上，单测里可以没有
         self._restore_from_store()
 
@@ -468,6 +495,10 @@ class LiveInboxManager:
             score = self.store.get_meta(self._READ_SIGNAL_KEY)
             if isinstance(score, dict):
                 self._read_signal_score = {k: int(score.get(k) or 0) for k in ("hit", "miss")}
+        except Exception:
+            pass
+        try:
+            self._renamed = {str(k): str(v) for k, v in (self.store.get_meta(self.RENAMED_KEY) or {}).items()}
         except Exception:
             pass
         try:
@@ -492,6 +523,7 @@ class LiveInboxManager:
                             v.setdefault("user_focused", str(k) in self._user_focused_contacts)
                             v.setdefault("last_reply_error_fp", "")
                             v.setdefault("last_reply_error", "")
+                            v.setdefault("born", 0.0)  # 早就认识
                             if v.get("user_focused"):
                                 self._user_focused_contacts.add(str(k))
                             self._threads[str(k)] = v
@@ -518,11 +550,14 @@ class LiveInboxManager:
         except Exception:
             pass
 
-    def _resolve_contact_name_locked(self, raw: str, on_screen: Sequence[str] = ()) -> str:
+    def _resolve_contact_name_locked(self, raw: str, on_screen: Sequence[str] = (), on_window: bool = False) -> str:
+        """名字对回是谁。手机、档案里可能还是老备注，要换成现在的；窗口上写的（`on_window`）就是现在的。"""
         raw_str = str(raw or "").strip()
         base = normalize_contact_name(raw_str)
         if not base:
             return ""
+        if not on_window and base not in self._threads and self._renamed.get(base.lower()) in self._threads:
+            return self._renamed[base.lower()]
         known_names: List[str] = []
         try:
             for d in self.store.list_dossiers():
@@ -546,6 +581,107 @@ class LiveInboxManager:
             except Exception:
                 pass
         return resolved
+
+    # ---- 改了备注，还是同一个人
+
+    RENAMED_KEY = "renamed_people_v1"
+    JUST_GONE = 30.0  # 老名字刚刚还在列表里，眨眼变成了新名字
+
+    def _seen_as_locked(
+        self, raw_name: str, on_screen: Sequence[str], face: str = "", preview: str = "", messages: Sequence[Dict[str, Any]] = (), now: float = 0.0
+    ) -> str:
+        """窗口上这个名字是谁。冒出没见过的名字时，先看是不是老朋友改了备注；是就把 TA 的一切挪到新名字下面。"""
+        cname = self._resolve_contact_name_locked(raw_name, on_screen, on_window=True)
+        if not cname:
+            return ""
+        now = now or time.time()
+        old = self._who_was_it_locked(cname, on_screen, face, preview, messages, now)
+        if old:
+            self._rename_person_locked(old, cname)
+        self._note_face_locked(self._threads.get(cname), face, now)
+        return cname
+
+    @staticmethod
+    def _note_face_locked(thread: Optional[Dict[str, Any]], face: str, now: float) -> None:
+        if thread is not None:
+            thread.setdefault("born", now)
+            thread["seen"] = now
+            thread.pop("gone", None)
+            if face:
+                thread["face"] = face
+
+    def _who_was_it_locked(
+        self, new: str, on_screen: Sequence[str], face: str, preview: str, messages: Sequence[Dict[str, Any]], now: float
+    ) -> str:
+        """这个新名字以前叫什么；真是新的人、或者拿不准，返回空。认错人比多出一个名字严重得多。"""
+        fresh = self._threads.get(new)
+        born = float(fresh.get("born") or 0.0) if fresh else now
+        if fresh and (not born or now - born > 7 * 86400 or fresh.get("kind") != "person"):
+            return ""  # 一直就认识的人，不会是谁改的名
+        shown = {str(n).lower() for n in on_screen}
+        talk = messages or (fresh or {}).get("messages") or []
+        likely: List[Tuple[int, str]] = []
+        for old, th in self._threads.items():
+            if old == new or old.lower() in shown or th.get("kind") != "person":
+                continue
+            if float(th.get("seen") or 0.0) >= born:
+                continue  # 有了新名字以后老名字还出现过，或者同屏出现过：是两个人
+            if len(old) == len(new) and sum(a != b for a, b in zip(old, new)) <= max(1, len(new) // 3) and now - born < 3:
+                self.look_again_until = max(self.look_again_until, now + 6)  # 只差一个字，可能是这一眼认错了：过三秒再看
+                continue
+            said, size = same_talk(th.get("messages") or [], talk)
+            same_line = bool(preview) and _is_preview_redundant_with_last(preview, "other", {"role": "other", "text": str(th.get("latest_preview") or "")})
+            just_gone = now - float(th.get("seen") or 0.0) <= self.JUST_GONE
+            telling = same_line and _tells_apart(preview)
+            if face and th.get("face"):
+                if face_gap(face, th["face"]) <= SAME_FACE:
+                    sure = said >= 2 or telling or (same_line and just_gone) or bool(th.get("gone"))
+                else:
+                    sure = said >= 4 and size >= 16  # 头像也一起换了：聊过的话总还在
+            else:
+                sure = (said >= 3 and size >= 10) or (telling and just_gone)
+            if sure:
+                likely.append((said, old))
+        likely.sort(reverse=True)
+        return likely[0][1] if likely and (len(likely) == 1 or likely[0][0] > likely[1][0]) else ""
+
+    def _rename_person_locked(self, old: str, new: str) -> None:
+        """同一个人换了备注：聊天、走到哪一步、记过的事、手机正停在谁那儿，全跟着走。"""
+        thread, fresh = self._threads.pop(old), self._threads.get(new)
+        if fresh:
+            thread["messages"], _ = merge_incremental_messages(thread.get("messages") or [], fresh.get("messages") or [])
+            thread.update({k: fresh[k] for k in ("latest_preview", "latest_role", "unread_count", "updated_at", "last_activity_ts", "source") if k in fresh})
+        thread.update(
+            contact_name=new, kind="person", sure=True, replies=[], reply_options=[], replies_fingerprint="", replies_explicit_for_fp="",
+            last_reply_error="", last_reply_error_fp="",
+        )
+        self._threads[new] = thread
+
+        def now_called(name: Any) -> Any:
+            return new if name == old else name
+
+        if old in self._user_focused_contacts:
+            self._user_focused_contacts.discard(old)
+            self._user_focused_contacts.add(new)
+        self._active_contact, self._pinned_contact, self._home = now_called(self._active_contact), now_called(self._pinned_contact), now_called(self._home)
+        self._phone_in, self._picked = (now_called(self._phone_in[0]), *self._phone_in[1:]), (now_called(self._picked[0]), *self._picked[1:])
+        self._opened, self._pc_open = (now_called(self._opened[0]), *self._opened[1:]), (now_called(self._pc_open[0]), *self._pc_open[1:])
+        if self._read_on_phone:
+            self._read_on_phone = (now_called(self._read_on_phone[0]), self._read_on_phone[1])
+        for table in (self._expect_mine, self._seen_unknown, self._typing, self._open_wait, self._last_incoming):
+            if old in table:
+                table[new] = table.pop(old)  # type: ignore[index]
+        self._renamed = {k: now_called(v) for k, v in self._renamed.items() if k != new.lower()}
+        self._renamed[old.lower()] = new
+        try:
+            self.store.rename_contact(old, new)
+            self.store.set_meta(self.RENAMED_KEY, dict(list(self._renamed.items())[-80:]))
+        except Exception:
+            pass
+        if self.rapport is not None and hasattr(self.rapport, "rename"):
+            self.rapport.rename(old, new)
+        self._revision += 1
+        self._persist_locked()
 
     def _heal_old_names_locked(self, on_screen: Sequence[str]) -> None:
         """旧版把未读数字、表情认进了名字（「3小雨」「小雨..：」）。现在名字认准了：并回真名，其余没跟进过的丢掉重来。"""
@@ -619,7 +755,8 @@ class LiveInboxManager:
         found: Optional[Dict[str, Any]] = None
         marked = ""
         try:
-            found = next((d for d in self.store.list_dossiers() if normalize_contact_name(d.get("name", "")).lower() == norm), None)
+            names = [(normalize_contact_name(d.get("name", "")).lower(), d) for d in self.store.list_dossiers()]
+            found = next((d for n, d in names if n == norm), None) or next((d for n, d in names if self._renamed.get(n, "").lower() == norm), None)
             marked = self.store.get_phone_relation(contact_name) if hasattr(self.store, "get_phone_relation") else ""
         except Exception:
             pass
@@ -861,8 +998,11 @@ class LiveInboxManager:
 
             for oc in open_list:
                 raw_name = str(oc.get("raw_contact_name") or oc.get("contact_name") or "")
-                cname = self._resolve_contact_name_locked(raw_name, on_screen)
                 msgs = stamp_messages([m for m in oc["messages"] if isinstance(m, dict)], now_ts) if isinstance(oc.get("messages"), list) else []
+                if oc.get("kind_sure") and oc.get("kind") == "person":
+                    cname = self._seen_as_locked(raw_name, on_screen, str(oc.get("face") or ""), "", msgs, now_ts)
+                else:
+                    cname = self._resolve_contact_name_locked(raw_name, on_screen, on_window=True)
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
                 open_chat_contacts.add(cname)
@@ -877,6 +1017,7 @@ class LiveInboxManager:
 
                 is_new_thread = cname not in self._threads or not (self._threads[cname].get("messages"))
                 thread = self._threads.get(cname) or self._new_thread(cname, now_ts, now_iso, kind=in_kind)
+                self._note_face_locked(thread, str(oc.get("face") or ""), now_ts)
                 if oc.get("kind_sure"):  # 看过头像和标题，不用再猜
                     thread["kind"], thread["sure"] = in_kind, True
                 else:
@@ -951,7 +1092,10 @@ class LiveInboxManager:
                 preview = str(item.get("latest_preview", "")).strip()
                 role = "me" if str(item.get("latest_role", "other")).lower() == "me" else "other"
                 unread = max(0, int(item.get("unread_count", 0) or 0))
-                cname = self._resolve_contact_name_locked(raw_name, on_screen)
+                if item.get("kind_sure") and item.get("kind") == "person":
+                    cname = self._seen_as_locked(raw_name, on_screen, str(item.get("face") or ""), preview, (), now_ts)
+                else:
+                    cname = self._resolve_contact_name_locked(raw_name, on_screen, on_window=True)
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
                 if item.get("kind_sure"):
@@ -963,6 +1107,7 @@ class LiveInboxManager:
                 dossier = self._find_matching_dossier(cname)
                 in_kind = str(item.get("kind") or "").strip().lower() or classify_contact_kind(raw_name, preview)
                 thread = self._threads.get(cname) or self._new_thread(cname, now_ts - idx * 0.001, now_iso, kind=in_kind)
+                self._note_face_locked(thread, str(item.get("face") or ""), now_ts)
                 if item.get("kind_sure"):
                     thread["kind"], thread["sure"] = in_kind, True
                 else:
@@ -1230,7 +1375,7 @@ class LiveInboxManager:
 
     def _is_chat_of(self, raw: str, cut: bool, who: str) -> bool:
         with self._lock:
-            return self._resolve_contact_name_locked(raw + ("…" if cut else "")) == who
+            return self._resolve_contact_name_locked(raw + ("…" if cut else ""), on_window=True) == who
 
     def note_opened(self, job: Dict[str, Any], result: str) -> None:
         """伴侣点完回来报：点成没有。没点成的隔一会儿再试，越试越少。"""
@@ -1374,14 +1519,19 @@ class LiveInboxManager:
         now = time.time()
         iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
         names = [normalize_contact_name(str(s.get("raw_contact_name") or "")) for s in sessions]
-        new = 0
+        # 翻到了几天前：看最底下几行（最上面可能是好久没说话的置顶）
+        new, reach, people = 0, min((list_age_days(s.get("time_label"), now) for s in sessions[-5:]), default=0), {}
         with self._lock:
             if finished:
                 self._people_at = now
             self._people_again = now + 60
             for s, name in zip(sessions, names):
                 days = list_age_days(s.get("time_label"), now)
-                cname = self._resolve_contact_name_locked(str(s.get("raw_contact_name") or ""), names)
+                raw, face = str(s.get("raw_contact_name") or ""), str(s.get("face") or "")
+                if s.get("kind") == "person":
+                    cname = self._seen_as_locked(raw, names, face, str(s.get("latest_preview") or "").strip(), (), now)
+                else:
+                    cname = self._resolve_contact_name_locked(raw, names, on_window=True)
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
                 known = self._threads.get(cname)
@@ -1392,6 +1542,7 @@ class LiveInboxManager:
                 if days > self.PEOPLE_DAYS and not known:
                     continue
                 th = known or self._new_thread(cname, now - days * 86400 - len(self._threads) * 0.001, iso)
+                self._note_face_locked(th, face, now)
                 th["kind"], th["sure"] = "person", True
                 preview, unread = str(s.get("latest_preview") or "").strip(), int(s.get("unread_count") or 0)
                 if not th.get("messages") and preview:
@@ -1401,6 +1552,16 @@ class LiveInboxManager:
                     th.update(latest_preview=preview[:80], latest_role=role, unread_count=unread)
                 new += not known
                 self._threads[cname] = th
+                people[cname] = face
+            if finished:
+                # 整个列表翻完了，该在里面的老名字却没有：多半改了备注。头像一样的新名字就是 TA
+                for name, th in self._threads.items():
+                    if th.get("kind") == "person" and name not in people and (now - float(th.get("last_activity_ts") or 0.0)) / 86400 < reach - 1:
+                        th["gone"] = now
+                for cname, face in people.items():
+                    old = self._who_was_it_locked(cname, names, face, "", (), now) if cname in self._threads else ""
+                    if old:
+                        self._rename_person_locked(old, cname)
             if new:
                 self._revision += 1
             self._persist_locked()
@@ -2014,6 +2175,7 @@ class LiveInboxManager:
                 "reply_state": active_thread["reply_state"] if active_thread else "not_needed",
                 "reply_error": active_thread["reply_error"] if active_thread else "",
                 "active_contacts": active_contacts,
+                "renamed": dict(self._renamed),  # 手机上还按老备注记着的，跟着改
                 "active_thread": active_thread,
                 "companion_status": dict(self._companion_status),
             }

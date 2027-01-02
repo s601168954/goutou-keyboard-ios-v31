@@ -886,9 +886,29 @@ class BrainStore:
             return [str(r[0]) for r in conn.execute("SELECT DISTINCT contact_name FROM chat_messages")]
 
     def rename_contact(self, old: str, new: str) -> None:
-        """旧版认错的名字并回真名，聊天记录跟着走。"""
+        """同一个人换了名字：聊天、走到哪一步、记过的事、不要的句子，全跟着走。新名字下面已经有的并到一起。"""
+        if not old or not new or old == new:
+            return
         with self._lock, self._connect() as conn:
+            # 认出来之前，同一屏聊天已经用新名字又存过一遍
+            conn.execute(
+                "DELETE FROM chat_messages WHERE contact_name = ? AND text_hash IN "
+                "(SELECT text_hash FROM (SELECT text_hash FROM chat_messages WHERE contact_name = ? ORDER BY id DESC LIMIT 40))",
+                (new, old),
+            )
             conn.execute("UPDATE chat_messages SET contact_name = ? WHERE contact_name = ?", (new, old))
+            conn.execute("UPDATE sent_feedback SET contact_name = ? WHERE contact_name = ?", (new, old))
+            conn.execute("UPDATE OR REPLACE refused_replies SET contact_name = ? WHERE contact_name = ?", (new, old))
+            conn.execute("UPDATE OR REPLACE rapport SET contact_name = ? WHERE contact_name = ?", (new, old))  # 老名字下面看得久，以它为准
+            conn.execute("UPDATE dossiers SET name = ? WHERE name = ?", (new, old))
+            conn.execute("UPDATE open_loops SET person_name = ? WHERE person_name = ?", (new, old))
+            conn.execute("DELETE FROM contact_aliases WHERE canonical_name = ? OR alias_norm = ?", (old, new.lower()))
+        for key in (self._NOTES_KEY, self._RELATIONS_KEY):
+            kept = self.get_meta(key) or {}
+            if old in kept:
+                mine = kept.pop(old)
+                kept[new] = [*mine, *kept.get(new, [])] if isinstance(mine, list) else (kept.get(new) or mine)
+                self.set_meta(key, kept)
 
     def relabel_as_mine(self, contact_name: str, text: str) -> None:
         """列表里存成「对方说的」，后来确认是你自己发的：改过来，免得军师学错。"""

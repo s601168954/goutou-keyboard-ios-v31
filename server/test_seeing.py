@@ -254,6 +254,17 @@ class OpenChatTests(unittest.TestCase):
         desk.deaf = True
         self.assertEqual(self.opener(desk).open(1, lambda raw, cut: raw == "周小满"), "missed")
 
+    def test_an_invisible_overlay_is_not_fullscreen(self) -> None:
+        from server.chat_opener import is_immersed
+
+        screen, small = (0, 0, 2560, 1440), (4, 79, 900, 727)
+        self.assertFalse(is_immersed(2, "Qt51514QWindowIcon", small, screen))  # 助手的光标浮层铺满屏幕，最前面其实是个小窗口
+        self.assertFalse(is_immersed(2, "Progman", screen, screen))  # 桌面
+        self.assertFalse(is_immersed(2, "Chrome_WidgetWin_1", (-8, -8, 2568, 1400), screen))  # 最大化，任务栏还在
+        self.assertTrue(is_immersed(2, "Chrome_WidgetWin_1", screen, screen))  # 全屏看片
+        self.assertTrue(is_immersed(3, "", small, screen))
+        self.assertFalse(is_immersed(5, "", screen, screen))
+
     def test_rolls_the_list_to_find_everyone(self) -> None:
         """列表只看得到最上面几个人：往下翻，翻完回到顶上。"""
         desk = FakeDesk(PEOPLE)
@@ -507,6 +518,130 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(engine.review_mine("周小满", [talk[0], {"role": "me", "text": "[图片]"}], {})["verdict"], "行")
         for broken in (None, "乱七八糟", {"verdict": "不知道"}, {"verdict": "行", "next": ["多嘴"]}):
             self.assertEqual((review.parse(broken)["verdict"], review.parse(broken)["next"]), ("行", []))
+
+
+class RenamedRemarkTests(unittest.TestCase):
+    """备注改了，还是同一个人：聊天、进度、手机停在谁那儿都跟着走。认错人比多出一个名字严重得多。"""
+
+    HERS, OTHERS = "40" * 54, "c0" * 54  # 两个头像
+    TALK = [{"role": "other", "text": "我面试过了"}, {"role": "me", "text": "就知道你行"}, {"role": "other", "text": "周五入职 有点紧张"}]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.store = BrainStore(Path(self.tmp.name))
+        self.live = LiveInboxManager(self.store, reply_generator=None)
+
+    def see(self, *rows: Dict[str, Any], talk: Any = None) -> None:
+        self.live.ingest_snapshot({"open_chats": [talk] if talk else [], "sessions": list(rows)})
+
+    def knows_her(self) -> None:
+        self.see({**row("小满", "周五入职 有点紧张"), "face": self.HERS}, {**row("林知夏", "好呀"), "face": self.OTHERS}, talk=chat("小满", self.TALK, face=self.HERS))
+        self.live.set_focus("小满")
+        self.store.set_phone_relation("小满", "朋友")
+        self.store.add_phone_notes("小满", [{"content": "周五入职"}])
+        self.store.save_rapport("小满", {"step": 2})
+
+    def people(self) -> List[str]:
+        return [c["contact_name"] for c in self.live.get_inbox()["active_contacts"]]
+
+    def test_everything_follows_the_new_remark(self) -> None:
+        self.knows_her()
+        self.see({**row("周小满（新公司）", "周五入职 有点紧张"), "face": self.HERS}, {**row("林知夏", "好呀"), "face": self.OTHERS})
+        self.assertEqual(sorted(self.people()), ["周小满（新公司）", "林知夏"])
+        box = self.live.get_inbox(preferred_contact="小满")  # 手机上还是老备注
+        self.assertEqual((box["active_contact"], box["renamed"]), ("周小满（新公司）", {"小满": "周小满（新公司）"}))
+        self.assertEqual([m["text"] for m in box["active_thread"]["messages"]], [m["text"] for m in self.TALK])
+        now = "周小满（新公司）"
+        self.assertEqual(len(self.store.list_recent_messages(now)), 3)
+        self.assertEqual((self.store.get_phone_relation(now), self.store.list_phone_notes(now), self.store.get_rapport(now)), ("朋友", ["周五入职"], {"step": 2}))
+        self.assertEqual(self.store.list_recent_messages("小满"), [])
+        self.store.upsert_dossier({"person_id": "p1", "name": "小满", "facts": ["养了只猫"], "hard_constraints": []})  # App 又按老备注推了一次档案
+        self.assertEqual(self.live._find_matching_dossier(now)["facts"], ["养了只猫"])
+        again = LiveInboxManager(self.store, reply_generator=None)  # 重启也记得
+        self.assertEqual(again.get_inbox(preferred_contact="小满")["active_contact"], now)
+
+    def test_two_people_with_one_avatar_stay_two(self) -> None:
+        self.knows_her()
+        self.see({**row("小满", "周五入职 有点紧张"), "face": self.HERS}, {**row("小满的小号", "周五入职 有点紧张"), "face": self.HERS})
+        self.see({**row("小满的小号", "周五入职 有点紧张"), "face": self.HERS})
+        self.assertIn("小满", self.people())
+        self.assertEqual(self.live.get_inbox()["renamed"], {})
+
+    def test_same_avatar_alone_is_not_enough(self) -> None:
+        self.knows_her()
+        self.see({**row("陌生人", "在吗"), "face": self.HERS})
+        self.assertEqual(self.live.get_inbox()["renamed"], {})
+        self.see({**row("陌生人", "在吗"), "face": self.HERS}, talk=chat("陌生人", [*self.TALK[1:], {"role": "other", "text": "在吗"}], face=self.HERS))  # 点开一看，聊的是同一段
+        self.assertEqual(self.live.get_inbox()["renamed"], {"小满": "陌生人"})
+        self.assertEqual([m["text"] for m in self.live._threads["陌生人"]["messages"]], [*[m["text"] for m in self.TALK], "在吗"])
+        self.assertEqual(len(self.store.list_recent_messages("陌生人")), 4)  # 没有存成两遍
+
+    def test_everyday_words_prove_nothing(self) -> None:
+        for name, face in (("小满", self.HERS), ("林知夏", "")):
+            self.see({**row(name, "[图片]"), "face": face}, talk=chat(name, [{"role": "other", "text": "好的"}, {"role": "me", "text": "哈哈哈"}, {"role": "other", "text": "嗯嗯"}]))
+        self.live._threads["小满"]["seen"] = self.live._threads["林知夏"]["seen"] = time.time() - 600
+        self.see({**row("新同事", "[图片]"), "face": self.OTHERS}, talk=chat("新同事", [{"role": "other", "text": "好的"}, {"role": "me", "text": "哈哈哈"}, {"role": "other", "text": "嗯嗯"}]))
+        self.assertEqual(self.live.get_inbox()["renamed"], {})
+
+    def test_new_remark_and_new_avatar(self) -> None:
+        long = [*self.TALK, {"role": "me", "text": "到了跟我说声"}, {"role": "other", "text": "行 第一个告诉你"}]
+        self.see({**row("小满", "行 第一个告诉你"), "face": self.HERS}, talk=chat("小满", long, face=self.HERS))
+        self.see({**row("冲呀小姑娘", "行 第一个告诉你"), "face": self.OTHERS}, talk=chat("冲呀小姑娘", long, face=self.OTHERS))
+        self.assertEqual(self.live.get_inbox()["renamed"], {"小满": "冲呀小姑娘"})
+
+    def test_one_misread_look_is_not_a_new_remark(self) -> None:
+        self.knows_her()
+        self.see({**row("小蒲", "周五入职 有点紧张"), "face": self.HERS})
+        self.see({**row("小满", "周五入职 有点紧张"), "face": self.HERS})
+        self.assertEqual(self.live.get_inbox()["renamed"], {})
+        self.assertEqual(len(self.live._threads["小满"]["messages"]), 3)
+        self.assertGreater(self.live.look_again_until, time.time() + 3)
+        self.live._threads["小蒲"]["born"] = time.time()  # 又变成「小蒲」，三秒以后还是：真的改了
+        self.see({**row("小蒲", "周五入职 有点紧张"), "face": self.HERS})
+        self.live._threads["小蒲"]["born"] -= 4
+        self.live._threads["小满"]["seen"] = self.live._threads["小蒲"]["born"] - 1
+        self.see({**row("小蒲", "周五入职 有点紧张"), "face": self.HERS})
+        self.assertEqual(self.live.get_inbox()["renamed"], {"小满": "小蒲"})
+
+    def test_old_remark_given_to_someone_else(self) -> None:
+        self.knows_her()
+        self.see({**row("冲呀小姑娘", "周五入职 有点紧张"), "face": self.HERS})
+        self.see({**row("冲呀小姑娘", "周五入职 有点紧张"), "face": self.HERS}, {**row("小满", "你好"), "face": self.OTHERS})  # 老备注给了别人
+        self.assertCountEqual(self.people(), ["小满", "林知夏", "冲呀小姑娘"])
+        self.assertEqual(self.live._threads["小满"]["messages"][-1]["text"], "你好")
+        self.assertEqual(self.live.get_inbox(preferred_contact="小满")["active_contact"], "小满")
+
+    def test_changed_back(self) -> None:
+        self.knows_her()
+        for name in ("冲呀小姑娘", "小满"):
+            self.see({**row(name, "周五入职 有点紧张"), "face": self.HERS})
+        self.assertEqual(sorted(self.people()), ["小满", "林知夏"])
+        self.assertEqual(self.live.get_inbox()["renamed"], {"冲呀小姑娘": "小满"})
+        self.assertEqual(len(self.store.list_recent_messages("小满")), 3)
+
+    def test_whole_list_read_and_the_old_remark_is_gone(self) -> None:
+        self.knows_her()
+        self.live._threads["小满"]["seen"] -= 9000  # 电脑关了半天，回来只有新名字，还聊了新的
+        rows = [{**row("冲呀小姑娘", "晚上吃啥"), "face": self.HERS}, {**row("林知夏", "好呀"), "face": self.OTHERS}]
+        rows += [{**row(f"老同学{i}", "新年好"), "time_label": "24/2/1"} for i in range(5)]
+        self.live.remember_people(rows, finished=False)
+        self.assertEqual(self.live.get_inbox()["renamed"], {})
+        self.live.remember_people(rows)
+        self.assertEqual(self.live.get_inbox()["renamed"], {"小满": "冲呀小姑娘"})
+
+    @unittest.skipIf(np is None, "没有 numpy / Pillow")
+    def test_avatar_is_recognised_wherever_it_moves(self) -> None:
+        def faces(order: List[int], k: float = 1.0, dark: bool = False, badge: bool = False) -> Dict[int, str]:
+            people = [dict(name="周小满", preview="在吗", time="09:25", face=f, **({"badge": 3} if badge else {})) for f in order]
+            shot = np.asarray(FakeWeChat(people, "谁", [], k=k, dark=dark).im).astype("int32")
+            return dict(zip(order, (r["face"] for r in window_eyes.find_rows(shot, window_eyes.Layout(shot)))))
+
+        first = faces([0, 1, 2, 7, 13])
+        for other in (faces([13, 7, 2, 1, 0], badge=True), faces([2, 0, 13, 1, 7], k=1.25), faces([7, 1, 0, 13, 2], k=1.5, dark=True)):
+            for a, fa in first.items():
+                for b, fb in other.items():
+                    self.assertEqual(window_eyes.face_gap(fa, fb) <= window_eyes.SAME_FACE, a == b, (a, b, window_eyes.face_gap(fa, fb)))
 
 
 class AboutMeTests(unittest.TestCase):

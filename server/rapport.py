@@ -563,6 +563,13 @@ class RapportKeeper:
         found = _iso_date((plan or {}).get("met"))
         return found or added_on(history if history is not None else self.store.list_recent_messages(name, limit=60))
 
+    def rename(self, old: str, new: str) -> None:
+        """TA 的备注改了，排着队要看的也跟着改名。"""
+        with self._lock:
+            for table in (self._dirty, self._last_try):
+                if old in table:
+                    table[new] = table.pop(old)
+
     def touch(self, name: str, now: Optional[float] = None, eager: bool = False) -> None:
         """`eager`：你刚点开 TA，而且从没看过：不用等聊天停下来。"""
         at = time.time() if now is None else now
