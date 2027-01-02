@@ -73,7 +73,12 @@ class FakeWeChat:
             elif f:
                 self.d.text((out, y), ch, font=f, fill=color)
             elif not ch.isspace():
-                self.d.rectangle((out + 1, y + size * 0.25, out + step - 2, y + size * 1.1), outline=color, width=max(1, int(size // 8)))
+                thick = max(1, int(size // 8))
+                self.d.rectangle((out + 1, y + size * 0.25, out + step - 2, y + size * 1.1), outline=color, width=thick)
+                # 每个字里面的横竖不一样：不认得字，也分得清是不是同一个名字
+                a, b = int(out + 2 + (ord(ch) % 7) / 7 * max(1, step - 6)), int(y + size * (0.35 + 0.6 * (ord(ch) // 7 % 5) / 5))
+                self.d.rectangle((a, y + size * 0.25, a + thick, y + size * 1.1), fill=color)
+                self.d.rectangle((out + 1, b, out + step - 2, b + thick - 1), fill=color)
             out += step
         if cut:
             for j in range(3):

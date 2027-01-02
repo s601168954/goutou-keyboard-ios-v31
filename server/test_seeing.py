@@ -404,7 +404,10 @@ class ReviewTests(unittest.TestCase):
         self.live.ingest_snapshot({"open_chats": [chat("周小满", rows)], "sessions": []})
 
     def wait(self) -> Dict[str, Any]:
-        time.sleep(0.3)
+        """等点评跑完（机器慢也不怕），再看手机会收到什么。"""
+        end = time.time() + 8
+        while self.live._reviewing and time.time() < end:
+            time.sleep(0.02)
         return self.live.get_inbox(preferred_contact="周小满")["active_thread"]
 
     def start(self) -> None:
@@ -450,16 +453,15 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(LiveInboxManager(self.store, reply_generator=None).review_on)  # 关了就一直关着
 
     def test_waits_until_you_finish_and_skips_old_talk(self) -> None:
-        self.live.REVIEW_QUIET = 0.25
+        self.live.REVIEW_QUIET = 1.0
         self.start()
         self.say("她:今天面试卡住了", "我:我跟你说")
-        time.sleep(0.1)
         self.say("她:今天面试卡住了", "我:我跟你说", "我:我今天更惨")
-        time.sleep(0.6)
+        self.wait()
         self.assertEqual(self.asked, [["今天面试卡住了", "我跟你说", "我今天更惨"]])
         self.live._picked, self.live._phone_in = ("", 0.0), ("", 0.0, 0.0)  # 手机没停在 TA 这儿：没人看，不费这个劲
         self.say("她:今天面试卡住了", "我:我跟你说", "我:我今天更惨", "我:算了")
-        time.sleep(0.5)
+        self.assertEqual(self.live._reviewing, set())
         self.assertEqual(len(self.asked), 1)
 
     def test_draft_gets_a_word_before_you_send_it(self) -> None:

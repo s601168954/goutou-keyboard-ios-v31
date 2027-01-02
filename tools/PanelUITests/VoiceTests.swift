@@ -266,12 +266,16 @@ final class VoiceTests: XCTestCase {
         vc.applyLiveInboxSnapshotForTesting(try sent(name, review: ["verdict": "good", "why": "这句她爱听"], replies: [], analysis: "这句她爱听", state: "not_needed", hint: "这句她爱听", revision: 4))
         vc.refreshTopBarForTesting()
         XCTAssertEqual(bar.noteTone, .good)
-        XCTAssertTrue(buttons(in: bar).contains { $0.accessibilityValue == "这句她爱听" })
+        XCTAssertEqual(vc.activeLiveHint, "这句她爱听")
+        XCTAssertTrue(vc.activeSmartReplies.isEmpty, "上一句的补救话要撤下")
+        bar.render(.toolbar(personName: name, hasUnreadSmartReply: false, isBrainOnline: true, stage: "这句她爱听"))
+        let note = try XCTUnwrap(buttons(in: bar).first { $0.accessibilityValue == "这句她爱听" })
+        XCTAssertEqual(note.attributedTitle(for: .normal)?.attribute(.foregroundColor, at: name.count + 3, effectiveRange: nil) as? UIColor, .systemGreen)
         // 普通的话：什么都不说
         vc.applyLiveInboxSnapshotForTesting(try sent(name, review: nil, replies: [], analysis: "", state: "not_needed", revision: 5))
         vc.refreshTopBarForTesting()
         XCTAssertEqual(bar.noteTone, .plain)
-        XCTAssertFalse(buttons(in: bar).contains { ($0.accessibilityValue ?? "").hasPrefix("这句") })
+        XCTAssertTrue(vc.activeLiveHint.isEmpty && vc.activeSmartReplies.isEmpty)
 
         // 润色时：先说你这句草稿给人的感觉
         bar.render(.smartReplies(personName: name, items: ["今天咋样"], isRewrite: true, stage: "有点像审问"))

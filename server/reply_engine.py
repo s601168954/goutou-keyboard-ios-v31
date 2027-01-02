@@ -1044,7 +1044,9 @@ class FastReplyEngine:
             text = voice.dress(voice.polish(self._clean_reply_text(text)), habits)
             if not text or _normalize_text_for_match(text) in old or any(bad in text for bad in _AI_CLICHE_BANLIST):
                 continue
-            if self.violates_fn(text, taboos) or find_fabrication(text, known) or voice.smell(text, "", group)[0] >= voice.TOO_AI:
+            # 认错要说得出错在哪，长一点没关系；只拦套话、金句、讲道理这些
+            stale = set(voice.smell(text, "", group)[1]) & {"金句腔", "安慰套话", "套路话", "书面词", "讲道理", "留了空"}
+            if self.violates_fn(text, taboos) or find_fabrication(text, known) or stale or len(text) > 40:
                 continue
             cards.append({"id": "", "tag": "救场" if seen[0]["verdict"] == review.BAD else "再添一句", "text": text})
         return {"ok": True, **{k: seen[0][k] for k in ("verdict", "why", "feel")}, "reply_cards": self._pick_distinct_cards(cards, limit=3)}
