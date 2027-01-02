@@ -2802,7 +2802,10 @@ Write-Output ("OK:" + ($results -join ","))
                     on_text(json.dumps(out[0], ensure_ascii=False))
                 return out
 
-            return re_mod.FastReplyEngine(store, lambda *_: None, llm_stream_fn=stream, llm_detailed_fn=lambda *a, **k: stream(*a, lambda _t: None, **k), fast_model="m:max,n:max")
+            def whole(_s, _u, model, *a, **k):
+                return (None, "timeout", "超时") if model.endswith("#off") else stream(_s, _u, model, *a, lambda _t: None, **k)  # 挑的那几票没投成：照原来的先后
+
+            return re_mod.FastReplyEngine(store, lambda *_: None, llm_stream_fn=stream, llm_detailed_fn=whole, fast_model="m:max,n:max")
 
         def go(engine, streaming=True):
             calls.clear()
@@ -2814,7 +2817,8 @@ Write-Output ("OK:" + ($results -join ","))
             out, first, _ = go(build(0.2))
             self.assertEqual(sorted(c[0] for c in calls), ["m:low,n:low", "m:max,n:max"])
             self.assertEqual(dict(calls)["m:low,n:low"], re_mod.QUICK_TIMEOUT_SECONDS)
-            self.assertEqual([c["replies"][0] for c in first], ["几点啊"])  # 快的那份先给出第一条，只给一次
+            self.assertEqual([c["replies"][0] for c in first], ["几点啊", "几点啊"])  # 快的那份先给出第一条；写齐了再摆一次，第一条不动
+            self.assertEqual([len(c["reply_cards"]) for c in first], [1, 3])
             self.assertEqual(out["replies"][0], "几点啊")  # 上了屏的不再换位置
             self.assertEqual(out["analysis"], "几点开始")  # 局势听想得深的
             self.assertTrue(set(out["replies"]) & {"几点开始", "我也去", "走"}, out["replies"])  # 两份合在一起挑

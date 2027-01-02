@@ -328,7 +328,7 @@ def _send_to_model(
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint = endpoint + "/chat/completions"
-    # 「模型名#max」= 带上思考强度；不认这个字段的接口会在下面的 400 重试里去掉它
+    # 「模型名#max」= 带上思考强度，「#off」= 不思考；不认这个字段的接口会在下面的 400 重试里去掉它
     model, _, effort = model.partition("#")
     payload = {
         "model": model,
@@ -344,7 +344,9 @@ def _send_to_model(
             {"role": "user", "content": user_prompt},
         ],
     }
-    if effort:
+    if effort == "off":  # 不想，直接答
+        payload["thinking"] = {"type": "disabled"}
+    elif effort:
         payload["reasoning_effort"] = effort
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -1699,8 +1701,9 @@ class GoutouBrainServer:
             also_models=self._also_ask(saved_llm),
             playbook=book,
         )
-        if book:
-            threading.Thread(target=book.warm, name="goutou-lessons", daemon=True).start()
+        self.reply_engine.good_lines = Playbook(Path(__file__).with_name("good_lines.jsonl"), embed=embedder)
+        for lessons in filter(None, (book, self.reply_engine.good_lines)):
+            threading.Thread(target=lessons.warm, name="goutou-lessons", daemon=True).start()
         self.live_inbox = LiveInboxManager(
             store=self.store,
             reply_generator=(self.reply_engine.generate_for_inbox if self.reply_engine.is_llm_ready() else None),

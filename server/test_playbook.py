@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from server import voice
+from server import judge, voice
 from server.embed import Embedder
 from server.goutou_brain_server import BrainStore, violates_hard_constraints
 from server.live_inbox import LiveInboxManager
@@ -21,6 +21,7 @@ from server.remember import Memory
 from server.reply_engine import FastReplyEngine
 
 BOOK = Playbook()  # 只按字面找，哪台机器上都能跑
+GOOD = Playbook(Path(__file__).resolve().parent / "good_lines.jsonl")  # 它自己写过的满分句
 
 
 class LessonTests(unittest.TestCase):
@@ -43,7 +44,8 @@ class LessonTests(unittest.TestCase):
         for name in ("dev_voice.json", "check_voice.json"):
             papers += [m[1] for c in json.loads((folder / name).read_text(encoding="utf-8")) for m in c["messages"] if m[0] != "gap"]
         runs = {p[i : i + 8] for p in map(voice._plain, papers) for i in range(len(p) - 7)}
-        for x in BOOK.lessons:
+        self.assertGreater(len(GOOD.lessons), 150)
+        for x in [*BOOK.lessons, *GOOD.lessons]:
             for text in [*x["lines"], *(t for t, _ in x["best"])]:
                 flat = voice._plain(text.split(": ", 1)[-1])
                 self.assertFalse(any(flat[i : i + 8] in runs for i in range(len(flat) - 7)), text)
@@ -189,6 +191,65 @@ class TasteTests(unittest.TestCase):
             self.assertEqual(len(store.list_moves("小满")), 1)
             store.forget_contact("小满")
             self.assertEqual(store.list_moves("小满"), [])
+
+
+class VoteTests(unittest.TestCase):
+    """写好几份，再换到 TA 的位置挑一遍。"""
+
+    DRAFTS = [["好呀", "几点", "看情况", "行"], ["我来接你", "那就周六", "你定", "都行"]]
+
+    def run_it(self, marks: Any, model: str = "m#max", live: bool = True, **more: Any) -> Dict[str, Any]:
+        self.asked: List[Any] = []
+        self.shown: List[List[str]] = []
+
+        def llm(system: str, user: str, which: str, temp: float, many: int, timeout: float = 0.0, **_k: Any) -> Any:
+            if system == judge.RULES:
+                texts = [x.split(". ", 1)[1] for x in user.split("A 可能回的话：\n")[1].split("\n")]
+                self.asked.append(("挑", texts, user))
+                return ({"want": "想去", "s": [[marks.get(t, 2), 5, marks.get(t, 2)] for t in texts]} if isinstance(marks, dict) else marks, "", "")
+            longer = len(getattr(system, "shots", ())) > len(voice.shot_turns("dating"))
+            self.asked.append(("写", which, longer))
+            return ({"analysis": "想去", "replies": [{"tag": "接", "text": t} for t in self.DRAFTS[longer]]}, "", "")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            engine = FastReplyEngine(BrainStore(Path(tmp)), violates_hard_constraints, llm_detailed_fn=llm, fast_model=model)
+            engine.good_lines = GOOD
+            talk = [{"role": "me", "text": "周六去爬山？"}, {"role": "other", "text": "周六去爬山吗 我有空"}]
+            return engine.generate("周小满", talk, dossier={"relationship": "暧昧", "facts": ["怕冷"], "hard_constraints": []}, on_first_card=(lambda e: self.shown.append([c["text"] for c in e["reply_cards"]])) if live else None, **more)
+
+    def kinds(self) -> List[str]:
+        return [a[0] for a in self.asked]
+
+    def test_the_best_line_wins(self) -> None:
+        out = self.run_it({"我来接你": 5, "那就周六": 4})
+        self.assertEqual([c["text"] for c in out["reply_cards"]][:2], ["我来接你", "那就周六"])
+        self.assertEqual(sorted(a[1:] for a in self.asked if a[0] == "写"), [("m#low", False), ("m#low", True), ("m#max", False), ("m#max", True)])
+        self.assertEqual(self.kinds().count("挑"), 3)  # 同时投三票，每票看到的先后都不一样
+        self.assertEqual(len({tuple(a[1]) for a in self.asked if a[0] == "挑"}), 3)
+        self.assertEqual(len(self.shown[-1]), 3)  # 先摆出来用着，挑好了再换
+        seen = next(a[2] for a in self.asked if a[0] == "挑")
+        self.assertIn("关系：暧昧\nA 早就知道的：怕冷\n聊天：\nA: 周六去爬山？\nB: 周六去爬山吗 我有空", seen)
+        self.assertNotIn("_mark", out["reply_cards"][0])
+
+    def test_what_is_on_screen_stays_unless_clearly_worse(self) -> None:
+        up = self.run_it({})["reply_cards"][0]["text"]  # 都差不多：不换
+        self.assertEqual(up, self.shown[-1][0])
+        rival = "我来接你" if up == "好呀" else "好呀"
+        self.assertEqual(self.run_it({up: 4, rival: 4})["reply_cards"][0]["text"], up)
+        self.assertEqual(self.run_it({up: 2, rival: 5})["reply_cards"][0]["text"], rival)
+
+    def test_a_bad_vote_changes_nothing(self) -> None:
+        plain = [c["text"] for c in self.run_it(None)["reply_cards"]]
+        self.assertEqual(plain, self.shown[-1])
+        for junk in ({"s": [[5, 5, 5]]}, {"s": "好"}, {"s": [["a"] * 3] * 8}):
+            self.assertEqual([c["text"] for c in self.run_it(junk)["reply_cards"]], plain)
+
+    def test_accounts_that_sign_out_easily_are_asked_once(self) -> None:
+        self.run_it({}, model="workbuddy/m:max")
+        self.assertEqual(self.kinds(), ["写"])
+        self.assertEqual(self.run_it({"那就周六": 5}, live=False)["replies"][0], "那就周六")  # 「换一批」也挑
+        self.run_it({}, draft="我周六有空")  # 润色你写的，不用挑
+        self.assertNotIn("挑", self.kinds())
 
 
 class MemoryTests(unittest.TestCase):

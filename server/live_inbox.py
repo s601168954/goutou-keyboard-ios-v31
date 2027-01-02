@@ -2030,16 +2030,20 @@ class LiveInboxManager:
             self._persist_locked()
 
         if needs_gen and th_copy is not None:
-            if wait_for_replies:
-                self._run_reply_prefetch(matched, fp, th_copy, explicit_request=True)
-            else:
-                threading.Thread(
-                    target=self._run_reply_prefetch,
-                    args=(matched, fp, th_copy),
-                    kwargs={"explicit_request": True},
-                    name=f"goutou-live-focus-{fp[:6]}",
-                    daemon=True,
-                ).start()
+            worker = threading.Thread(
+                target=self._run_reply_prefetch,
+                args=(matched, fp, th_copy),
+                kwargs={"explicit_request": True},
+                name=f"goutou-live-focus-{fp[:6]}",
+                daemon=True,
+            )
+            worker.start()
+            while wait_for_replies and worker.is_alive():  # 三句摆出来就先给你用，不让你干等后面再挑一遍
+                worker.join(0.05)
+                with self._lock:
+                    now = self._threads.get(matched) or {}
+                    if now.get("replies_fingerprint") == fp and len(now.get("replies") or []) >= 3:
+                        break
 
         return self.get_inbox(since_rev=0, preferred_contact=matched)
 

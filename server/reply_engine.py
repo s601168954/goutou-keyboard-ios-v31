@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import itertools
 import json
+import random
 import re
 import threading
 import time
@@ -22,8 +23,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
-    from server import playbook as coaching, rapport, remember, review, voice
+    from server import judge, playbook as coaching, rapport, remember, review, voice
 except ImportError:
+    import judge  # type: ignore[no-redef]
     import playbook as coaching  # type: ignore[no-redef]
     import rapport
     import remember  # type: ignore[no-redef]
@@ -63,6 +65,10 @@ ONE_AT_A_TIME = ("workbuddy/",)
 PATIENCE_SECONDS = 11.0
 LINGER_SECONDS = 1.5
 QUICK_TIMEOUT_SECONDS = 16.0
+# 写完再换到 TA 的位置挑一遍（`judge.py`）：不让它长考、同时投三票，3 秒左右。等不到就照原来的先后
+VOTES, VOTE_SECONDS = 3, 7.0
+STEADY = 1.0  # 已经上屏的那句，比最好的差不到这么多就不换：质量几乎不丢，六成时候屏上不闪
+ALIKE_SHOTS = 6  # 第二份稿子多看几道最像的：它自己写过、裁判给了满分的句子
 
 _NON_ROMANTIC_RELATIONSHIPS = ("同事", "老板", "客户", "朋友", "家人", "其他", "普通熟人", "未知")
 _FRESH_RELATIONSHIPS = ("刚认识", "聊得来", "走近了")  # 系统自己看出来的：还没到暧昧
@@ -709,6 +715,7 @@ class FastReplyEngine:
     ) -> None:
         self.memory: Any = None  # TA 以前说过的事；由服务端装上
         self.playbook = playbook  # 活教材：这会儿照谁学、用哪招；没有就用写死的范例
+        self.good_lines: Any = None  # 它自己写过的满分句（`good_lines.jsonl`），写第二份稿子时看；由服务端装上
         self.also_models = [m for m in also_models if m]  # 同一句话也顺便问问它们
         self.last_timing_ms: Dict[str, int] = {}
         self.last_error = ""
@@ -750,28 +757,61 @@ class FastReplyEngine:
         on_text: Optional[Callable[[str], None]] = None,
         only_main: bool = False,
         background: bool = False,
+        second: Optional[str] = None,
     ) -> List[Tuple[Optional[Dict[str, Any]], str, str]]:
-        """问模型，返回一到好几份答案（想得深的在前）。`only_main`：只问首选的那个模型。"""
+        """问模型，返回一到好几份答案（想得深的在前）。`only_main`：只问首选的那个模型；`second`：换一套范例再写一份。"""
         if self.llm_stream_fn is None and self.llm_detailed_fn is None:
             if self.llm_json_fn is None:
                 return [(None, "no_llm", "没配模型")]
             raw = self.llm_json_fn(sys_prompt, usr_prompt, model, temp, max_tokens)
             return [(raw, "", "") if raw is not None else (None, "llm_call_failed", "超时或返回异常")]
 
-        def call(which: str, **kw: Any) -> Tuple[Optional[Dict[str, Any]], str, str]:
+        def call(which: str, prompt: str = sys_prompt, **kw: Any) -> Tuple[Optional[Dict[str, Any]], str, str]:
             if on_text is not None and self.llm_stream_fn is not None:
-                return self.llm_stream_fn(sys_prompt, usr_prompt, which, temp, max_tokens, on_text, **kw)
-            return (self.llm_detailed_fn or self.llm_stream_fn)(sys_prompt, usr_prompt, which, temp, max_tokens, **kw, **({"background": True} if background else {}))
+                return self.llm_stream_fn(prompt, usr_prompt, which, temp, max_tokens, on_text, **kw)
+            return (self.llm_detailed_fn or self.llm_stream_fn)(prompt, usr_prompt, which, temp, max_tokens, **kw, **({"background": True} if background else {}))
 
-        lighter = re.sub(r"([:#])max\b", r"\1low", model)
-        if lighter == model or model.startswith(ONE_AT_A_TIME):  # 没写思考强度的、经不起一起问的：就问一遍
+        if self._lighter(model) == model:  # 没写思考强度的、经不起一起问的：就问一遍
             return [call(model)]
-        others = [] if only_main else [m for m in self.also_models if m != model]
-        deep = [("deep", lambda: call(model)), *((f"deep:{m}", lambda m=m: call(m)) for m in others)]
-        quick = [
-            (f"quick{i}", lambda m=m: call(re.sub(r"([:#])max\b", r"\1low", m), timeout=QUICK_TIMEOUT_SECONDS)) for i, m in enumerate([model, *others])
-        ]
+        asks = [(model, sys_prompt), *([(model, second)] if second else []), *((m, sys_prompt) for m in ([] if only_main else self.also_models) if m != model)]
+        deep = [(f"deep{i}", lambda m=m, p=p: call(m, p)) for i, (m, p) in enumerate(asks)]
+        quick = [(f"quick{i}", lambda m=m, p=p: call(re.sub(r"([:#])max\b", r"\1low", m), p, timeout=QUICK_TIMEOUT_SECONDS)) for i, (m, p) in enumerate(asks)]
         return self._ask_all(deep, quick)
+
+    @staticmethod
+    def _lighter(model: str) -> str:
+        """同一个模型想得浅一点的写法；经不起多问的账号、没写思考强度的，原样返回。"""
+        return model if model.startswith(ONE_AT_A_TIME) else re.sub(r"([:#])max\b", r"\1low", model)
+
+    def _by_vote(self, cards: List[Dict[str, Any]], relationship: str, facts: Sequence[str], recent: Sequence[Dict[str, Any]], model: str) -> List[Dict[str, Any]]:
+        """站在 TA 的位置挑一遍，好的排前面，每张卡带上 `_mark`。没挑成返回空。"""
+        ask = self.llm_detailed_fn or self.llm_stream_fn
+        if ask is None or self._lighter(model) == model or len(cards) < 4:
+            return []
+        quick = re.sub(r"[:#]max\b", "#off", model)
+        votes: List[Dict[int, float]] = []
+
+        def vote(seed: int) -> None:
+            order = random.Random(seed).sample(range(len(cards)), len(cards))  # 每票都打乱了给它看，不然总偏心排前面的
+            try:
+                raw, _, _ = ask(judge.RULES, judge.question(relationship, facts, recent, [cards[i]["text"] for i in order]), quick, 0.3, 4096, timeout=VOTE_SECONDS)
+            except Exception:
+                return
+            marks = judge.read(raw, len(cards))
+            if marks:
+                votes.append(dict(zip(order, marks)))
+
+        voters = [threading.Thread(target=vote, args=(seed,), name=f"goutou-vote-{seed}", daemon=True) for seed in range(VOTES)]
+        for v in voters:
+            v.start()
+        until = time.monotonic() + VOTE_SECONDS
+        for v in voters:
+            v.join(max(0.0, until - time.monotonic()))
+        got = list(votes)
+        if not got:
+            return []
+        ranked = [dict(c, _mark=sum(v[i] for v in got) / len(got) - 0.5 * min(3, int(c.get("_rank") or 0))) for i, c in enumerate(cards)]  # 每份稿子越往后越水
+        return sorted(ranked, key=lambda c: -c["_mark"])
 
     @staticmethod
     def _ask_all(
@@ -1018,9 +1058,16 @@ class FastReplyEngine:
             good = [p for p in (vet(raw) for raw, _, _ in answers) if p]
             if not good:
                 return None
-            return {**good[0], "reply_cards": [c for row in itertools.zip_longest(*(p["reply_cards"] for p in good)) for c in row if c]}
+            return {**good[0], "reply_cards": [dict(c, _rank=k) for k, row in enumerate(itertools.zip_longest(*(p["reply_cards"] for p in good))) for c in row if c]}
 
-        answers = self._ask(sys_prompt, usr_prompt, model, 0.55, 4096, on_text=on_text if on_first_card else None)
+        second: Optional[str] = None
+        if self.good_lines is not None and said and not (coached or draft.strip() or user_query.strip()):
+            try:
+                alike = self.good_lines.nearest(relationship, context_text.split("\n"), ALIKE_SHOTS)
+                second = voice.Prompt(str(sys_prompt), [*getattr(sys_prompt, "shots", ()), *(coaching.as_shot(x) for x in reversed(alike))]) if alike else None
+            except Exception:
+                second = None
+        answers = self._ask(sys_prompt, usr_prompt, model, 0.55, 4096, on_text=on_text if on_first_card else None, second=second)
         _, err_code, err_human = answers[0]
         parsed = merge(answers)
         # 手机端最多等 28s、单次模型调用上限 22s：首轮太慢就不再重出，否则手机先超时、结果白跑
@@ -1058,8 +1105,18 @@ class FastReplyEngine:
             else:
                 first_cards.append({})
         first_cards = [c for c in first_cards if c]
+        pinned = len(first_cards)
+        if parsed and not (draft.strip() or user_query.strip()) and self._lighter(model) != model and len(parsed["reply_cards"]) > 3:
+            shown = pick(parsed["reply_cards"], pinned)
+            if on_first_card:  # 先摆出来用着，挑好了再换
+                on_first_card({**parsed, "reply_cards": shown, "replies": [c["text"] for c in shown]})
+            ranked = self._by_vote(self._pick_distinct_cards(parsed["reply_cards"], limit=16), relationship, facts, recent_msgs, model)
+            if ranked:
+                up = next((c for c in ranked if shown and c["text"] == shown[0]["text"]), None)
+                stay = up is not None and ranked[0]["_mark"] - up["_mark"] <= STEADY
+                parsed["reply_cards"], pinned = ([up, *(c for c in ranked if c is not up)], 1) if stay else (ranked, 0)
         if parsed:
-            parsed["reply_cards"] = pick(parsed["reply_cards"], len(first_cards))
+            parsed["reply_cards"] = pick(parsed["reply_cards"], pinned)
             parsed["replies"] = [c["text"] for c in parsed["reply_cards"]]
             total_ms = int((time.monotonic() - started) * 1000)
             parsed["timing_ms"] = {"first": first_ms[0] if first_ms else total_ms, "total": total_ms}

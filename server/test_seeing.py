@@ -932,6 +932,26 @@ class WhoSaidItTests(unittest.TestCase):
         self.see(open_chat=chat("测试甲", talk))  # 你就在手机前：照常马上写
         self.assertEqual(len(self.asked), 3)
 
+    def test_switching_person_does_not_wait_for_the_second_look(self) -> None:
+        self.see(row("测试乙", "在吗", 1))
+        cards = [{"id": str(i), "tag": "接", "text": t} for i, t in enumerate(("在", "咋啦", "刚忙完"))]
+
+        def slow(req: Dict[str, Any]) -> Dict[str, Any]:
+            req["on_first_card"]({"ok": True, "reply_cards": cards})  # 三句先摆出来，后面还要再挑一遍
+            time.sleep(1.5)
+            return {"ok": True, "reply_cards": cards[::-1]}
+
+        self.inbox.reply_generator = slow
+        began = time.monotonic()
+        got = self.inbox.set_focus("测试乙", wait_for_replies=True)["active_thread"]
+        self.assertLess(time.monotonic() - began, 1.0)
+        self.assertEqual((got["replies"], got["reply_state"]), (["在", "咋啦", "刚忙完"], "generating"))
+        for _ in range(60):
+            if self.inbox.get_inbox()["active_thread"]["reply_state"] == "ready":
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.inbox.get_inbox()["active_thread"]["replies"][0], "刚忙完")  # 挑好了自己换上
+
     def test_a_moving_sticker_is_one_message(self) -> None:
         sticker = lambda key: {"role": "other", "text": "[图片]", "kind": "image", "image": key}
         talk = [{"role": "me", "text": "到家没"}, {"role": "other", "text": "到了"}]
