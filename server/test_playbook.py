@@ -115,6 +115,12 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(json.loads(got["system"].shots[-1][1])["replies"][0]["tag"], BOOK.nearest("走近了", ["我: 还在公交上吗", "对方: 刚到家 好累"])[0]["best"][0][1])
         self.assertEqual([c["tag"] for c in got["cards"]], ["痛快收尾", "接住心情", "留个扣子"])  # 手机面板上会显示用的是哪一招
 
+    def test_a_little_more_room_when_it_is_specific(self) -> None:
+        line = "音乐都关了还听脚步 换我也得心里发毛"
+        self.assertGreaterEqual(voice.smell(line, "楼上又有脚步声", "dating")[0], voice.TOO_AI)
+        self.assertLess(voice.smell(line, "楼上又有脚步声", "dating", roomy=True)[0], voice.TOO_AI)
+        self.assertGreaterEqual(voice.smell("别太在意 一切都会好起来的", "", "dating", roomy=True)[0], voice.TOO_AI)  # 套话照拦
+
     def test_without_lessons_nothing_changes(self) -> None:
         plain = self.ask(None, "对方: 刚到家 好累")
         self.assertEqual(plain["system"].shots, voice.shot_turns("fresh"))

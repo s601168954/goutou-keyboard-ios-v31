@@ -247,8 +247,8 @@ NO_FABRICATION = "没说过的时间、地点、金额、经历严禁编造，�
 OUTPUT = "只输出 JSON，格式和前面的一样。"
 TAIL = "（想到就写，别推敲，给 4 条不一样的，越短越好，最顺口的放最前面）"
 TAIL_SOCIAL = "（先写 TA 想要什么（10 字内），再随手写 4 条不一样的，越短越好，最对 TA 心思的放最前面）"
-TAIL_COACHED = "（先写 TA 想要什么（10 字内），再随手写 4 条：至少用上两种招，只接 TA 这几句，别说放谁身上都行的话；最对 TA 心思的放最前面）"
-TAIL_OPENING = "（先写 TA 这时候最乐意看到哪一类消息（10 字内），再写 4 句开场：有由头，TA 看了马上有话回；别说在吗、早安这种空话，没说过的事别编）"
+TAIL_COACHED = "（先写 TA 想要什么（10 字内），再随手写 4 条：每条 4~12 个字，至少用上两种招，只接 TA 这几句，别说放谁身上都行的话；最对 TA 心思的放最前面）"
+TAIL_OPENING = "（先写 TA 这时候最乐意看到哪一类消息（10 字内），再写 4 句开场：每句 4~12 个字，有由头，TA 看了马上有话回；别说在吗、早安这种空话，没说过的事别编）"
 BLIND = "TA 发的{what}你看不到内容：别假装知道，只写放在什么{what}后面都说得通的。"
 INCOMING_ONE = "对方最新一句：{text}"
 INCOMING_MANY = "对方刚连着发了 {n} 条，都还没回："
@@ -488,23 +488,26 @@ def dress(text: str, habits: Optional[Dict[str, Any]]) -> str:
     return BUBBLE.join(bubbles)
 
 
-def smell(text: str, last_other: str = "", group: str = "dating") -> Tuple[int, List[str]]:
-    """AI 味扣分：0 最像人，到 `TOO_AI` 就不用。返回（扣分，原因）。"""
+def smell(text: str, last_other: str = "", group: str = "dating", roomy: bool = False) -> Tuple[int, List[str]]:
+    """AI 味扣分：0 最像人，到 `TOO_AI` 就不用。返回（扣分，原因）。
+
+    `roomy`：照着活教材写的，说得具体就会长一点，长度放宽三个字。
+    """
     bubbles = [b for b in str(text or "").split(BUBBLE) if b.strip()]
     flat = " ".join(bubbles)
     last = str(last_other or "")
     why: List[Tuple[int, str]] = []
     work = group in WORK_GROUPS
-    longest = max((len(_plain(b)) for b in bubbles), default=0)
+    longest = max((len(_plain(b)) for b in bubbles), default=0) - (3 if roomy else 0)
     if longest > (18 if work else 14):
         why.append((3, "单个气泡太长"))
     elif longest > (14 if work else 11):
         why.append((1, "偏长"))
-    if len(_plain(flat)) > (26 if work else 20):
+    if len(_plain(flat)) > (26 if work or roomy else 20):
         why.append((2, "整条太长"))
     pieces = [len(_plain(c)) for c in re.split(r"[\s，,。；;！!？?]+", flat) if _plain(c)]
     if len(pieces) == 2 and min(pieces) >= 5 and not _has("question", flat):  # 「答一句，再问一句」不算
-        why.append((3 if max(pieces) - min(pieces) <= 3 else 2, "半句配半句"))
+        why.append((1 if roomy else 3 if max(pieces) - min(pieces) <= 3 else 2, "半句配半句"))
     elif len(pieces) >= 3:
         why.append((2, "一口气三段"))
     if _has("blank", flat):
@@ -578,6 +581,7 @@ def choose(
     limit: int = 3,
     pinned: int = 0,
     ask_streak: int = 0,
+    roomy: bool = False,
 ) -> List[Dict[str, Any]]:
     """从写好的候选里拿三条：照先后来，拦掉 AI 腔和时机不对的，同一个意思只留一条。`pinned`：前几条已经上屏，不能动。"""
     pool = []
@@ -589,7 +593,7 @@ def choose(
             cost += LAST_RESORT
         if group in SOCIAL_GROUPS and ask_streak >= 2 and _has("question", text.replace(BUBBLE, " ").strip()):
             cost += ASKED_ENOUGH
-        pool.append(dict(c, _smell=smell(text, last_other, group)[0], _cost=cost, _gist=_gist(text), _plain=_plain(text)))
+        pool.append(dict(c, _smell=smell(text, last_other, group, roomy)[0], _cost=cost, _gist=_gist(text), _plain=_plain(text)))
     picked, rest = pool[:pinned], pool[pinned:]
     # 像人的不够 3 条就少给，也不拿 AI 腔凑数；一条都没有时留下最轻的那条
     clean = [c for c in rest if c["_smell"] < TOO_AI] or ([] if picked else sorted(rest, key=lambda c: c["_smell"])[:1])
@@ -624,12 +628,12 @@ def _only_asks_back(text: str) -> bool:
     return _has("question", flat) and not _has("answer_start", flat)
 
 
-def good_enough_first(card: Dict[str, Any], last_other: str, group: str) -> bool:
+def good_enough_first(card: Dict[str, Any], last_other: str, group: str, roomy: bool = False) -> bool:
     """快的那份头一句写完就先上屏：没有 AI 腔、时机也对、问的答上了就行，不用等写齐。"""
     text = str(card.get("text") or "")
     if text.endswith(STARTER) or GUESS in str(card.get("tag") or "") or (group in WANT_FIRST_GROUPS and is_asking_me(last_other) and _only_asks_back(text)):
         return False
-    return smell(text, last_other, group)[0] < 2 and mood_cost(text, str(card.get("tag") or ""), last_other, group) == 0
+    return smell(text, last_other, group, roomy)[0] < 2 and mood_cost(text, str(card.get("tag") or ""), last_other, group) == 0
 
 
 def tactic_only(cue: str) -> str:

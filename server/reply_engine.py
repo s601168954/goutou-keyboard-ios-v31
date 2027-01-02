@@ -979,7 +979,7 @@ class FastReplyEngine:
 
         def pick(cards: List[Dict[str, Any]], pinned: int = 0) -> List[Dict[str, Any]]:
             """去掉意思重复的，照先后拿 3 条。"""
-            return voice.choose(self._pick_distinct_cards(cards, limit=16), last_other, group, pinned=pinned, ask_streak=ask_streak)
+            return voice.choose(self._pick_distinct_cards(cards, limit=16), last_other, group, pinned=pinned, ask_streak=ask_streak, roomy=bool(coached))
 
         # 第一条一写完就先送出去，不等三条齐；送出去的那条在最终结果里永远排第一，屏上不会换来换去
         started = time.monotonic()
@@ -993,7 +993,7 @@ class FastReplyEngine:
                     return
                 for obj in complete_reply_objects(partial)[:2]:  # 越往后越水，头两句都不行就等写齐
                     early = vet({"replies": [obj]})
-                    if early and voice.good_enough_first(early["reply_cards"][0], last_other, group):
+                    if early and voice.good_enough_first(early["reply_cards"][0], last_other, group, roomy=bool(coached)):
                         first_cards.append(early["reply_cards"][0])
                         first_ms.append(int((time.monotonic() - started) * 1000))
                         on_first_card(early)
