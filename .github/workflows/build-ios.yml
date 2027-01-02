@@ -169,7 +169,7 @@ jobs:
         # 画假微信窗口要这两个库；装不上就跳过那几条，不影响其它测试
         run: |
           python3 -m pip install --quiet --break-system-packages numpy pillow || python3 -m pip install --quiet numpy pillow || true
-          # 不过的时候把哪条、什么错写成注解：公开网页上不用登录就看得到
+          # 不过的时候把哪条、什么错写成注解：公开网页上不用登录就看得到（这一步在 Intel 机器上跑，字体和本机不一样）
           passed=1
           python3 -m unittest discover -s server -p "test_*.py" -v > "$RUNNER_TEMP/server-tests.log" 2>&1 || passed=0
           tail -60 "$RUNNER_TEMP/server-tests.log"

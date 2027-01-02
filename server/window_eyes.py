@@ -263,8 +263,14 @@ def find_rows(a: Any, lay: Layout) -> List[Dict[str, Any]]:
         # 时间贴着右边，和名字之间一定空着一截
         time_box = None
         if len(parts) > 1 and x_from + parts[-1][1] >= right_edge - int(12 * k) and parts[-1][1] - parts[-1][0] <= 90 * k:
-            time_box = (x_from + parts[-1][0], upper[0], x_from + parts[-1][1], upper[1])
-            parts = parts[:-1]
+            n = len(parts) - 1
+            # 「星期三」的「三」笔画太细时，时间自己会断成两截；和名字空得明显更远，就都算时间，别让半截混进名字
+            while n >= 2 and parts[n][0] - parts[n - 1][1] <= 9 * k and parts[-1][1] - parts[n - 1][0] <= 42 * k and (
+                parts[n - 1][0] - parts[n - 2][1] >= 2.5 * (parts[n][0] - parts[n - 1][1])
+            ):
+                n -= 1
+            time_box = (x_from + parts[n][0], upper[0], x_from + parts[-1][1], upper[1])
+            parts = parts[:n]
         name_box = (x_from + parts[0][0], upper[0], x_from + parts[-1][1], upper[1])
         below = _dist(a[lower[0] : lower[1], text_left:right_edge], row_bg) > 45
         under = _runs(below.any(0), gap=int(12 * k))

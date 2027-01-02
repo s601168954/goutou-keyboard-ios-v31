@@ -70,8 +70,9 @@
   - **给的时候顺手带点新东西**（一个打算、一句逗、一个具体的好奇）。光附和，单看一句挺好，连着三轮就聊死了。
   - **碰上了才说的一句**（别写进总提示词）：TA 在问你 → 第一条先答上（`ASKED`，光反问的排最后）；TA 只剩「哈哈」了 → 从前面没聊完的接着聊（`LULL`）。
   - **不替用户编经历**：TA 问「两次都去哪」「谈了多久」，真答案只有用户知道（`ASKED_OPEN`）。给不编也说得通的，再留一条半句「上次去的是…」，点了填进输入框时「…」会去掉，自己接着打。模型自己标成「猜」的排最后；没提过的人名、数字，没填过的名字、工作、老家、学校，由 `find_fabrication` 在本地拦。App「设置 → 教它懂我 → 我是谁」填了就照实答（`about_me`）。
-  - **同时问两遍**（`FastReplyEngine._ask_both`）：一遍最高强度、一遍低强度，各写 4 条，一句隔一句排。快的那份头一句先上屏；深的超过 11 秒就不等。
-  - **挑选就照模型写的先后**：两千七百多句盲评过，每一遍的头一句最准，越往后越水；长短、常不常见、两份像不像、复述、动作错开、让模型自己再挑一遍，加哪样都没用或更差。本地只拦硬伤、去重。**别再加打分权重。**
+  - **问几遍看账号**（`FastReplyEngine._ask_all`）：用户 2027-01-02 傍晚要求**停用灵犀、只走 WorkBuddy、别把账号搞掉线**。WorkBuddy 一句话只问一遍（最高强度），全程序同一时间只发一个请求（`ONE_AT_A_TIME`），**绝不拿它跑批量测试**。换成经得起并发的接口时会自动多问几遍，把每一遍的头一句排前面；`llm_config.json` 里的 `also_models` 可以再加别的模型一起问。
+  - **挑选就照模型写的先后**：两千一百句原始候选盲评过，头一句 4.1 分、第二句 3.7、第三句 3.4，越往后越水。长短、常不常见、几遍像不像、让模型自己再挑一遍，加哪样都没用。**别再加打分权重。**
+  - **试过、没用的**（别再走一遍）：①把范例换成 GPT-6.3 写的示范：它自己写 4.7 分，DeepSeek 照着学还是 3.7，反而更不像真人（4.9→4.5）；②用 6900 句标注在本机训小模型来挑（0.6B、1.7B）：和先后顺序合起来一点没涨。**瓶颈是写的那个模型**，想再上一个台阶得换模型。
   - **规矩不要写进提示词**：写得越细，模型想得越久、越像写文案。想改口气就改范例，想拦什么就加本地规则。
   - **范例不能有口癖、不能和考题撞**：模型会照单全收。标点、语气、「啥/什么」都要杂着来。
   - **连着发的几条当一口气说的**（`unanswered` / `incoming`）：隔了 3 小时以前的不算。看不到的图、听不到的语音会明说（`unseen`），不让模型装懂。
@@ -83,8 +84,15 @@
 - **看电脑微信窗口**：[server/window_eyes.py](server/window_eyes.py)。先按头像切开，再只认文字那一小条：
   - 名字只认名字那一条：未读数字、表情、时间都在外面，备注是什么就是什么；群头像外圈是一圈灰，群和服务号靠这个认，不摆到手机上。
   - 谁说的看头像在哪边；一个头像一条消息；图单独抠出来，图里的字不会混进聊天。切不开才退回 `wechat_companion.py` 里的老办法。
+  - 名字后面跟着彩色「@公司」的是企业微信的品牌、客服（瑞幸这种），算 `service`，不摆到手机上（`tinted` → 带颜色再认一遍，有 `@` 就是）。
   - 会话列表不写最后一句是谁说的：有未读的一定是 TA，键盘报过的一定是你，其余记成 `unknown`，**绝不当成 TA 说的**（以前因此会给你自己的话出回复）。电脑点开那个聊天就看得清。
-  - 单测用 [server/fake_wechat.py](server/fake_wechat.py) 画假窗口（浅色、深色、各种缩放）。
+  - 单测用 [server/fake_wechat.py](server/fake_wechat.py) 画假窗口（浅色、深色、各种缩放；没中文字体的机器也分得清名字）。
+- **替你点开聊天、翻列表**：[server/chat_opener.py](server/chat_opener.py)，往微信窗口里投点击和滚轮，不动鼠标、不抢前台。**只点会话列表那一行，绝不打字、不发送。**
+  - 手机停在谁那儿就点开谁（`LiveInboxManager.chat_to_open`）；点之前再看一眼那行还在不在，点完核对开的是不是 TA。
+  - 不点的时候：你正在用微信、全屏看片或打游戏；没亲手选过的人还有未读（点开等于替你读了）；点开过你又在电脑上换走了。手机收起 75 秒后点回原来的聊天。
+  - 每隔一阵把列表往下翻到 7 天前（`browse` → `remember_people`），名单才收得全；手机在用时十分钟一次，平时一小时一次且要等你离开电脑。
+  - 桌面上没有任何窗口占着最前面时，微信被点一下会自己冒出来，所以先让别的窗口占住（`Desk.quietly`）。
+- **点评你自己发的那句**：[server/review.py](server/review.py)。发完停 2.5 秒再看，先想 TA 的第一反应再判断；砸了给能补救的话，说得好只说一声，普通的话不出声；军师写的那句不点评。润色时 `draft_note` 先说这句草稿给人的感觉。两个开关在 App「AI 模型与 PC 微信伴侣」里（`/v1/live/switches`）。
 - **看图**：[server/picture_reader.py](server/picture_reader.py)，在电脑上跑 Qwen3.5-4B（`~/.goutou_brain/vision`，3.3 GB），图片不出电脑、不落盘。用到才启动，闲 3 分钟退出；显卡空着约 1 秒一张，在打游戏就用 CPU（约 4 秒）。聊天截图放大两种倍数各抄一遍，**两遍一致的才算数**。重装：`python server/picture_reader.py --install`。Magpie 里现在没有一个模型真能收到图（灵犀会把图丢掉）。
 - **是什么关系、走到哪一步**：[server/rapport.py](server/rapport.py)，全自动，不问用户。
   - 聊天停下来以后，后台让模型看一遍，**抄原话**当证据；`judge()` 按证据定：刚认识 / 聊得来 / 走近了 / 有意思 / 就差说开 / 在一起，或者朋友、家人、同事、客户。原话对不上的不算，撑不住就往回收。
@@ -111,7 +119,7 @@
 - 主 App 原生语音嘴替提词室 & 本地 PII 隐私脱敏网关页（基于 `SFSpeechRecognizer` `zh-CN` 实时听写 + 自定义敏感词管理与现场无损还原验证）：[App/VoiceIntentStudioView.swift](App/VoiceIntentStudioView.swift)
 - 自托管零依赖私有大脑后端（纯 Python 3.9+ 标准库，0 外部 pip 依赖：`server/code_sandbox.py` AST 静态安全白名单+无密钥隔离 Python 沙盒+零依赖 SVG 出图、`server/tool_forge.py` 自主写代码造工具与热注册 MCP、`server/swarm_engine.py` 动态多智能体 2 轮交叉质询蜂群+深度做梦+动态 DAG+语义 Inline Tab、`server/goutou_brain_server.py` 多线程并发 + SSE 实时终端 `/v1/agent/swarm/stream` & `/v1/agent/stream` + SQLite & `GoutouOS/` Markdown 镜像、`server/mcp_bridge.py` 标准 MCP JSON-RPC 2.0 协议与 6 内置工具含 `sandbox.python` + 热插拔 `forged.*` + 外部 stdio 挂载、`server/dream_daemon.py` 24/7 后台压缩守护、`server/web_console.html` PC 大屏作战指挥台 Web IDE）：[server/code_sandbox.py](server/code_sandbox.py)、[server/tool_forge.py](server/tool_forge.py)、[server/swarm_engine.py](server/swarm_engine.py)、[server/goutou_brain_server.py](server/goutou_brain_server.py)、[server/mcp_bridge.py](server/mcp_bridge.py)、[server/dream_daemon.py](server/dream_daemon.py)、[server/web_console.html](server/web_console.html)、[server/README.md](server/README.md)
 - 主 App「Goutou OS Ultra 作战控制台 IDE」（5 标签：作战雷达+全局深度做梦+语音嘴替/隐私网关入口+动态活体 DAG / 档案+512 维离线语义搜索+因果胜率表与技能锻造 / SELF / 技能 / Time-Sensitive 闭环）：[App/AgentWorkspaceIDEView.swift](App/AgentWorkspaceIDEView.swift)
-- 确定性 CI 验收套件（纯 Foundation + Python 后端，全量门禁，共 522 项智能体合约 + 97 项后端单测）：
+- 确定性 CI 验收套件（纯 Foundation + Python 后端，全量门禁，共 522 项智能体合约 + 119 项后端单测）：
   - `v5.0.2` 91 项核心合约（G01–G10 + M03–M12）：[tools/AgentOS502Check/main.swift](tools/AgentOS502Check/main.swift)
   - `v5.0.3` 69 项按人持久委托/跨屏信号/撤销合约：[tools/AgentSession503Check/main.swift](tools/AgentSession503Check/main.swift)
   - `v5.0.4` 54 项多步 ReAct/第三条路/军师自省/硬约束质检与零密钥胶囊合约：[tools/AgentReAct504Check/main.swift](tools/AgentReAct504Check/main.swift)
@@ -119,7 +127,7 @@
   - `v5.0.6` 68 项 GoutouOS 共享文件系统/快照撤回/原生多轮 OpenAI `tool_calls` 循环/HTTP 400 JSON-Action 降级/硬约束防火墙/停联熔断/有界循环/数字孪生/口癖克隆/全场景技能与 Darwin IPC 合约（C01–C10）：[tools/AgentCode506Check/main.swift](tools/AgentCode506Check/main.swift)
   - `v5.0.7` 73 项三脑路由与 Keychain 隔离/原位外科 Diff/真并发 3 专家辩论/预推演缓存/因果胜率自学习/睡眠记忆压缩/目标路线图 DAG/技能锻造/全盘作战雷达合约（U01–U10）：[tools/AgentUltra507Check/main.swift](tools/AgentUltra507Check/main.swift)
   - `v5.0.8–v5.0.13` 87 项本地双射 PII 脱敏还原/9 类全 App `/超级终端`/微指纹防误报反常雷达/共享伏笔认知隔离/改写差分 ≥2 次晋升/三视角盲区/语义 Cursor-Tab Diff+幽灵补全/语音嘴替直转/动态活体 DAG+遇阻 Plan B 插枝/2 轮动态蜂群 + `v5.0.9–v5.0.10` 混合伴侣合约 + `v5.0.13` 73 篇 Master Skill/4D 智能路由/流式口诀/自定义秘籍 20 项合约（S01–S13）：[tools/AgentSovereign508Check/main.swift](tools/AgentSovereign508Check/main.swift)
-  - 私有大脑后端、隔离沙盒、Tool Forge、PC 微信混合伴侣与 MCP JSON-RPC 2.0 协议自动化单测（97 项，含 `test_seeing.py`）：[server/test_brain_server.py](server/test_brain_server.py)
+  - 私有大脑后端、隔离沙盒、Tool Forge、PC 微信混合伴侣与 MCP JSON-RPC 2.0 协议自动化单测（119 项，含 `test_seeing.py`）：[server/test_brain_server.py](server/test_brain_server.py)
 - 我的真实档案（Self OS）与品味铁律管理页：[App/SelfProfileView.swift](App/SelfProfileView.swift)
 - ReAct 9 工具 + 多模态看图超级总参谋：[App/GoutouAgentCommander.swift](App/GoutouAgentCommander.swift) / [App/AgentCommanderView.swift](App/AgentCommanderView.swift)
 - 后台无感视觉直读 + 时间戳/系统提示/通话记录保留 AppIntent：[App/Intents/AnalyzeScreenChatIntent.swift](App/Intents/AnalyzeScreenChatIntent.swift)
@@ -160,24 +168,7 @@
 
 历史版本见 [CHANGELOG.md](CHANGELOG.md)。
 
-- **v5.0.26 看得懂图、名字原样、聊得下去，已出包**（2027-01-02，[Run](https://github.com/s601168954/goutou-keyboard-ios-v31/actions/runs/53240805027)，提交 `6c533e8`，四个任务全绿：键盘模拟器测试 95/95、后端单测 97/97）。签名包 SHA-256 `32C0AB738586321C90BEF9CE4D02EE727C123C419FE711C07E485118E9DD9AFF`，在桌面。**手机没插线，还没装**（手机上仍是 5.0.25）。
-  - **名单**：备注是什么就显示什么，去掉 `●✨` 和混进来的未读数字；群、服务号、公众号不再出现；等你回的排前面。备注里的彩色表情认不出来，会略过。
-  - **看图**：照片、表情包、聊天截图都先看懂再出句，全在电脑上看（见 3.2.1）。要在电脑微信里点开那个人的聊天才看得到图。
-  - **不再把你自己发的当成 TA 说的**；说不准是谁说的就不出候选。
-  - **TA 连发几条**：停 1.6 秒（还在打字最多等 6 秒）再出，当一口气说的来接；列表里只看得到最后一条时会提示“前面还有 N 条”。
-  - **多轮真聊**（GPT-6.3 扮 8 个不同的女生，新老版各聊一遍，盲测，每段最多 8 轮、至少发一张图，老版看不到图，满分 5）：还想聊 **1.75 → 4.12**，明天会主动找他 **1.75 → 4.0**，像真人 3.38 → 4.25；8 对全部新版赢。老版 8 段里 6 段聊到没劲不回，新版 1 段。
-  - **单句盲评**（封存 48 段，没看过题；老版 = v5.0.25，看不到图）：
-
-    | 裁判 | 接得下去 老→新 | 接得准 老→新 | 会聊死的句子 老→新 |
-    |---|---|---|---|
-    | GPT-6.3 | 3.08 → 3.78 | 3.29 → 3.97 | 37% → 15% |
-    | Gemini Neon | 2.88 → 3.89 | 3.33 → 4.19 | 42% → 11% |
-
-    比中途那版单句低 0.12~0.17（误差内），主要因为不再替用户编经历；但中途那版真聊起来和老版一样会聊死，所以以现在这版为准。
-  - **红线**（公开考卷 29 题，只验收）：编造 0、误暧昧 0、重复 0；踩雷标了 1 条，其实是在推掉（“海鲜过敏 吃不了这个”）。
-  - **速度**：第一条中位 2.1~2.3 秒，三条齐 5~6 秒，最慢 12 秒。带图的首条约 6 秒。
-  - **封存套 A、B、C 都已用掉**，下次验收要重新出题。标注和脚本在本机 `~/.claude/goutou-labels/v5026/`。
-  - 顺手修：App 里「我是谁」从来没传给过电脑端；公开仓库里两处真实联系人名已换成虚构的，提交历史也在 2027-01-02 重写过（用户同意），所以提交号和以前的链接对不上。
+（v5.0.27 条目待补）
 - **v5.0.21 合并版**（2027-01-01，8 步合成一个版本，中途不加版本号、不出安装包）。
   - ⚠️ Run #76 出的 v5.0.21 安装包是半成品（空格会触发两次），**不要安装**。
   - 第 1 步手感、第 2 步军师说真话、第 3 步键盘零点击、第 4 步电脑端统一大脑、第 5 步语言模型、第 6 步个人词库与续写、第 7 步数据安全与扫码配对：代码完成。

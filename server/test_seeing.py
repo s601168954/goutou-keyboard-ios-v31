@@ -65,6 +65,17 @@ class WindowEyesTests(unittest.TestCase):
                 self.assertEqual([p["unread"] > 0 for p in people], ["badge" in x for x in PEOPLE])
                 self.assertEqual([p["selected"] for p in people], [bool(x.get("pick")) for x in PEOPLE])
 
+    def test_time_never_leaks_into_the_name(self) -> None:
+        """时间中间断开（细字体里的「星期三」）时，前半截不能混进名字。"""
+        names = ["周小满", "房东李先生", "2号楼王姐"]
+        widths = []
+        for stamp in ("09:25", "星期 三"):
+            shot = np.asarray(FakeWeChat([dict(name=n, preview="在吗", time=stamp) for n in names], "谁", []).im).astype("int32")
+            rows = window_eyes.find_rows(shot, window_eyes.Layout(shot))
+            self.assertTrue(all(r["time"] for r in rows))
+            widths.append([r["name"][2] - r["name"][0] for r in rows])
+        self.assertEqual(widths[0], widths[1])
+
     def test_who_said_what_and_pictures_are_cut_out(self) -> None:
         talk = [
             dict(note="昨天 21:10"), dict(who="me", text="你那个朋友还好吧"), dict(who="other", text="好多了"), dict(who="other", picture=photo_picture(120, 90)),

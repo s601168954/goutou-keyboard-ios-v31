@@ -35,11 +35,17 @@ def name_shape(a: Any, row: Dict[str, Any]) -> Any:
 
 def same_shape(a: Any, b: Any, slack: float = 0.08) -> bool:
     """两个名字是不是同一个。`slack`：笔画允许差多少；选中那行是白字绿底，笔画粗细会变，得放宽些。"""
-    if a.shape[0] != b.shape[0] or abs(a.shape[1] - b.shape[1]) > (2 if slack < 0.1 else 4):
+    if a.shape[0] != b.shape[0] or abs(a.shape[1] - b.shape[1]) > (2 if slack < 0.1 else 6):
         return False
-    w = min(a.shape[1], b.shape[1])
-    a, b = a[:, :w], b[:, :w]
-    return bool((a ^ b).sum() <= slack * max(1, (a | b).sum()))
+    w = max(a.shape[1], b.shape[1]) + 8
+    wide = np.zeros((a.shape[0], w), dtype=bool)
+    wide[:, 4 : 4 + a.shape[1]] = a
+    best = 1.0
+    for dx in range(0, w - b.shape[1] + 1):  # 细笔画的边缘有时认不出来，整条会错开一两个像素：左右挪一挪再比
+        other = np.zeros_like(wide)
+        other[:, dx : dx + b.shape[1]] = b
+        best = min(best, float((wide ^ other).sum()) / max(1, int((wide | other).sum())))
+    return best <= slack
 
 
 class ChatOpener:
