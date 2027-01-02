@@ -659,6 +659,15 @@ class LiveInboxManager:
             rows = [*((self._threads.get(name) or {}).get("messages") or []), *self.store.list_recent_messages(name, limit=80)]
             return {_normalize_msg_text(m["text"]) for m in rows if _tells_apart(m.get("text", ""))}
 
+        def at_the_same_minute(old: str, name: str) -> bool:
+            """最后一句是表情、「好的」这种谁都会发的，就再对时间：同一分钟、同一句，不会是两个人。"""
+            th = self._threads.get(old) or {}
+            last, when = _normalize_msg_text(th.get("latest_preview") or ""), float(th.get("last_activity_ts") or 0.0)
+            return bool(last) and any(
+                _normalize_msg_text(m["text"]) == last and abs(_dt.datetime.fromisoformat(m["created_at"]).timestamp() - when) <= 90
+                for m in self.store.list_recent_messages(name, limit=80)
+            )
+
         left = [n for n in dict.fromkeys([*stored, *self._threads]) if n not in listed and (n not in self._threads or self._threads[n].get("gone"))]
         for by_alias in (True, False):  # 先搬早就认定是同一个人的，再靠聊过的话认剩下的
             for old in left[:200]:
@@ -666,7 +675,7 @@ class LiveInboxManager:
                     target = aliases.get(old.lower(), "")
                 else:
                     near = [n for n in listed if min(len(n), len(old)) >= 4 and (n.startswith(old) or old.startswith(n))]
-                    target = near[0] if len(near) == 1 and said(near[0]) & said(old) else ""
+                    target = near[0] if len(near) == 1 and (said(near[0]) & said(old) or at_the_same_minute(old, near[0])) else ""
                 if target not in listed or target == old:
                     continue
                 if old in self._threads:
@@ -2151,6 +2160,7 @@ class LiveInboxManager:
                 (
                     t for t in self._threads.values()
                     if t.get("kind", "unknown") not in ("group", "service")
+                    and not (t.get("gone") and t["contact_name"] not in self._user_focused_contacts)  # 微信列表里已经没有的
                     and (now - float(t.get("last_activity_ts", 0.0)) <= (self.PEOPLE_DAYS + 1) * 86400 or t["contact_name"] in self._user_focused_contacts)
                 ),
                 key=lambda t: (self._is_waiting_for_me(t, now, 1800), float(t.get("last_activity_ts", 0.0))),

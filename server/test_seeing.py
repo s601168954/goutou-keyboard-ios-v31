@@ -642,6 +642,16 @@ class RenamedRemarkTests(unittest.TestCase):
         self.assertCountEqual([m["text"] for m in self.store.list_recent_messages(full)], ["周四的课还在吗", "器械区修好了"])  # 聚到一起，同一句不存两遍
         self.assertCountEqual(self.store.list_contact_names(), [full, "苏州园区"])
         self.assertNotIn(other, self.live._threads)
+        short, when = "苏州园区健身", time.time() - 7200  # 最后一句谁都会发，但同一分钟、同一句
+        self.live._threads[short] = {**self.live._new_thread(short, when, ""), "born": 0.0, "latest_preview": "[动画表情]", "messages": [{"role": UNKNOWN, "text": "[动画表情]"}]}
+        self.live._threads["搬走的人"] = {**self.live._new_thread("搬走的人", when, ""), "born": 0.0, "latest_preview": "[动画表情]"}
+        import datetime as dt
+        self.store.append_chat_messages(full, [{"role": "other", "text": "[动画表情]", "created_at": dt.datetime.fromtimestamp(when + 20, dt.timezone.utc).isoformat()}])
+        self.assertIn("搬走的人", self.people())
+        self.live.remember_people(rows)
+        self.assertNotIn(short, self.live._threads)
+        self.assertIn("搬走的人", self.live._threads)  # 名字对不上，不并；但微信列表里没有 TA 了，手机上也不摆
+        self.assertNotIn("搬走的人", self.people())
 
     @unittest.skipIf(np is None, "没有 numpy / Pillow")
     def test_avatar_is_recognised_wherever_it_moves(self) -> None:
