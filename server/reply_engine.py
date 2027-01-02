@@ -52,8 +52,12 @@ _AI_CLICHE_BANLIST = (
 # 首轮超过这个耗时就不再补跑第二次（6s + 单次上限 22s = 手机端等待 28s）
 RETRY_BUDGET_SECONDS = 6.0
 
-# 同一句话同时问两遍：一遍想得深，一遍想得快。两份里都冒出来的说法往往最像真人，合在一起挑。
-# 深的那份偶尔会想过头，到点就不等了；深的先到，也只多等快的一小会儿。
+# 这些账号几个请求一起发会被挤掉登录：一句话只问一遍，全程序同一时间也只发一个（见 `_call_one_model`）
+ONE_AT_A_TIME = ("workbuddy/",)
+
+# 同一句话同时问好几遍：想得深的、想得快的，配了别的模型就再各问两遍。
+# 两千多句盲评过：每一遍的头一句最准（4.1 分），第二句 3.7，第三句 3.4，越写越水。所以多问几遍，把每一遍的头一句排前面。
+# 深的那份偶尔会想过头，到点就不等了；差不多到齐了，也只多等剩下的一小会儿。
 PATIENCE_SECONDS = 11.0
 LINGER_SECONDS = 1.5
 QUICK_TIMEOUT_SECONDS = 16.0
@@ -680,7 +684,9 @@ class FastReplyEngine:
         skill_router: Optional[SkillKBRouter] = None,
         llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
         llm_stream_fn: Optional[Callable[..., Tuple[Optional[Dict[str, Any]], str, str]]] = None,
+        also_models: Sequence[str] = (),
     ) -> None:
+        self.also_models = [m for m in also_models if m]  # 同一句话也顺便问问它们
         self.last_timing_ms: Dict[str, int] = {}
         self.last_error = ""
         self.store = store
@@ -702,7 +708,9 @@ class FastReplyEngine:
         deep_model: str = "",
         llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
         llm_stream_fn: Optional[Callable[..., Tuple[Optional[Dict[str, Any]], str, str]]] = None,
+        also_models: Sequence[str] = (),
     ) -> None:
+        self.also_models = [m for m in also_models if m]
         self.llm_json_fn = llm_json_fn
         self.llm_detailed_fn = llm_detailed_fn
         self.llm_stream_fn = llm_stream_fn
@@ -717,8 +725,9 @@ class FastReplyEngine:
         temp: float,
         max_tokens: int,
         on_text: Optional[Callable[[str], None]] = None,
+        only_main: bool = False,
     ) -> List[Tuple[Optional[Dict[str, Any]], str, str]]:
-        """问模型，返回一到两份答案（想得深的在前）。"""
+        """问模型，返回一到好几份答案（想得深的在前）。`only_main`：只问首选的那个模型。"""
         if self.llm_stream_fn is None and self.llm_detailed_fn is None:
             if self.llm_json_fn is None:
                 return [(None, "no_llm", "没配模型")]
@@ -731,15 +740,24 @@ class FastReplyEngine:
             return (self.llm_detailed_fn or self.llm_stream_fn)(sys_prompt, usr_prompt, which, temp, max_tokens, **kw)
 
         lighter = re.sub(r"([:#])max\b", r"\1low", model)
-        if lighter == model:  # 没写思考强度的模型：就问一遍
+        if lighter == model or model.startswith(ONE_AT_A_TIME):  # 没写思考强度的、经不起一起问的：就问一遍
             return [call(model)]
-        return self._ask_both(lambda: call(model), lambda: call(lighter, timeout=QUICK_TIMEOUT_SECONDS))
+        others = [] if only_main else [m for m in self.also_models if m != model]
+        deep = [("deep", lambda: call(model)), *((f"deep:{m}", lambda m=m: call(m)) for m in others)]
+        quick = [
+            (f"quick{i}", lambda m=m: call(re.sub(r"([:#])max\b", r"\1low", m), timeout=QUICK_TIMEOUT_SECONDS)) for i, m in enumerate([model, *others])
+        ]
+        return self._ask_all(deep, quick)
 
     @staticmethod
-    def _ask_both(
-        deep: Callable[[], Tuple[Optional[Dict[str, Any]], str, str]],
-        quick: Callable[[], Tuple[Optional[Dict[str, Any]], str, str]],
+    def _ask_all(
+        deep: Sequence[Tuple[str, Callable[[], Tuple[Optional[Dict[str, Any]], str, str]]]],
+        quick: Sequence[Tuple[str, Callable[[], Tuple[Optional[Dict[str, Any]], str, str]]]],
     ) -> List[Tuple[Optional[Dict[str, Any]], str, str]]:
+        """一起问，差不多到齐就走。排前面的是想得深的；首选模型那份想得深的永远在最前，出错时也听它的。"""
+        asks = [*deep, *quick]
+        names = [n for n, _ in asks]
+        enough = max(1, len(asks) - 1)  # 四遍里到了三遍就够挑
         changed = threading.Condition()
         results: Dict[str, Any] = {}
         landed: Dict[str, float] = {}
@@ -759,15 +777,16 @@ class FastReplyEngine:
 
         def patience() -> Optional[float]:
             """还要等多久；0 = 不等了，None = 一直等"""
-            if len(results) == 2:
+            if len(results) == len(asks):
                 return 0.0
-            if good("deep"):
-                return max(0.0, landed["deep"] + LINGER_SECONDS - time.monotonic())
-            if good("quick"):
+            here = sorted(landed[n] for n in names if good(n))
+            if len(here) >= enough and any(good(n) for n, _ in deep):
+                return max(0.0, max(here[enough - 1], min(landed[n] for n, _ in deep if good(n))) + LINGER_SECONDS - time.monotonic())
+            if here:
                 return max(0.0, started + PATIENCE_SECONDS - time.monotonic())
             return None
 
-        for name, ask in (("deep", deep), ("quick", quick)):
+        for name, ask in asks:
             threading.Thread(target=run, args=(name, ask), name=f"goutou-llm-{name}", daemon=True).start()
         with changed:
             while True:
@@ -775,7 +794,7 @@ class FastReplyEngine:
                 if left == 0.0:
                     break
                 changed.wait(left)
-            got = [results[n] for n in ("deep", "quick") if good(n)] or [results[n] for n in ("deep", "quick") if n in results][:1]
+            got = [results[n] for n in names if good(n)] or [results[n] for n in names if n in results][:1]
         if isinstance(got[0], BaseException):
             raise got[0]
         return got
@@ -1030,7 +1049,7 @@ class FastReplyEngine:
         taboos = [str(c).strip() for c in ((dossier or {}).get("hard_constraints") or []) if str(c).strip()]
         about = about_me(self.store.get_meta("self_profile"))
         context = render_context(recent)
-        answers = self._ask(review.system_prompt(relationship, facts, about), review.question(context.split("\n")), model, 0.3, 4096)
+        answers = self._ask(review.system_prompt(relationship, facts, about), review.question(context.split("\n")), model, 0.3, 4096, only_main=True)
         seen = [review.parse(raw) for raw, _, _ in answers if isinstance(raw, dict)]
         if not seen:
             return {**quiet, "ok": False}

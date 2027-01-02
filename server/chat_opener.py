@@ -33,12 +33,13 @@ def name_shape(a: Any, row: Dict[str, Any]) -> Any:
     return window_eyes._dist(a[y0:y1, x0:x1], row["bg"]) > 60
 
 
-def same_shape(a: Any, b: Any) -> bool:
-    if a.shape[0] != b.shape[0] or abs(a.shape[1] - b.shape[1]) > 2:
+def same_shape(a: Any, b: Any, slack: float = 0.08) -> bool:
+    """两个名字是不是同一个。`slack`：笔画允许差多少；选中那行是白字绿底，笔画粗细会变，得放宽些。"""
+    if a.shape[0] != b.shape[0] or abs(a.shape[1] - b.shape[1]) > (2 if slack < 0.1 else 4):
         return False
     w = min(a.shape[1], b.shape[1])
     a, b = a[:, :w], b[:, :w]
-    return bool((a ^ b).sum() <= 0.08 * max(1, (a | b).sum()))
+    return bool((a ^ b).sum() <= slack * max(1, (a | b).sum()))
 
 
 class ChatOpener:
@@ -90,7 +91,7 @@ class ChatOpener:
                     if seen is None:
                         break
                     after = np.asarray(seen)[..., :3].astype("int32")
-                    if any(r["selected"] and same_shape(name_shape(after, r), face) for r in self._rows(after)):
+                    if any(r["selected"] and same_shape(name_shape(after, r), face, 0.3) for r in self._rows(after)):
                         return OPENED
             return "missed"
 

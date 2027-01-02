@@ -44,6 +44,7 @@ try:
     from server.pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
     from server.picture_reader import PictureReader
     from server.reply_engine import (
+        ONE_AT_A_TIME,
         FastReplyEngine,
         FeedbackReconciler,
         find_fabrication,
@@ -67,6 +68,7 @@ except ImportError:
     from pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
     from picture_reader import PictureReader
     from reply_engine import (
+        ONE_AT_A_TIME,
         FastReplyEngine,
         FeedbackReconciler,
         find_fabrication,
@@ -225,7 +227,40 @@ def _call_openai_json_detailed(
     return res
 
 
+# 同一个账号排队用：上一个没回来，下一个就等着。键是模型名前缀
+_account_turns: Dict[str, threading.Lock] = {prefix: threading.Lock() for prefix in ONE_AT_A_TIME}
+_account_free_at: Dict[str, float] = {}
+_BREATHER_SECONDS = 0.4  # 两个请求之间喘口气
+
+
 def _call_one_model(
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.45,
+    max_tokens: int = LLM_MAX_OUTPUT_TOKENS,
+    timeout: float = 20.0,
+    on_text: Optional[Callable[[str], None]] = None,
+) -> Tuple[Optional[Dict[str, Any]], str, str]:
+    """问一个模型。经不起一起问的账号在这里排队，免得被挤掉登录。"""
+    lane = next((p for p in ONE_AT_A_TIME if str(model or "").startswith(p)), "")
+    if not lane:
+        return _send_to_model(base_url, api_key, model, system_prompt, user_prompt, temperature, max_tokens, timeout, on_text)
+    began = time.monotonic()
+    if not _account_turns[lane].acquire(timeout=max(1.0, timeout)):
+        return None, "busy", "上一句还没想完"
+    try:
+        time.sleep(max(0.0, min(_BREATHER_SECONDS, _account_free_at.get(lane, 0.0) + _BREATHER_SECONDS - time.monotonic())))
+        left = max(6.0, timeout - (time.monotonic() - began))  # 排队花掉的时间扣掉，但至少给它想完一句的工夫
+        return _send_to_model(base_url, api_key, model, system_prompt, user_prompt, temperature, max_tokens, left, on_text)
+    finally:
+        _account_free_at[lane] = time.monotonic()
+        _account_turns[lane].release()
+
+
+def _send_to_model(
     base_url: str,
     api_key: str,
     model: str,
@@ -1459,6 +1494,7 @@ class GoutouBrainServer:
         self.started_at = time.time()
         self.data_dir = Path(data_dir) if data_dir else (Path(__file__).resolve().parent / "data")
         self.llm_config_path = self.data_dir / "llm_config.json"
+        saved_llm: Optional[Dict[str, Any]] = None
         if not llm_base_url:
             saved_llm = self._load_persisted_llm_config()
             if saved_llm:
@@ -1517,6 +1553,7 @@ class GoutouBrainServer:
             llm_stream_fn=llm_stream_fn,
             fast_model=fast_model or deep_model,
             deep_model=deep_model or fast_model,
+            also_models=self._also_ask(saved_llm),
         )
         self.live_inbox = LiveInboxManager(
             store=self.store,
@@ -1613,6 +1650,12 @@ class GoutouBrainServer:
         facts = [*self.store.list_phone_notes(contact_name), *(str(f) for f in d.get("facts") or [])]
         return "" if rel in DEFAULT_RELATIONS else rel, facts
 
+    @staticmethod
+    def _also_ask(saved: Optional[Dict[str, Any]] = None) -> List[str]:
+        """同一句话顺便问问谁：配置里写了 `also_models` 才问，默认谁也不问。"""
+        listed = (saved or {}).get("also_models")
+        return [str(m).strip() for m in listed if str(m).strip()] if isinstance(listed, list) else []
+
     def update_llm_config(
         self,
         llm_base_url: str,
@@ -1622,6 +1665,7 @@ class GoutouBrainServer:
         vision_model: str = "",
         persist: bool = True,
     ) -> Dict[str, Any]:
+        saved = self._load_persisted_llm_config() or {}
         base = str(llm_base_url or "").strip()
         key = str(llm_api_key or "").strip()
         f_model = str(fast_model or deep_model or "").strip()
@@ -1654,6 +1698,7 @@ class GoutouBrainServer:
             llm_stream_fn=lambda s, u, m, t, mt, on_text, timeout=LLM_TIMEOUT_SECONDS: _call_openai_json_detailed(
                 base, key, m, s, u, temperature=t, max_tokens=mt, on_text=on_text, timeout=timeout
             ),
+            also_models=self._also_ask(saved),
         )
         self.live_inbox.reply_generator = self.reply_engine.generate_for_inbox
 
@@ -1664,6 +1709,7 @@ class GoutouBrainServer:
                 "fast_model": f_model,
                 "deep_model": d_model,
                 "vision_model": v_model,
+                **({"also_models": saved["also_models"]} if isinstance(saved.get("also_models"), list) else {}),
                 "updated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             }
             self._write_llm_config(payload)

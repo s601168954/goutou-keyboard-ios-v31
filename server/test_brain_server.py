@@ -2824,6 +2824,75 @@ Write-Output ("OK:" + ($results -join ","))
             if t.name.startswith("goutou-llm"):
                 t.join(4)
 
+    def test_69_asks_a_second_model_too_and_first_lines_lead(self) -> None:
+        """四遍一起问：每一遍的头一句排前面；少一遍也不等，别的模型出错不影响。"""
+        import time as _time
+        from unittest import mock
+        from server import reply_engine as re_mod
+
+        lines = {"a:max": ("几点开始", "我也去"), "b:max": ("在哪个馆", "带我一个"), "a:low": ("这周行", "叫上他"), "b:low": ("打多久", "行啊")}
+        waits: Dict[str, float] = {}
+        broken: set = set()
+
+        def ask(_s, _u, model, _t, _mt, on_text=None, timeout=None):
+            _time.sleep(waits.get(model, 0.01))
+            if model in broken:
+                return None, "http_503", "接口异常"
+            return {"replies": [{"tag": "", "text": t} for t in lines[model]], "analysis": model}, "", ""
+
+        engine = re_mod.FastReplyEngine(self.server.store, lambda *_: None, llm_detailed_fn=ask, fast_model="a:max", also_models=["b:max"])
+        go = lambda: engine.generate("测试甲", [{"role": "other", "text": "晚上打球不"}], dossier={"relationship": "同事"})
+        out = go()
+        self.assertEqual((out["replies"], out["analysis"]), (["几点开始", "在哪个馆", "这周行"], "a:max"))
+        with mock.patch.object(re_mod, "LINGER_SECONDS", 0.1), mock.patch.object(re_mod, "PATIENCE_SECONDS", 1.0):
+            waits["b:low"] = 5  # 三遍到了就走
+            began = _time.monotonic()
+            self.assertEqual(len(go()["replies"]), 3)
+            self.assertLess(_time.monotonic() - began, 1.0)
+            waits.clear()
+            broken.update({"b:max", "b:low"})
+            self.assertEqual(go()["replies"], ["几点开始", "这周行", "我也去"])
+            broken.update({"a:max", "a:low"})
+            self.assertEqual(go()["reason"], "http_503")
+        also = self.server._also_ask
+        self.assertEqual((also(None), also({"also_models": []}), also({"also_models": ["n:max", " "]})), ([], [], ["n:max"]))
+
+    def test_70_gentle_with_accounts_that_sign_out_easily(self) -> None:
+        """WorkBuddy 几个请求一起发会掉登录：一句话只问一遍，全程序同一时间只发一个。"""
+        import threading
+        import time as _time
+        from unittest import mock
+        from server import goutou_brain_server as gbs
+        from server import reply_engine as re_mod
+
+        asked: List[str] = []
+        engine = re_mod.FastReplyEngine(
+            self.server.store, lambda *_: None, fast_model="workbuddy/a:max,workbuddy/b:max", also_models=["n:max"],
+            llm_detailed_fn=lambda _s, _u, m, *_a, **_k: asked.append(m) or ({"replies": [{"text": "几点"}, {"text": "在哪"}, {"text": "带我"}]}, "", ""),
+        )
+        engine.generate("测试甲", [{"role": "other", "text": "打球不"}], dossier={"relationship": "同事"})
+        self.assertEqual(asked, ["workbuddy/a:max,workbuddy/b:max"])
+
+        now, most = [0], [0]
+
+        def slow(*_a, **_k):
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+            _time.sleep(0.05)
+            now[0] -= 1
+            return {"ok": 1}, "", ""
+
+        def together(model: str) -> int:
+            most[0] = 0
+            threads = [threading.Thread(target=gbs._call_openai_json_detailed, args=("http://x/v1", "", model, "s", "u")) for _ in range(5)]
+            [t.start() for t in threads]
+            [t.join(10) for t in threads]
+            return most[0]
+
+        with mock.patch.object(gbs, "_send_to_model", slow), mock.patch.object(gbs, "_BREATHER_SECONDS", 0.01):
+            self.assertEqual(together("workbuddy/a:max"), 1)
+            self.assertGreater(together("other/a:max"), 1)
+
     def test_58_tells_who_they_are_and_how_far_you_got(self) -> None:
         import datetime as _dt
         import time as _time
