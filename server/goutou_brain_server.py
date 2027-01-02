@@ -2333,6 +2333,8 @@ class GoutouBrainServer:
             self.dream_daemon.start()
         if self._enable_wechat_companion:
             self.wechat_companion.start()
+            for name in self.live_inbox.followed_people():  # 先把跟进过的人看一遍，手机一打开就有状态
+                self.rapport.touch(name, eager=True)
             self.rapport.start()
         print(f"🐶 Goutou OS Ultra Brain Server v{VERSION} listening on http://{self.host}:{self.port}")
         print(f"   Web War-Room Console : http://{self.host}:{self.port}/")

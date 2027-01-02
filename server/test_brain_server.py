@@ -2897,8 +2897,10 @@ Write-Output ("OK:" + ($results -join ","))
         asks = []
         keeper.llm = lambda s, u: (asks.append(u), answer)[1]
         # 用键盘回过 TA，以后自动跟进，不用先点一下
+        self.assertEqual(live.followed_people(), [])
         live.mark_answered("测试甲", "偶尔")
         self.assertIn("测试甲", keeper._dirty)
+        self.assertEqual(live.followed_people(), ["测试甲"])
         store.append_chat_messages("测试甲", [{"role": "me", "text": "偶尔"}, {"role": "other", "text": "你肯定爬不过我"}, {"role": "me", "text": "试试？"}])
         t0 = _time.time()
         keeper.touch("测试甲", t0)

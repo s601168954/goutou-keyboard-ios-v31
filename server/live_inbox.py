@@ -516,6 +516,10 @@ class LiveInboxManager:
             return True
         return self._find_matching_dossier(cname) is not None
 
+    def followed_people(self) -> List[str]:
+        with self._lock:
+            return [name for name, thread in self._threads.items() if self._is_followed_person_locked(name, thread)]
+
     def _compute_reply_state_locked(self, cname: str, thread: Dict[str, Any]) -> Tuple[str, str]:
         """Compute `(reply_state, reply_error)` for a thread without mutating it."""
         msgs = thread.get("messages") or []
