@@ -85,7 +85,7 @@ def allowed(move: str, rel: str, said: str, has_past: bool) -> bool:
 
 def pick_moves(
     near: Sequence[Lesson], rel: str, said: str, has_past: bool = False, due: bool = False, mine: Sequence[str] = (), many: int = 3,
-    tastes: Optional[Dict[str, Tuple[float, int]]] = None,
+    tastes: Optional[Dict[str, Tuple[float, int]]] = None, recalled: bool = False,
 ) -> List[str]:
     """最像的几道题里会聊天的人用了什么招 → 这会儿按什么顺序考虑。"""
     votes: "collections.Counter[str]" = collections.Counter()
@@ -101,13 +101,15 @@ def pick_moves(
         votes["接住心情"] += 5
     if due:
         votes["回收前面的事"] += 14  # 到日子了，问一句最让人觉得被放在心上
+    if recalled:
+        votes["回收前面的事"] += 9  # 想起 TA 以前说过的，跟这句沾边
     if len(mine) >= 2 and all(voice._has("question", t) for t in mine[-2:]):
         votes["说自己的事"] += 3  # 连着问了两句，该换自己说点什么
         votes["接细节"] -= 2
     for move, (score, _) in (tastes or {}).items():
         if votes[move] > 0:
             votes[move] += 6 * score  # 对 TA 管用的往前，碰过壁的往后
-    return [m for m, v in votes.most_common() if v > 0 and allowed(m, rel, said, has_past or due)][:many]
+    return [m for m, v in votes.most_common() if v > 0 and allowed(m, rel, said, has_past or due or recalled)][:many]
 
 
 # ---------------------------------------------------------------- 她吃哪一套：每次用了哪招、TA 接得怎么样
@@ -277,14 +279,14 @@ class Playbook:
         return [self.lessons[i] for _, i in ranked[:many]]
 
 
-    def coach(self, rel: str, lines: Sequence[str], due: bool = False, mine: Sequence[str] = (), tastes: Optional[Dict[str, Tuple[float, int]]] = None) -> Dict[str, Any]:
+    def coach(self, rel: str, lines: Sequence[str], due: bool = False, mine: Sequence[str] = (), tastes: Optional[Dict[str, Tuple[float, int]]] = None, recalled: bool = False) -> Dict[str, Any]:
         """眼前这一句：照着哪几道学、先考虑哪几招、这一步要的是什么。没有合适的返回空。"""
         near = self.nearest(rel, lines)
         if len(near) < 4:
             return {}
         here, said = group_of(rel), _last(lines) if lines[-1].startswith("对方: ") else ""
         has_past = any("隔了" in x or "天" in x and x.startswith("（") for x in lines)
-        return {"lessons": near, "moves": pick_moves(near, here, said, has_past, due, mine, tastes=tastes), "aim": STAGE_AIM.get(here)}
+        return {"lessons": near, "moves": pick_moves(near, here, said, has_past, due, mine, tastes=tastes, recalled=recalled), "aim": STAGE_AIM.get(here)}
 
 
 def _kin(a: str, b: str) -> float:

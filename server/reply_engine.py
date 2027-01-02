@@ -22,10 +22,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
-    from server import playbook as coaching, rapport, review, voice
+    from server import playbook as coaching, rapport, remember, review, voice
 except ImportError:
     import playbook as coaching  # type: ignore[no-redef]
     import rapport
+    import remember  # type: ignore[no-redef]
     import review  # type: ignore[no-redef]
     import voice
 
@@ -706,6 +707,7 @@ class FastReplyEngine:
         also_models: Sequence[str] = (),
         playbook: Any = None,
     ) -> None:
+        self.memory: Any = None  # TA 以前说过的事；由服务端装上
         self.playbook = playbook  # 活教材：这会儿照谁学、用哪招；没有就用写死的范例
         self.also_models = [m for m in also_models if m]  # 同一句话也顺便问问它们
         self.last_timing_ms: Dict[str, int] = {}
@@ -886,6 +888,14 @@ class FastReplyEngine:
             facts = [*due, *facts][:10]
             known_text += "\n" + "\n".join(due)
 
+        remembered: List[str] = []
+        if self.memory is not None and said and not draft.strip():
+            try:
+                remembered = self.memory.recall(cname, "\n".join(said), context_text)
+            except Exception:
+                remembered = []
+            known_text += "\n" + "\n".join(remembered)
+
         coached: Dict[str, Any] = {}
         if self.playbook is not None and (said or opening) and not (draft.strip() or user_query.strip() or my_turn_done):
             try:
@@ -893,6 +903,7 @@ class FastReplyEngine:
                     relationship, context_text.split("\n"), due=len(facts) > 0 and "你还没问过结果" in facts[0],
                     mine=[str(m.get("text") or "") for m in recent_msgs if m.get("role") == "me"],
                     tastes=self.tastes(cname),
+                    recalled=bool(remembered),
                 )
             except Exception:
                 coached = {}
@@ -949,6 +960,7 @@ class FastReplyEngine:
             wants_answer=bool(user_query.strip()),
             habit=self._habit(cname),
             coached=coached,
+            remembered=remembered,
         )
         usr_prompt = self._build_user_prompt(
             cname=cname,
@@ -1230,6 +1242,7 @@ class FastReplyEngine:
         wants_answer: bool = False,
         habit: str = "",
         coached: Optional[Dict[str, Any]] = None,
+        remembered: Sequence[str] = (),
     ) -> str:
         group = voice.scene_group(scene, romantic_ok)
         aim = [voice.AIM] if group in voice.WANT_FIRST_GROUPS else []
@@ -1238,6 +1251,8 @@ class FastReplyEngine:
             parts += coaching.system_lines(coached)
         if facts:
             parts.append(f"关于 TA 的事（是 TA 的，不是你的）：{'；'.join(facts[:8])}")
+        if remembered:
+            parts.append(remember.line(remembered))
         me = about_me(self_profile)
         if me:
             parts.append(f"关于你自己（TA 问到就照实说，没问别硬塞）：{me}")

@@ -38,6 +38,7 @@ try:
     from server.code_sandbox import run_python_sandbox
     from server.embed import Embedder
     from server.playbook import Playbook
+    from server.remember import Memory
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     from server import rapport
@@ -64,6 +65,7 @@ except ImportError:
     from code_sandbox import run_python_sandbox
     from embed import Embedder
     from playbook import Playbook
+    from remember import Memory
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     import rapport
@@ -568,6 +570,15 @@ class BrainStore:
                     evidence_count INTEGER DEFAULT 1,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    quote TEXT DEFAULT '',
+                    said_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_memories_contact ON memories(contact_name, id);
                 CREATE TABLE IF NOT EXISTS move_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     contact_name TEXT NOT NULL,
@@ -829,6 +840,7 @@ class BrainStore:
                 conn.execute("DELETE FROM refused_replies WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM rapport WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM move_log WHERE contact_name = ?", (cname,))
+                conn.execute("DELETE FROM memories WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM contact_aliases WHERE canonical_name = ?", (cname,))
         for p in pids:
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", p)[:64]
@@ -847,6 +859,7 @@ class BrainStore:
             conn.execute("DELETE FROM refused_replies")
             conn.execute("DELETE FROM rapport")
             conn.execute("DELETE FROM move_log")
+            conn.execute("DELETE FROM memories")
             conn.execute("DELETE FROM style_rules")
             conn.execute("DELETE FROM kv_meta WHERE k = 'unread_cleared_log_v1'")
         return deleted
@@ -913,6 +926,7 @@ class BrainStore:
             conn.execute("UPDATE chat_messages SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE sent_feedback SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE move_log SET contact_name = ? WHERE contact_name = ?", (new, old))
+            conn.execute("UPDATE memories SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE OR REPLACE refused_replies SET contact_name = ? WHERE contact_name = ?", (new, old))
             both = conn.execute("SELECT contact_name FROM rapport WHERE contact_name IN (?, ?) ORDER BY updated_at DESC", (new, old)).fetchall()
             for r in both[1:]:  # 两边都看过，留新看的那份
@@ -927,6 +941,17 @@ class BrainStore:
                 mine = kept.pop(old)
                 kept[new] = [*mine, *kept.get(new, [])] if isinstance(mine, list) else (kept.get(new) or mine)
                 self.set_meta(key, kept)
+
+    def add_memory(self, contact_name: str, text: str, quote: str = "", said_at: str = "", keep: int = 80) -> None:
+        """TA 说过的一件事，长期留着。太多了丢最早的。"""
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT INTO memories (contact_name, text, quote, said_at, created_at) VALUES (?, ?, ?, ?, ?)", (contact_name, text, quote, said_at, _dt.datetime.now(_dt.timezone.utc).isoformat()))
+            conn.execute("DELETE FROM memories WHERE contact_name = ? AND id NOT IN (SELECT id FROM memories WHERE contact_name = ? ORDER BY id DESC LIMIT ?)", (contact_name, contact_name, keep))
+
+    def list_memories(self, contact_name: str) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT id, text, quote, said_at FROM memories WHERE contact_name = ? ORDER BY id DESC", (contact_name,)).fetchall()
+        return [dict(r) for r in rows]
 
     def log_move(self, contact_name: str, move: str, sent_at: str = "") -> None:
         """你发出去的这句用的是哪一招。只记招，不记原话。"""
@@ -1649,6 +1674,8 @@ class GoutouBrainServer:
         )
         self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._known_about)
         self.live_inbox.rapport = self.rapport
+        self.memory = Memory(self.store, self._ask_rapport, self.reply_engine.playbook.embed)
+        self.rapport.then, self.reply_engine.memory = self.memory.learn, self.memory
         self.rapport.on_update = self.live_inbox.note_rapport_changed
         self.live_inbox.opener_writer = lambda *a: self.reply_engine.open_talk(*a)
         self.live_inbox.reviewer = lambda *a: self.reply_engine.review_mine(*a) if self.reply_engine.is_llm_ready() else {}

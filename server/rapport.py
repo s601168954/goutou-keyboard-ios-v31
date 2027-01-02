@@ -513,6 +513,7 @@ class RapportKeeper:
         self.llm = llm
         self.known = known  # 名字 → (你手动改过的关系，没改过为空；已知的事)
         self.on_update: Callable[[str], None] = lambda _name: None  # 看完一遍：叫手机来取
+        self.then: Callable[[str], Any] = lambda _name: None  # 顺便记一记 TA 说过的事
         self._lock = threading.Lock()
         self._dirty: Dict[str, float] = {}
         self._last_try: Dict[str, float] = {}
@@ -648,4 +649,8 @@ class RapportKeeper:
         plan["at"] = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).isoformat()
         self.store.save_rapport(name, plan)
         self.on_update(name)
+        try:
+            self.then(name)
+        except Exception:
+            pass
         return plan

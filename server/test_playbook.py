@@ -17,6 +17,7 @@ from server.embed import Embedder
 from server.goutou_brain_server import BrainStore, violates_hard_constraints
 from server.live_inbox import LiveInboxManager
 from server.playbook import MOVES, STAGES, Playbook, allowed, group_of, how_it_landed, pick_moves, taste, what_they_like
+from server.remember import Memory
 from server.reply_engine import FastReplyEngine
 
 BOOK = Playbook()  # 只按字面找，哪台机器上都能跑
@@ -181,6 +182,53 @@ class TasteTests(unittest.TestCase):
             self.assertEqual(len(store.list_moves("小满")), 1)
             store.forget_contact("小满")
             self.assertEqual(store.list_moves("小满"), [])
+
+
+class MemoryTests(unittest.TestCase):
+    """TA 随口说过的事，过了很久还记得；只记 TA 真说过的，沾边才提。"""
+
+    SAID = ["我家猫团子又把杯子推下去了", "我从小就怕打雷", "下周三我妈来看我", "这周排了四个夜班", "好想去青海湖啊", "困了", "刚到家"]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.store = BrainStore(Path(self.tmp.name))
+        self.store.append_chat_messages("周小满", [{"role": "me", "text": "我养了条狗"}, *({"role": "other", "text": t} for t in self.SAID)])
+        self.asked: List[Any] = []
+
+    def memory(self, *know: Any) -> Memory:
+        return Memory(self.store, lambda s, u: self.asked.append((s, u)) or {"know": [{"t": t, "q": q} for t, q in know]})
+
+    def test_keeps_only_what_they_really_said(self) -> None:
+        mind = self.memory(("养了只猫叫团子", "我家猫团子又把杯子推下去了"), ("从小怕打雷", "我从小就怕打雷"), ("养了条狗", "我养了条狗"), ("喜欢吃火锅", "我最爱吃火锅"), ("想去北极看极光", "好想去青海湖啊"), ("怕打雷", "我从小就怕打雷"))
+        self.assertEqual(mind.learn("周小满"), 2)  # 你说的不算 TA 的，编的原话不算，说过的不重记
+        self.assertEqual({m["text"] for m in self.store.list_memories("周小满")}, {"养了只猫叫团子", "从小怕打雷"})
+        self.assertEqual((mind.learn("周小满"), len(self.asked)), (0, 1))  # 没说新的，不再去问
+        self.store.purge_old_chat_messages(retention_days=-1)
+        self.assertEqual(len(self.store.list_memories("周小满")), 2)  # 聊天清了，记住的还在
+
+    def test_brings_it_up_only_when_it_fits(self) -> None:
+        mind = self.memory(("养了只猫叫团子", "我家猫团子又把杯子推下去了"), ("从小怕打雷", "我从小就怕打雷"))
+        mind.learn("周小满")
+        self.assertEqual([x[:5] for x in mind.recall("周小满", "外面在打雷", "对方: 外面在打雷")], ["从小怕打雷"])
+        self.assertEqual(mind.recall("周小满", "晚上吃什么", "对方: 晚上吃什么"), [])
+        self.assertEqual(mind.recall("周小满", "团子呢", "对方: 我家猫团子又把杯子推下去了"), [])  # 刚刚才说的，不算旧事
+
+    def test_the_model_is_told_and_may_look_back(self) -> None:
+        got: List[Any] = []
+        engine = FastReplyEngine(self.store, violates_hard_constraints, fast_model="m", playbook=BOOK, llm_json_fn=lambda s, u, *_: got.append((s, u)) or {"analysis": "怕", "replies": [{"tag": "接住心情", "text": "你从小就怕这个"}]})
+        engine.memory = self.memory(("从小怕打雷", "我从小就怕打雷"))
+        engine.memory.learn("周小满")
+        engine.generate("周小满", [{"role": "other", "text": "外面在打雷"}], dossier={"relationship": "走近了", "facts": [], "hard_constraints": []})
+        self.assertIn("TA 以前跟你说过：从小怕打雷", got[0][0])
+        self.assertIn("回收前面的事", got[0][1])
+
+    def test_goes_with_the_person(self) -> None:
+        self.memory(("从小怕打雷", "我从小就怕打雷")).learn("周小满")
+        self.store.rename_contact("周小满", "小满")
+        self.assertEqual(len(self.store.list_memories("小满")), 1)
+        self.store.forget_contact("小满")
+        self.assertEqual(self.store.list_memories("小满"), [])
 
 
 class OpeningTests(unittest.TestCase):
