@@ -85,7 +85,7 @@ def allowed(move: str, rel: str, said: str, has_past: bool) -> bool:
 
 def pick_moves(
     near: Sequence[Lesson], rel: str, said: str, has_past: bool = False, due: bool = False, mine: Sequence[str] = (), many: int = 3,
-    tastes: Optional[Dict[str, Tuple[float, int]]] = None, recalled: bool = False,
+    tastes: Optional[Dict[str, Tuple[float, int]]] = None, recalled: bool = False, just_used: Sequence[str] = (),
 ) -> List[str]:
     """最像的几道题里会聊天的人用了什么招 → 这会儿按什么顺序考虑。"""
     votes: "collections.Counter[str]" = collections.Counter()
@@ -106,6 +106,8 @@ def pick_moves(
     if len(mine) >= 2 and all(voice._has("question", t) for t in mine[-2:]):
         votes["说自己的事"] += 3  # 连着问了两句，该换自己说点什么
         votes["接细节"] -= 2
+    if len(just_used) >= 2 and just_used[0] == just_used[1]:
+        votes[just_used[0]] -= 5  # 同一招刚连着用了两回，换一招
     for move, (score, _) in (tastes or {}).items():
         if votes[move] > 0:
             votes[move] += 6 * score  # 对 TA 管用的往前，碰过壁的往后
@@ -204,8 +206,13 @@ def time_hint(hours: float, now: Any) -> str:
 
 def user_line(coached: Dict[str, Any]) -> str:
     """放在最后那句前面：这会儿先考虑哪几招。"""
-    moves = coached.get("moves") or []
-    return "会聊天的人这时候多半这么接：" + "；".join(f"{m}（{MOVES[m]}）" for m in moves) + "。" if moves else ""
+    moves, step = coached.get("moves") or [], coached.get("next_step") or ""
+    if not moves:
+        return ""
+    line = "会聊天的人这时候多半这么接：" + "；".join(f"{m}（{MOVES[m]}）" for m in moves) + "。"
+    if step and "小打算" in moves:  # 你俩下一步该做的事，话头碰上了就往那边带
+        line += f"你俩下一步可以往「{step}」带，话头不合适就算了。"
+    return line
 
 
 def shots(coached: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -279,14 +286,14 @@ class Playbook:
         return [self.lessons[i] for _, i in ranked[:many]]
 
 
-    def coach(self, rel: str, lines: Sequence[str], due: bool = False, mine: Sequence[str] = (), tastes: Optional[Dict[str, Tuple[float, int]]] = None, recalled: bool = False) -> Dict[str, Any]:
+    def coach(self, rel: str, lines: Sequence[str], due: bool = False, mine: Sequence[str] = (), tastes: Optional[Dict[str, Tuple[float, int]]] = None, recalled: bool = False, just_used: Sequence[str] = (), next_step: str = "") -> Dict[str, Any]:
         """眼前这一句：照着哪几道学、先考虑哪几招、这一步要的是什么。没有合适的返回空。"""
         near = self.nearest(rel, lines)
         if len(near) < 4:
             return {}
         here, said = group_of(rel), _last(lines) if lines[-1].startswith("对方: ") else ""
         has_past = any("隔了" in x or "天" in x and x.startswith("（") for x in lines)
-        return {"lessons": near, "moves": pick_moves(near, here, said, has_past, due, mine, tastes=tastes, recalled=recalled), "aim": STAGE_AIM.get(here)}
+        return {"lessons": near, "moves": pick_moves(near, here, said, has_past, due, mine, tastes=tastes, recalled=recalled, just_used=just_used), "next_step": next_step, "aim": STAGE_AIM.get(here)}
 
 
 def _kin(a: str, b: str) -> float:

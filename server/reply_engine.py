@@ -904,6 +904,8 @@ class FastReplyEngine:
                     mine=[str(m.get("text") or "") for m in recent_msgs if m.get("role") == "me"],
                     tastes=self.tastes(cname),
                     recalled=bool(remembered),
+                    just_used=self._just_used(cname),
+                    next_step=str((plan or {}).get("next") or "") if not (plan or {}).get("stop") and not (plan or {}).get("refused") else "",
                 )
             except Exception:
                 coached = {}
@@ -1083,6 +1085,13 @@ class FastReplyEngine:
             "analysis": f"没生成出来 · 点重试（{human_reason}）",
             "probe_question": "",
         }
+
+    def _just_used(self, cname: str) -> List[str]:
+        """这两个小时里最近用过的两招，新的在前。"""
+        if not hasattr(self.store, "list_moves"):
+            return []
+        now = _dt.datetime.now(_dt.timezone.utc)
+        return [r["move"] for r in self.store.list_moves(cname, limit=2) if (_parse_iso(r["sent_at"]) or now) > now - _dt.timedelta(hours=2)]
 
     def tastes(self, cname: str) -> Dict[str, Tuple[float, int]]:
         """TA 吃哪一套：先把还没下结论的几次看一眼 TA 后来接得怎么样，再算总账。"""

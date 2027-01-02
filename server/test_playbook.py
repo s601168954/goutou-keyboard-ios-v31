@@ -16,7 +16,7 @@ from server import voice
 from server.embed import Embedder
 from server.goutou_brain_server import BrainStore, violates_hard_constraints
 from server.live_inbox import LiveInboxManager
-from server.playbook import MOVES, STAGES, Playbook, allowed, group_of, how_it_landed, pick_moves, taste, what_they_like
+from server.playbook import MOVES, STAGES, Playbook, allowed, group_of, how_it_landed, pick_moves, taste, user_line, what_they_like
 from server.remember import Memory
 from server.reply_engine import FastReplyEngine
 
@@ -158,6 +158,13 @@ class TasteTests(unittest.TestCase):
         self.assertEqual(pick_moves(near, "聊得来", "还行")[0], "接细节")
         self.assertEqual(pick_moves(near, "聊得来", "还行", tastes={"逗一句": (0.6, 9), "接细节": (-0.4, 7)})[0], "逗一句")
         self.assertNotIn("偏心一句", pick_moves(near, "聊得来", "还行", tastes={"偏心一句": (0.9, 9)}))  # 不该用的招，再管用也不用
+
+    def test_changes_the_trick_and_leads_to_the_next_step(self) -> None:
+        near = [{"best": [["a", "逗一句"], ["b", "接细节"], ["c", "小打算"]]}] * 6
+        self.assertEqual(pick_moves(near, "聊得来", "还行", just_used=["逗一句", "接细节"])[0], "逗一句")
+        self.assertNotEqual(pick_moves(near, "聊得来", "还行", just_used=["逗一句", "逗一句"])[0], "逗一句")
+        self.assertIn("往「约 TA 去旧书市集」带", user_line({"moves": ["接细节", "小打算"], "next_step": "约 TA 去旧书市集"}))
+        self.assertNotIn("旧书市集", user_line({"moves": ["接住心情"], "next_step": "约 TA 去旧书市集"}))  # TA 正难受，不提约
 
     def test_from_sending_to_learning(self) -> None:
         import datetime as dt
