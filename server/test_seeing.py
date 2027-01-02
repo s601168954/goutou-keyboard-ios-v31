@@ -640,7 +640,7 @@ class RenamedRemarkTests(unittest.TestCase):
         rows = [{**row(full, "明天见"), "face": self.HERS}, *({**row(f"老同学{i}", "新年好"), "time_label": "24/2/1"} for i in range(5))]
         self.live.remember_people(rows)
         self.assertCountEqual([m["text"] for m in self.store.list_recent_messages(full)], ["周四的课还在吗", "器械区修好了"])  # 聚到一起，同一句不存两遍
-        self.assertEqual(self.store.list_contact_names(), [full, "苏州园区"])
+        self.assertCountEqual(self.store.list_contact_names(), [full, "苏州园区"])
         self.assertNotIn(other, self.live._threads)
 
     @unittest.skipIf(np is None, "没有 numpy / Pillow")

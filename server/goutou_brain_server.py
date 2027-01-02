@@ -2062,9 +2062,9 @@ class GoutouBrainServer:
                         },
                     )
                     return
+                body = self._read_json()  # 先读完再查密码：没读完就关连接，Windows 会把 401 一起掐掉
                 if not self._check_auth():
                     return
-                body = self._read_json()
                 if body is None:
                     self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
                     return
