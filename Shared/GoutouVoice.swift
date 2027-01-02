@@ -19,6 +19,7 @@ enum GoutouVoice {
         let weights: [String: Double]
         let typical: [String: Double]
         let crowded: [String: Double]
+        let functionChars: Set<Character>
         let stepLean: [Int: [String: Double]]
         let workGroups: Set<String>
         let socialGroups: Set<String>
@@ -61,6 +62,7 @@ enum GoutouVoice {
             weights: weights,
             typical: (root["typical"] as? [String: Double]) ?? [:],
             crowded: (root["crowded"] as? [String: Double]) ?? [:],
+            functionChars: Set((root["function_chars"] as? String) ?? ""),
             stepLean: lean,
             workGroups: Set((root["work_groups"] as? [String]) ?? []),
             socialGroups: Set((root["social_groups"] as? [String]) ?? []),
@@ -269,13 +271,19 @@ enum GoutouVoice {
         return cost
     }
 
+    /// 实义字大半一样，就是在说同一件事
+    private static func saysTheSame(_ a: Set<Character>, _ b: Set<Character>) -> Bool {
+        let least = min(a.count, b.count)
+        return least >= 2 && Double(a.intersection(b).count) >= 0.6 * Double(least)
+    }
+
     /// 从多写的候选里挑：先像真人，再看时机，最后错开。不够 3 条就少给，不拿 AI 腔凑数。
     static func choose(
         _ cards: [Card], last: String, group: String, limit: Int = 3, step: Int = 0, askStreak: Int = 0,
         spoken: (String) -> Double? = { GoutouLexiconPro.shared.spokenScore($0) }
     ) -> [Card] {
         guard let rules else { return Array(cards.prefix(limit)) }
-        struct Entry { let card: Card; let smell: Int; let cost: Double; let isAsk: Bool; let isDeadEnd: Bool }
+        struct Entry { let card: Card; let smell: Int; let cost: Double; let isAsk: Bool; let isDeadEnd: Bool; let gist: Set<Character> }
         let isBrushedOff = matches("brush_off", last.trimmingCharacters(in: .whitespacesAndNewlines))
         let pool = cards.enumerated().map { index, card -> Entry in
             let bad = smell(card.text, last: last, group: group)
@@ -290,7 +298,7 @@ enum GoutouVoice {
             // TA 没在敷衍的时候，光回一个「好」聊不下去，像归像，往后排
             let isDeadEnd = !isBrushedOff && rules.socialGroups.contains(group) && matches("dead_end", flat)
             if isDeadEnd { cost += rules.crowded["flat"] ?? 0 }
-            return Entry(card: card, smell: bad, cost: cost, isAsk: isAsk, isDeadEnd: isDeadEnd)
+            return Entry(card: card, smell: bad, cost: cost, isAsk: isAsk, isDeadEnd: isDeadEnd, gist: Set(plain(card.text)).subtracting(rules.functionChars))
         }
         var rest = pool.filter { $0.smell < rules.tooAI }
         if rest.isEmpty, let lightest = pool.min(by: { $0.smell < $1.smell }) { rest = [lightest] }
@@ -302,6 +310,8 @@ enum GoutouVoice {
                 let add: (String) -> Void = { more += rules.crowded[$0] ?? 0 }
                 if e.isAsk && picked.filter(\.isAsk).count >= 2 { add("ask") }
                 if e.isDeadEnd && picked.contains(where: \.isDeadEnd) { add("dead") }
+                // 换个说法讲同一件事，等于没给选择
+                if picked.contains(where: { saysTheSame(e.gist, $0.gist) }) { add("same") }
                 return e.cost + more
             }
             guard let best = rest.indices.min(by: { weight(rest[$0]) < weight(rest[$1]) }) else { break }

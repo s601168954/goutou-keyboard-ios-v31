@@ -277,7 +277,8 @@ WEIGHTS: Dict[str, float] = {
 TYPICAL_SPOKEN, TYPICAL_AGREE = -1.7, 0.3
 # 三条别都是问句、别都是接不下去的「好」；TA 没在敷衍的时候，光回一个「好」聊不下去，像归像，往后排（flat）。
 # 不强求动作错开：为了错开去挑次一等的，最容易露馅。
-CROWDED: Dict[str, float] = {"ask": 0.8, "dead": 1.5, "flat": 0.8}
+# same：换个说法讲同一件事（三条都在说「我海鲜过敏」），等于没给选择。
+CROWDED: Dict[str, float] = {"ask": 0.8, "dead": 1.5, "flat": 0.8, "same": 1.2}
 FIRST_SCORE = -1.9  # 第一条抢先上屏的门槛
 
 _RE = {name: re.compile(pattern) for name, pattern in PATTERNS.items()}
@@ -452,6 +453,15 @@ def mood_cost(text: str, tag: str, last_other: str, group: str) -> float:
     return cost
 
 
+def _gist(text: str) -> set:
+    return {ch for ch in _plain(text) if ch not in _FUNCTION_CHARS}
+
+
+def says_the_same(a: set, b: set) -> bool:
+    """实义字大半一样，就是在说同一件事。"""
+    return min(len(a), len(b)) >= 2 and len(a & b) >= 0.6 * min(len(a), len(b))
+
+
 def mark_agreement(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> None:
     """同时问了两遍：每条和另一份里最像的三条有多像（0~1）。两边都想到的说法，往往就是真人会说的。"""
     def plain(cards: Sequence[Dict[str, Any]]) -> List[str]:
@@ -496,7 +506,7 @@ def choose(
             if ask_streak >= 2 and _has("question", flat):
                 cost += 1.5  # 已经连着问了，再问就成查户口了
         dead = not brushed and group in SOCIAL_GROUPS and _has("dead_end", flat)
-        pool.append(dict(c, _smell=bad, _cost=cost + CROWDED["flat"] * dead, _ask=_has("question", flat), _dead=dead))
+        pool.append(dict(c, _smell=bad, _cost=cost + CROWDED["flat"] * dead, _ask=_has("question", flat), _dead=dead, _gist=_gist(text)))
     picked, rest = pool[:pinned], pool[pinned:]
     clean = [c for c in rest if c["_smell"] < TOO_AI]
     # 像人的不够 3 条就少给，也不拿 AI 腔凑数；一条都没有时留下最轻的那条
@@ -505,6 +515,7 @@ def choose(
         def crowded(c: Dict[str, Any]) -> float:
             more = CROWDED["ask"] if c["_ask"] and sum(x["_ask"] for x in picked) >= 2 else 0.0
             more += CROWDED["dead"] if c["_dead"] and any(x["_dead"] for x in picked) else 0.0
+            more += CROWDED["same"] if any(says_the_same(c["_gist"], x["_gist"]) for x in picked) else 0.0
             return c["_cost"] + more
 
         best = min(rest, key=crowded)
@@ -585,7 +596,7 @@ def export() -> Dict[str, Any]:
     cards = [
         {"tag": "逗", "text": "挤瘦了没"}, {"tag": "问", "text": "哪个沙滩"}, {"tag": "接", "text": "到家就好"}, {"tag": "收", "text": "好"},
         {"tag": "回扣", "text": "那只鸭子到家没"}, {"tag": "约", "text": "下次带我去"}, {"tag": "接", "text": "累了就瘫着，我隔空给你盖被子"},
-        {"tag": "问", "text": "明天几点起"}, {"tag": "接", "text": "快歇会儿"},
+        {"tag": "问", "text": "明天几点起"}, {"tag": "接", "text": "快歇会儿"}, {"tag": "约", "text": "下次去也带我"},
     ]
     picks = []
     for group, last, step, streak in (
@@ -607,6 +618,7 @@ def export() -> Dict[str, Any]:
         "weights": WEIGHTS,
         "typical": {"spoken": TYPICAL_SPOKEN, "agree": TYPICAL_AGREE},
         "crowded": CROWDED,
+        "function_chars": FUNCTION_CHARS,
         "step_lean": {str(k): v for k, v in STEP_LEAN.items()},
         "work_groups": list(WORK_GROUPS),
         "social_groups": list(SOCIAL_GROUPS),

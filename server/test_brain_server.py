@@ -2570,6 +2570,9 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertNotIn("在忙啥", pick([("问", "在忙啥"), ("收", "行 你先忙"), ("收", "好"), ("收", "那晚点说")], "在忙"))
         # TA 难受时不开玩笑
         self.assertNotIn("又来了哈哈", pick([("逗", "又来了哈哈"), ("问", "吃药没"), ("问", "烧不烧"), ("接", "我给你买药")], "头好痛"))
+        # 换个说法讲同一件事，等于没给选择
+        allergic = [("直说", "我海鲜过敏"), ("直说", "海鲜我过敏 换一家吧"), ("直说", "我海鲜过敏 吃不了这个"), ("换", "吃别的行吗"), ("问", "有别的菜吗")]
+        self.assertEqual(sum("过敏" in t for t in pick(allergic, "晚上吃生蚝不", "friendship")), 1)
         # 像人的不够就少给，绝不拿 AI 腔凑数；字段里不带内部打分
         self.assertEqual(pick([("逗", "走"), ("接", "辛苦了 抱抱"), ("接", "一切都会好起来的")], "累"), ["走"])
         self.assertEqual(set(voice.choose([{"id": "1", "tag": "逗", "text": "走", "_order": 0, "_agree": 0.3}], "", "dating")[0]), {"id", "tag", "text"})
