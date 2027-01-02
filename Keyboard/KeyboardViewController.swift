@@ -216,6 +216,7 @@ final class KeyboardViewController: UIInputViewController {
     private let contextLexiconBooster = GoutouContextLexiconBooster()
     var pendingTastePromotion: GTPendingTastePromotion?
     private var currentContactLocalMemories: [String] = []
+    private var followedRemarks: [String: String] = [:]
     private var lastRecordedWhisperKey: String?
     private var boundGoalPersonID: UUID?
     private var activeAgentSignal: GTAgentSignal?
@@ -639,6 +640,27 @@ final class KeyboardViewController: UIInputViewController {
         let existing = map[key] ?? []
         map[key] = Array((existing + earlier.filter { !existing.contains($0) }).prefix(24))
         goalDefaults.set(map, forKey: Self.localPersonMemoriesStorageKey)
+    }
+
+    /// 你在微信里改了 TA 的备注：按老名字记的搬到新名字下；输入框正停在 TA 这儿就直接换名，不当成换了人
+    func followNewRemarks(_ renamed: [String: String]) {
+        if renamed != followedRemarks {
+            followedRemarks = renamed
+            for (old, now) in renamed {
+                let from = Self.nameOnlyKey(old), to = Self.nameOnlyKey(now)
+                guard from != to else { continue }
+                adoptNameOnlyMemories(name: old, into: to)
+                let limits = keyboardConstraintLedger.activeConstraints(for: from)
+                if !limits.isEmpty {
+                    _ = keyboardConstraintLedger.upsert(limits, for: to)
+                    keyboardConstraintLedger.clear(for: from)
+                }
+            }
+        }
+        guard let current = activeSmartPersonName,
+              let now = renamed[GoutouContactNameSanitizer.clean(current).lowercased()] else { return }
+        activeSmartPersonName = now
+        if bridgePersonID == nil { currentContactLocalMemories = loadLocalPersonMemories(for: currentStoragePersonKey()) }
     }
 
     private func loadLocalPersonMemories(for key: String) -> [String] {

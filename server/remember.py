@@ -1,7 +1,7 @@
 """长期记忆：TA 随口说过的、以后用得上的事。
 
 - 聊天停下来以后，后台挑一遍 TA 自己说过的话，抄原话当证据，对不上的不记；
-- 聊天只留三十天，这些一直在；你删掉 TA，就一起删；
+- 聊天只留三十天，这些一直在；App 里能看，能一条条删；你删掉 TA，就一起删；
 - 出句时只拿和眼前这句沾边的一两条。别的不塞：硬把旧事塞进回复里最像 AI。
 """
 
@@ -86,7 +86,7 @@ class Memory:
         if not isinstance(raw, dict):
             return 0  # 没问成，下次再来
         self.store.set_meta("memory_read_v1", {**(self.store.get_meta("memory_read_v1") or {}), name: now})
-        found = clean(raw, messages, known)
+        found = [x for x in clean(raw, messages, known) if not self.store.is_dropped_memory(name, x["quote"])]
         for item in found:
             self.store.add_memory(name, item["text"], item["quote"], item["said_at"], keep=KEEP)
         return len(found)
@@ -106,16 +106,16 @@ class Memory:
                 near = max(near, 0.6) + 0.05
             scores.append((near, m))
         scores.sort(key=lambda x: -x[0])
-        return [f"{m['text']}{_when(m['said_at'])}" for near, m in scores[:many] if near >= NEAR]
+        return [m["text"] + (f"（{said_when(m['said_at'])}）" if said_when(m["said_at"]) else "") for near, m in scores[:many] if near >= NEAR]
 
 
-def _when(stamp: str) -> str:
+def said_when(stamp: str) -> str:
     try:
         day = _dt.datetime.fromisoformat(stamp).astimezone().date()
     except ValueError:
         return ""
     gone = (_dt.date.today() - day).days
-    return "" if gone <= 0 else f"（{gone} 天前说的）" if gone <= 30 else f"（{day.month} 月说的）"
+    return "" if gone <= 0 else f"{gone} 天前说的" if gone <= 30 else f"{day.month} 月说的"
 
 
 def line(remembered: Sequence[str]) -> str:

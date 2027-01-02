@@ -131,6 +131,7 @@ extension KeyboardViewController {
             activeLiveContacts = snap.activeContacts
         }
         lastLiveInboxRevision = max(lastLiveInboxRevision, snap.revision)
+        if isCurrentInbox { followNewRemarks(snap.renamed) }
         if !userInitiatedSwitch && confirmContactFromSentMessage(now: now) { return }
 
         guard let thread = snap.activeThread else {

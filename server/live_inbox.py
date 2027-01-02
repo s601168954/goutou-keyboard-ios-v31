@@ -605,14 +605,15 @@ class LiveInboxManager:
         self._note_face_locked(self._threads.get(cname), face, now)
         return cname
 
-    @staticmethod
-    def _note_face_locked(thread: Optional[Dict[str, Any]], face: str, now: float) -> None:
+    def _note_face_locked(self, thread: Optional[Dict[str, Any]], face: str, now: float) -> None:
         if thread is not None:
             thread.setdefault("born", now)
             thread["seen"] = now
             thread.pop("gone", None)
             if face:
                 thread["face"] = face
+            if now - thread["born"] > 60 and self._renamed.pop(thread["contact_name"].lower(), ""):
+                self.store.set_meta(self.RENAMED_KEY, self._renamed)  # 老备注给了别人：以后说这个名字就是指新的这位
 
     def _who_was_it_locked(
         self, new: str, on_screen: Sequence[str], face: str, preview: str, messages: Sequence[Dict[str, Any]], now: float
@@ -2268,7 +2269,7 @@ class LiveInboxManager:
                 "reply_state": active_thread["reply_state"] if active_thread else "not_needed",
                 "reply_error": active_thread["reply_error"] if active_thread else "",
                 "active_contacts": active_contacts,
-                "renamed": dict(self._renamed),  # 手机上还按老备注记着的，跟着改
+                "renamed": {old: now for old, now in self._renamed.items() if not any(old == n.lower() for n in self._threads)},  # 手机上还按老备注记着的，跟着改
                 "active_thread": active_thread,
                 "companion_status": dict(self._companion_status),
             }

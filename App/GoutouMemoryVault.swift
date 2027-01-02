@@ -515,13 +515,42 @@ final class GoutouMemoryVault: ObservableObject {
         }
     }
 
-    private func mergeSameNameProfiles() -> Bool {
+    /// 你在微信里改了 TA 的备注，档案跟着改名。新名字已经有一份档案的，就是同一个人，并到一起。
+    func followNewRemarks(_ renamed: [String: String]) {
+        guard !renamed.isEmpty, !storageState.blocksSaving else { return }
+        func key(_ name: String) -> String { GoutouContactNameSanitizer.clean(name).lowercased() }
+        let count = Dictionary(grouping: people) { key($0.name) }.mapValues(\.count)
+        var merging = Set<String>()
+        var changed = false
+        for i in people.indices {
+            let old = key(people[i].name)
+            // 手机上有两个同名的，分不清改的是哪个，不动
+            guard count[old] == 1, let now = renamed[old].map(GoutouContactNameSanitizer.clean), !now.isEmpty, key(now) != old else { continue }
+            if count[key(now)] == 1 { merging.insert(key(now)) }
+            people[i].name = now
+            people[i].lovePlaybook?.personName = now
+            changed = true
+        }
+        guard changed else { return }
+        if !merging.isEmpty {
+            GoutouSafeFile.backup(fileURL, tag: "before-merge")
+            _ = mergeSameNameProfiles(only: merging)
+        }
+        save()
+        syncPrefsAndPersonToKeyboard()
+    }
+
+    private func mergeSameNameProfiles(only names: Set<String>? = nil) -> Bool {
         var changed = false
         var merged: [VaultPerson] = []
         var remappedIDs: [UUID: UUID] = [:]
 
         for var person in people {
             let cleaned = GoutouContactNameSanitizer.clean(person.name)
+            if let names, !names.contains(cleaned.lowercased()) {
+                merged.append(person)
+                continue
+            }
             let finalName = cleaned.isEmpty ? person.name.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
             if finalName != person.name {
                 person.name = finalName

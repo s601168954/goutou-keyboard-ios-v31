@@ -257,6 +257,7 @@ struct PeopleVaultView: View {
         if let snap = res.snapshot {
             pcOnline = true
             liveContacts = snap.activeContacts
+            vault.followNewRemarks(snap.renamed)
         } else {
             pcOnline = false
         }
@@ -454,6 +455,7 @@ struct PersonDetailView: View {
                         }
                         preferencesCard(person)
                         memoriesSection(person)
+                        ComputerMemoriesView(personName: person.name)
                         if !person.sessions.isEmpty {
                             sessionsSection(person)
                         }

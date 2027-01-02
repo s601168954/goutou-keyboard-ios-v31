@@ -16,6 +16,7 @@ import base64
 import concurrent.futures
 import contextlib
 import datetime as _dt
+import hashlib
 import hmac
 import http.server
 import json
@@ -37,8 +38,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 try:
     from server.code_sandbox import run_python_sandbox
     from server.embed import Embedder
-    from server.playbook import Playbook
-    from server.remember import Memory
+    from server.playbook import Playbook, taste, what_they_like
+    from server.remember import Memory, said_when
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     from server import rapport
@@ -64,8 +65,8 @@ try:
 except ImportError:
     from code_sandbox import run_python_sandbox
     from embed import Embedder
-    from playbook import Playbook
-    from remember import Memory
+    from playbook import Playbook, taste, what_they_like
+    from remember import Memory, said_when
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     import rapport
@@ -100,7 +101,7 @@ def _project_version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "5.0.27"
+    return "5.0.28"
 
 
 VERSION = _project_version()
@@ -950,8 +951,23 @@ class BrainStore:
 
     def list_memories(self, contact_name: str) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute("SELECT id, text, quote, said_at FROM memories WHERE contact_name = ? ORDER BY id DESC", (contact_name,)).fetchall()
+            rows = conn.execute("SELECT id, text, quote, said_at FROM memories WHERE contact_name = ? AND text != '' ORDER BY id DESC", (contact_name,)).fetchall()
         return [dict(r) for r in rows]
+
+    def drop_memory(self, contact_name: str, row_id: int) -> None:
+        """你说不用记的：内容抹掉，只留那句原话的指纹，免得下次又从聊天里捡回来。"""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT quote FROM memories WHERE id = ? AND contact_name = ? AND text != ''", (row_id, contact_name)).fetchone()
+            if row:
+                conn.execute("UPDATE memories SET text = '', quote = ?, said_at = '' WHERE id = ?", (self._quote_mark(row["quote"]), row_id))
+
+    def is_dropped_memory(self, contact_name: str, quote: str) -> bool:
+        with self._lock, self._connect() as conn:
+            return bool(conn.execute("SELECT 1 FROM memories WHERE contact_name = ? AND text = '' AND quote = ?", (contact_name, self._quote_mark(quote))).fetchone())
+
+    @staticmethod
+    def _quote_mark(quote: str) -> str:
+        return hashlib.sha256(quote.encode("utf-8")).hexdigest()[:24]
 
     def log_move(self, contact_name: str, move: str, sent_at: str = "") -> None:
         """你发出去的这句用的是哪一招。只记招，不记原话。"""
@@ -2200,6 +2216,18 @@ class GoutouBrainServer:
                         wait_for_replies=bool(body.get("wait_for_replies", False)),
                     )
                     self._send_json(200 if res.get("ok") else 404, res)
+                    return
+
+                if path == "/v1/live/memories":  # App 里看电脑记住了 TA 哪些事；带 drop_id 就删掉那一条
+                    who = str(body.get("contact_name") or "").strip()
+                    if not who:
+                        self._send_json(400, {"ok": False, "error": "Missing contact_name"})
+                        return
+                    who = app.live_inbox.resolve_contact_name(who)
+                    if isinstance(body.get("drop_id"), int):
+                        app.store.drop_memory(who, body["drop_id"])
+                    rows = [{"id": m["id"], "text": m["text"], "quote": m["quote"], "when": said_when(m["said_at"])} for m in app.store.list_memories(who)]
+                    self._send_json(200, {"ok": True, "memories": rows, "likes": what_they_like(taste(app.store.list_moves(who)))})
                     return
 
                 if path == "/v1/live/answered":

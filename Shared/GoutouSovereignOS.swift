@@ -2234,6 +2234,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
     let suggestedContacts: [String]
     /// 这几个人各自的消息和候选，点了立刻能用
     let suggestedThreads: [GoutouLiveThreadPayload]
+    /// 你在微信里改过备注的人：老名字（整理过、小写）→ 现在叫什么
+    let renamed: [String: String]
 
     init(
         unchanged: Bool,
@@ -2246,7 +2248,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
         llmConfigured: Bool = false,
         contactCertain: Bool = true,
         suggestedContacts: [String] = [],
-        suggestedThreads: [GoutouLiveThreadPayload] = []
+        suggestedThreads: [GoutouLiveThreadPayload] = [],
+        renamed: [String: String] = [:]
     ) {
         self.unchanged = unchanged
         self.revision = revision
@@ -2259,6 +2262,7 @@ struct GoutouLiveInboxSnapshot: Equatable {
         self.contactCertain = contactCertain
         self.suggestedContacts = suggestedContacts
         self.suggestedThreads = suggestedThreads
+        self.renamed = renamed
     }
 
     static func parse(from dict: [String: Any]) -> GoutouLiveInboxSnapshot? {
@@ -2301,6 +2305,14 @@ struct GoutouLiveInboxSnapshot: Equatable {
             )
         }
 
+        // 老备注现在又有人在用的不算：那是另一个人
+        let inUse = Set(contacts.map { GoutouContactNameSanitizer.clean($0.contactName).lowercased() })
+        var renamed: [String: String] = [:]
+        for (old, now) in (dict["renamed"] as? [String: String]) ?? [:] {
+            let key = GoutouContactNameSanitizer.clean(old).lowercased()
+            if !key.isEmpty, !now.isEmpty, !inUse.contains(key) { renamed[key] = now }
+        }
+
         let thread = (dict["active_thread"] as? [String: Any]).flatMap(parseThread)
         return GoutouLiveInboxSnapshot(
             unchanged: false,
@@ -2313,7 +2325,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
             llmConfigured: llmConfigured,
             contactCertain: (dict["contact_certain"] as? Bool) ?? true,
             suggestedContacts: (dict["suggested_contacts"] as? [String]) ?? [],
-            suggestedThreads: ((dict["suggested_threads"] as? [[String: Any]]) ?? []).compactMap(parseThread)
+            suggestedThreads: ((dict["suggested_threads"] as? [[String: Any]]) ?? []).compactMap(parseThread),
+            renamed: renamed
         )
     }
 

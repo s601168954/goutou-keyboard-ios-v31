@@ -611,6 +611,11 @@ class RenamedRemarkTests(unittest.TestCase):
         self.assertCountEqual(self.people(), ["小满", "林知夏", "冲呀小姑娘"])
         self.assertEqual(self.live._threads["小满"]["messages"][-1]["text"], "你好")
         self.assertEqual(self.live.get_inbox(preferred_contact="小满")["active_contact"], "小满")
+        self.assertEqual(self.live.get_inbox()["renamed"], {})  # 手机别把新的这位当成她
+        self.live._threads["小满"]["born"] -= 90
+        self.see({**row("小满", "你好"), "face": self.OTHERS})
+        del self.live._threads["小满"]  # 很久没聊，掉出名单了
+        self.assertEqual(self.live.get_inbox()["renamed"], {})
 
     def test_changed_back(self) -> None:
         self.knows_her()

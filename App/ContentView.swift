@@ -633,6 +633,7 @@ private struct StatusDashboardView: View {
 
         brainHealth = health
         liveInbox = inboxRes.snapshot
+        vault.followNewRemarks(inboxRes.snapshot?.renamed ?? [:])
         if health?.ok == true {
             pcStatusMessage = nil
         } else if inboxRes.statusCode == 401 {

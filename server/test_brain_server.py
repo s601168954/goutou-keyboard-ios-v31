@@ -72,7 +72,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.27")
+        self.assertEqual(data["version"], "5.0.28")
         self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
@@ -2273,6 +2273,24 @@ Write-Output ("OK:" + ($results -join ","))
         self.assertEqual((status, res["deleted_messages"]), (200, 1))
         self.assertEqual(inbox.get_status()["tracked_contacts"], 0)
         self.assertIsNotNone(store.get_dossier("p2"))  # 手机推来的档案不算聊天记录
+
+    def test_45b_see_and_drop_what_the_computer_remembers(self) -> None:
+        import datetime as _dt
+
+        store = self.server.store
+        post = lambda body: json.loads(self._req("POST", "/v1/live/memories", body)[2])
+        with self.assertRaises(urllib.error.HTTPError) as bad:
+            post({})
+        self.assertEqual(bad.exception.code, 400)
+        ago = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=3)).isoformat()
+        store.add_memory("测试甲", "养了只猫叫团子", "我家猫团子又把杯子推下去了", ago)
+        store.add_memory("测试甲", "从小怕打雷", "我从小就怕打雷", ago)
+        seen = post({"contact_name": "测试甲"})
+        self.assertEqual([(m["text"], m["when"]) for m in seen["memories"]], [("从小怕打雷", "3 天前说的"), ("养了只猫叫团子", "3 天前说的")])
+        self.assertEqual(seen["likes"], "")
+        left = post({"contact_name": "测试甲", "drop_id": seen["memories"][0]["id"]})
+        self.assertEqual([m["text"] for m in left["memories"]], ["养了只猫叫团子"])
+        self.assertEqual(post({"contact_name": "测试乙"})["memories"], [])
 
     def test_46_model_key_is_sealed_on_disk(self) -> None:
         secret = "unit-test-model-key"

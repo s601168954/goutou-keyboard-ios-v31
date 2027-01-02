@@ -150,7 +150,7 @@ class TasteTests(unittest.TestCase):
         got = taste(rows)
         self.assertLess(got["逗一句"][0], got["接细节"][0])
         self.assertNotIn("小打算", got)
-        self.assertEqual(what_they_like(got), "爱跟你细说")
+        self.assertEqual(what_they_like(got), "TA 爱跟你细说")
         self.assertEqual(what_they_like(taste(rows[:1])), "")
 
     def test_what_works_moves_up(self) -> None:
@@ -229,6 +229,20 @@ class MemoryTests(unittest.TestCase):
         engine.generate("周小满", [{"role": "other", "text": "外面在打雷"}], dossier={"relationship": "走近了", "facts": [], "hard_constraints": []})
         self.assertIn("TA 以前跟你说过：从小怕打雷", got[0][0])
         self.assertIn("回收前面的事", got[0][1])
+
+    def test_what_you_drop_stays_dropped(self) -> None:
+        mind = self.memory(("养了只猫叫团子", "我家猫团子又把杯子推下去了"), ("从小怕打雷", "我从小就怕打雷"))
+        mind.learn("周小满")
+        fear = next(m for m in self.store.list_memories("周小满") if m["text"] == "从小怕打雷")
+        self.store.drop_memory("林知夏", fear["id"])  # 不是 TA 的，删不着
+        self.assertEqual(len(self.store.list_memories("周小满")), 2)
+        self.store.drop_memory("周小满", fear["id"])
+        self.assertEqual([m["text"] for m in self.store.list_memories("周小满")], ["养了只猫叫团子"])
+        self.assertEqual(mind.recall("周小满", "外面在打雷", "对方: 外面在打雷"), [])
+        self.store.set_meta("memory_read_v1", {})
+        self.assertEqual(mind.learn("周小满"), 0)  # 那句话还在聊天里，也不再捡回来
+        with self.store._connect() as conn:
+            self.assertNotIn("打雷", str([tuple(r) for r in conn.execute("SELECT * FROM memories")]))  # 是真删，不是藏起来
 
     def test_goes_with_the_person(self) -> None:
         self.memory(("从小怕打雷", "我从小就怕打雷")).learn("周小满")

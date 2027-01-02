@@ -32,7 +32,8 @@ final class LiveInboxZeroTapTests: XCTestCase {
         replies: [String],
         state: String = "ready",
         llm: Bool = true,
-        others: [GoutouLiveContactSummary] = []
+        others: [GoutouLiveContactSummary] = [],
+        renamed: [String: String] = [:]
     ) -> GoutouLiveInboxSnapshot {
         GoutouLiveInboxSnapshot(
             unchanged: false,
@@ -54,7 +55,8 @@ final class LiveInboxZeroTapTests: XCTestCase {
             ),
             companionState: "ok",
             companionDetail: "",
-            llmConfigured: llm
+            llmConfigured: llm,
+            renamed: renamed
         )
     }
 
@@ -361,6 +363,30 @@ final class LiveInboxZeroTapTests: XCTestCase {
         let new = try XCTUnwrap(GoutouLiveInboxSnapshot.parse(from: ["ok": true, "revision": 1, "contact_certain": false, "suggested_contacts": ["小雨"]]))
         XCTAssertFalse(new.contactCertain)
         XCTAssertEqual(new.suggestedContacts, ["小雨"])
+        XCTAssertEqual(old.renamed, [:])
+        let box: [String: Any] = ["ok": true, "revision": 1, "active_contacts": [["contact_name": "小满"]], "renamed": ["小满": "周小满", "老同学": "王磊"]]
+        XCTAssertEqual(GoutouLiveInboxSnapshot.parse(from: box)?.renamed, ["老同学": "王磊"], "「小满」现在是另一个人的名字")
+    }
+
+    /// 微信里改了备注：还是同一个人。名字跟着换、候选接着更新、按老名字记的事都在。
+    func testNewRemarkIsStillTheSamePerson() {
+        let (vc, window) = makeController()
+        defer { window.isHidden = true }
+        let old = "甲\(UUID().uuidString.prefix(4))", now = "乙\(UUID().uuidString.prefix(4))"
+        vc.applyLiveInboxSnapshotForTesting(snapshot(3, old, replies: ["有空呀"]))
+        vc.chooseQuickMenuForTesting(.openNote)
+        vc.submitPrivateInputForTesting("他不吃香菜")
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains("他不吃香菜"))
+
+        vc.applyLiveInboxSnapshotForTesting(snapshot(4, now, replies: ["去爬山"], renamed: [old.lowercased(): now]))
+        XCTAssertEqual(vc.currentPersonNameForTesting, now)
+        XCTAssertEqual(vc.currentSmartRepliesForTesting, ["去爬山"], "这个输入框认定的还是 TA，候选照常换新")
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains("他不吃香菜"))
+
+        vc.switchSmartContact(name: old, id: nil)
+        XCTAssertFalse(vc.currentMemoriesForTesting.contains("他不吃香菜"), "老名字下面不留，免得以后串给别人")
+        vc.switchSmartContact(name: now, id: nil)
+        XCTAssertTrue(vc.currentMemoriesForTesting.contains("他不吃香菜"))
     }
 
     /// 「记一条」和「记住…」都只进记忆、不进微信；只知道名字的两个人互不串。
