@@ -22,8 +22,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
-    from server import rapport, review, voice
+    from server import playbook as coaching, rapport, review, voice
 except ImportError:
+    import playbook as coaching  # type: ignore[no-redef]
     import rapport
     import review  # type: ignore[no-redef]
     import voice
@@ -481,6 +482,24 @@ def _parse_iso(value: Any) -> Optional[_dt.datetime]:
         return None
 
 
+def voice_bursts(talk: Sequence[Dict[str, Any]]) -> List[str]:
+    """TA 一口气说的算一段：看 TA 平时一次说多少。"""
+    out: List[str] = []
+    last = ""
+    for m in talk:
+        if m.get("role") == "other":
+            text = str(m.get("text") or "")
+            if last == "other":
+                out[-1] += text
+            else:
+                out.append(text)
+        last = str(m.get("role"))
+    return out
+
+
+_MY_WHEREABOUTS_RE = re.compile(r"^我(?:已经|都|刚|正|这会儿|现在)?(?:刚|在|到|来|快到|准备)")
+
+
 def render_context(messages: List[Dict[str, Any]]) -> str:
     """One line per message; a marker shows where the conversation went quiet, so the model won't pick up a cold topic as live."""
     lines: List[str] = []
@@ -685,7 +704,9 @@ class FastReplyEngine:
         llm_detailed_fn: Optional[Callable[[str, str, str, float, int], Tuple[Optional[Dict[str, Any]], str, str]]] = None,
         llm_stream_fn: Optional[Callable[..., Tuple[Optional[Dict[str, Any]], str, str]]] = None,
         also_models: Sequence[str] = (),
+        playbook: Any = None,
     ) -> None:
+        self.playbook = playbook  # 活教材：这会儿照谁学、用哪招；没有就用写死的范例
         self.also_models = [m for m in also_models if m]  # 同一句话也顺便问问它们
         self.last_timing_ms: Dict[str, int] = {}
         self.last_error = ""
@@ -826,6 +847,7 @@ class FastReplyEngine:
         allow_offline_fallback: bool = False,
         exclude_replies: Optional[List[str]] = None,
         on_first_card: Optional[Callable[[Dict[str, Any]], None]] = None,
+        opening: str = "",
     ) -> Dict[str, Any]:
         """Generate 3 ready-to-send WeChat replies + compact telemetry in ONE fast LLM call (no fake fallback)."""
         _ = allow_offline_fallback  # v5.0.21 (3.2): never fake AI replies with hardcoded sentences!
@@ -849,6 +871,8 @@ class FastReplyEngine:
         last_other = "\n".join(said) or next((m.get("text", "") for m in reversed(recent_msgs) if m.get("role") == "other"), "")
         my_turn_done = bool(recent_msgs) and recent_msgs[-1].get("role") == "me"
         context_text = render_context(recent_msgs)
+        if opening:  # 隔了一阵，轮到你先开口：`opening` 是「（第二天早上）」这种时间提示
+            said, last_other, my_turn_done, context_text = [], "", False, context_text + "\n" + opening
         known_text = "\n".join([cname, context_text, draft, user_query, *facts, about_me(self.store.get_meta("self_profile"))])
 
         # TA 说过今天体检、昨天面试：到日子了就带上，能问一嘴才显得上心
@@ -861,6 +885,17 @@ class FastReplyEngine:
             due = rapport.things_to_bring_up(plan, self.store.list_recent_messages(cname, limit=60))[:2] if plan else []
             facts = [*due, *facts][:10]
             known_text += "\n" + "\n".join(due)
+
+        coached: Dict[str, Any] = {}
+        if self.playbook is not None and (said or opening) and not (draft.strip() or user_query.strip() or my_turn_done):
+            try:
+                coached = self.playbook.coach(
+                    relationship, context_text.split("\n"), due=len(facts) > 0 and "你还没问过结果" in facts[0],
+                    mine=[str(m.get("text") or "") for m in recent_msgs if m.get("role") == "me"],
+                    tastes=self.tastes(cname),
+                )
+            except Exception:
+                coached = {}
 
         scoped_pairs = self._scoped_edit_pairs(cname, relationship)
         style_rules = scoped_style_rules(scoped_pairs)
@@ -913,6 +948,7 @@ class FastReplyEngine:
             own_phrases=own_phrases,
             wants_answer=bool(user_query.strip()),
             habit=self._habit(cname),
+            coached=coached,
         )
         usr_prompt = self._build_user_prompt(
             cname=cname,
@@ -925,6 +961,8 @@ class FastReplyEngine:
             hard_constraints=hard_constraints,
             want_first=group in voice.WANT_FIRST_GROUPS and not draft.strip(),
             mine=next((str(m.get("text") or "") for m in reversed(recent_msgs) if m.get("role") == "me"), ""),
+            coached=coached,
+            opening=bool(opening),
         )
 
         # 备注名是用户自己起的，聊天里没出现过就别拿来叫人（「晚安 小雨」）；同事、客户、家人叫一声很正常
@@ -1033,6 +1071,37 @@ class FastReplyEngine:
             "analysis": f"没生成出来 · 点重试（{human_reason}）",
             "probe_question": "",
         }
+
+    def tastes(self, cname: str) -> Dict[str, Tuple[float, int]]:
+        """TA 吃哪一套：先把还没下结论的几次看一眼 TA 后来接得怎么样，再算总账。"""
+        if not hasattr(self.store, "list_moves"):
+            return {}
+        rows = self.store.list_moves(cname)
+        open_rows = [r for r in rows if r["reward"] is None]
+        if open_rows:
+            talk = []
+            for m in self.store.list_recent_messages(cname, limit=120):
+                at = _parse_iso(m.get("created_at"))
+                if at:
+                    talk.append({**m, "at": at.timestamp()})
+            bursts = [len(t) for t in voice_bursts(talk)]
+            usual = float(sorted(bursts)[len(bursts) // 2]) if bursts else 8.0
+            for r in open_rows:
+                sent = _parse_iso(r["sent_at"])
+                got = coaching.how_it_landed(sent.timestamp(), talk, usual, time.time()) if sent else -0.0
+                if got is not None:
+                    r["reward"] = got
+                    self.store.set_move_reward(r["id"], got)
+        return coaching.taste(rows)
+
+    def open_talk(self, contact_name: str, messages: List[Dict[str, str]], dossier: Optional[Dict[str, Any]], hint: str) -> Dict[str, Any]:
+        """隔了一阵没说话，给几句能先开口的。没有教材、没配模型就不写。"""
+        if self.playbook is None or not self.playbook.lessons or not self.is_llm_ready():
+            return {}
+        out = self.generate(contact_name, messages, dossier=dossier, opening=hint)
+        # 替你说「票买好了」「我到你楼下了」「我刚吃完」的不要：真发出去就露馅
+        cards = [c for c in out.get("reply_cards") or [] if voice._has("question", c["text"]) or not (rapport._CLAIMS_DONE_RE.search(c["text"]) or _MY_WHEREABOUTS_RE.search(c["text"]))]
+        return {**out, "reply_cards": cards}
 
     def review_mine(self, contact_name: str, messages: List[Dict[str, str]], dossier: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """你自己刚发的那几句，TA 看了会怎么想。两遍看法不一样就当普通话，不出声。"""
@@ -1160,10 +1229,13 @@ class FastReplyEngine:
         own_phrases: Optional[List[str]] = None,
         wants_answer: bool = False,
         habit: str = "",
+        coached: Optional[Dict[str, Any]] = None,
     ) -> str:
         group = voice.scene_group(scene, romantic_ok)
         aim = [voice.AIM] if group in voice.WANT_FIRST_GROUPS else []
         parts = [voice.INTRO, voice.relation_rule(relationship, group), *aim, voice.STYLE, voice.NO_FABRICATION]
+        if coached:
+            parts += coaching.system_lines(coached)
         if facts:
             parts.append(f"关于 TA 的事（是 TA 的，不是你的）：{'；'.join(facts[:8])}")
         me = about_me(self_profile)
@@ -1194,7 +1266,7 @@ class FastReplyEngine:
         parts.append(voice.OUTPUT)
         if wants_answer:
             parts.append('这次多一个字段 "answer"，放在 replies 后面：先正面回答用户的私密诉求，2~4 句大白话，讲清为什么和怎么做。')
-        return voice.Prompt("\n".join(parts), voice.shot_turns(group))
+        return voice.Prompt("\n".join(parts), [*voice.special_turns(group), *coaching.shots(coached)] if coached else voice.shot_turns(group))
 
     @staticmethod
     def _build_user_prompt(
@@ -1208,11 +1280,15 @@ class FastReplyEngine:
         hard_constraints: Sequence[str] = (),
         want_first: bool = False,
         mine: str = "",
+        coached: Optional[Dict[str, Any]] = None,
+        opening: bool = False,
     ) -> str:
         lines = [f"聊天对象：{cname}"]
         if context_text:
             lines.append(f"最近微信记录：\n{context_text}")
-        if my_turn_done:
+        if opening:
+            lines.append(coaching.OPEN_FIRST)
+        elif my_turn_done:
             lines.append(voice.I_SPOKE_LAST)
         elif said:
             lines.append(voice.incoming(said))
@@ -1235,7 +1311,10 @@ class FastReplyEngine:
             lines.append("禁止重复以下旧候选（请换全新角度与表达）：" + " / ".join(exclude_replies[:6]))
         if hard_constraints:  # 放在最后面：隔着一长串范例，写在开头容易被忘
             lines.append(voice.TABOO.replace("{taboo}", "；".join(hard_constraints)))
-        lines.append(voice.TAIL_SOCIAL if want_first and not my_turn_done else voice.TAIL)
+        if coached:
+            lines += [x for x in (coaching.user_line(coached), voice.TAIL_OPENING if opening else voice.TAIL_COACHED) if x]
+        else:
+            lines.append(voice.TAIL_SOCIAL if want_first and not my_turn_done else voice.TAIL)
         return "\n".join(lines)
 
     def _parse_and_vet_llm_output(

@@ -36,6 +36,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from server.code_sandbox import run_python_sandbox
+    from server.embed import Embedder
+    from server.playbook import Playbook
     from server.dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from server.live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     from server import rapport
@@ -60,6 +62,8 @@ try:
     from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats, get_picture, make_chat_opener
 except ImportError:
     from code_sandbox import run_python_sandbox
+    from embed import Embedder
+    from playbook import Playbook
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
     from live_inbox import AUTO_RELATION, DEFAULT_RELATIONS, LiveInboxManager
     import rapport
@@ -564,6 +568,14 @@ class BrainStore:
                     evidence_count INTEGER DEFAULT 1,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS move_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_name TEXT NOT NULL,
+                    move TEXT NOT NULL,
+                    sent_at TEXT NOT NULL,
+                    reward REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_move_log_contact ON move_log(contact_name, id);
                 CREATE TABLE IF NOT EXISTS contact_aliases (
                     alias_norm TEXT PRIMARY KEY,
                     canonical_name TEXT NOT NULL,
@@ -816,6 +828,7 @@ class BrainStore:
                 conn.execute("DELETE FROM sent_feedback WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM refused_replies WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM rapport WHERE contact_name = ?", (cname,))
+                conn.execute("DELETE FROM move_log WHERE contact_name = ?", (cname,))
                 conn.execute("DELETE FROM contact_aliases WHERE canonical_name = ?", (cname,))
         for p in pids:
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", p)[:64]
@@ -833,6 +846,7 @@ class BrainStore:
             conn.execute("DELETE FROM sent_feedback")
             conn.execute("DELETE FROM refused_replies")
             conn.execute("DELETE FROM rapport")
+            conn.execute("DELETE FROM move_log")
             conn.execute("DELETE FROM style_rules")
             conn.execute("DELETE FROM kv_meta WHERE k = 'unread_cleared_log_v1'")
         return deleted
@@ -898,6 +912,7 @@ class BrainStore:
             )
             conn.execute("UPDATE chat_messages SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE sent_feedback SET contact_name = ? WHERE contact_name = ?", (new, old))
+            conn.execute("UPDATE move_log SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE OR REPLACE refused_replies SET contact_name = ? WHERE contact_name = ?", (new, old))
             both = conn.execute("SELECT contact_name FROM rapport WHERE contact_name IN (?, ?) ORDER BY updated_at DESC", (new, old)).fetchall()
             for r in both[1:]:  # 两边都看过，留新看的那份
@@ -912,6 +927,20 @@ class BrainStore:
                 mine = kept.pop(old)
                 kept[new] = [*mine, *kept.get(new, [])] if isinstance(mine, list) else (kept.get(new) or mine)
                 self.set_meta(key, kept)
+
+    def log_move(self, contact_name: str, move: str, sent_at: str = "") -> None:
+        """你发出去的这句用的是哪一招。只记招，不记原话。"""
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT INTO move_log (contact_name, move, sent_at) VALUES (?, ?, ?)", (contact_name, move, sent_at or _dt.datetime.now(_dt.timezone.utc).isoformat()))
+
+    def list_moves(self, contact_name: str, limit: int = 60) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT id, move, sent_at, reward FROM move_log WHERE contact_name = ? ORDER BY id DESC LIMIT ?", (contact_name, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_move_reward(self, row_id: int, reward: float) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE move_log SET reward = ? WHERE id = ?", (reward, row_id))
 
     def relabel_as_mine(self, contact_name: str, text: str) -> None:
         """列表里存成「对方说的」，后来确认是你自己发的：改过来，免得军师学错。"""
@@ -1610,7 +1639,9 @@ class GoutouBrainServer:
             fast_model=fast_model or deep_model,
             deep_model=deep_model or fast_model,
             also_models=self._also_ask(saved_llm),
+            playbook=Playbook(embed=Embedder()),
         )
+        threading.Thread(target=self.reply_engine.playbook.warm, name="goutou-lessons", daemon=True).start()
         self.live_inbox = LiveInboxManager(
             store=self.store,
             reply_generator=(self.reply_engine.generate_for_inbox if self.reply_engine.is_llm_ready() else None),
@@ -1619,6 +1650,7 @@ class GoutouBrainServer:
         self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._known_about)
         self.live_inbox.rapport = self.rapport
         self.rapport.on_update = self.live_inbox.note_rapport_changed
+        self.live_inbox.opener_writer = lambda *a: self.reply_engine.open_talk(*a)
         self.live_inbox.reviewer = lambda *a: self.reply_engine.review_mine(*a) if self.reply_engine.is_llm_ready() else {}
         self.pictures = PictureReader()  # 本机看图，图片不出电脑；没装模型就当看不见
         self.live_inbox.pictures, self.live_inbox.get_picture = self.pictures, get_picture

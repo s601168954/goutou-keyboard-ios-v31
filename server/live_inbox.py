@@ -23,8 +23,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 try:
     from server.reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from server.wechat_companion import classify_contact_kind
+    from server.playbook import MOVES, time_hint
     from server.window_eyes import SAME_FACE, face_gap
 except ImportError:
+    from playbook import MOVES, time_hint
     from reply_engine import _strip_contact_decorations, canonicalize_contact_name
     from wechat_companion import classify_contact_kind
     from window_eyes import SAME_FACE, face_gap
@@ -476,6 +478,8 @@ class LiveInboxManager:
         self._phone_came = 0.0  # 这次是什么时候打开键盘的
         self.reviewer: Optional[Callable[..., Dict[str, Any]]] = None  # 点评你自己发的那句；由服务端装上
         self.review_on = True  # App 里能关
+        self.opener_writer: Optional[Callable[..., Dict[str, Any]]] = None  # 隔了一阵没说话，写几句能先开口的；由服务端装上
+        self._opening_now: set = set()
         self._reviewing: set = set()
         self.pictures: Any = None  # 看图模块，由服务端装上；没有就当看不见图
         self.get_picture: Callable[[str], Any] = lambda key: None
@@ -2045,13 +2049,62 @@ class LiveInboxManager:
         if plan:
             out["plan"] = plan
             out["stage"] = plan["name"] if plan["who"] or plan["step"] else ""
-            if chosen and r_state == "not_needed" and not out["replies"] and plan.get("openers"):
-                lines = plan["openers"]
-                out["replies"] = list(lines)
-                out["reply_options"] = [{"id": "", "tag": "开场", "text": t, "expected_reaction": ""} for t in lines]
+        if chosen and r_state == "not_needed" and not out["replies"]:
+            fresh = self._opening_locked(cname, thread, plan or {}, cur_fp)
+            cards = (fresh or {}).get("cards") or [{"tag": "开场", "text": t} for t in (plan or {}).get("openers") or []]
+            if cards:
+                lines = [c["text"] for c in cards]
+                out["replies"] = lines
+                out["reply_options"] = [{"id": "", "tag": c["tag"], "text": c["text"], "expected_reaction": ""} for c in cards]
                 out["replies_fingerprint"] = "open:" + hashlib.sha1("|".join(lines).encode("utf-8")).hexdigest()[:12]
                 out["reply_state"] = "ready"
+        for inside in ("face", "seen", "born", "gone", "opening"):  # 电脑自己认人、记事用的，手机用不着
+            out.pop(inside, None)
         return out
+
+    OPEN_AFTER_HOURS = 5.0
+    CHASE_AFTER_HOURS = 18.0  # 最后一句是你说的、TA 没回：隔久一点再换个由头，不追
+
+    def _opening_locked(self, cname: str, thread: Dict[str, Any], plan: Dict[str, Any], fp: str) -> Optional[Dict[str, Any]]:
+        """隔了大半天、没话要回：今天想好的开场。还没想过就在后台想一次，一天只想一次。"""
+        today = _dt.date.today().isoformat()
+        had = thread.get("opening") or {}
+        if had.get("fp") == fp and had.get("day") == today:
+            return had
+        messages, now = thread.get("messages") or [], _dt.datetime.now()
+        idle = (now.timestamp() - float(thread.get("last_activity_ts") or 0.0)) / 3600
+        mine_last = bool(messages) and _role_of(messages[-1]) == "me"
+        twice = mine_last and len(messages) > 1 and _role_of(messages[-2]) == "me"
+        if (
+            self.opener_writer is None or cname in self._opening_now or len(messages) < 4 or now.hour < 8
+            or idle < (self.CHASE_AFTER_HOURS if mine_last else self.OPEN_AFTER_HOURS) or (twice and idle < 72)
+            or plan.get("name") == "到此为止" or _role_of(messages[-1]) == UNKNOWN or not self._is_followed_person_locked(cname, thread)
+        ):
+            return None
+        self._opening_now.add(cname)
+        talk = [_as_message(m) for m in messages]
+        threading.Thread(target=self._write_opening, args=(cname, fp, today, time_hint(idle, now), talk), name="goutou-opening", daemon=True).start()
+        return None
+
+    def _write_opening(self, cname: str, fp: str, day: str, hint: str, talk: List[Dict[str, Any]]) -> None:
+        cards: List[Dict[str, str]] = []
+        try:
+            if len(talk) < 20:
+                talk, _ = merge_incremental_messages(self.store.list_recent_messages(cname, limit=20), talk, max_messages=20)
+            said = [{"role": m["role"], "text": shown_text(m), **({"created_at": m["created_at"]} if m.get("created_at") else {})} for m in talk if _role_of(m) != UNKNOWN]
+            got = self.opener_writer(cname, said, self.dossier_for_reply(cname), hint) if self.opener_writer else {}
+            cards = [{"tag": str(c.get("tag") or "开场"), "text": str(c["text"])} for c in (got or {}).get("reply_cards") or []][:3]
+        except Exception:
+            pass
+        with self._lock:
+            self._opening_now.discard(cname)
+            thread = self._threads.get(cname)
+            if thread is None or compute_thread_fingerprint(cname, thread.get("messages") or []) != fp:
+                return  # 这会儿又聊起来了
+            thread["opening"] = {"fp": fp, "day": day, "cards": cards}  # 没写出来也记着，今天不反复试
+            if cards:
+                self._revision += 1
+            self._persist_locked()
 
     @staticmethod
     def _only_voice(messages: Sequence[Dict[str, Any]]) -> bool:
@@ -2271,6 +2324,18 @@ class LiveInboxManager:
         got = _normalize_msg_text(preview)
         return bool(text and got and now - at <= 90 and (got == text or (len(got) >= 4 and text.startswith(got))))
 
+    def _note_move_locked(self, cname: str, thread: Dict[str, Any], sent_text: str) -> None:
+        """发出去的是哪条候选、用的哪一招：记下来，看 TA 吃不吃这一套。你自己打的不记。"""
+        said = _normalize_msg_text(sent_text)
+        offered = [*(thread.get("reply_options") or []), *((thread.get("opening") or {}).get("cards") or [])]
+        for card in offered:
+            if card.get("tag") in MOVES and difflib.SequenceMatcher(None, said, _normalize_msg_text(str(card.get("text") or "").replace("||", ""))).ratio() >= 0.75:
+                try:
+                    self.store.log_move(cname, card["tag"])
+                except Exception:
+                    pass
+                return
+
     def mark_answered(self, contact_name: str, sent_text: str = "", revision: int = 0) -> Dict[str, Any]:
         """手机确认刚给 TA 回过话。
 
@@ -2293,6 +2358,7 @@ class LiveInboxManager:
                     self.rapport.touch(cname)
             if sent_text:
                 self._expect_mine[cname] = (_normalize_msg_text(sent_text), now)
+                self._note_move_locked(cname, th, sent_text)
             mine = ""
             last = th["messages"][-1] if th.get("messages") else None
             is_mine = bool(last) and (

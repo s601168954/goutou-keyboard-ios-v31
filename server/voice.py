@@ -247,6 +247,8 @@ NO_FABRICATION = "没说过的时间、地点、金额、经历严禁编造，�
 OUTPUT = "只输出 JSON，格式和前面的一样。"
 TAIL = "（想到就写，别推敲，给 4 条不一样的，越短越好，最顺口的放最前面）"
 TAIL_SOCIAL = "（先写 TA 想要什么（10 字内），再随手写 4 条不一样的，越短越好，最对 TA 心思的放最前面）"
+TAIL_COACHED = "（先写 TA 想要什么（10 字内），再随手写 4 条：至少用上两种招，只接 TA 这几句，别说放谁身上都行的话；最对 TA 心思的放最前面）"
+TAIL_OPENING = "（先写 TA 这时候最乐意看到哪一类消息（10 字内），再写 4 句开场：有由头，TA 看了马上有话回；别说在吗、早安这种空话，没说过的事别编）"
 BLIND = "TA 发的{what}你看不到内容：别假装知道，只写放在什么{what}后面都说得通的。"
 INCOMING_ONE = "对方最新一句：{text}"
 INCOMING_MANY = "对方刚连着发了 {n} 条，都还没回："
@@ -298,6 +300,18 @@ def shot_turns(group: str) -> List[Tuple[str, str]]:
             just_said.insert(0, line[4:])
         turns.append(("最近微信记录：\n" + "\n".join(lines) + "\n" + incoming(just_said), json.dumps(answer, ensure_ascii=False)))
     return turns
+
+
+# 活教材顶上以后，这几道专教特殊情况的老范例还留着：陌生人打招呼、问到他自己的事、说不想联系
+ALWAYS = {
+    "dating": ("你以前谈过几个啊", "我们以后别联系了吧"),
+    "fresh": ("你上次出去玩是去的哪", "我男朋友也喜欢这个", "你好呀"),
+}
+
+
+def special_turns(group: str) -> List[Tuple[str, str]]:
+    keep = ALWAYS.get(group)
+    return [t for t, s in zip(shot_turns(group), _SHOTS[group]) if keep is None or s[0][-1].split(": ", 1)[-1] in keep]
 
 
 def shot_texts() -> List[str]:
