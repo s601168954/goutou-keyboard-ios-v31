@@ -7,111 +7,139 @@
 
 from __future__ import annotations
 
-import difflib
 import json
 import re
 from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-try:
-    from server import spoken_lm
-except ImportError:
-    import spoken_lm
-
 BUBBLE = "||"
 
-# （聊天记录，[(动作, 回复)…]，一句话局势，止损级别）
-# 写的时候只有一个标准：念出来，像不像你会直接点发送的。平平常常、顺着 TA 刚说的接，最顺口的放最前面；
-# 抖机灵、对仗、替自己编事的都不要。别有口癖：模型会照单全收，范例里「行 …」写多了，出来的就句句「行 …」。
-# 标点、语气、「啥/什么」都杂着来，像不同的人写的；用空格断成两截的尽量少。
+# （聊天记录，[(动作, 回复)…]，TA 此刻心里想要什么，止损级别）
+# 让人想接着聊的不是多问一句，是给到 TA 此刻要的：想被夸就夸，累了就心疼，问你就直接答，推掉就别再争。
+# （一千多句盲评过：「好困」回「那你先睡」满分，回「几点能下班啊」不及格。）
+# 写的标准：念出来像不像你会直接点发送的；最对 TA 心思的放最前面。平平常常、短，抖机灵和替自己编事的不要。
+# 别有口癖：模型会照单全收，范例里「行 …」写多了，出来的就句句「行 …」。标点、语气、「啥/什么」都杂着来。
 Shot = Tuple[List[str], List[Tuple[str, str]], str, int]
 
 _SHOTS: Dict[str, List[Shot]] = {
     "dating": [
         (["对方: 刚剪了头发 后悔了"],
-         [("接", "发来看看"), ("问", "剪多短啊"), ("接", "哈哈哈哈"), ("接", "过两天就看顺眼了"), ("问", "不会是刘海吧？")],
-         "在撒娇 想让你看", 0),
+         [("接", "发来看看"), ("接", "过两天就看顺眼了"), ("问", "剪多短啊"), ("接", "哈哈哈哈"), ("问", "不会是刘海吧？")],
+         "想听你说没那么糟", 0),
         (["对方: 我家猫又把杯子推下去了"],
-         [("问", "没扎到脚吧"), ("问", "这是第几个了"), ("接", "它就是故意的"), ("接", "换个铁的吧"), ("接", "哈哈哈惯的")],
-         "分享日常 心情不错", 0),
+         [("接", "它就是故意的"), ("问", "没扎到脚吧"), ("问", "这是第几个了"), ("接", "换个铁的吧"), ("接", "哈哈哈惯的")],
+         "想跟你一起吐槽猫", 0),
         (["对方: 面试又没过", "对方: 我是不是很差劲"],
-         [("接", "哪有"), ("问", "哪家啊？"), ("约", "晚上出来吃点好的"), ("接", "是他们没眼光"), ("问", "他们怎么说的")],
-         "受挫了 先站她这边", 0),
+         [("接", "哪有，是他们没眼光"), ("约", "晚上出来吃点好的"), ("问", "哪家啊？"), ("问", "他们怎么说的"), ("接", "下一家就要你")],
+         "想听你站她这边", 0),
         (["对方: 明天体检 我最怕抽血了", "我: 闭眼就过去了", "（隔了 1 天）", "对方: 体检完了"],
-         [("回扣", "抽血哭没哭"), ("问", "吃早饭了吗"), ("问", "结果什么时候出"), ("约", "请你吃好吃的！"), ("接", "没晕就好")],
-         "办完事第一个来找你", 0),
+         [("回扣", "抽血哭没哭"), ("约", "请你吃好吃的！"), ("接", "没晕就好"), ("问", "吃早饭了吗"), ("问", "结果什么时候出")],
+         "想让你记得她怕抽血", 0),
         (["对方: 今天有人跟我要微信"],
-         [("问", "给了？"), ("问", "然后呢"), ("接", "我不高兴了"), ("问", "你怎么说的"), ("问", "长什么样")],
-         "在试探你的反应", 0),
+         [("问", "给了？"), ("接", "我不高兴了"), ("问", "你怎么说的"), ("问", "长什么样"), ("问", "然后呢")],
+         "想看你在不在意", 0),
         (["对方: 你在干嘛"],
-         [("实情", "躺着呢"), ("实情", "刚忙完"), ("接", "正想找你"), ("实情", "发呆"), ("实情", "在外面呢")],
-         "主动来找你聊", 0),
+         [("实情", "躺着 你呢"), ("接", "正想找你"), ("实情", "刚忙完"), ("实情", "发呆"), ("实情", "在外面呢，怎么了")],
+         "想找你聊两句", 0),
         (["对方: 公司楼下新开了个猫咖"],
-         [("约", "周末去？"), ("约", "等你下班一起去"), ("问", "你去过了吗"), ("问", "贵不贵"), ("接", "可以啊！")],
-         "在递话头 可以约", 0),
+         [("约", "周末去？"), ("约", "等你下班一起去"), ("接", "可以啊！"), ("问", "你去过了吗"), ("问", "贵不贵")],
+         "想让你约她去", 0),
         (["对方: 哼"],
-         [("问", "怎么了"), ("问", "谁惹你了"), ("问", "我又怎么了？"), ("接", "我错了"), ("接", "别哼了 说说")],
-         "小脾气 想让你哄", 0),
+         [("问", "怎么了"), ("接", "我错了"), ("问", "谁惹你了"), ("问", "我又怎么了？"), ("接", "别哼了 说说")],
+         "想让你哄", 0),
         (["对方: 今天被主管点名夸了！"],
-         [("接", "可以啊！"), ("问", "夸你什么了"), ("约", "晚上庆祝一下？"), ("接", "我就说你行"), ("接", "请客请客")],
-         "来报喜 想听你夸", 0),
+         [("接", "可以啊！"), ("接", "我就说你行"), ("问", "夸你什么了"), ("约", "晚上庆祝一下？"), ("接", "请客请客")],
+         "想让你跟着高兴", 0),
         (["对方: 你会不会过两天就不理我了"],
-         [("接", "不会"), ("接", "想什么呢"), ("问", "怎么突然说这个"), ("接", "你别不理我就行"), ("接", "我能跑哪去")],
-         "想听句准话 先正面答", 0),
+         [("接", "不会"), ("接", "你别不理我就行"), ("接", "想什么呢"), ("问", "怎么突然说这个"), ("接", "我能跑哪去")],
+         "想要句准话", 0),
         (["对方: 有时候觉得没人懂我"],
-         [("问", "今天怎么了"), ("问", "比如呢"), ("约", "我下去找你？"), ("接", "说来听听"), ("接", "我可能懂一点")],
-         "愿意跟你说心里话", 0),
+         [("问", "今天怎么了"), ("接", "说来听听"), ("约", "我下去找你？"), ("问", "比如呢"), ("接", "我可能懂一点")],
+         "想有人听她说", 0),
         (["我: 你周末有空吗", "对方: 最近真的太忙了"],
-         [("收", "你先忙"), ("收", "忙完叫我"), ("问", "忙什么呢"), ("收", "好吧"), ("收", "不急")],
-         "没松口 先别再约", 1),
+         [("收", "你先忙"), ("收", "忙完叫我"), ("收", "不急"), ("收", "好吧"), ("问", "忙什么呢")],
+         "不想定，别再约", 1),
         (["对方: 你明天过来吗"],
          [("实情", "来"), ("实情", "下班就过去"), ("问", "你几点到家"), ("实情", "还不一定"), ("问", "后天行吗")],
-         "在等你准话", 0),
+         "想要句准话", 0),
         (["对方: 好饿啊"],
-         [("问", "想吃什么"), ("问", "面条吃不吃"), ("接", "你定"), ("约", "出去吃？"), ("问", "中午没吃啊")],
-         "商量吃饭", 0),
+         [("约", "出去吃？"), ("问", "想吃什么"), ("问", "面条吃不吃"), ("接", "你定"), ("问", "中午没吃啊")],
+         "想让你管她吃什么", 0),
+        (["对方: [照片] 一锅红烧肉，颜色有点黑", "对方: 第一次做"],
+         [("接", "第一次就能做成这样？"), ("接", "看着就下饭"), ("约", "给我留两块"), ("问", "好吃吗"), ("接", "酱油放多了吧哈哈")],
+         "想被夸一句", 0),
+        (["对方: [聊天截图] 那个人说：你那个朋友今天怎么没来；TA自己说：他加班", "对方: 她们都问你"],
+         [("接", "下次我去"), ("问", "都问什么了"), ("约", "改天请她们吃饭"), ("问", "你怎么说我的"), ("接", "完了，我得准备准备")],
+         "想看你愿不愿意见她朋友", 0),
+        (["对方: 今天站了一天", "对方: 脚都肿了", "对方: 你吃饭没"],
+         [("实情", "吃了，你快坐下歇会"), ("约", "我去接你"), ("实情", "还没，你呢"), ("问", "怎么站一天啊"), ("接", "回去泡个脚")],
+         "想被心疼", 0),
+        (["对方: 我今天干了件蠢事", "对方: 你别笑"],
+         [("接", "不笑，你说"), ("接", "说"), ("问", "怎么了"), ("接", "我尽量")],
+         "想让你催她往下说", 0),
+        (["我: 我帮你拿吧", "对方: 真不用 我自己来"],
+         [("收", "行"), ("收", "那有事喊我"), ("收", "好，你慢点")],
+         "想自己来，别再争", 0),
         (["对方: 我们以后别联系了吧"],
          [("收", "好"), ("收", "知道了"), ("收", "你好好的")],
-         "说得很清楚了 到此为止", 3),
+         "到此为止", 3),
     ],
     # 刚认识、聊得来、走近了：还没到暧昧。好奇、轻松，不撩
     "fresh": [
         (["对方: 你好呀"],
-         [("接", "你好"), ("接", "哈喽"), ("问", "怎么称呼呀"), ("接", "终于加上了哈哈")], "刚加上 打个招呼", 0),
+         [("接", "你好"), ("接", "哈喽"), ("接", "终于加上了哈哈"), ("问", "怎么称呼呀")], "想搭上话", 0),
         (["对方: 刚下班 累死了"],
-         [("问", "这么晚啊"), ("问", "吃饭了吗"), ("问", "天天这样吗"), ("接", "快歇会儿"), ("问", "你们几点上班")], "随口抱怨 想有人接", 0),
-        (["对方: [图片]", "对方: 今天自己烤的饼干"],
-         [("接", "看着不错啊"), ("问", "你还会这个？"), ("问", "好吃吗"), ("问", "难不难做"), ("接", "给我留一块！")], "来分享 想听你说两句", 0),
+         [("接", "快歇会儿"), ("问", "这么晚啊"), ("问", "吃饭了吗"), ("问", "天天这样吗"), ("接", "辛苦辛苦")], "想有人心疼一句", 0),
+        (["对方: [照片] 一盘曲奇，有几块烤焦了", "对方: 今天自己烤的"],
+         [("接", "你还会这个？"), ("接", "看着不错啊"), ("接", "给我留一块！"), ("问", "好吃吗"), ("问", "难不难做")], "想被夸手艺", 0),
         (["对方: 我也在追那个剧"],
-         [("问", "看到哪了"), ("接", "这么巧"), ("问", "你喜欢谁啊"), ("接", "先别剧透！"), ("接", "后面更好看")], "找到共同话题了", 0),
+         [("问", "看到哪了"), ("接", "这么巧"), ("接", "先别剧透！"), ("问", "你喜欢谁啊"), ("接", "后面更好看")], "想找人聊剧情", 0),
         (["对方: 周末准备去露营"],
-         [("问", "去哪啊"), ("问", "跟谁去呀"), ("问", "晚上冷不冷"), ("接", "我还没去过"), ("约", "下次叫我")], "说自己的安排", 0),
+         [("问", "去哪啊"), ("接", "可以啊"), ("问", "跟谁去呀"), ("问", "晚上冷不冷"), ("约", "下次叫我")], "想多说说安排", 0),
         (["对方: 你平时都干嘛呀"],
-         [("实情", "基本在家待着"), ("实情", "打打游戏看看剧"), ("实情", "没什么特别的"), ("实情", "睡觉哈哈哈")], "对你好奇", 0),
+         [("实情", "基本在家待着，你呢"), ("实情", "打打游戏看看剧"), ("实情", "没什么特别的"), ("实情", "睡觉哈哈哈")], "想多了解你，直接答", 0),
         (["对方: 你们那边冷不冷"],
-         [("实情", "还好"), ("实情", "冷死了"), ("实情", "早晚有点冷"), ("问", "你那边呢")], "随口问你 直接说", 0),
+         [("实情", "还好，你那边呢"), ("实情", "冷死了"), ("实情", "早晚有点冷")], "随口问你，直接答", 0),
         (["对方: 周六有人去打球吗"],
          [("实情", "我去"), ("问", "几点啊"), ("实情", "还不一定"), ("实情", "这周不行 下次"), ("问", "在哪打")], "在找人一起", 0),
         (["对方: 最近工作压力好大"],
-         [("问", "怎么了"), ("问", "天天加班吗"), ("接", "换我也烦"), ("问", "要忙到什么时候"), ("约", "要不出来走走")], "愿意跟你说点烦心事", 0),
+         [("问", "怎么了"), ("接", "换我也烦"), ("约", "要不出来走走"), ("问", "天天加班吗"), ("问", "要忙到什么时候")], "想有人听她说", 0),
         (["我: 在忙吗", "对方: 嗯"],
-         [("收", "那你先忙"), ("收", "好"), ("收", "晚点说"), ("收", "没什么事")], "没心思聊 先收", 1),
+         [("收", "那你先忙"), ("收", "好"), ("收", "晚点说"), ("收", "没什么事")], "没空，先收", 1),
         (["对方: 我男朋友也喜欢这个"],
-         [("接", "哈哈那挺好"), ("接", "那你俩有的聊"), ("问", "他玩多久了")], "说了有对象 当朋友聊", 1),
+         [("接", "哈哈那挺好"), ("接", "那你俩有的聊"), ("问", "他玩多久了")], "说了有对象，当朋友聊", 1),
+        (["对方: 今天去看了个展", "对方: [照片] 一幅全是蓝色的画", "对方: 没看懂"],
+         [("接", "就一片蓝啊"), ("接", "我也没看懂哈哈"), ("问", "你站那看了多久"), ("问", "门票多少钱")], "想有人一起吐槽", 0),
+        (["对方: [聊天截图] 那个人说：你是不是又没带伞；TA自己说：你怎么知道", "对方: 我妈太了解我了"],
+         [("接", "哈哈哈惯犯啊"), ("问", "所以带了没"), ("接", "阿姨怕是装监控了"), ("问", "这次淋着没")], "想跟你笑自己被看穿", 0),
+        (["对方: [表情包] 一只猫瘫在地上，生无可恋"],
+         [("问", "怎么了这是"), ("问", "今天又加班了？"), ("接", "快躺会儿"), ("接", "哈哈哈起来")], "累了，想被逗一下", 0),
+        (["我: 新公司怎么样", "对方: 还行吧"],
+         [("问", "听着不太行啊"), ("问", "同事好相处吗"), ("接", "刚去都这样"), ("问", "比上一家呢")], "有话没说，想有人问一句", 0),
+        (["对方: 刚到家"],
+         [("接", "那就好"), ("接", "这么晚啊"), ("接", "快歇着吧"), ("问", "吃了没")], "报个平安", 0),
+        (["对方: 我自己把柜子装好了", "对方: 装了一下午"],
+         [("接", "可以啊！"), ("接", "比我强"), ("接", "拍来看看"), ("问", "没多出螺丝吧")], "想被夸能干", 0),
+        (["对方: 我朋友说我特别适合当老师", "对方: 你觉得呢"],
+         [("接", "像"), ("接", "是挺像的，你有耐心"), ("问", "他为什么这么说"), ("问", "你自己想当吗")], "想听你怎么看她", 0),
+        (["对方: 困了 先睡了"],
+         [("收", "睡吧"), ("收", "晚安"), ("收", "好，明天聊")], "要睡了，别拖着", 0),
     ],
     "friendship": [
         (["对方: 晚上打游戏不"],
-         [("答应", "来"), ("问清楚", "几点"), ("改时间", "明天行不"), ("问清楚", "还有谁"), ("问清楚", "打啥")], "约你玩", 0),
+         [("答应", "来"), ("问清楚", "几点"), ("改时间", "明天行不"), ("问清楚", "还有谁"), ("问清楚", "打啥")], "想让你陪着玩", 0),
         (["对方: 我失恋了"],
-         [("接", "啊？"), ("问清楚", "什么时候的事"), ("陪着", "出来喝点"), ("问清楚", "你现在在哪"), ("问清楚", "咋回事")], "难受 想有人陪", 0),
+         [("接", "啊？"), ("陪着", "出来喝点"), ("问清楚", "什么时候的事"), ("问清楚", "你现在在哪"), ("问清楚", "咋回事")], "想有人陪", 0),
         (["对方: 他居然放我鸽子"],
-         [("站队", "又是他"), ("问清楚", "你等了多久"), ("问清楚", "他怎么说的"), ("站队", "换我我也气"), ("站队", "下次别约他了")], "在气头上", 0),
+         [("站队", "又是他"), ("站队", "换我我也气"), ("问清楚", "你等了多久"), ("问清楚", "他怎么说的"), ("站队", "下次别约他了")], "想让你一起骂他", 0),
         (["对方: 我升职了！"],
-         [("恭喜", "可以啊！"), ("恭喜", "请客！！"), ("恭喜", "早该了"), ("问清楚", "涨了多少"), ("约", "晚上喝点？")], "来报喜", 0),
+         [("恭喜", "可以啊！"), ("恭喜", "请客！！"), ("恭喜", "早该了"), ("问清楚", "涨了多少"), ("约", "晚上喝点？")], "想让你跟着高兴", 0),
         (["对方: 借我五百 月底还"],
-         [("答应", "等会转你"), ("问清楚", "急用啊"), ("先核对", "我看下还剩多少"), ("婉拒", "这次真不行")], "开口借钱", 0),
+         [("答应", "等会转你"), ("问清楚", "急用啊"), ("先核对", "我看下还剩多少"), ("婉拒", "这次真不行")], "要句准话", 0),
         (["对方: 我到楼下了"],
-         [("答应", "马上"), ("答应", "来了来了"), ("答应", "等我两分钟"), ("答应", "你先上来")], "到了 在等你", 0),
+         [("答应", "马上"), ("答应", "来了来了"), ("答应", "等我两分钟"), ("答应", "你先上来")], "在等你下来", 0),
+        (["对方: [照片] 一只猫趴在摩托车上晒太阳", "对方: 我也想这样"],
+         [("接", "谁不想呢"), ("接", "你跟它换换"), ("问清楚", "这是哪儿"), ("问清楚", "今天又不想干活了？")], "不想上班，想有人附和", 0),
     ],
     "workplace": [
         (["对方: 会议改到下午了"],
@@ -162,13 +190,20 @@ REL_ROMANTIC = "你俩是「{rel}」，可以有温度、可以逗，但不油�
 REL_FRESH = "你俩{rel}，还没到暧昧。轻松自然就好，可以开玩笑，别撩、别叫得太亲。"
 REL_OTHER = "你俩是「{rel}」，不是恋爱关系，严禁暧昧、撩人、过度亲昵，守住{rel}的分寸。"
 REL_UNKNOWN = "还不清楚对方是谁，看聊天内容判断：是公事就按公事回，是熟人就随意点。严禁暧昧。"
+# 只给私聊：先弄明白 TA 要什么。别再往这里加规矩，写得越细它想得越久（加一段「要抛话头」慢了三成，还变成查户口）
+AIM = "先想 TA 说这几句心里最想要什么，就给 TA 那个：想被夸就夸，累了就心疼，问你就直接答，不想聊就收住。别自顾自地追问。"
 STYLE = (
-    "顺着对方刚说的接，问什么先答什么。一条就一句话，别断成两截，句末不打句号；真有两件事才用 || 隔成两个气泡。"
+    "顺着对方刚说的接，别把 TA 的话再说一遍，也别指挥 TA；问什么先答什么。连着发了好几条的，当一口气说完的来接，不用每条都回。"
+    "一条就一句话，句末不打句号；真有两件事才用 || 隔成两个气泡。"
     "对方难受、生气、拒绝时不开玩笑，报喜时不泼冷水。"
 )
 NO_FABRICATION = "没说过的时间、地点、金额、经历严禁编造，推辞就直说，别替他编借口。你不知道的（他叫什么、住哪）就绕开，别写 XX 让他填。对方问到用户自己的事（在干嘛、去不去、怎么样），就写几种不同的实情让他挑。"
 OUTPUT = "只输出 JSON，格式和前面的一样。"
-TAIL = "（想到就写，别推敲，给 6 条不一样的，越短越好，最顺口的放最前面）"
+TAIL = "（想到就写，别推敲，给 4 条不一样的，越短越好，最顺口的放最前面）"
+TAIL_SOCIAL = "（先写 TA 想要什么（10 字内），再随手写 4 条不一样的，越短越好，最对 TA 心思的放最前面）"
+BLIND = "TA 发的{what}你看不到内容：别假装知道，只写放在什么{what}后面都说得通的。"
+INCOMING_ONE = "对方最新一句：{text}"
+INCOMING_MANY = "对方刚连着发了 {n} 条，都还没回："
 TABOO = "【雷区】{taboo}。碰到就直说、推掉或换一个，别答应，也别只回个「行」。"
 I_SPOKE_LAST = "现在轮到对方：最后一句是我自己说的，对方还没回。要写的是「再补一句」：承接我刚说的，不重复、不催、不假装对方刚说了话。"
 
@@ -184,16 +219,38 @@ class Prompt(str):
         return obj
 
 
+def incoming(texts: Sequence[str]) -> str:
+    """TA 刚说的、还没回的：一条就一句话，连着好几条就排出来，当一口气说的。"""
+    if len(texts) < 2:
+        return INCOMING_ONE.replace("{text}", texts[-1] if texts else "")
+    return INCOMING_MANY.replace("{n}", str(len(texts))) + "\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(texts, 1))
+
+
+def unseen(texts: Sequence[str]) -> str:
+    """有没有看不到内容的图、听不到的语音；有就说清楚，别让模型装懂。"""
+    for t in texts:
+        if _has("unheard", t):
+            return BLIND.replace("{what}", "语音")
+        if _has("unseen", t):
+            return BLIND.replace("{what}", "图")
+    return ""
+
+
 def shot_turns(group: str) -> List[Tuple[str, str]]:
     turns: List[Tuple[str, str]] = []
     for lines, replies, analysis, stop in _SHOTS[group]:
+        # 先写 TA 想要什么，再写回复：想清楚了，写出来的才对得上
         answer = {
-            "replies": [{"tag": tag, "text": text} for tag, text in replies],
             "analysis": analysis,
+            "replies": [{"tag": tag, "text": text} for tag, text in replies[:4]],
             "stop_loss_level": stop,
         }
-        last = next(x for x in reversed(lines) if x.startswith("对方: "))[4:]
-        turns.append(("最近微信记录：\n" + "\n".join(lines) + f"\n对方最新一句：{last}", json.dumps(answer, ensure_ascii=False)))
+        just_said: List[str] = []
+        for line in reversed(lines):
+            if not line.startswith("对方: "):
+                break
+            just_said.insert(0, line[4:])
+        turns.append(("最近微信记录：\n" + "\n".join(lines) + "\n" + incoming(just_said), json.dumps(answer, ensure_ascii=False)))
     return turns
 
 
@@ -239,6 +296,8 @@ PATTERNS: Dict[str, str] = {
     "dead_end": r"^(?:(?:好|行|嗯|哦|对|是|收到|知道了|没事|那就好|挺好|不错|真好|我也是|可以)(?:的|啊|呀|吧|嘞)?[ 　]*)+$"
     r"|^.{0,3}(?:就好|就行)$|^总算.{1,5}了$|^(?:好|行|嗯)?[ ]?(?:那)?你(?:先)?(?:忙|睡|歇着|休息|去)吧?$|^那不.{1,3}了$",
     "question": r"[?？吗么呢]$|[没不]$|啥|什么|咋|怎么|哪|几|多久|多少|谁",
+    "unheard": r"^\[语音",
+    "unseen": r"^\[(?:图片|动画表情|表情|视频)\]$",
 }
 QUIPS: List[str] = [
     r"(.{2,4})归\1",
@@ -252,34 +311,12 @@ QUIPS: List[str] = [
 ]
 JOKING_TAGS = ("逗", "调侃", "打趣", "吐槽", "自嘲", "装傻", "损", "玩笑", "接梗", "反怼", "回嘴")
 FUNCTION_CHARS = "的了吗呢吧啊呀哦嗯是在就都也还不没有这那个和跟你我他她它们一么什怎几多大小上下来去到说想要会能可以好真太很再又才把给让被得着过里后前时候天年月日点今明昨现"
-# 走到哪一步，就偏向哪种回法（负数 = 往前排）
-STEP_LEAN: Dict[int, Dict[str, float]] = {
-    1: {"约": 0.6},
-    3: {"回扣": -0.3, "约": -0.2},
-    4: {"约": -0.3},
-    5: {"约": -0.3},
-    6: {"回扣": -0.3},
-}
 WORK_GROUPS = ("workplace", "negotiation")
 SOCIAL_GROUPS = ("dating", "fresh", "friendship")  # 这几种关系要让 TA 接得下去
 TOO_AI = 4
-# 哪句更像真人会直接发的：五千多句候选逐句打过「像不像真人、接不接得上、像不像 AI 写的」，回归出来的权重（正数 = 加分）。
-# 只留这几项：加几百个字词权重在练习题上更好看，换一批没见过的聊天反而更差。重新拟合见 AGENTS.md「怎么说话」。
-WEIGHTS: Dict[str, float] = {
-    "order": -0.2,  # 每靠后一位：最顺口的总是先写出来
-    "agree": 2.45,  # 两份答案里都冒出类似的说法
-    "spoken": 0.8,  # 真人常这么说（spoken_lm）
-    "char": -0.2,  # 每个字：越长越像写出来的
-    "cut": -0.6,  # 断成两截说
-    "joke": -0.65,  # 硬逗
-    "echo": -0.7,  # 在重复 TA 的字
-}
-TYPICAL_SPOKEN, TYPICAL_AGREE = -1.7, 0.3
-# 三条别都是问句、别都是接不下去的「好」；TA 没在敷衍的时候，光回一个「好」聊不下去，像归像，往后排（flat）。
-# 不强求动作错开：为了错开去挑次一等的，最容易露馅。
-# same：换个说法讲同一件事（三条都在说「我海鲜过敏」），等于没给选择。
-CROWDED: Dict[str, float] = {"ask": 0.8, "dead": 1.5, "flat": 0.8, "same": 1.2}
-FIRST_SCORE = -1.9  # 第一条抢先上屏的门槛
+# 挑选就一条：照模型自己排的先后。两千多句盲评试过长短、常不常见、两份像不像、复述、动作错开，加哪一样都更差；
+# 每一遍的头一句最准，越往后越水。本地只拦硬伤、去重，和下面这一条：
+ASKED_ENOUGH = 3.0  # 已经连着问了两句，问句往后挪几位，不然成查户口了
 
 _RE = {name: re.compile(pattern) for name, pattern in PATTERNS.items()}
 _QUIP_RE = [re.compile(pattern) for pattern in QUIPS]
@@ -388,7 +425,7 @@ def smell(text: str, last_other: str = "", group: str = "dating") -> Tuple[int, 
     if len(_plain(flat)) > (26 if work else 20):
         why.append((2, "整条太长"))
     pieces = [len(_plain(c)) for c in re.split(r"[\s，,。；;！!？?]+", flat) if _plain(c)]
-    if len(pieces) == 2 and min(pieces) >= 5:
+    if len(pieces) == 2 and min(pieces) >= 5 and not _has("question", flat):  # 「答一句，再问一句」不算
         why.append((3 if max(pieces) - min(pieces) <= 3 else 2, "半句配半句"))
     elif len(pieces) >= 3:
         why.append((2, "一口气三段"))
@@ -428,22 +465,6 @@ def _is_joke(tag: str) -> bool:
     return any(t in str(tag or "") for t in JOKING_TAGS)
 
 
-def human_score(text: str, tag: str, order: int, last_other: str = "", spoken: Optional[float] = None, agree: Optional[float] = None) -> float:
-    """越大越像真人会直接点发送的。`spoken`：真人会不会这么说；`agree`：和另一份答案有多一致。没有就按平平算。"""
-    flat = str(text or "").replace(BUBBLE, " ").strip()
-    plain, last = _plain(flat).lower(), set(_plain(last_other).lower())
-    chars = set(plain)
-    return (
-        WEIGHTS["char"] * len(plain)
-        + WEIGHTS["order"] * min(order, 9)
-        + WEIGHTS["spoken"] * (TYPICAL_SPOKEN if spoken is None else spoken)
-        + WEIGHTS["joke"] * _is_joke(tag)
-        + WEIGHTS["cut"] * bool(re.search(r"\S[ ，,]+\S", flat))
-        + WEIGHTS["echo"] * (len(chars & last) / max(1, len(chars)))
-        + WEIGHTS["agree"] * (TYPICAL_AGREE if agree is None else agree)
-    )
-
-
 def mood_cost(text: str, tag: str, last_other: str, group: str) -> float:
     """时机不对：TA 难受时开玩笑，TA 在敷衍时还追问。"""
     last, tag = str(last_other or ""), str(tag or "")
@@ -462,24 +483,12 @@ def says_the_same(a: set, b: set) -> bool:
     return min(len(a), len(b)) >= 2 and len(a & b) >= 0.6 * min(len(a), len(b))
 
 
-def mark_agreement(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> None:
-    """同时问了两遍：每条和另一份里最像的三条有多像（0~1）。两边都想到的说法，往往就是真人会说的。"""
-    def plain(cards: Sequence[Dict[str, Any]]) -> List[str]:
-        return [_plain(c.get("text")).lower() for c in cards]
-
-    for mine, other in ((a, plain(b)), (b, plain(a))):
-        for card, text in zip(mine, plain(mine)):
-            best = sorted((difflib.SequenceMatcher(None, text, x).ratio() for x in other), reverse=True)[:3]
-            card["_agree"] = sum(best) / len(best) if best else 0.0
-
-
-def good_enough_first(card: Dict[str, Any], last_other: str, group: str, order: int = 0) -> bool:
-    """第一条能不能抢先上屏：要比平均水平好一截才行，不然等写齐了再挑。"""
-    text = str(card.get("text") or "")
-    smelled = smell(text, last_other, group)[0]
-    if smelled > 0 or mood_cost(text, str(card.get("tag") or ""), last_other, group) > 0:
-        return False
-    return human_score(text, str(card.get("tag") or ""), order, last_other, spoken_lm.score(text)) >= FIRST_SCORE
+def _says_it_again(a: Dict[str, Any], picked: Sequence[Dict[str, Any]]) -> bool:
+    for x in picked:
+        short, full = sorted((a["_plain"], x["_plain"]), key=len)
+        if says_the_same(a["_gist"], x["_gist"]) or (len(short) >= 2 and short in full):
+            return True
+    return False
 
 
 def choose(
@@ -488,40 +497,29 @@ def choose(
     group: str,
     limit: int = 3,
     pinned: int = 0,
-    step: int = 0,
     ask_streak: int = 0,
-    spoken: Optional[Callable[[str], Optional[float]]] = None,
 ) -> List[Dict[str, Any]]:
-    """从多写的候选里挑：先像真人，再看时机，最后错开。`pinned`：前几条已经上屏，不能动。"""
-    spoken = spoken or spoken_lm.score
-    brushed = is_brush_off(last_other)
+    """从写好的候选里拿三条：照先后来，拦掉 AI 腔和时机不对的，同一个意思只留一条。`pinned`：前几条已经上屏，不能动。"""
     pool = []
     for i, c in enumerate(cards):
         text, tag = str(c.get("text") or ""), str(c.get("tag") or "")
-        bad = smell(text, last_other, group)[0]
-        flat = text.replace(BUBBLE, " ").strip()
-        cost = mood_cost(text, tag, last_other, group) - human_score(text, tag, c.get("_order", i), last_other, spoken(text), c.get("_agree"))
-        if group in ("dating", "fresh"):
-            cost += STEP_LEAN.get(step, {}).get(tag, 0.0)
-            if ask_streak >= 2 and _has("question", flat):
-                cost += 1.5  # 已经连着问了，再问就成查户口了
-        dead = not brushed and group in SOCIAL_GROUPS and _has("dead_end", flat)
-        pool.append(dict(c, _smell=bad, _cost=cost + CROWDED["flat"] * dead, _ask=_has("question", flat), _dead=dead, _gist=_gist(text)))
+        cost = i + mood_cost(text, tag, last_other, group) * 2
+        if group in SOCIAL_GROUPS and ask_streak >= 2 and _has("question", text.replace(BUBBLE, " ").strip()):
+            cost += ASKED_ENOUGH
+        pool.append(dict(c, _smell=smell(text, last_other, group)[0], _cost=cost, _gist=_gist(text), _plain=_plain(text)))
     picked, rest = pool[:pinned], pool[pinned:]
-    clean = [c for c in rest if c["_smell"] < TOO_AI]
     # 像人的不够 3 条就少给，也不拿 AI 腔凑数；一条都没有时留下最轻的那条
-    rest = clean or ([] if picked else sorted(rest, key=lambda c: c["_smell"])[:1])
-    while rest and len(picked) < limit:
-        def crowded(c: Dict[str, Any]) -> float:
-            more = CROWDED["ask"] if c["_ask"] and sum(x["_ask"] for x in picked) >= 2 else 0.0
-            more += CROWDED["dead"] if c["_dead"] and any(x["_dead"] for x in picked) else 0.0
-            more += CROWDED["same"] if any(says_the_same(c["_gist"], x["_gist"]) for x in picked) else 0.0
-            return c["_cost"] + more
-
-        best = min(rest, key=crowded)
-        rest.remove(best)
-        picked.append(best)
+    clean = [c for c in rest if c["_smell"] < TOO_AI] or ([] if picked else sorted(rest, key=lambda c: c["_smell"])[:1])
+    for c in sorted(clean, key=lambda c: c["_cost"]):
+        if len(picked) < limit and not _says_it_again(c, picked):
+            picked.append(c)
     return [{k: v for k, v in c.items() if not k.startswith("_")} for c in picked]
+
+
+def good_enough_first(card: Dict[str, Any], last_other: str, group: str) -> bool:
+    """快的那份头一句写完就先上屏：没有 AI 腔、时机也对就行，不用等写齐。"""
+    text = str(card.get("text") or "")
+    return smell(text, last_other, group)[0] < 2 and mood_cost(text, str(card.get("tag") or ""), last_other, group) == 0
 
 
 def tactic_only(cue: str) -> str:
@@ -599,33 +597,30 @@ def export() -> Dict[str, Any]:
         {"tag": "问", "text": "明天几点起"}, {"tag": "接", "text": "快歇会儿"}, {"tag": "约", "text": "下次去也带我"},
     ]
     picks = []
-    for group, last, step, streak in (
-        ("dating", "到家啦", 0, 0), ("dating", "到家啦", 4, 2), ("fresh", "到家啦", 1, 0), ("dating", "在忙", 2, 0),
-        ("dating", "头好痛", 0, 0), ("friendship", "到家啦", 0, 0), ("workplace", "到家啦", 0, 0),
+    for group, last, streak in (
+        ("dating", "到家啦", 0), ("dating", "到家啦", 2), ("fresh", "到家啦", 2), ("dating", "在忙", 0),
+        ("dating", "头好痛", 0), ("friendship", "今天累死了\n到家啦", 0), ("workplace", "到家啦", 2),
     ):
         rows = [{"tag": c["tag"], "text": polish(c["text"])} for c in cards]
-        got = choose(rows, last, group, step=step, ask_streak=streak)
-        picks.append({"group": group, "last": last, "step": step, "ask_streak": streak, "expect": [c["text"] for c in got]})
+        got = choose(rows, last, group, ask_streak=streak)
+        picks.append({"group": group, "last": last, "ask_streak": streak, "expect": [c["text"] for c in got]})
     return {
         "prompt": {
             "intro": INTRO, "rel_romantic": REL_ROMANTIC, "rel_fresh": REL_FRESH, "rel_other": REL_OTHER, "rel_unknown": REL_UNKNOWN,
-            "style": STYLE, "no_fabrication": NO_FABRICATION, "output": OUTPUT, "tail": TAIL, "taboo": TABOO, "i_spoke_last": I_SPOKE_LAST,
+            "aim": AIM, "style": STYLE, "no_fabrication": NO_FABRICATION, "output": OUTPUT, "tail": TAIL, "tail_social": TAIL_SOCIAL,
+            "taboo": TABOO, "i_spoke_last": I_SPOKE_LAST, "blind": BLIND, "incoming_one": INCOMING_ONE, "incoming_many": INCOMING_MANY,
         },
         "shots": {group: [list(turn) for turn in shot_turns(group)] for group in _SHOTS},
         "patterns": PATTERNS,
         "quips": QUIPS,
         "joking_tags": list(JOKING_TAGS),
-        "weights": WEIGHTS,
-        "typical": {"spoken": TYPICAL_SPOKEN, "agree": TYPICAL_AGREE},
-        "crowded": CROWDED,
+        "asked_enough": ASKED_ENOUGH,
         "function_chars": FUNCTION_CHARS,
-        "step_lean": {str(k): v for k, v in STEP_LEAN.items()},
         "work_groups": list(WORK_GROUPS),
         "social_groups": list(SOCIAL_GROUPS),
         "too_ai": TOO_AI,
         "vectors": {
             "lines": [{"text": t, "last": last, "group": g, "polished": polish(t), "smell": smell(polish(t), last, g)[0]} for t, last, g in _VECTOR_TEXTS],
-            "spoken": [{"text": t, "score": spoken_lm.score(t)} for t in ("然后呢", "数清了 明天晴", "话少 人没跑", "OK 你定", "下次带我去", "喂喂喂?", "哈哈哈哈", "龘靐")],
             "cards": cards,
             "picks": picks,
         },

@@ -42,6 +42,7 @@ try:
     from server.memory_notes import parse_notes
     from server.mcp_bridge import MCPToolRegistry
     from server.pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
+    from server.picture_reader import PictureReader
     from server.reply_engine import (
         FastReplyEngine,
         FeedbackReconciler,
@@ -55,7 +56,7 @@ try:
         run_true_deep_dream,
     )
     from server.tool_forge import ToolForgeManager
-    from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats
+    from server.wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats, get_picture
 except ImportError:
     from code_sandbox import run_python_sandbox
     from dream_daemon import DreamDaemon, build_speculative_prefetch, build_war_room_radar, compact_facts
@@ -64,6 +65,7 @@ except ImportError:
     from memory_notes import parse_notes
     from mcp_bridge import MCPToolRegistry
     from pairing import PairingDesk, qr_matrix, qr_svg, qr_terminal
+    from picture_reader import PictureReader
     from reply_engine import (
         FastReplyEngine,
         FeedbackReconciler,
@@ -77,7 +79,7 @@ except ImportError:
         run_true_deep_dream,
     )
     from tool_forge import ToolForgeManager
-    from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats
+    from wechat_companion import WeChatCompanionLoop, detect_ocr_engine_name, get_companion_drop_stats, get_picture
 
 
 
@@ -90,7 +92,7 @@ def _project_version() -> str:
             return m.group(1)
     except OSError:
         pass
-    return "5.0.25"
+    return "5.0.26"
 
 
 VERSION = _project_version()
@@ -790,7 +792,7 @@ class BrainStore:
                 txt = str(m.get("text", "")).strip()[:400]
                 if not txt:
                     continue
-                h = f"{role}:{txt}"
+                h = f"{role}:{txt}{m.get('image') or ''}"  # 连着两张图不是同一句话
                 if h in recent_hashes:
                     continue
                 # 微信窗口里写着真正的时间就用它；只往后走，不乱序，也不会跑到未来
@@ -802,6 +804,19 @@ class BrainStore:
                 recent_hashes.add(h)
                 inserted += 1
         return inserted
+
+    def set_picture_note(self, contact_name: str, image: str, note: str) -> None:
+        """图看懂了：历史里那条「[图片]」换成看到的内容。"""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE chat_messages SET text = ? WHERE contact_name = ? AND text_hash IN (?, ?)",
+                (str(note)[:400], str(contact_name or "").strip(), f"other:[图片]{image}", f"me:[图片]{image}"),
+            )
+
+    def rename_contact(self, old: str, new: str) -> None:
+        """旧版认错的名字并回真名，聊天记录跟着走。"""
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE chat_messages SET contact_name = ? WHERE contact_name = ?", (new, old))
 
     def relabel_as_mine(self, contact_name: str, text: str) -> None:
         """列表里存成「对方说的」，后来确认是你自己发的：改过来，免得军师学错。"""
@@ -1507,6 +1522,8 @@ class GoutouBrainServer:
         self.rapport = rapport.RapportKeeper(self.store, self._ask_rapport, self._known_about)
         self.live_inbox.rapport = self.rapport
         self.rapport.on_update = self.live_inbox.note_rapport_changed
+        self.pictures = PictureReader()  # 本机看图，图片不出电脑；没装模型就当看不见
+        self.live_inbox.pictures, self.live_inbox.get_picture = self.pictures, get_picture
         self.wechat_companion = WeChatCompanionLoop(
             ingest_fn=self.live_inbox.ingest_snapshot,
             interval_seconds=1.8,
@@ -2360,6 +2377,7 @@ class GoutouBrainServer:
     def stop(self) -> None:
         self.wechat_companion.stop()
         self.rapport.stop()
+        self.pictures.close()
         self.dream_daemon.stop()
         if self._httpd:
             self._httpd.shutdown()

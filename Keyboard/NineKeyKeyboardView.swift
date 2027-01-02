@@ -232,6 +232,29 @@ class NineKeyButton: UIButton {
     var normalColor: UIColor = .clear
     var pressedColor: UIColor = GoutouTheme.pressed
     private var lastStyleKey: String?
+    private var unreadDot: UIView?
+
+    /// 右上角小红点：有未读。名字里不再塞「●」这种符号
+    var showsUnreadDot = false {
+        didSet {
+            guard showsUnreadDot != oldValue else { return }
+            if showsUnreadDot, unreadDot == nil {
+                let dot = UIView()
+                dot.backgroundColor = .systemRed
+                dot.layer.cornerRadius = 3
+                dot.isUserInteractionEnabled = false
+                addSubview(dot)
+                unreadDot = dot
+            }
+            unreadDot?.isHidden = !showsUnreadDot
+            setNeedsLayout()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        unreadDot?.frame = CGRect(x: bounds.width - 9, y: 3, width: 6, height: 6)
+    }
 
     static func makeZeroAnim() -> NineKeyButton {
         NineKeyButton(type: .custom)

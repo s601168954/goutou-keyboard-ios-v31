@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as _dt
 import difflib
 import hashlib
+import itertools
 import json
 import re
 import threading
@@ -464,6 +465,21 @@ def render_context(messages: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def unanswered(messages: Sequence[Dict[str, Any]]) -> List[str]:
+    """TA 最后连着说的、你还没回的那几句。隔了好几个小时以前的不算：那是上一段的事。"""
+    out: List[str] = []
+    later: Optional[_dt.datetime] = None
+    for m in reversed(messages):
+        if m.get("role") == "me":
+            break
+        at = _parse_iso(m.get("created_at")) if m.get("created_at") else None
+        if at and later and (later - at).total_seconds() / 3600.0 >= _GAP_HOURS:
+            break
+        later = at or later
+        out.insert(0, str(m.get("text") or "").strip())
+    return out[-8:]
+
+
 def scoped_style_rules(pairs: List[Dict[str, Any]], min_samples: int = MIN_EDITS_FOR_STYLE_RULES) -> List[str]:
     """Habits the user shows with THIS person / relationship. Needs enough edits and a clear pattern (>=3 and >=40%)."""
     if len(pairs) < min_samples:
@@ -766,7 +782,8 @@ class FastReplyEngine:
         refused = self.store.list_refused(cname) if not draft and hasattr(self.store, "list_refused") else []
 
         recent_msgs = [m for m in (messages or []) if str(m.get("text") or "").strip()][-MAX_CONTEXT_MESSAGES:]
-        last_other = next((m.get("text", "") for m in reversed(recent_msgs) if m.get("role") == "other"), "")
+        said = unanswered(recent_msgs)  # TA 刚说的、你还没回的，可能一口气好几条
+        last_other = "\n".join(said) or next((m.get("text", "") for m in reversed(recent_msgs) if m.get("role") == "other"), "")
         my_turn_done = bool(recent_msgs) and recent_msgs[-1].get("role") == "me"
         context_text = render_context(recent_msgs)
         known_text = "\n".join([context_text, draft, user_query, *facts])
@@ -837,12 +854,13 @@ class FastReplyEngine:
         usr_prompt = self._build_user_prompt(
             cname=cname,
             context_text=context_text,
-            last_other=last_other,
+            said=said,
             draft=draft,
             user_query=user_query,
             exclude_replies=excluded,
             my_turn_done=my_turn_done,
             hard_constraints=hard_constraints,
+            social=group in voice.SOCIAL_GROUPS and not draft.strip(),
         )
 
         # 备注名是用户自己起的，聊天里没出现过就别拿来叫人（「晚安 小雨」）；同事、客户、家人叫一声很正常
@@ -858,11 +876,8 @@ class FastReplyEngine:
             return got if got and got["reply_cards"] else None
 
         def pick(cards: List[Dict[str, Any]], pinned: int = 0) -> List[Dict[str, Any]]:
-            """多出来的候选里去掉意思重复的，再挑最像人的 3 条。"""
-            return voice.choose(
-                self._pick_distinct_cards(cards, limit=16), last_other, group, pinned=pinned,
-                step=int((plan or {}).get("step") or 0), ask_streak=ask_streak,
-            )
+            """去掉意思重复的，照先后拿 3 条。"""
+            return voice.choose(self._pick_distinct_cards(cards, limit=16), last_other, group, pinned=pinned, ask_streak=ask_streak)
 
         # 第一条一写完就先送出去，不等三条齐；送出去的那条在最终结果里永远排第一，屏上不会换来换去
         started = time.monotonic()
@@ -874,22 +889,20 @@ class FastReplyEngine:
             with gate:  # 两份同时在写，谁先写出像样的就用谁的
                 if first_cards:
                     return
-                for order, obj in enumerate(complete_reply_objects(partial)):
+                for obj in complete_reply_objects(partial)[:2]:  # 越往后越水，头两句都不行就等写齐
                     early = vet({"replies": [obj]})
-                    if early and voice.good_enough_first(early["reply_cards"][0], last_other, group, order):
+                    if early and voice.good_enough_first(early["reply_cards"][0], last_other, group):
                         first_cards.append(early["reply_cards"][0])
                         first_ms.append(int((time.monotonic() - started) * 1000))
                         on_first_card(early)
                         return
 
         def merge(answers: List[Tuple[Optional[Dict[str, Any]], str, str]]) -> Optional[Dict[str, Any]]:
-            """两份答案合成一份：局势以想得深的为准，候选放在一起并标好一致度。"""
+            """两份答案合成一份：局势以想得深的为准；候选一句隔一句，两份的头一句都排在前面。"""
             good = [p for p in (vet(raw) for raw, _, _ in answers) if p]
             if not good:
                 return None
-            if len(good) == 2:
-                voice.mark_agreement(good[0]["reply_cards"], good[1]["reply_cards"])
-            return {**good[0], "reply_cards": [c for p in good for c in p["reply_cards"]]}
+            return {**good[0], "reply_cards": [c for row in itertools.zip_longest(*(p["reply_cards"] for p in good)) for c in row if c]}
 
         answers = self._ask(sys_prompt, usr_prompt, model, 0.55, 4096, on_text=on_text if on_first_card else None)
         _, err_code, err_human = answers[0]
@@ -914,7 +927,7 @@ class FastReplyEngine:
                 usr_prompt
                 + "\n\n【重出要求】上一次这几条不够用，有的太像 AI、有的意思重复、有的编了没说过的事："
                 + " / ".join(prev_texts)
-                + "。换动作、换说法重写 6 条，更短更随口，规则一条都不能破。"
+                + "。换说法重写 4 条，更短更随口，规则一条都不能破。"
             )
             parsed2 = merge(self._ask(sys_prompt, retry_usr, model, 0.65, 4096))
             if parsed2:
@@ -1047,7 +1060,8 @@ class FastReplyEngine:
         habit: str = "",
     ) -> str:
         group = voice.scene_group(scene, romantic_ok)
-        parts = [voice.INTRO, voice.relation_rule(relationship, group), voice.STYLE, voice.NO_FABRICATION]
+        social = [voice.AIM] if group in voice.SOCIAL_GROUPS else []
+        parts = [voice.INTRO, voice.relation_rule(relationship, group), *social, voice.STYLE, voice.NO_FABRICATION]
         if facts:
             parts.append(f"对方已知事实：{'；'.join(facts[:8])}")
         if isinstance(self_profile, dict):
@@ -1085,20 +1099,24 @@ class FastReplyEngine:
     def _build_user_prompt(
         cname: str,
         context_text: str,
-        last_other: str,
+        said: Sequence[str],
         draft: str,
         user_query: str,
         exclude_replies: Optional[List[str]] = None,
         my_turn_done: bool = False,
         hard_constraints: Sequence[str] = (),
+        social: bool = False,
     ) -> str:
         lines = [f"聊天对象：{cname}"]
         if context_text:
             lines.append(f"最近微信记录：\n{context_text}")
         if my_turn_done:
             lines.append(voice.I_SPOKE_LAST)
-        elif last_other:
-            lines.append(f"对方最新一句：{last_other}")
+        elif said:
+            lines.append(voice.incoming(said))
+            blind = voice.unseen(said)
+            if blind:
+                lines.append(blind)
         if draft.strip():
             lines.append(f"用户输入框当前草稿：{draft.strip()}")
         if user_query.strip():
@@ -1107,7 +1125,7 @@ class FastReplyEngine:
             lines.append("禁止重复以下旧候选（请换全新角度与表达）：" + " / ".join(exclude_replies[:6]))
         if hard_constraints:  # 放在最后面：隔着一长串范例，写在开头容易被忘
             lines.append(voice.TABOO.replace("{taboo}", "；".join(hard_constraints)))
-        lines.append(voice.TAIL)
+        lines.append(voice.TAIL_SOCIAL if social and not my_turn_done else voice.TAIL)
         return "\n".join(lines)
 
     def _parse_and_vet_llm_output(

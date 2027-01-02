@@ -72,7 +72,7 @@ class GoutouBrainServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(raw)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "5.0.25")
+        self.assertEqual(data["version"], "5.0.26")
         self.assertIn("live_inbox", data["capabilities"])
         self.assertGreaterEqual(data["mcp_tool_count"], 6)
         self.assertIn("python_sandbox", data["capabilities"])
@@ -2095,7 +2095,8 @@ Write-Output ("OK:" + ($results -join ","))
         gen("林知夏", [{"role": "other", "text": f"第{i}件事"} for i in range(30)])
         self.assertIn("第10件事", seen[-1][1])
         self.assertNotIn("第9件事", seen[-1][1])
-        self.assertIn("对方最新一句：第29件事", seen[-1][1])
+        self.assertIn("对方刚连着发了 8 条", seen[-1][1])  # 一口气发的当一口气接
+        self.assertIn("8. 第29件事", seen[-1][1])
 
     def test_39_learning_stays_within_person_or_relationship(self) -> None:
         store = self.server.store
@@ -2561,31 +2562,25 @@ Write-Output ("OK:" + ($results -join ","))
         def pick(rows, last, group="dating", **kw):
             return [c["text"] for c in voice.choose([{"tag": t, "text": x} for t, x in rows], last, group, **kw)]
 
-        # 平实、顺口的排在抖机灵前面；写得靠后的往后排
-        got = pick([("逗", "数清了 明天晴"), ("问", "然后呢"), ("接", "累了就瘫着，我隔空给你盖被子"), ("接", "我也开心"), ("约", "下次带我去")], "今天玩了一天")
-        self.assertEqual(set(got), {"然后呢", "我也开心", "下次带我去"})
-        # 三条别全是接不下去的「好」；TA 在敷衍时短短收住才对
-        flat = [("接", "好"), ("接", "挺好的"), ("接", "知道了"), ("问", "跟谁去的"), ("约", "下次带我")]
-        self.assertEqual(len({"好", "挺好的", "知道了"} & set(pick(flat, "今天去看海了"))), 1)
-        self.assertNotIn("在忙啥", pick([("问", "在忙啥"), ("收", "行 你先忙"), ("收", "好"), ("收", "那晚点说")], "在忙"))
-        # TA 难受时不开玩笑
-        self.assertNotIn("又来了哈哈", pick([("逗", "又来了哈哈"), ("问", "吃药没"), ("问", "烧不烧"), ("接", "我给你买药")], "头好痛"))
+        # 照模型写的先后来：头一句最准，不按长短、常不常见重新排
+        self.assertEqual(pick([("接", "不隆重 刚好"), ("接", "不会啊"), ("问", "穿哪双鞋"), ("接", "放心穿")], "会不会太隆重"), ["不隆重 刚好", "不会啊", "穿哪双鞋"])
         # 换个说法讲同一件事，等于没给选择
-        allergic = [("直说", "我海鲜过敏"), ("直说", "海鲜我过敏 换一家吧"), ("直说", "我海鲜过敏 吃不了这个"), ("换", "吃别的行吗"), ("问", "有别的菜吗")]
+        allergic = [("直说", "我海鲜过敏"), ("直说", "海鲜我过敏 换一家吧"), ("直说", "我海鲜过敏 吃不了这个"), ("换", "吃别的行吗"), ("问", "有别的没")]
         self.assertEqual(sum("过敏" in t for t in pick(allergic, "晚上吃生蚝不", "friendship")), 1)
-        # 像人的不够就少给，绝不拿 AI 腔凑数；字段里不带内部打分
+        self.assertEqual(pick([("接", "藏蓝"), ("接", "藏蓝 我常戴这种"), ("接", "卡其吧")], "你喜欢哪个色"), ["藏蓝", "卡其吧"])
+        # TA 难受时不开玩笑，TA 在敷衍时不追问：都往后挪
+        self.assertEqual(pick([("逗", "又来了哈哈"), ("问", "吃药没"), ("问", "烧不烧"), ("接", "我给你买药"), ("接", "等着")], "头好痛")[0], "吃药没")
+        self.assertEqual(pick([("问", "在忙啥"), ("收", "行 你先忙"), ("收", "好"), ("收", "那晚点说")], "在忙")[0], "行 你先忙")
+        # 像人的不够就少给，绝不拿 AI 腔凑数；字段里不带内部记号
         self.assertEqual(pick([("逗", "走"), ("接", "辛苦了 抱抱"), ("接", "一切都会好起来的")], "累"), ["走"])
-        self.assertEqual(set(voice.choose([{"id": "1", "tag": "逗", "text": "走", "_order": 0, "_agree": 0.3}], "", "dating")[0]), {"id", "tag", "text"})
+        self.assertEqual(set(voice.choose([{"id": "1", "tag": "逗", "text": "走", "_order": 0}], "", "dating")[0]), {"id", "tag", "text"})
         # 已经连着问了两句，就别再把问句放前面
         ask = [("问", "猫咋样了"), ("接", "猫比你忙")]
         self.assertEqual(pick(ask, "在家", ask_streak=0)[0], "猫咋样了")
         self.assertEqual(pick(ask, "在家", ask_streak=2)[0], "猫比你忙")
-        # 同时问了两遍：两份里都冒出来的说法往前排
-        deep, quick = ([{"tag": "接", "text": t} for t in texts] for texts in (["哪家店啊", "味道咋样", "我也想去"], ["味道咋样啊", "味道怎么样", "好吃不"]))
-        voice.mark_agreement(deep, quick)
-        self.assertEqual(max(deep, key=lambda c: c["_agree"])["text"], "味道咋样")
-        voice.mark_agreement(deep, [])
-        self.assertEqual(deep[0]["_agree"], 0.0)
+        # 头一句先上屏：有一点 AI 腔就等写齐
+        self.assertTrue(voice.good_enough_first({"tag": "接", "text": "快眯会儿"}, "好困", "fresh"))
+        self.assertFalse(voice.good_enough_first({"tag": "接", "text": "辛苦了 抱抱"}, "好困", "fresh"))
 
         # 平时怎么打字：样本够才说，且只说长相不带内容
         self.assertEqual(voice.habit_line(["好"] * 10), "")
@@ -2665,16 +2660,30 @@ Write-Output ("OK:" + ($results -join ","))
         engine.generate("测试丙", [{"role": "other", "text": "在吗"}])
         self.assertIn("看聊天内容判断", captured[3])
 
-    def test_63_how_people_really_talk(self) -> None:
-        from server import spoken_lm
+    def test_63_a_burst_is_answered_as_one_turn(self) -> None:
+        from server import voice
+        from server.reply_engine import unanswered
 
-        for natural, forced in (("然后呢", "数清了 明天晴"), ("给我也来一份", "话少 人没跑"), ("我不高兴了", "把歌开大 就当演唱会"), ("下次带我去", "挤成海鲜了")):
-            self.assertGreater(spoken_lm.score(natural), spoken_lm.score(forced) + 0.5, (natural, forced))
-        self.assertEqual(spoken_lm.score("OK 你定"), spoken_lm.score("你定"))  # 英文数字不影响
-        self.assertEqual(spoken_lm.score("？！"), 0.0)
-        self.assertLess(spoken_lm.score("龘靐"), -4)
-        with self.assertRaises((OSError, ValueError)):
-            spoken_lm.SpokenLM(Path(__file__))  # 不是模型文件：调用方会当作没有，照常工作
+        at = lambda h, text, role="other": {"role": role, "text": text, "created_at": f"2027-01-02T{h:02d}:00:00+00:00"}
+        talk = [at(1, "早"), at(2, "起了没", "me"), at(3, "刚起"), at(9, "下班了"), at(9, "[照片] 一碗面"), at(9, "晚饭")]
+        self.assertEqual(unanswered(talk), ["下班了", "[照片] 一碗面", "晚饭"])  # 隔了好几个小时以前的，是上一段的事
+        self.assertEqual(unanswered(talk[:2]), [])
+        self.assertEqual(voice.incoming(["在吗"]), "对方最新一句：在吗")
+        self.assertEqual(voice.incoming(["下班了", "晚饭"]), "对方刚连着发了 2 条，都还没回：\n1. 下班了\n2. 晚饭")
+        # 看不到的图、听不到的语音：说清楚，别让模型装懂
+        self.assertIn("图你看不到内容", voice.unseen(["你看", "[图片]"]))
+        self.assertIn("语音你看不到内容", voice.unseen(["[语音 7 秒]"]))
+        self.assertEqual(voice.unseen(["[照片] 一碗面", "好吃"]), "")
+        # 先写 TA 想要什么，再写回复；私聊才有那句目标，公事没有
+        for group in voice._SHOTS:
+            self.assertEqual(list(json.loads(voice.shot_turns(group)[0][1])), ["analysis", "replies", "stop_loss_level"])
+        seen = self._capture_llm([["面里加蛋没", "看着就香", "给我留一口"]] * 2)
+        self.server.reply_engine.generate("测试甲", talk, dossier={"relationship": "聊得来"})
+        self.assertIn("对方刚连着发了 3 条", seen[-1][1])
+        self.assertIn("TA 想要什么", seen[-1][1])
+        self.assertIn(voice.AIM, seen[-1][0])
+        self.server.reply_engine.generate("测试乙", talk, dossier={"relationship": "同事"})
+        self.assertNotIn(voice.AIM, seen[-1][0])
 
     def test_62_asks_twice_and_picks_from_both(self) -> None:
         import threading

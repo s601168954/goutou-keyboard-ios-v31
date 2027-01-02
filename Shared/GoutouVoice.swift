@@ -15,12 +15,9 @@ enum GoutouVoice {
         let patterns: [String: NSRegularExpression]
         let quips: [NSRegularExpression]
         let jokingTags: [String]
-        /// 哪句更像真人会直接发的：电脑端用打过分的句子回归出来的权重
-        let weights: [String: Double]
-        let typical: [String: Double]
-        let crowded: [String: Double]
+        /// 已经连着问了两句，问句往后挪几位
+        let askedEnough: Double
         let functionChars: Set<Character>
-        let stepLean: [Int: [String: Double]]
         let workGroups: Set<String>
         let socialGroups: Set<String>
         let tooAI: Int
@@ -43,27 +40,19 @@ enum GoutouVoice {
               let rawShots = root["shots"] as? [String: [[String]]],
               let rawPatterns = root["patterns"] as? [String: String],
               let rawQuips = root["quips"] as? [String],
-              let weights = root["weights"] as? [String: Double],
               let tooAI = root["too_ai"] as? Int else { return nil }
         let regex: (String) -> NSRegularExpression? = { try? NSRegularExpression(pattern: $0) }
         let patterns = rawPatterns.compactMapValues(regex)
         let quips = rawQuips.compactMap(regex)
         guard patterns.count == rawPatterns.count, quips.count == rawQuips.count else { return nil }
-        var lean: [Int: [String: Double]] = [:]
-        for (key, value) in (root["step_lean"] as? [String: [String: Double]]) ?? [:] {
-            if let step = Int(key) { lean[step] = value }
-        }
         return Rules(
             prompt: prompt,
             shots: rawShots.mapValues { rows in rows.compactMap { $0.count == 2 ? (user: $0[0], assistant: $0[1]) : nil } },
             patterns: patterns,
             quips: quips,
             jokingTags: (root["joking_tags"] as? [String]) ?? [],
-            weights: weights,
-            typical: (root["typical"] as? [String: Double]) ?? [:],
-            crowded: (root["crowded"] as? [String: Double]) ?? [:],
+            askedEnough: (root["asked_enough"] as? Double) ?? 3,
             functionChars: Set((root["function_chars"] as? String) ?? ""),
-            stepLean: lean,
             workGroups: Set((root["work_groups"] as? [String]) ?? []),
             socialGroups: Set((root["social_groups"] as? [String]) ?? []),
             tooAI: tooAI,
@@ -106,22 +95,25 @@ enum GoutouVoice {
         let group = groupFor(relationship: relationship, romantic: romantic)
         guard let shots = rules.shots[group], !shots.isEmpty else { return nil }
         let relation = ["dating": "rel_romantic", "fresh": "rel_fresh", "general": "rel_unknown"][group] ?? "rel_other"
+        let social = rules.socialGroups.contains(group)
         var system = [
             line("intro"),
             line(relation).replacingOccurrences(of: "{rel}", with: relationship),
+            social ? line("aim") : "",
             line("style"),
             line("no_fabrication"),
-        ]
+        ].filter { !$0.isEmpty }
         system += extras.filter { !$0.isEmpty }
         if !facts.isEmpty { system.append("对方已知事实：" + facts.prefix(8).joined(separator: "；")) }
         system.append(line("output"))
         let recent = messages.suffix(20)
-        let iSpokeLast = recent.last?.isMe == true
+        let said = unanswered(messages)
         let user = [
             "最近微信记录：\n" + recent.map { "\($0.isMe ? "我" : "对方"): \($0.text)" }.joined(separator: "\n"),
-            iSpokeLast ? line("i_spoke_last") : "对方最新一句：\(last)",
+            said.isEmpty ? line("i_spoke_last") : incoming(said),
+            said.isEmpty ? "" : unseen(said),
             taboos.isEmpty ? "" : line("taboo").replacingOccurrences(of: "{taboo}", with: taboos.joined(separator: "；")),
-            line("tail"),
+            social && !said.isEmpty ? line("tail_social") : line("tail"),
         ].filter { !$0.isEmpty }.joined(separator: "\n")
         var streak = 0
         for m in messages.reversed() where m.isMe {
@@ -133,9 +125,33 @@ enum GoutouVoice {
             shots: shots,
             user: user,
             group: group,
-            lastOther: last,
+            lastOther: said.isEmpty ? last : said.joined(separator: "\n"),
             askStreak: streak
         )
+    }
+
+    /// TA 最后连着说的、你还没回的那几句；最后一句是你说的就是空
+    static func unanswered(_ messages: [(isMe: Bool, text: String)]) -> [String] {
+        Array(messages.reversed().prefix { !$0.isMe }.map(\.text).reversed().suffix(8))
+    }
+
+    /// 一条就一句话，连着好几条就排出来，当一口气说的
+    private static func incoming(_ said: [String]) -> String {
+        let prompt = rules?.prompt ?? [:]
+        guard said.count > 1 else {
+            return (prompt["incoming_one"] ?? "").replacingOccurrences(of: "{text}", with: said.last ?? "")
+        }
+        let head = (prompt["incoming_many"] ?? "").replacingOccurrences(of: "{n}", with: "\(said.count)")
+        return ([head] + said.enumerated().map { "\($0.offset + 1). \($0.element)" }).joined(separator: "\n")
+    }
+
+    /// 有看不到的图、听不到的语音就说清楚，别让模型装懂
+    private static func unseen(_ said: [String]) -> String {
+        for text in said {
+            let what = matches("unheard", text) ? "语音" : (matches("unseen", text) ? "图" : "")
+            if !what.isEmpty { return (rules?.prompt["blind"] ?? "").replacingOccurrences(of: "{what}", with: what) }
+        }
+        return ""
     }
 
     static func cards(from raw: Any?) -> [Card] {
@@ -231,7 +247,7 @@ enum GoutouVoice {
         if longest > (work ? 18 : 14) { score += 3 } else if longest > (work ? 14 : 11) { score += 1 }
         if total.count > (work ? 26 : 20) { score += 2 }
         let sizes = pieces(flat, " \u{3000}\n\t，,。；;！!？?").map { plain($0).count }.filter { $0 > 0 }
-        if sizes.count == 2, let low = sizes.min(), let high = sizes.max(), low >= 5 {
+        if sizes.count == 2, let low = sizes.min(), let high = sizes.max(), low >= 5, !matches("question", flat) {
             score += high - low <= 3 ? 3 : 2
         } else if sizes.count >= 3 {
             score += 2
@@ -252,18 +268,6 @@ enum GoutouVoice {
         return score
     }
 
-    /// 越大越像真人会直接点发送的。`spoken`：真人会不会这么说，没有语言模型就按平平算
-    private static func humanScore(_ text: String, tag: String, order: Int, last: String, spoken: Double?, rules: Rules) -> Double {
-        let weight: (String) -> Double = { rules.weights[$0] ?? 0 }
-        let letters = plain(text.lowercased()), heard = Set(plain(last.lowercased()))
-        let seen = Set(letters)
-        var score = weight("char") * Double(letters.count) + weight("order") * Double(min(order, 9))
-        score += weight("spoken") * (spoken ?? rules.typical["spoken"] ?? 0) + weight("agree") * (rules.typical["agree"] ?? 0)
-        if pieces(text, " ，,").count >= 2 { score += weight("cut") }
-        if rules.jokingTags.contains(where: { tag.contains($0) }) { score += weight("joke") }
-        return score + weight("echo") * Double(seen.intersection(heard).count) / Double(max(1, seen.count))
-    }
-
     /// 时机不对：TA 难受时开玩笑，TA 在敷衍时还追问
     private static func moodCost(_ text: String, tag: String, last: String, group: String, isBrushedOff: Bool, rules: Rules) -> Double {
         var cost = matches("hurt", last) && rules.jokingTags.contains(where: { tag.contains($0) }) ? 2.0 : 0.0
@@ -277,45 +281,30 @@ enum GoutouVoice {
         return least >= 2 && Double(a.intersection(b).count) >= 0.6 * Double(least)
     }
 
-    /// 从多写的候选里挑：先像真人，再看时机，最后错开。不够 3 条就少给，不拿 AI 腔凑数。
-    static func choose(
-        _ cards: [Card], last: String, group: String, limit: Int = 3, step: Int = 0, askStreak: Int = 0,
-        spoken: (String) -> Double? = { GoutouLexiconPro.shared.spokenScore($0) }
-    ) -> [Card] {
+    /// 从写好的候选里拿三条：照先后来（模型自己排的先后最准），拦掉 AI 腔和时机不对的，同一个意思只留一条。
+    static func choose(_ cards: [Card], last: String, group: String, limit: Int = 3, askStreak: Int = 0) -> [Card] {
         guard let rules else { return Array(cards.prefix(limit)) }
-        struct Entry { let card: Card; let smell: Int; let cost: Double; let isAsk: Bool; let isDeadEnd: Bool; let gist: Set<Character> }
+        struct Entry { let card: Card; let smell: Int; let cost: Double; let order: Int; let gist: Set<Character>; let letters: String }
         let isBrushedOff = matches("brush_off", last.trimmingCharacters(in: .whitespacesAndNewlines))
         let pool = cards.enumerated().map { index, card -> Entry in
-            let bad = smell(card.text, last: last, group: group)
             let flat = card.text.replacingOccurrences(of: "||", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            let isAsk = matches("question", flat)
-            var cost = moodCost(card.text, tag: card.tag, last: last, group: group, isBrushedOff: isBrushedOff, rules: rules)
-                - humanScore(flat, tag: card.tag, order: index, last: last, spoken: spoken(card.text), rules: rules)
-            if group == "dating" || group == "fresh" {
-                cost += rules.stepLean[step]?[card.tag] ?? 0
-                if askStreak >= 2 && isAsk { cost += 1.5 }
-            }
-            // TA 没在敷衍的时候，光回一个「好」聊不下去，像归像，往后排
-            let isDeadEnd = !isBrushedOff && rules.socialGroups.contains(group) && matches("dead_end", flat)
-            if isDeadEnd { cost += rules.crowded["flat"] ?? 0 }
-            return Entry(card: card, smell: bad, cost: cost, isAsk: isAsk, isDeadEnd: isDeadEnd, gist: Set(plain(card.text)).subtracting(rules.functionChars))
+            var cost = Double(index) + 2 * moodCost(card.text, tag: card.tag, last: last, group: group, isBrushedOff: isBrushedOff, rules: rules)
+            if rules.socialGroups.contains(group), askStreak >= 2, matches("question", flat) { cost += rules.askedEnough }
+            let letters = plain(card.text)
+            return Entry(
+                card: card, smell: smell(card.text, last: last, group: group), cost: cost, order: index,
+                gist: Set(letters).subtracting(rules.functionChars), letters: String(letters)
+            )
         }
-        var rest = pool.filter { $0.smell < rules.tooAI }
-        if rest.isEmpty, let lightest = pool.min(by: { $0.smell < $1.smell }) { rest = [lightest] }
+        var clean = pool.filter { $0.smell < rules.tooAI }
+        if clean.isEmpty, let lightest = pool.min(by: { $0.smell < $1.smell }) { clean = [lightest] }
         var picked: [Entry] = []
-        while !rest.isEmpty && picked.count < limit {
-            // 三条别都是一个路数：同一种动作、全是问句、全是接不下去的「好」
-            let weight: (Entry) -> Double = { e in
-                var more = 0.0
-                let add: (String) -> Void = { more += rules.crowded[$0] ?? 0 }
-                if e.isAsk && picked.filter(\.isAsk).count >= 2 { add("ask") }
-                if e.isDeadEnd && picked.contains(where: \.isDeadEnd) { add("dead") }
-                // 换个说法讲同一件事，等于没给选择
-                if picked.contains(where: { saysTheSame(e.gist, $0.gist) }) { add("same") }
-                return e.cost + more
+        for entry in clean.sorted(by: { ($0.cost, $0.order) < ($1.cost, $1.order) }) where picked.count < limit {
+            let isRepeat = picked.contains { other in
+                let (short, full) = entry.letters.count <= other.letters.count ? (entry.letters, other.letters) : (other.letters, entry.letters)
+                return saysTheSame(entry.gist, other.gist) || (short.count >= 2 && full.contains(short))
             }
-            guard let best = rest.indices.min(by: { weight(rest[$0]) < weight(rest[$1]) }) else { break }
-            picked.append(rest.remove(at: best))
+            if !isRepeat { picked.append(entry) }
         }
         return picked.map(\.card)
     }
@@ -334,8 +323,8 @@ enum GoutouVoice {
     static func examplesBlock(relationship: String, romantic: Bool) -> String {
         guard let rules, let shots = rules.shots[groupFor(relationship: relationship, romantic: romantic)] else { return "" }
         let rows = shots.prefix(8).compactMap { shot -> String? in
-            guard let dict = (try? JSONSerialization.jsonObject(with: Data(shot.assistant.utf8))) as? [String: Any],
-                  let said = shot.user.components(separatedBy: "对方最新一句：").last else { return nil }
+            guard let dict = (try? JSONSerialization.jsonObject(with: Data(shot.assistant.utf8))) as? [String: Any] else { return nil }
+            let said = shot.user.components(separatedBy: "\n").filter { $0.hasPrefix("对方: ") }.map { String($0.dropFirst(4)) }.joined(separator: " / ")
             return "对方：\(said) → " + cards(from: dict["replies"]).prefix(4).map(\.text).joined(separator: " / ")
         }
         return "【回复就照这个长短和口气写，内容不许抄】\n" + rows.joined(separator: "\n") + "\n" + (rules.prompt["style"] ?? "")

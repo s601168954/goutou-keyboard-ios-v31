@@ -101,6 +101,10 @@ final class KeyboardViewController: UIInputViewController {
     var activeLiveStage: String = ""
     /// 你俩走到哪一步、下一步做什么；只有追求和恋爱关系才有
     var activeLivePlan: GoutouRapportPlan?
+    /// 这一句出不了候选的原因，跟在名字后面说一声
+    var activeLiveHint = ""
+    /// TA 这会儿想要什么（想被夸一句、要句准话）：有候选时跟在名字后面
+    var activeLiveWant = ""
     var activeLiveStopLossLevel: Int = 0
     var activeLiveProbeQuestion: String = ""
     var activeAdoptedDraft: ActiveAdoptedDraft?
@@ -853,6 +857,8 @@ final class KeyboardViewController: UIInputViewController {
         bridgePersonID = id
         bridgeMemories = []
         activeLivePlan = nil
+        activeLiveHint = ""
+        activeLiveWant = ""
         activeSmartReplies = []
         activeReplyOptions = []
         activeSmartHeadline = ""
@@ -3413,7 +3419,7 @@ extension KeyboardViewController {
                 isRewrite: draftLengthBeforeRewrite > 0,
                 intimacyScore: currentScore,
                 hasOtherUnread: hasUnreadSmartReply,
-                stage: activeLivePlan?.badge ?? ""
+                stage: activeLiveWant.isEmpty ? activeLivePlan?.badge ?? "" : activeLiveWant
             ))
         } else if !activeAssociations.isEmpty && keyboardPrefs.bigramPredictionEnabled {
             draftAdvisor.interrupted()
@@ -3583,7 +3589,7 @@ extension KeyboardViewController {
                 isBrainOnline: isBrainOnline,
                 capsule: capsule,
                 collapsedReplyCount: (areSmartRepliesCollapsed && !isCurrentContactSuppressed) ? activeSmartReplies.count : 0,
-                stage: isLiveContactLocked ? (activeLivePlan?.badge ?? "") : ""
+                stage: isLiveContactLocked ? (activeLiveHint.isEmpty ? activeLivePlan?.badge ?? "" : activeLiveHint) : ""
             ))
         }
     }
@@ -5747,7 +5753,7 @@ extension KeyboardViewController {
                         return GoutouVoice.Card(tag: card.tag, text: text)
                     }
                     let picked = GoutouVoice.choose(
-                        safe, last: voice.lastOther, group: voice.group, step: self.activeLivePlan?.step ?? 0, askStreak: voice.askStreak
+                        safe, last: voice.lastOther, group: voice.group, askStreak: voice.askStreak
                     )
                     replies = picked.map(\.text)
                     structuredOptions = picked.map { GoutouAgentReplyOption(tag: $0.tag, text: $0.text, expectedReaction: "") }

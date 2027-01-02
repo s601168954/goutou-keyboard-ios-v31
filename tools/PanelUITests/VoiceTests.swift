@@ -17,15 +17,6 @@ final class VoiceTests: XCTestCase {
             let score = GoutouVoice.smell(polished, last: row["last"] as? String ?? "", group: row["group"] as? String ?? "")
             XCTAssertEqual(score, row["smell"] as? Int, text)
         }
-        // 「真人会不会这么说」：手机和电脑读同一份语言模型，每句的分也得一样
-        let model = try XCTUnwrap(Bundle(for: VoiceTests.self).url(forResource: "goutou_lm_pro", withExtension: "bin"))
-        let spoken = GoutouLexiconPro.loadFromDirectory(model.deletingLastPathComponent())
-        let scored = try XCTUnwrap(rules.vectors["spoken"] as? [[String: Any]])
-        XCTAssertGreaterThan(scored.count, 5)
-        for row in scored {
-            let text = try XCTUnwrap(row["text"] as? String)
-            XCTAssertEqual(try XCTUnwrap(spoken.spokenScore(text)), try XCTUnwrap(row["score"] as? Double), accuracy: 0.0001, text)
-        }
         let cards = GoutouVoice.cards(from: rules.vectors["cards"]).map {
             GoutouVoice.Card(tag: $0.tag, text: GoutouVoice.polish($0.text))
         }
@@ -33,12 +24,11 @@ final class VoiceTests: XCTestCase {
         for row in try XCTUnwrap(rules.vectors["picks"] as? [[String: Any]]) {
             let picked = GoutouVoice.choose(
                 cards, last: row["last"] as? String ?? "", group: row["group"] as? String ?? "",
-                step: row["step"] as? Int ?? 0, askStreak: row["ask_streak"] as? Int ?? 0, spoken: { spoken.spokenScore($0) }
+                askStreak: row["ask_streak"] as? Int ?? 0
             )
             XCTAssertEqual(picked.map(\.text), row["expect"] as? [String], "对方说：\(row["last"] ?? "")")
         }
-        // 没有语言模型也照样能挑
-        XCTAssertEqual(GoutouVoice.choose(cards, last: "到家啦", group: "dating", spoken: { _ in nil }).count, 3)
+        XCTAssertEqual(GoutouVoice.choose(cards, last: "到家啦", group: "dating").count, 3)
     }
 
     func testRequestUsesExamplesOfTheRightRelationship() throws {
@@ -65,6 +55,14 @@ final class VoiceTests: XCTestCase {
         let fresh = try XCTUnwrap(GoutouVoice.request(messages: [(isMe: false, text: "刚下班")], relationship: "聊得来", romantic: false))
         XCTAssertEqual(fresh.group, "fresh")
         XCTAssertTrue(fresh.system.contains("别撩"))
+        // 连着发的几条当一口气说的；看不到的图要说清楚
+        let burst = try XCTUnwrap(GoutouVoice.request(
+            messages: [(isMe: true, text: "到家没"), (isMe: false, text: "到了"), (isMe: false, text: "[图片]"), (isMe: false, text: "你看")],
+            relationship: "聊得来", romantic: false
+        ))
+        XCTAssertEqual(burst.lastOther, "到了\n[图片]\n你看")
+        XCTAssertTrue(burst.user.contains("刚连着发了 3 条") && burst.user.contains("3. 你看") && burst.user.contains("看不到内容"), burst.user)
+        XCTAssertFalse(fresh.user.contains("看不到内容"))
         let unknown = try XCTUnwrap(GoutouVoice.request(messages: [(isMe: false, text: "在吗")], relationship: "普通熟人", romantic: false))
         XCTAssertTrue(unknown.system.contains("看聊天内容判断"))
 
@@ -179,7 +177,8 @@ final class VoiceTests: XCTestCase {
         guard case .smartReplies(_, _, _, _, _, let stage) = bar.currentStateForTesting else { return XCTFail("\(bar.currentStateForTesting)") }
         XCTAssertEqual(stage, "聊得来 ↑")
         let titles = buttons(in: bar).compactMap { $0.title(for: .normal) }
-        XCTAssertTrue(titles.contains("\(crush.prefix(4)) · 聊得来 ↑ ▾"), "\(titles)")
+        XCTAssertTrue(titles.contains(crush), "备注是什么就是什么：\(titles)")
+        XCTAssertEqual(buttons(in: bar).first { $0.title(for: .normal) == crush }?.accessibilityValue, "聊得来 ↑")
         XCTAssertFalse(titles.contains { $0.contains("是你的") }, "不许再问")
         XCTAssertEqual(vc.currentPersonRelationshipForTesting, "聊得来")
         XCTAssertEqual(vc.activeLiveContacts.first?.stage, "聊得来")
@@ -188,6 +187,38 @@ final class VoiceTests: XCTestCase {
         vc.switchSmartContact(name: "老王\(UUID().uuidString.prefix(4))", id: nil)
         XCTAssertNil(vc.activeLivePlan)
         XCTAssertEqual(vc.currentPersonRelationshipForTesting, "普通熟人")
+    }
+
+    /// 名单里备注是什么就显示什么：不塞 ●、✨、▾ 这些符号，未读用右上角的小红点
+    func testNamesAreShownExactlyAsSaved() throws {
+        let bar = WeTypeTopBarView(frame: CGRect(x: 0, y: 0, width: 390, height: 38))
+        let contacts = [
+            GoutouLiveContactSummary(
+                contactName: "2号楼王姐", personID: "", unreadCount: 3, latestPreview: "在吗", latestRole: "other", hasReplies: false, revision: 1, stage: "聊得来"
+            ),
+            GoutouLiveContactSummary(contactName: "林知夏", personID: "", unreadCount: 0, latestPreview: "好", latestRole: "other", hasReplies: true, revision: 2),
+        ]
+        bar.render(.contactSwitcher(contacts: contacts, activeContact: nil))
+        bar.layoutIfNeeded()
+        let chips = buttons(in: bar).compactMap { $0 as? NineKeyButton }.filter { $0.payload != nil }
+        XCTAssertEqual(chips.map { $0.title(for: .normal) }, ["2号楼王姐", "林知夏"])
+        XCTAssertEqual(chips.map(\.showsUnreadDot), [true, false])
+        XCTAssertEqual(chips.first?.accessibilityValue, "聊得来")
+        for chip in chips {
+            XCTAssertFalse((chip.attributedTitle(for: .normal)?.string ?? "").contains { "●✨▾".contains($0) })
+        }
+        XCTAssertEqual(WeTypeTopBarView.shownName("一二三四五六七八九十"), "一二三四五六七…")
+
+        // 有候选时先说 TA 想要什么；太长只留头半句
+        let wants = ["想被夸一句，顺便问问好不好吃": "想被夸一句", "": "", "已经推辞两次了不想麻烦你": "已经推辞两次了不想…"].map { text, want in
+            (GoutouLiveThreadPayload(contactName: "林知夏", personID: "", messages: [], replies: [], replyOptions: [], analysis: text, repliesFingerprint: "").want, want)
+        }
+        for (got, want) in wants { XCTAssertEqual(got, want) }
+
+        // 出不了候选时，名字后面说清楚为什么
+        bar.render(.toolbar(personName: "林知夏", hasUnreadSmartReply: false, isBrainOnline: true, stage: "发了图，电脑点开才看得到"))
+        XCTAssertEqual(bar.liveCapsuleTitleForTesting, "林知夏")
+        XCTAssertTrue(buttons(in: bar).contains { $0.accessibilityValue == "发了图，电脑点开才看得到" })
     }
 
     /// 看错了能改：改过的以你为准；点「自动判断」就交还给军师

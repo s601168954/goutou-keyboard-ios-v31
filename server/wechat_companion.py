@@ -34,8 +34,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
+    from server import window_eyes
+    from server.picture_reader import picture_key
     from server.reply_engine import _strip_contact_decorations
 except ImportError:
+    import window_eyes  # type: ignore
+    from picture_reader import picture_key  # type: ignore
     from reply_engine import _strip_contact_decorations
 
 
@@ -636,6 +640,158 @@ def parse_ocr_window_snapshot(win: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# MARK: - 按头像切开再认字（见 window_eyes.py）；切不开才走上面的旧办法
+
+# 刚抠下来的图，只放内存，看图模块按指纹来取
+_PICTURES: Dict[str, Any] = {}
+_PICTURES_LOCK = threading.Lock()
+
+
+def keep_picture(image: Any) -> str:
+    key = picture_key(image)
+    with _PICTURES_LOCK:
+        _PICTURES.pop(key, None)
+        _PICTURES[key] = image
+        while len(_PICTURES) > 60:
+            _PICTURES.pop(next(iter(_PICTURES)))
+    return key
+
+
+def get_picture(key: str) -> Any:
+    with _PICTURES_LOCK:
+        return _PICTURES.get(str(key or ""))
+
+
+def _session_from_row(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """列表里的一行。名字原样用；是不是群看头像，不看预览里有没有冒号。"""
+    name = str(p.get("name") or "").strip()
+    preview = clean_win_ocr_cjk_spaces(p.get("preview", ""))
+    unread = int(p.get("unread") or 0)
+    if not name or name in _SYSTEM_NOISE_NAMES:
+        return None
+    m = _PREVIEW_COUNT_PREFIX_RE.match(preview)
+    if m:
+        unread = max(unread, int(m.group(1)))
+        preview = preview[m.end() :].strip()
+    if re.match(r"^\[?草稿[\]:：]", preview):
+        preview = ""
+    role = "other"
+    for prefix in _ME_PREFIXES:
+        if preview.startswith(prefix):
+            role, preview = "me", preview[len(prefix) :].strip()
+            break
+    if p.get("group"):
+        kind = "group"
+    elif name in _SERVICE_EXACT_NAMES or _SERVICE_SUFFIX_RE.search(name):
+        kind = "service"
+    else:
+        kind = "person"
+    # 认字时「[图片」常丢掉右半边括号
+    preview = re.sub(r"^\[(图片|视频|语音|表情|动画表情|链接|文件|位置|红包|转账|聊天记录|小程序|名片)(?!\])", r"[\1]", preview)
+    return {
+        "contact_name": name[:40],
+        "raw_contact_name": (name + "…" if p.get("truncated") else name)[:48],
+        "was_truncated": bool(p.get("truncated")),
+        "kind": kind,
+        "kind_sure": True,
+        "latest_preview": preview[:120],
+        "latest_role": role,
+        "unread_count": unread,
+        "time_label": str(p.get("time_label") or ""),
+    }
+
+
+def _message_from_note(text: str) -> Optional[Dict[str, str]]:
+    """中间那行灰字里，撤回和拍一拍也算 TA 的动作。"""
+    if "撤回了一条消息" in text:
+        return None if text.startswith("你") else {"role": "other", "text": "[撤回了一条消息]"}
+    if "拍了拍" in text:
+        return {"role": "me", "text": "[拍了拍对方]"} if re.match(r"^(?:我|你)拍了拍", text) else {"role": "other", "text": "[拍了拍你]"}
+    return None
+
+
+def snapshot_from_view(view: Dict[str, Any], image: Any = None, is_foreground: bool = False) -> Dict[str, Any]:
+    """`window_eyes.read_window` 的结果 → 和旧解析一样的格式，多了图片和「正在输入」。"""
+    sessions = [s for s in (_session_from_row(p) for p in view["people"]) if s]
+    timed = sum(1 for p in view["people"] if p["time_label"])
+    if timed < 2 or timed * 2 < len(view["people"]):  # 聊天列表每行右边都有时间；通讯录、搜索结果没有
+        return {"valid_chat_view": False, "drop_reason": "not_chat_view", "left_sessions": len(view["people"]), "timed_sessions": timed, "sessions": [], "open_chat": None}
+    picked = next((p for p in view["people"] if p["selected"]), None)
+    raw_title = clean_win_ocr_cjk_spaces(view["title"]) or str((picked or {}).get("name") or "")
+    counted = bool(_GROUP_COUNT_SUFFIX_RE.search(raw_title))
+    title = _GROUP_COUNT_SUFFIX_RE.sub("", raw_title).strip() if counted else raw_title
+    if counted or (picked or {}).get("group"):
+        kind = "group"
+    elif title in _SERVICE_EXACT_NAMES or _SERVICE_SUFFIX_RE.search(title):
+        kind = "service"
+    else:
+        kind = "person"
+    messages: List[Dict[str, Any]] = []
+    time_label, added_label = "", None
+    for m in view["messages"] if kind == "person" else []:
+        text = clean_win_ocr_cjk_spaces(m["text"])
+        if m["role"] == "note":
+            if _CHAT_TIME_RE.match(text):
+                time_label = text
+            elif text.startswith("已添加") or "现在可以开始聊天了" in text:
+                added_label = time_label
+            else:
+                extra = _message_from_note(text)
+                if extra:
+                    messages.append({**extra, "time_label": time_label})
+            continue
+        item: Dict[str, Any] = {"role": m["role"], "text": text[:400], "time_label": time_label}
+        if m.get("quote"):
+            item["quote"] = clean_win_ocr_cjk_spaces(m["quote"])[:80]
+        if m["kind"] == "image":
+            item["kind"] = "image"
+            if image is not None:
+                x0, y0, x1, y1 = m["box"]
+                item["image"] = keep_picture(image.crop((x0, y0, x1, y1)))
+                item["cut"] = y1 >= view["layout"].input_top - 3
+        messages.append(item)
+    return {
+        "valid_chat_view": True,
+        "drop_reason": "",
+        "left_sessions": len(sessions),
+        "timed_sessions": timed,
+        "sessions": sessions,
+        "open_chat": {
+            "contact_name": title,
+            "raw_contact_name": raw_title[:48],
+            "kind": kind,
+            "kind_sure": True,
+            "is_foreground": is_foreground,
+            "typing": bool(view["typing"]),
+            "messages": messages,
+            **({"added_label": added_label} if added_label is not None else {}),
+        }
+        if title and title not in _SYSTEM_NOISE_NAMES
+        else None,
+    }
+
+
+def read_window_by_avatars(raw_win: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """抓到的窗口图 → 会话和聊天内容。没装识字引擎、切不开都返回 None。"""
+    engine = _get_rapidocr()
+    b64 = str(raw_win.get("png_b64") or "").strip()
+    if engine is None or not b64 or not callable(getattr(engine, "text_rec", None)):
+        return None
+    try:
+        from PIL import Image
+        import numpy as np
+
+        image = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+
+        def read(strips: List[Any]) -> List[Tuple[str, float]]:
+            return [(str(t or ""), float(c or 0.0)) for t, c in engine.text_rec(strips)[0]]
+
+        view = window_eyes.read_window(np.asarray(image), read, int(raw_win.get("div_x") or 0), int(raw_win.get("input_y") or 0))
+        return snapshot_from_view(view, image, bool(raw_win.get("is_foreground", False))) if view else None
+    except Exception:
+        return None
+
+
 # MARK: - Persistent Warm Windows Hybrid Worker (UIA + Native In-RAM PrintWindow + WinRT zh-Hans OCR)
 
 _PS_UIA_WORKER_SCRIPT = r'''
@@ -845,9 +1001,11 @@ public class GoutouWinHelper {
                 Color u = bmp.GetPixel(x, y - 1);
                 Color c = bmp.GetPixel(x, y);
                 Color d = bmp.GetPixel(x, y + 1);
+                Color e = bmp.GetPixel(x, Math.Min(h - 1, y + 2)); // the line may be 2px thick
                 int du = Math.Abs(c.R - u.R) + Math.Abs(c.G - u.G) + Math.Abs(c.B - u.B);
                 int dd = Math.Abs(c.R - d.R) + Math.Abs(c.G - d.G) + Math.Abs(c.B - d.B);
-                if (du > 8 && dd > 8) score += 1.0;
+                int de = Math.Abs(c.R - e.R) + Math.Abs(c.G - e.G) + Math.Abs(c.B - e.B);
+                if (du > 8 && (dd > 8 || de > 8)) score += 1.0;
             }
             if (score > bestScore) { bestScore = score; bestY = y; }
         }
@@ -1756,8 +1914,9 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
                 frame_hashes[int(raw_win["hwnd"])] = str(raw_win["frame_hash"]).strip()
             except Exception:
                 pass
-        ocr_win = run_rapidocr_on_raw_window(raw_win)
-        if not ocr_win:
+        by_eyes = read_window_by_avatars(raw_win)
+        ocr_win = None if by_eyes else run_rapidocr_on_raw_window(raw_win)
+        if not ocr_win and not by_eyes:
             _record_drop(
                 event="drop_frame",
                 reason="ocr_empty",
@@ -1766,13 +1925,13 @@ def convert_raw_uia_probe(data: Dict[str, Any]) -> Dict[str, Any]:
             )
             continue
         used_rapidocr = True
-        parsed_ocr = parse_ocr_window_snapshot(ocr_win)
+        parsed_ocr = by_eyes or parse_ocr_window_snapshot(ocr_win or {})
         if not parsed_ocr.get("valid_chat_view", True):
             _record_drop(
                 event="drop_frame",
                 reason=str(parsed_ocr.get("drop_reason") or "not_chat_view"),
-                width=int(ocr_win.get("width", 0) or 0),
-                height=int(ocr_win.get("height", 0) or 0),
+                width=int((ocr_win or {}).get("width", 0) or 0),
+                height=int((ocr_win or {}).get("height", 0) or 0),
                 extra=f"left={parsed_ocr.get('left_sessions', 0)},timed={parsed_ocr.get('timed_sessions', 0)}",
             )
             continue
@@ -1863,6 +2022,7 @@ class WeChatCompanionLoop:
         self._woke_hwnd: int = 0
         self._woke_origin: str = ""
         self._committed_frame_hashes: Dict[int, str] = {}
+        self._lively_until = 0.0  # 刚有新消息：看勤一点，TA 连着发的几句才接得上
 
     def _call_probe_locked(self, keep_bottom: bool, auto_wake: bool) -> Dict[str, Any]:
         """Invoke `_probe_fn`, passing per-hwnd `last_frame_hashes` when supported."""
@@ -1890,6 +2050,8 @@ class WeChatCompanionLoop:
             return False
         if isinstance(res, dict) and res.get("ok") is False:
             return False
+        if isinstance(res, dict) and res.get("changed_contacts"):
+            self._lively_until = time.time() + 15.0
         if st in ("wechat_not_running", "wechat_minimized_to_tray", "probe_error"):
             self._committed_frame_hashes.clear()
         else:
@@ -1973,7 +2135,7 @@ class WeChatCompanionLoop:
                         self._last_probe_ms = int((time.monotonic() - t0) * 1000)
                         self._last_probe_ts = time.time()
                         self._ingest_and_commit_hashes_locked(snap)
-                    self._stop_ev.wait(self.interval_seconds)
+                    self._stop_ev.wait(min(0.7, self.interval_seconds) if time.time() < self._lively_until else self.interval_seconds)
                     continue
 
                 now = time.time()

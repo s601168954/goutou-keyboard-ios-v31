@@ -381,7 +381,7 @@ final class WeTypeTopBarView: UIView {
             liveContactPillButton.trailingAnchor.constraint(equalTo: primarySlotContainer.trailingAnchor),
             liveContactPillButton.topAnchor.constraint(equalTo: primarySlotContainer.topAnchor),
             liveContactPillButton.bottomAnchor.constraint(equalTo: primarySlotContainer.bottomAnchor),
-            liveContactPillButton.widthAnchor.constraint(lessThanOrEqualToConstant: 156),
+            liveContactPillButton.widthAnchor.constraint(lessThanOrEqualToConstant: 196),
 
             nextIconButton.leadingAnchor.constraint(equalTo: primarySlotContainer.leadingAnchor),
             nextIconButton.trailingAnchor.constraint(equalTo: primarySlotContainer.trailingAnchor),
@@ -594,8 +594,27 @@ final class WeTypeTopBarView: UIView {
 
     func isShowingNotice(_ text: String) -> Bool { currentState == .notice(text) }
 
-    private static func nameWithStage(_ name: String, _ stage: String) -> String {
-        stage.isEmpty ? "\(name) ▾" : "\(name.prefix(4)) · \(stage) ▾"
+    /// 备注是什么就显示什么：不加图标和符号，太长才省略
+    static func shownName(_ name: String, limit: Int = 8) -> String {
+        name.count > limit ? "\(name.prefix(limit - 1))…" : name
+    }
+
+    /// 名字胶囊：名字原样，状态小一号、淡一点跟在后面；有未读就在右上角点个小红点
+    private func dressName(_ button: NineKeyButton, name: String, stage: String, isUnread: Bool = false, size: CGFloat = 12, weight: UIFont.Weight = .semibold) {
+        let shown = Self.shownName(name)
+        let color = button.titleColor(for: .normal) ?? GoutouTheme.text
+        let title = NSMutableAttributedString(
+            string: shown, attributes: [.font: UIFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]
+        )
+        if !stage.isEmpty {
+            title.append(NSAttributedString(
+                string: "  \(stage)", attributes: [.font: UIFont.systemFont(ofSize: size - 2), .foregroundColor: color.withAlphaComponent(0.68)]
+            ))
+        }
+        button.setTitle(shown, for: .normal)
+        if button.attributedTitle(for: .normal) != title { button.setAttributedTitle(title, for: .normal) }
+        button.accessibilityValue = stage
+        button.showsUnreadDot = isUnread
     }
 
     func render(_ state: DisplayState) {
@@ -636,34 +655,35 @@ final class WeTypeTopBarView: UIView {
                 liveContactPillButton.isHidden = false
                 nextIconButton.isHidden = true
                 nextSwiftUILink.isHidden = true
-                let shortName = String((personName ?? "").prefix(6))
+                let name = personName ?? ""
                 let pillTitle: String
+                var note = ""
                 switch capsule {
                 case .badPassword:
                     pillTitle = "电脑密码不对"
                 case .noModel:
                     pillTitle = "电脑没配模型"
                 case .generating:
-                    pillTitle = shortName.isEmpty ? "生成中…" : "\(shortName) 生成中…"
+                    pillTitle = name.isEmpty ? "在想怎么回…" : name
+                    note = name.isEmpty ? "" : "在想怎么回…"
                 case .contact, .offline:
                     if collapsedReplyCount > 0 {
-                        pillTitle = "💬 \(collapsedReplyCount)条回复"
+                        pillTitle = "\(collapsedReplyCount)条回复"
                     } else if stopLossLevel >= 2 {
-                        let badge = intimacyBadge ?? ""
-                        pillTitle = "⚠️ " + (shortName.isEmpty ? badge : shortName) + " ▾"
+                        pillTitle = name.isEmpty ? (intimacyBadge ?? "先缓一缓") : name
+                        note = name.isEmpty ? "" : "先缓一缓"
                     } else {
-                        pillTitle = shortName.isEmpty ? "选聊天 ▾" : Self.nameWithStage(shortName, stage)
+                        pillTitle = name.isEmpty ? "选聊天" : name
+                        note = name.isEmpty ? "" : stage
                     }
                 }
                 UIView.performWithoutAnimation {
-                    if liveContactPillButton.title(for: .normal) != pillTitle {
-                        liveContactPillButton.setTitle(pillTitle, for: .normal)
-                    }
                     liveContactPillButton.applyStyle(
                         background: badgeTint.withAlphaComponent(stopLossLevel >= 2 ? 0.20 : 0.14),
                         cornerRadius: 12,
                         foreground: badgeTint
                     )
+                    dressName(liveContactPillButton, name: pillTitle, stage: note)
                 }
             } else if let shortcutURL = directShortcutURL {
                 // 无 PC 离线兜底：自动退化为单一 ⚡ 识屏胶囊，零冗余按钮
@@ -758,7 +778,7 @@ final class WeTypeTopBarView: UIView {
             closeBtn.accessibilityLabel = "都不是，收起"
             smartStack.addArrangedSubview(closeBtn)
             for item in items.prefix(3) {
-                let nameBtn = makePill(title: "\(item.name.prefix(5)) ▾", accent: false, action: #selector(didTapLiveContactChip(_:)))
+                let nameBtn = makePill(title: Self.shownName(item.name), accent: false, action: #selector(didTapLiveContactChip(_:)))
                 nameBtn.payload = item.name
                 nameBtn.accessibilityLabel = "在跟 \(item.name) 聊"
                 smartStack.addArrangedSubview(nameBtn)
@@ -808,18 +828,17 @@ final class WeTypeTopBarView: UIView {
             } else {
                 for item in contacts.prefix(7) {
                     let isSelected = (activeContact?.lowercased() == item.contactName.lowercased())
-                    let dot = item.unreadCount > 0 ? "● " : (item.hasReplies ? "✨ " : "")
-                    let shortName = String(item.contactName.prefix(6))
                     let chip = NineKeyButton(type: .custom)
-                    let stage = item.stage ?? ""
-                    chip.setTitle("\(dot)\(shortName)\(stage.isEmpty ? "" : " \(stage)")", for: .normal)
-                    chip.titleLabel?.font = .systemFont(ofSize: 12, weight: isSelected ? .bold : .medium)
-                    chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
+                    chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
                     chip.payload = item.contactName
                     chip.applyStyle(
                         background: isSelected ? GoutouTheme.brand : GoutouTheme.card,
                         cornerRadius: 12,
                         foreground: isSelected ? .white : GoutouTheme.text
+                    )
+                    dressName(
+                        chip, name: item.contactName, stage: item.stage ?? "", isUnread: item.unreadCount > 0 && !isSelected,
+                        size: 12.5, weight: isSelected ? .bold : .medium
                     )
                     chip.layer.borderWidth = isSelected ? 0 : 0.5
                     chip.layer.borderColor = GoutouTheme.divider.withAlphaComponent(0.26).cgColor
@@ -861,7 +880,7 @@ final class WeTypeTopBarView: UIView {
             loadingTimeoutWorkItem = expire
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.loadingTimeoutSeconds, execute: expire)
 
-        case .smartReplies(let personName, let items, let isRewrite, let intimacyScore, let hasOtherUnread, let stage):
+        case .smartReplies(let personName, let items, let isRewrite, _, let hasOtherUnread, let stage):
             if heightConstraint?.constant != activeBarHeight { heightConstraint?.constant = activeBarHeight }
             toolbarContainer.isHidden = true
             composingContainer.isHidden = true
@@ -873,18 +892,9 @@ final class WeTypeTopBarView: UIView {
             clearSmartStack()
 
             if !isRewrite {
-                let shortName = String((personName ?? "").prefix(5))
-                let title: String
-                if !stage.isEmpty && !shortName.isEmpty {
-                    title = Self.nameWithStage(shortName, stage)
-                } else if let score = intimacyScore, !shortName.isEmpty {
-                    title = "\(shortName) \(score)° ▾"
-                } else if !shortName.isEmpty {
-                    title = "\(shortName) ▾"
-                } else {
-                    title = "切换 ▾"
-                }
-                let switcher = makePill(title: hasOtherUnread ? "● \(title)" : title, accent: false, action: #selector(didTapLiveContactPill))
+                let name = personName ?? ""
+                let switcher = makePill(title: "切换", accent: false, action: #selector(didTapLiveContactPill))
+                dressName(switcher, name: name.isEmpty ? "切换" : name, stage: name.isEmpty ? "" : stage, isUnread: hasOtherUnread)
                 switcher.accessibilityLabel = hasOtherUnread ? "切换聊天对象，有其他人的新消息" : "切换聊天对象"
                 smartStack.addArrangedSubview(switcher)
             } else {

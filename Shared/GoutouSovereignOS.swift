@@ -2152,6 +2152,15 @@ struct GoutouLiveThreadPayload: Equatable {
     /// 「问军师」的正面回答（2~4 句）；自动出句和旧版电脑端为空
     let answer: String
     let plan: GoutouRapportPlan?
+    /// 出不了候选时的原因：发了图看不到、发了语音听不到
+    let hint: String
+
+    /// TA 这会儿想要什么：军师判断的头半句，太长就省略
+    var want: String {
+        let head = analysis.components(separatedBy: CharacterSet(charactersIn: "，,；;。\n")).first { !$0.isEmpty } ?? ""
+        let short = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        return short.count > 10 ? "\(short.prefix(9))…" : short
+    }
 
     init(
         contactName: String,
@@ -2168,7 +2177,8 @@ struct GoutouLiveThreadPayload: Equatable {
         probeQuestion: String = "",
         replyState: String = "",
         answer: String = "",
-        plan: GoutouRapportPlan? = nil
+        plan: GoutouRapportPlan? = nil,
+        hint: String = ""
     ) {
         self.contactName = contactName
         self.personID = personID
@@ -2185,6 +2195,7 @@ struct GoutouLiveThreadPayload: Equatable {
         self.replyState = replyState
         self.answer = answer
         self.plan = plan
+        self.hint = hint
     }
 }
 
@@ -2326,7 +2337,8 @@ struct GoutouLiveInboxSnapshot: Equatable {
             probeQuestion: (rawThread["probe_question"] as? String) ?? "",
             replyState: (rawThread["reply_state"] as? String) ?? "",
             answer: (rawThread["answer"] as? String) ?? "",
-            plan: GoutouRapportPlan.parse(rawThread["plan"])
+            plan: GoutouRapportPlan.parse(rawThread["plan"]),
+            hint: (rawThread["hint"] as? String) ?? ""
         )
     }
 }

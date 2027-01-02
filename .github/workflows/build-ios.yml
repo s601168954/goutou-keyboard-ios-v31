@@ -166,7 +166,10 @@ jobs:
           "$RUNNER_TEMP/agentsovereign508check"
 
       - name: Brain server & MCP protocol unit tests
-        run: python3 -m unittest discover -s server -p "test_*.py" -v
+        # 画假微信窗口要这两个库；装不上就跳过那几条，不影响其它测试
+        run: |
+          python3 -m pip install --quiet --break-system-packages numpy pillow || python3 -m pip install --quiet numpy pillow || true
+          python3 -m unittest discover -s server -p "test_*.py" -v
 
       - name: Typing benchmark & lexicon overlap gate (2.10)
         shell: bash

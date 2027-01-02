@@ -53,16 +53,87 @@ def _normalize_msg_text(text: str) -> str:
     return re.sub(r"\s+", "", s)
 
 
-def _messages_similar(a: Dict[str, str], b: Dict[str, str], threshold: float = 0.85) -> bool:
-    if a.get("role", "other") != b.get("role", "other"):
+# 列表里只写「[图片]」，窗口里抠得到图：说的是同一条
+_MEDIA_RE = re.compile(r"^\[(?:图片|动画表情|表情包?|照片|截图|聊天截图|视频|链接|小程序|文件|位置|红包|转账|聊天记录|名片|音乐|视频号|直播)\]")
+_KEEP_FIELDS = ("created_at", "kind", "image", "note", "quote", "cut", "clip", "unsaved")
+UNKNOWN = "unknown"  # 列表里看到一句新话，说不准是谁说的
+
+
+def is_picture(m: Dict[str, Any]) -> bool:
+    return m.get("kind") == "image" or bool(_MEDIA_RE.match(str(m.get("text") or "")))
+
+
+def same_picture(a: str, b: str, cut: bool = False) -> bool:
+    """两张图的指纹是不是同一张。露出一半的图下半截会变，只比宽度。"""
+    if a == b:
+        return True
+    try:
+        (ha, sa), (hb, sb) = a.split("-"), b.split("-")
+        if cut:
+            return abs(int(sa.split("x")[0]) - int(sb.split("x")[0])) <= 1
+        near = all(abs(int(x) - int(y)) <= 1 for x, y in zip(sa.split("x"), sb.split("x")))
+        return near and bin(int(ha, 16) ^ int(hb, 16)).count("1") <= 8
+    except ValueError:
         return False
+
+
+def _role_of(m: Dict[str, Any]) -> str:
+    role = str(m.get("role", "other")).lower()
+    return role if role in ("me", UNKNOWN) else "other"
+
+
+def _as_message(m: Dict[str, Any]) -> Dict[str, Any]:
+    item = {"role": _role_of(m), "text": str(m.get("text", "")).strip()[:400]}
+    item.update({k: m[k] for k in _KEEP_FIELDS if m.get(k)})
+    return item
+
+
+def shown_text(m: Dict[str, Any]) -> str:
+    """给军师和手机看的文字：图片换成看到的内容，引用了哪句也带上。"""
+    text = str(m.get("note") or m.get("text") or "").strip()
+    return f"{text}（在回：{m['quote']}）" if m.get("quote") else text
+
+
+def _messages_similar(a: Dict[str, Any], b: Dict[str, Any], threshold: float = 0.85) -> bool:
+    ra, rb = _role_of(a), _role_of(b)
+    if ra != rb and UNKNOWN not in (ra, rb):
+        return False
+    pa, pb = is_picture(a), is_picture(b)
+    if pa or pb:
+        ka, kb = str(a.get("image") or ""), str(b.get("image") or "")
+        return pa and pb and (not ka or not kb or same_picture(ka, kb, bool(a.get("cut") or b.get("cut"))))
     na = _normalize_msg_text(a.get("text", ""))
     nb = _normalize_msg_text(b.get("text", ""))
     if not na or not nb:
         return False
     if na == nb:
         return True
+    if a.get("clip") or b.get("clip"):  # 列表里只露出前半句
+        short, full = sorted((na, nb), key=len)
+        if len(short) >= 4 and difflib.SequenceMatcher(None, short, full[: len(short)]).ratio() >= threshold:
+            return True
     return difflib.SequenceMatcher(None, na, nb).ratio() >= threshold
+
+
+def _absorb(old: Dict[str, Any], new: Dict[str, Any]) -> None:
+    """同一条消息又看到一次：留更全的字、更清楚的图，说不准是谁说的这下也知道了。"""
+    if is_picture(old):
+        seen = old.get("note") or (old["text"] if re.match(r"^\[(?!图片\]|动画表情\]|表情\])", old["text"]) else "")
+        if new.get("image") and (not old.get("image") or (old.get("cut") and not new.get("cut"))):
+            old.pop("cut", None)
+            old.pop("note", None)
+            old.update({k: new[k] for k in ("image", "kind", "cut", "text") if new.get(k)})
+        if new.get("note") or seen:
+            old["note"] = new.get("note") or seen
+    else:
+        old["text"] = _pick_better_text(old["text"], new["text"])
+        if old.get("clip") and not new.get("clip"):
+            old.pop("clip")
+    if _role_of(old) == UNKNOWN:
+        old["role"] = _role_of(new)
+    for k in ("quote", "created_at"):
+        if new.get(k) and not old.get(k):
+            old[k] = new[k]
 
 
 def _pick_better_text(old_text: str, new_text: str) -> str:
@@ -126,18 +197,7 @@ def merge_incremental_messages(
     - Preserves genuine consecutive duplicate messages (e.g. two separate "哈哈").
     Returns `(merged_messages, newly_added_count)`.
     """
-    clean_in: List[Dict[str, str]] = []
-    for m in incoming or []:
-        if not isinstance(m, dict):
-            continue
-        role = "me" if str(m.get("role", "other")).lower() == "me" else "other"
-        text = str(m.get("text", "")).strip()
-        if not text:
-            continue
-        item = {"role": role, "text": text[:400]}
-        if m.get("created_at"):
-            item["created_at"] = m["created_at"]
-        clean_in.append(item)
+    clean_in = [_as_message(m) for m in incoming or [] if isinstance(m, dict) and str(m.get("text", "")).strip()]
 
     if not clean_in:
         return [dict(m) for m in existing][-max_messages:], 0
@@ -145,12 +205,7 @@ def merge_incremental_messages(
         trimmed = clean_in[-max_messages:]
         return trimmed, len(trimmed)
 
-    out = []
-    for m in existing:
-        item = {"role": m.get("role", "other"), "text": str(m.get("text", "")).strip()[:400]}
-        if m.get("created_at"):  # 保留时间，军师才看得出隔了多久
-            item["created_at"] = m["created_at"]
-        out.append(item)
+    out = [_as_message(m) for m in existing]  # 时间也留着，军师才看得出隔了多久
     m_len = len(out)
     n_len = len(clean_in)
 
@@ -159,7 +214,7 @@ def merge_incremental_messages(
         for start in range(m_len - n_len, -1, -1):
             if all(_messages_similar(out[start + j], clean_in[j]) for j in range(n_len)):
                 for j in range(n_len):
-                    out[start + j]["text"] = _pick_better_text(out[start + j]["text"], clean_in[j]["text"])
+                    _absorb(out[start + j], clean_in[j])
                 return out[-max_messages:], 0
 
     # 2. Longest suffix(existing) == prefix(incoming) fuzzy overlap
@@ -167,7 +222,7 @@ def merge_incremental_messages(
     for k in range(max_k, 0, -1):
         if all(_messages_similar(out[m_len - k + j], clean_in[j]) for j in range(k)):
             for j in range(k):
-                out[m_len - k + j]["text"] = _pick_better_text(out[m_len - k + j]["text"], clean_in[j]["text"])
+                _absorb(out[m_len - k + j], clean_in[j])
             to_append = clean_in[k:]
             if not to_append:
                 return out[-max_messages:], 0
@@ -181,7 +236,7 @@ def merge_incremental_messages(
             for pos in range(0, m_len - k):  # strictly pos + k < m_len
                 if all(_messages_similar(out[pos + j], tail_in[j]) for j in range(k)):
                     for j in range(k):
-                        out[pos + j]["text"] = _pick_better_text(out[pos + j]["text"], tail_in[j]["text"])
+                        _absorb(out[pos + j], tail_in[j])
                     return out[-max_messages:], 0
 
     # 4. Monotonic subsequence alignment (handles occasional single OCR dropped line without breaking consecutive duplicates)
@@ -197,7 +252,7 @@ def merge_incremental_messages(
         if len(matched_pairs) >= 2:
             last_out_i, last_in_j = matched_pairs[-1]
             for oi, ij in matched_pairs:
-                out[oi]["text"] = _pick_better_text(out[oi]["text"], clean_in[ij]["text"])
+                _absorb(out[oi], clean_in[ij])
             # If the last incoming item aligned strictly before the tail of history, user scrolled up -> do not append
             if last_in_j == n_len - 1 and last_out_i < m_len - 1:
                 return out[-max_messages:], 0
@@ -275,7 +330,7 @@ def parse_list_time(label: Any, now: float) -> float:
 
 def compute_thread_fingerprint(contact_name: str, messages: List[Dict[str, str]]) -> str:
     payload = contact_name + "\n" + "\n".join(
-        f"{m.get('role', 'other')}:{_normalize_msg_text(m.get('text', ''))}" for m in messages[-12:]
+        f"{m.get('role', 'other')}:{_normalize_msg_text(m.get('text', ''))}{m.get('image') or ''}" for m in messages[-12:]
     )
     return hashlib.sha1(payload.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
@@ -330,6 +385,12 @@ class LiveInboxManager:
         self._read_signal_score: Dict[str, int] = {"hit": 0, "miss": 0}
         self._last_watch_ts: float = 0.0
         self._expect_mine: Dict[str, Tuple[str, float]] = {}
+        self._phone_in: Tuple[str, float] = ("", 0.0)  # 手机键盘正停在谁的聊天里、最近一次来问是什么时候
+        self._seen_unknown: Dict[str, float] = {}  # 说不准是谁说的那句，什么时候看到的
+        self._typing: Dict[str, float] = {}  # 电脑窗口标题写着「对方正在输入」
+        self.pictures: Any = None  # 看图模块，由服务端装上；没有就当看不见图
+        self.get_picture: Callable[[str], Any] = lambda key: None
+        self._last_incoming: Dict[str, float] = {}
         self._duplicate_names: Dict[str, float] = {}
         self.rapport: Any = None  # 你俩走到哪一步；由服务端装上，单测里可以没有
         self._restore_from_store()
@@ -415,6 +476,61 @@ class LiveInboxManager:
             except Exception:
                 pass
         return resolved
+
+    def _heal_old_names_locked(self, on_screen: Sequence[str]) -> None:
+        """旧版把未读数字、表情认进了名字（「3小雨」「小雨..：」）。现在名字认准了：并回真名，其余没跟进过的丢掉重来。"""
+        real = {re.sub(r"\s+", "", n).lower(): n for n in on_screen if n}
+        for old in list(self._threads):
+            thread = self._threads[old]
+            if thread.get("sure") or old in on_screen:
+                continue
+            core = re.sub(r"^[\d.·•●○✨\s]+|[\s.。·:：,，~～_\-【\[（(]+$", "", old)
+            target = real.get(re.sub(r"\s+", "", core).lower())
+            if target and target != old:
+                if old in self._user_focused_contacts:
+                    self._user_focused_contacts.discard(old)
+                    self._user_focused_contacts.add(target)
+                if hasattr(self.store, "rename_contact"):
+                    try:
+                        self.store.rename_contact(old, target)
+                    except Exception:
+                        pass
+            elif old in self._user_focused_contacts or self._find_matching_dossier(old) is not None:
+                continue
+            del self._threads[old]
+            if self._active_contact == old:
+                self._active_contact = target
+            if self._pinned_contact == old:
+                self._pinned_contact = target
+
+    def _who_said_locked(self, cname: str, preview: str, unread: int, role: str, now: float) -> str:
+        """列表预览不写是谁说的。有未读的一定是 TA；手机报过的一定是你；其余先记「说不准」，绝不当成 TA。"""
+        if role == "me":
+            return "me"
+        if unread > 0:
+            return "other"
+        return "me" if self._is_expected_mine_locked(cname, preview, now) else UNKNOWN
+
+    SETTLE_SECONDS = 2.5
+
+    def _settle_unknown_locked(self, now: float) -> List[str]:
+        """手机键盘正开着 TA 的聊天，过了两三秒也没报「这句是我发的」：那就是 TA 说的。
+
+        用别的输入法、或键盘没开着：没人能作证，一直算说不准。图片、表情、语音不经过键盘，也作不了证。
+        """
+        who, asked = self._phone_in
+        out: List[str] = []
+        for cname, seen in list(self._seen_unknown.items()):
+            thread = self._threads.get(cname)
+            last = (thread or {}).get("messages", [])[-1:]
+            if not thread or not last or _role_of(last[0]) != UNKNOWN:
+                self._seen_unknown.pop(cname, None)
+                continue
+            if cname == who and asked <= now and now - asked <= 30 and now - seen >= self.SETTLE_SECONDS and not is_picture(last[0]):
+                last[0]["role"] = thread["latest_role"] = "other"
+                self._seen_unknown.pop(cname, None)
+                out.append(cname)
+        return out
 
     def _find_matching_dossier(self, contact_name: str) -> Optional[Dict[str, Any]]:
         norm = normalize_contact_name(contact_name).lower()
@@ -589,12 +705,16 @@ class LiveInboxManager:
                     running=bool(cs.get("running", True)),
                 )
             with self._lock:
+                settled = self._settle_unknown_locked(now_ts)
+            if settled:
+                self._after_settled(settled)
+            with self._lock:
                 return {
                     "ok": True,
                     "unchanged": True,
                     "revision": self._revision,
                     "active_contact": self._active_contact,
-                    "changed_contacts": [],
+                    "changed_contacts": settled,
                     "tracked_contacts": len(self._threads),
                 }
 
@@ -630,6 +750,7 @@ class LiveInboxManager:
         followed_outgoing_contact: Optional[str] = None
         foreground_open_contact: Optional[str] = None
         open_chat_contacts: set = set()
+        hold_on: set = set()
 
         with self._lock:
             # 一直盯着窗口时红点消失才算数；缩在托盘里过了半天再看，红点没了说明不了什么
@@ -646,6 +767,8 @@ class LiveInboxManager:
                 for s in (payload.get("sessions") if isinstance(payload.get("sessions"), list) else [])
                 if isinstance(s, dict)
             ]
+            if any(isinstance(s, dict) and s.get("kind_sure") for s in payload.get("sessions") or []):
+                self._heal_old_names_locked(on_screen)
 
             # 1. Process all open chat windows
             open_list: List[Dict[str, Any]] = []
@@ -670,11 +793,22 @@ class LiveInboxManager:
 
                 is_new_thread = cname not in self._threads or not (self._threads[cname].get("messages"))
                 thread = self._threads.get(cname) or self._new_thread(cname, now_ts, now_iso, kind=in_kind)
-                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None, raw_name)
+                if oc.get("kind_sure"):  # 看过头像和标题，不用再猜
+                    thread["kind"], thread["sure"] = in_kind, True
+                else:
+                    thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None, raw_name)
+                if oc.get("typing"):
+                    self._typing[cname] = now_ts
+                else:
+                    self._typing.pop(cname, None)
                 if dossier and dossier.get("person_id"):
                     thread["person_id"] = dossier["person_id"]
                 if cname in self._user_focused_contacts:
                     thread["user_focused"] = True
+                if oc.get("kind_sure") and thread["kind"] != "person":
+                    thread.update(messages=[], latest_preview="", replies=[], reply_options=[], replies_fingerprint="")
+                    self._threads[cname] = thread  # 群和服务号：只知道有这么个聊天，内容不留
+                    continue
 
                 old_fp = compute_thread_fingerprint(cname, thread.get("messages") or []) if thread.get("messages") else ""
                 merged, added = merge_incremental_messages(thread["messages"], msgs)
@@ -682,6 +816,12 @@ class LiveInboxManager:
 
                 if added > 0 or merged != thread["messages"] or thread.get("source") != "uia_window":
                     new_slice = merged[-added:] if added > 0 else []
+                    # 之前说不准是谁说的，现在看清了：补记下来
+                    cleared_up = [m for m in merged[: len(merged) - added] if m.get("unsaved") and _role_of(m) != UNKNOWN]
+                    for m in cleared_up:
+                        m.pop("unsaved", None)
+                    if cleared_up:
+                        newly_persisted_msgs.append((cname, [dict(m) for m in cleared_up], "pc_window"))
                     thread["messages"] = merged
                     if merged:
                         thread["latest_preview"] = merged[-1]["text"][:80]
@@ -729,14 +869,19 @@ class LiveInboxManager:
                 cname = self._resolve_contact_name_locked(raw_name, on_screen)
                 if not cname or self._is_duplicate_name_locked(cname):
                     continue
-                # 列表预览不写是谁说的；手机刚告诉过我们你发了什么，对得上就是你自己那句
-                if role == "other" and self._is_expected_mine_locked(cname, preview, now_ts):
-                    role = "me"
+                if item.get("kind_sure"):
+                    role = self._who_said_locked(cname, preview, unread, role, now_ts)
+                elif role == "other" and self._is_expected_mine_locked(cname, preview, now_ts):
+                    role = "me"  # 手机刚告诉过我们你发了什么，对得上就是你自己那句
+                clip = bool(_PREVIEW_ELLIPSIS_RE.search(preview))
 
                 dossier = self._find_matching_dossier(cname)
                 in_kind = str(item.get("kind") or "").strip().lower() or classify_contact_kind(raw_name, preview)
                 thread = self._threads.get(cname) or self._new_thread(cname, now_ts - idx * 0.001, now_iso, kind=in_kind)
-                thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None, raw_name)
+                if item.get("kind_sure"):
+                    thread["kind"], thread["sure"] = in_kind, True
+                else:
+                    thread["kind"] = _merge_contact_kind(thread.get("kind", "unknown"), in_kind, dossier is not None, raw_name)
                 if dossier and dossier.get("person_id"):
                     thread["person_id"] = dossier["person_id"]
                 if cname in self._user_focused_contacts:
@@ -749,6 +894,10 @@ class LiveInboxManager:
                     self._note_unread_cleared_locked(cname, prev_unread, opened_on_pc=cname in open_chat_contacts)
                     if cname not in open_chat_contacts:
                         cleared_by_phone.append(cname)
+                if item.get("kind_sure") and thread["kind"] != "person":
+                    thread.update(messages=[], latest_preview="", replies=[], reply_options=[], replies_fingerprint="")
+                    self._threads[cname] = thread
+                    continue
 
                 # If this contact's full open chat window was already processed in this same snapshot,
                 # left pane ONLY updates unread_count and kind (never appends/overwrites with truncated preview).
@@ -765,9 +914,12 @@ class LiveInboxManager:
 
                 if preview_changed:
                     old_fp = compute_thread_fingerprint(cname, thread.get("messages") or []) if thread.get("messages") else ""
-                    merged, added = merge_incremental_messages(
-                        thread["messages"], [{"role": role, "text": preview}]
-                    )
+                    said = {"role": role, "text": _PREVIEW_ELLIPSIS_RE.sub("", preview).strip() if clip else preview}
+                    if clip:
+                        said["clip"] = True
+                    if role == UNKNOWN:
+                        said["unsaved"] = True  # 弄清是谁说的再记进历史
+                    merged, added = merge_incremental_messages(thread["messages"], [said])
                     new_fp = compute_thread_fingerprint(cname, merged) if merged else ""
                     thread["messages"] = merged
                     thread["latest_preview"] = preview[:80]
@@ -782,8 +934,11 @@ class LiveInboxManager:
                         thread["replies_explicit_for_fp"] = ""
                         thread["last_reply_error_fp"] = ""
                         thread["last_reply_error"] = ""
-                    if added > 0:
-                        newly_persisted_msgs.append((cname, [{"role": role, "text": preview}], "pc_session"))
+                    if added > 0 and role == UNKNOWN:
+                        self._seen_unknown[cname] = now_ts
+                    elif added > 0:
+                        self._seen_unknown.pop(cname, None)
+                        newly_persisted_msgs.append((cname, [{"role": role, "text": said["text"]}], "pc_session"))
                         if role == "me":
                             newly_observed_me.append((cname, preview))
                     if added > 0 or unread_increased:
@@ -847,19 +1002,26 @@ class LiveInboxManager:
                         continue
                     if not self._is_followed_person_locked(cname, th):
                         continue
-                    if th["messages"][-1].get("role") != "other":
+                    if th["messages"][-1].get("role") != "other" or self._only_voice(th["messages"]):
                         continue
                     fp = compute_thread_fingerprint(cname, th["messages"])
                     if th.get("replies_fingerprint") == fp or fp in self._in_flight_reply_fps:
                         continue
                     self._in_flight_reply_fps.add(fp)
                     jobs_to_generate.append((cname, fp, dict(th)))
+                    in_a_row = now_ts - self._last_incoming.get(cname, 0.0) < self.BURST_GAP
+                    self._last_incoming[cname] = now_ts
+                    if in_a_row or cname in self._typing:
+                        hold_on.add(fp)
 
+            settled = self._settle_unknown_locked(now_ts)
             self._companion_status["tracked_contacts"] = len(self._threads)
             if changed_contacts or self._active_contact != prev_active:
                 self._persist_locked()
             # 只看你跟进的人（有档案、点开过、用键盘回过）；别人的聊天不送去分析
             to_read = [c for c in dict.fromkeys(name for name, _, _ in newly_persisted_msgs) if self._is_followed_person_locked(c, self._threads.get(c))]
+            to_look = [(c, [dict(m) for m in self._threads[c]["messages"][-4:]]) for c in to_read]
+            to_look = [(c, msgs) for c, msgs in to_look if any(m.get("image") and not m.get("note") for m in msgs)]
 
             snapshot_summary = {
                 "ok": True,
@@ -886,6 +1048,9 @@ class LiveInboxManager:
         if self.rapport is not None:
             for cname in to_read:
                 self.rapport.touch(cname)
+        if not payload.get("sync_generate_replies"):
+            for cname, msgs in to_look:  # 一看到图就去看，不等 TA 说完；出句时多半已经看好了
+                threading.Thread(target=self._look_at_pictures, args=(cname, msgs), name="goutou-look", daemon=True).start()
 
         # Run reply prefetch OUTSIDE lock (fast background LLM thread)
         for cname, fp, th_copy in jobs_to_generate:
@@ -895,11 +1060,84 @@ class LiveInboxManager:
                 threading.Thread(
                     target=self._run_reply_prefetch,
                     args=(cname, fp, th_copy),
+                    kwargs={"hold_on": fp in hold_on},
                     name=f"goutou-live-gen-{fp[:6]}",
                     daemon=True,
                 ).start()
+        if settled:
+            self._after_settled(settled)
 
         return snapshot_summary
+
+    # 隔这么近又来一句：TA 在连着说。停够 `QUIET_SECONDS` 再想；标题写着「正在输入」就再等等
+    BURST_GAP, QUIET_SECONDS, TYPING_PATIENCE = 12.0, 1.6, 6.0
+
+    def _wait_until_quiet(self, cname: str, fp: str) -> bool:
+        """等 TA 说完。返回 False：又来了新的，这次不用想了，让后面那次去想。"""
+        began = time.monotonic()
+        while True:
+            with self._lock:
+                th = self._threads.get(cname)
+                if not th or compute_thread_fingerprint(cname, th.get("messages") or []) != fp:
+                    return False
+                typing = time.time() - self._typing.get(cname, 0.0) < 30
+            waited = time.monotonic() - began
+            if waited >= (self.TYPING_PATIENCE if typing else self.QUIET_SECONDS):
+                return True
+            time.sleep(0.1)
+
+    def _after_settled(self, names: Sequence[str]) -> None:
+        """刚弄清「这句是 TA 说的」：补记历史，给跟进的人出候选。"""
+        for cname in names:
+            with self._lock:
+                th = self._threads.get(cname)
+                if not th or not th.get("messages"):
+                    continue
+                last = th["messages"][-1]
+                fresh = bool(last.pop("unsaved", None))
+                row = {k: last[k] for k in ("role", "text", "image") if last.get(k)}
+                self._revision += 1
+                th["revision"] = self._revision
+                fp = compute_thread_fingerprint(cname, th["messages"])
+                followed = self._is_followed_person_locked(cname, th)
+                go = bool(self.reply_generator and followed and fp not in self._in_flight_reply_fps and th.get("replies_fingerprint") != fp)
+                if go:
+                    self._in_flight_reply_fps.add(fp)
+                copy = dict(th)
+                self._persist_locked()
+            if fresh and hasattr(self.store, "append_chat_messages"):
+                try:
+                    self.store.append_chat_messages(cname, [row], source="pc_session")
+                except Exception:
+                    pass
+            if followed and self.rapport is not None:
+                self.rapport.touch(cname)
+            if go:
+                threading.Thread(target=self._run_reply_prefetch, args=(cname, fp, copy), name=f"goutou-live-gen-{fp[:6]}", daemon=True).start()
+
+    def _look_at_pictures(self, cname: str, messages: List[Dict[str, Any]], seconds: float = 9.0) -> None:
+        """出句前先把图看懂：从最新的往回看，最多几张、最多几秒。看懂的写回聊天记录，只看一次。"""
+        if self.pictures is None or not self.pictures.ready():
+            return
+        began = time.monotonic()
+        for m in [x for x in reversed(messages[-12:]) if x.get("image") and not x.get("note")][:4]:
+            if time.monotonic() - began > seconds:
+                return
+            note = self.pictures.describe(self.get_picture(m["image"]), m["image"])
+            if not note:
+                continue
+            m["note"] = note
+            with self._lock:
+                th = self._threads.get(cname)
+                for kept in (th or {}).get("messages") or []:
+                    if kept.get("image") == m["image"]:
+                        kept["note"] = note
+                        self._revision += 1
+            if hasattr(self.store, "set_picture_note"):
+                try:
+                    self.store.set_picture_note(cname, m["image"], note)
+                except Exception:
+                    pass
 
     def warm_active_contact(self, sync: bool = False) -> bool:
         """Trigger pre-generation for the active contact if eligible (e.g. right after iPhone pushes LLM config)."""
@@ -1024,9 +1262,14 @@ class LiveInboxManager:
         explicit_request: bool = False,
         retry_count: int = 0,
         exclude_replies: Optional[List[str]] = None,
+        hold_on: bool = False,
     ) -> Optional[Dict[str, Any]]:
         reschedule_job: Optional[Tuple[str, str, Dict[str, Any]]] = None
         applied: Optional[Dict[str, Any]] = None
+        if hold_on and not self._wait_until_quiet(cname, fp):
+            with self._lock:
+                self._in_flight_reply_fps.discard(fp)
+            return None
         try:
             dossier = self._find_matching_dossier(cname)
             for_reply = self.dossier_for_reply(cname)
@@ -1038,6 +1281,14 @@ class LiveInboxManager:
                         messages, _ = merge_incremental_messages(db_msgs, messages, max_messages=20)
                 except Exception:
                     pass
+            messages = [_as_message(m) for m in messages]
+            self._look_at_pictures(cname, messages)
+            if explicit_request:  # 你自己点了要回：最后那句说不准的就是 TA 说的
+                for m in reversed(messages):
+                    if _role_of(m) != UNKNOWN:
+                        break
+                    m["role"] = "other"
+            messages = [{"role": m["role"], "text": shown_text(m), "raw": m["text"], **({"created_at": m["created_at"]} if m.get("created_at") else {})} for m in messages]
             last_other = next((m["text"] for m in reversed(messages) if m.get("role") == "other"), "")
             public_ctx = "\n".join(
                 f"{'我' if m.get('role') == 'me' else '对方'}: {m.get('text', '')}" for m in messages[-10:]
@@ -1231,6 +1482,11 @@ class LiveInboxManager:
         """`chosen`：你明确选了 TA。没有要回的消息时，顺手给几句开场白。"""
         out = dict(thread)
         msgs = out.get("messages") or []
+        out["messages"] = [
+            {"role": m["role"], "text": shown_text(m), **({"created_at": m["created_at"]} if m.get("created_at") else {})}
+            for m in msgs if _role_of(m) != UNKNOWN
+        ]
+        out["hint"] = self._hint_locked(thread)
         cur_fp = compute_thread_fingerprint(cname, msgs) if msgs else ""
         r_state, r_err = self._compute_reply_state_locked(cname, thread)
         is_partial = r_state == "generating" and cur_fp in self._partial_reply_fps
@@ -1252,6 +1508,28 @@ class LiveInboxManager:
                 out["replies_fingerprint"] = "open:" + hashlib.sha1("|".join(lines).encode("utf-8")).hexdigest()[:12]
                 out["reply_state"] = "ready"
         return out
+
+    @staticmethod
+    def _only_voice(messages: Sequence[Dict[str, Any]]) -> bool:
+        """你还没回的全是语音：听不到就别瞎出主意，等你自己点了再想。"""
+        said = []
+        for m in reversed(messages):
+            if _role_of(m) != "other":
+                break
+            said.append(str(m.get("text") or ""))
+        return bool(said) and all(t.startswith("[语音") for t in said)
+
+    def _hint_locked(self, thread: Dict[str, Any]) -> str:
+        """出不了候选的时候说清楚为什么，别让人干等。"""
+        last = (thread.get("messages") or [{}])[-1]
+        if _role_of(last) != "other" or last.get("note"):
+            return ""
+        text = str(last.get("text") or "")
+        if text.startswith("[语音"):
+            return "发了语音，我听不到"
+        if is_picture(last) and not last.get("image"):
+            return "发了图，电脑点开才看得到"
+        return ""
 
     def forget(self, contact_name: str, everyone: bool = False) -> str:
         """Drop one thread (or all) from memory and disk; returns the resolved contact name."""
@@ -1305,6 +1583,8 @@ class LiveInboxManager:
         """Return compact delta-aware inbox snapshot for iPhone Keyboard polling (strictly additive schema)."""
         with self._lock:
             pref = self._resolve_contact_name_locked(preferred_contact) if preferred_contact else ""
+            if pref:
+                self._phone_in = (pref, time.time())
             # Long-pollers already hold the full state for their locked contact: same revision means nothing to send.
             # A client ahead of us (data dir reset) must get the full state, not "unchanged" forever.
             same_rev = since_rev > 0 and since_rev == self._revision
@@ -1318,15 +1598,17 @@ class LiveInboxManager:
                     "companion_status": dict(self._companion_status),
                 }
 
+            # 只有真人：服务号、公众号、群都不摆出来；等你回的排前面
+            now = time.time()
             ordered = sorted(
-                self._threads.values(),
-                key=lambda t: float(t.get("last_activity_ts", 0.0)),
+                (t for t in self._threads.values() if t.get("kind", "unknown") not in ("group", "service")),
+                key=lambda t: (self._is_waiting_for_me(t, now, 1800), float(t.get("last_activity_ts", 0.0))),
                 reverse=True,
             )
             read_now = None if pref else self._trusted_read_contact_locked()
             selected_name = pref if (pref and pref in self._threads) else (read_now or self._active_contact)
-            if selected_name not in self._threads:
-                selected_name = None  # 早就不在名单里的人
+            if selected_name not in self._threads or (not pref and self._threads[selected_name].get("kind") in ("group", "service")):
+                selected_name = None  # 早就不在名单里的人；群和服务号不用回
             if not selected_name and ordered:
                 selected_name = ordered[0]["contact_name"]
             active_thread = (
@@ -1454,7 +1736,10 @@ class LiveInboxManager:
                 (revision > 0 and int(th.get("revision", 0) or 0) == revision)
                 or self._is_expected_mine_locked(cname, str(last.get("text") or ""), now)
             )
-            if is_mine and last.get("role") == "other":
+            if is_mine and last.get("role") != "me":
+                if last.pop("unsaved", None) and hasattr(self.store, "append_chat_messages"):
+                    self.store.append_chat_messages(cname, [{"role": "me", "text": last["text"]}], source="pc_session")
+                self._seen_unknown.pop(cname, None)
                 last["role"] = "me"
                 mine = str(last.get("text") or "")
                 th.update(latest_role="me", replies=[], reply_options=[], replies_fingerprint="", last_reply_error="", last_reply_error_fp="")
