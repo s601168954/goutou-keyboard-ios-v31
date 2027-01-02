@@ -1048,7 +1048,7 @@ class FastReplyEngine:
             stale = set(voice.smell(text, "", group)[1]) & {"金句腔", "安慰套话", "套路话", "书面词", "讲道理", "留了空"}
             if self.violates_fn(text, taboos) or find_fabrication(text, known) or stale or len(text) > 40:
                 continue
-            cards.append({"id": "", "tag": "救场" if seen[0]["verdict"] == review.BAD else "再添一句", "text": text})
+            cards.append({"id": "", "tag": "救场", "text": text})
         return {"ok": True, **{k: seen[0][k] for k in ("verdict", "why", "feel")}, "reply_cards": self._pick_distinct_cards(cards, limit=3)}
 
     def generate_for_inbox(self, req: Dict[str, Any]) -> Dict[str, Any]:

@@ -9,7 +9,7 @@ struct CompanionSwitchesView: View {
     var body: some View {
         Group {
             row("auto_open", title: "电脑自动点开正在聊的人", note: "图和连发的每一句才看得全。只点聊天列表，不打字、不发送；你正在用电脑微信时不动")
-            row("review_mine", title: "点评我自己发的话", note: "说砸了提醒你、给补救的话，说得好就再添一句；普通的话不出声")
+            row("review_mine", title: "点评我自己发的话", note: "说砸了提醒你，给能补救的话；说得好告诉你一声；普通的话不出声")
         }
         .disabled(isBusy || states.isEmpty)
         .task(id: config.brainServerURL) { await sync([:]) }

@@ -98,7 +98,6 @@ class WindowEyesTests(unittest.TestCase):
         view = window_eyes.read_window(np.asarray(contacts.im), lambda strips: [("测试", 0.9)] * len(strips))
         self.assertFalse(snapshot_from_view(view)["valid_chat_view"])
 
-    @unittest.skipIf(_get_rapidocr() is None, "没装 RapidOCR")
     def test_cut_names_leave_nothing_behind(self) -> None:
         """长名字后面的省略号会被认成各种点，一个都不能留在名字里。"""
         for raw in ("周小满.．", "周小满..", "周小满…", "周小满。。", "周小满⋯", "周小满【.．"):
@@ -118,6 +117,7 @@ class WindowEyesTests(unittest.TestCase):
             shot = np.asarray(FakeWeChat(people + [dict(name="小雨❤", preview="嗯")], "谁", [], k=1.25).im)
             self.assertEqual([p["company"] for p in window_eyes.read_list(shot, op_read)], [True, False, True, False])
 
+    @unittest.skipIf(_get_rapidocr() is None, "没装 RapidOCR")
     def test_names_are_exactly_the_remark(self) -> None:
         engine = _get_rapidocr()
         talk = [dict(note="09:03"), dict(who="other", picture=chat_picture(90, 150)), dict(who="other", text="了解我")]
