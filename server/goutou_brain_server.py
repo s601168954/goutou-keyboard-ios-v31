@@ -899,7 +899,10 @@ class BrainStore:
             conn.execute("UPDATE chat_messages SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE sent_feedback SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE OR REPLACE refused_replies SET contact_name = ? WHERE contact_name = ?", (new, old))
-            conn.execute("UPDATE OR REPLACE rapport SET contact_name = ? WHERE contact_name = ?", (new, old))  # 老名字下面看得久，以它为准
+            both = conn.execute("SELECT contact_name FROM rapport WHERE contact_name IN (?, ?) ORDER BY updated_at DESC", (new, old)).fetchall()
+            for r in both[1:]:  # 两边都看过，留新看的那份
+                conn.execute("DELETE FROM rapport WHERE contact_name = ?", (r["contact_name"],))
+            conn.execute("UPDATE rapport SET contact_name = ? WHERE contact_name = ?", (new, old))
             conn.execute("UPDATE dossiers SET name = ? WHERE name = ?", (new, old))
             conn.execute("UPDATE open_loops SET person_name = ? WHERE person_name = ?", (new, old))
             conn.execute("DELETE FROM contact_aliases WHERE canonical_name = ? OR alias_norm = ?", (old, new.lower()))

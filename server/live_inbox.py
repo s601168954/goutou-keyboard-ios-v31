@@ -645,6 +645,35 @@ class LiveInboxManager:
         likely.sort(reverse=True)
         return likely[0][1] if likely and (len(likely) == 1 or likely[0][0] > likely[1][0]) else ""
 
+    def _gather_scattered_locked(self, listed: Sequence[str]) -> None:
+        """备注太长时，微信有时多露两个字、有时少露两个字，同一个人曾被记成好几个。
+
+        老名字是名单上某个人名字的开头（或反过来）、又聊过同一句特别的话，就并过去。
+        """
+        try:
+            stored, aliases = self.store.list_contact_names(), self.store.list_contact_aliases()
+        except Exception:
+            return
+
+        def said(name: str) -> set:
+            rows = [*((self._threads.get(name) or {}).get("messages") or []), *self.store.list_recent_messages(name, limit=80)]
+            return {_normalize_msg_text(m["text"]) for m in rows if _tells_apart(m.get("text", ""))}
+
+        left = [n for n in dict.fromkeys([*stored, *self._threads]) if n not in listed and (n not in self._threads or self._threads[n].get("gone"))]
+        for by_alias in (True, False):  # 先搬早就认定是同一个人的，再靠聊过的话认剩下的
+            for old in left[:200]:
+                if by_alias:
+                    target = aliases.get(old.lower(), "")
+                else:
+                    near = [n for n in listed if min(len(n), len(old)) >= 4 and (n.startswith(old) or old.startswith(n))]
+                    target = near[0] if len(near) == 1 and said(near[0]) & said(old) else ""
+                if target not in listed or target == old:
+                    continue
+                if old in self._threads:
+                    self._rename_person_locked(old, target)
+                else:
+                    self.store.rename_contact(old, target)
+
     def _rename_person_locked(self, old: str, new: str) -> None:
         """同一个人换了备注：聊天、走到哪一步、记过的事、手机正停在谁那儿，全跟着走。"""
         thread, fresh = self._threads.pop(old), self._threads.get(new)
@@ -1562,6 +1591,7 @@ class LiveInboxManager:
                     old = self._who_was_it_locked(cname, names, face, "", (), now) if cname in self._threads else ""
                     if old:
                         self._rename_person_locked(old, cname)
+                self._gather_scattered_locked([n for n in people if n in self._threads])
             if new:
                 self._revision += 1
             self._persist_locked()

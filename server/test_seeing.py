@@ -630,6 +630,19 @@ class RenamedRemarkTests(unittest.TestCase):
         self.live.remember_people(rows)
         self.assertEqual(self.live.get_inbox()["renamed"], {"小满": "冲呀小姑娘"})
 
+    def test_one_long_remark_shown_at_different_lengths(self) -> None:
+        full, shorter, other = "苏州园区健身房小周.123", "苏州园区健身房小周.", "苏州园区健身房"
+        for name, lines in ((shorter, ["周四的课还在吗", "器械区修好了"]), (other, ["周四的课还在吗"])):
+            self.store.append_chat_messages(name, [{"role": "other", "text": t} for t in lines])
+        self.store.append_chat_messages("苏州园区", [{"role": "other", "text": "物业费该交了哦"}])  # 也是开头，但聊的是别的事
+        self.store.upsert_contact_alias(shorter, full)
+        self.live._threads[other] = {**self.live._new_thread(other, time.time(), ""), "born": 0.0, "messages": [{"role": UNKNOWN, "text": "周四的课还在吗"}]}
+        rows = [{**row(full, "明天见"), "face": self.HERS}, *({**row(f"老同学{i}", "新年好"), "time_label": "24/2/1"} for i in range(5))]
+        self.live.remember_people(rows)
+        self.assertCountEqual([m["text"] for m in self.store.list_recent_messages(full)], ["周四的课还在吗", "器械区修好了"])  # 聚到一起，同一句不存两遍
+        self.assertEqual(self.store.list_contact_names(), [full, "苏州园区"])
+        self.assertNotIn(other, self.live._threads)
+
     @unittest.skipIf(np is None, "没有 numpy / Pillow")
     def test_avatar_is_recognised_wherever_it_moves(self) -> None:
         def faces(order: List[int], k: float = 1.0, dark: bool = False, badge: bool = False) -> Dict[int, str]:
